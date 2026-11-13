@@ -5208,11 +5208,12 @@ class PetApp(QObject):
             elif reason == "game":
                 self._game_hidden = not visible
         if visible:
-            try:
-                w.show()
-                w.raise_()
-            except Exception:
-                pass
+            if not TEST_MODE:
+                try:
+                    w.show()
+                    w.raise_()
+                except Exception:
+                    pass
             if cfg is not None:
                 cfg["display"] = True
         else:

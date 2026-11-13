@@ -1,18 +1,42 @@
 # -*- coding: utf-8 -*-
 """端到端验证 _run_look_screen（修复 UnboundLocalError 后）"""
-import io
+import atexit
 import importlib.util
 import json
+import logging
 import os
+import shutil
 import sys
 import tempfile
 import time
 
 APP = os.path.dirname(os.path.abspath(__file__))    # 自适应：测试文件所在目录即项目根
 TESTDIR = os.path.join(tempfile.gettempdir(), "lookscreen-verify")
+shutil.rmtree(TESTDIR, ignore_errors=True)
 os.makedirs(TESTDIR, exist_ok=True)
 os.environ["DFY_APP_DIR"] = TESTDIR
 os.environ["DFY_BUNDLE_DIR"] = APP
+os.environ["DFY_TEST_MODE"] = "1"
+
+
+def _cleanup_testdir():
+    logging.shutdown()
+    shutil.rmtree(TESTDIR, ignore_errors=True)
+
+
+atexit.register(_cleanup_testdir)
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+real_vkey = os.environ.get("DFY_TEST_VISION_KEY", "").strip()
+real_dkey = os.environ.get("DFY_TEST_CHAT_KEY", "").strip()
+missing = [name for name, value in (
+    ("DFY_TEST_VISION_KEY", real_vkey),
+    ("DFY_TEST_CHAT_KEY", real_dkey),
+) if not value]
+if missing:
+    print("SKIP: 未设置 %s；未执行外部视觉 API 测试。" % ", ".join(missing))
+    raise SystemExit(0)
 
 os.chdir(APP)
 spec = importlib.util.spec_from_file_location("petmod", os.path.join(APP, "桌宠.py"))
@@ -31,11 +55,7 @@ def ck(n, cond, ex=""):
     print(("PASS " if cond else "FAIL ") + n + ((" | " + str(ex)) if ex else ""))
 
 
-cfg = json.load(io.open(os.path.join(APP, "config.json"), encoding="utf-8"))
-# 用真实 Key（只读不写）
-real_vkey = ((cfg.get("look_screen") or {}).get("vision_key") or "").strip()
-real_dkey = (cfg.get("ds_api_key") or "").strip()
-print("智谱 Key 长度:", len(real_vkey), " DeepSeek Key 长度:", len(real_dkey))
+print("视觉测试 Key: ***  对话测试 Key: ***")
 print()
 
 CFG = {
@@ -130,11 +150,14 @@ else:
     print("  （无日志）")
 
 print()
+failed = [n for n, v in ok if not v]
 print("RESULT:", sum(1 for _, v in ok if v), "/", len(ok))
-print("FAILED:", [n for n, v in ok if not v] or "none")
+print("FAILED:", failed or "none")
 
 for w in c.pets:
     w.hide()
 if c.tray:
     c.tray.hide()
 app.quit()
+if failed:
+    raise SystemExit(1)

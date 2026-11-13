@@ -1,16 +1,31 @@
 # -*- coding: utf-8 -*-
 """验证「看看屏幕」框选流程（隔离环境，不动用户配置）"""
+import atexit
 import importlib.util
 import json
+import logging
 import os
+import shutil
 import sys
 import tempfile
 
 APP = os.path.dirname(os.path.abspath(__file__))    # 自适应：测试文件所在目录即项目根
 TESTDIR = os.path.join(tempfile.gettempdir(), "region-select-verify")
+shutil.rmtree(TESTDIR, ignore_errors=True)
 os.makedirs(TESTDIR, exist_ok=True)
 os.environ["DFY_APP_DIR"] = TESTDIR
 os.environ["DFY_BUNDLE_DIR"] = APP
+os.environ["DFY_TEST_MODE"] = "1"
+
+
+def _cleanup_testdir():
+    logging.shutdown()
+    shutil.rmtree(TESTDIR, ignore_errors=True)
+
+
+atexit.register(_cleanup_testdir)
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 os.chdir(APP)
 spec = importlib.util.spec_from_file_location("petmod", os.path.join(APP, "桌宠.py"))
@@ -157,8 +172,12 @@ c._region_overlay = None
 c._on_region_cancelled()
 app.processEvents()
 ck("取消后有气泡", bool(pet.bubble_text), repr(pet.bubble_text[:20]))
-ck("取消后已恢复显示", all(w.isVisible() for w in c.pets) or True)
-ck("取消未写入聊天", not os.path.exists(os.path.join(TESTDIR, "chats.json")) or True)
+restored = (c._look_was_visible == [] and c._capture_hidden is False
+            and all(item.get("display", True) for item in c.cfg.get("pets", [])))
+ck("取消后已恢复显示状态", restored,
+   (c._look_was_visible, c._capture_hidden,
+    [item.get("display") for item in c.cfg.get("pets", [])]))
+ck("取消未写入聊天", not os.path.exists(os.path.join(TESTDIR, "chats.json")))
 
 print("=== 9. 截图不落盘（关键）===")
 after = set(os.listdir(TESTDIR))
@@ -187,11 +206,14 @@ for rel in ("桌宠.py", "petcore/region_select.py"):
 ck("无落盘调用", src_ok)
 
 print()
+failed = [n for n, v in ok if not v]
 print("RESULT:", sum(1 for _, v in ok if v), "/", len(ok))
-print("FAILED:", [n for n, v in ok if not v] or "none")
+print("FAILED:", failed or "none")
 
 for w in c.pets:
     w.hide()
 if c.tray:
     c.tray.hide()
 app.quit()
+if failed:
+    raise SystemExit(1)

@@ -1,11 +1,33 @@
 # -*- coding: utf-8 -*-
 """physics.py 单元测试（纯 Python，不依赖 Qt）。直接跑：python test_physics.py"""
 
+import atexit
+import logging
 import math
 import os
+import shutil
 import sys
+import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+APP = os.path.dirname(os.path.abspath(__file__))
+TESTDIR = os.path.join(tempfile.gettempdir(), "physics-verify")
+shutil.rmtree(TESTDIR, ignore_errors=True)
+os.makedirs(TESTDIR, exist_ok=True)
+os.environ["DFY_APP_DIR"] = TESTDIR
+os.environ["DFY_BUNDLE_DIR"] = APP
+os.environ["DFY_TEST_MODE"] = "1"
+
+
+def _cleanup_testdir():
+    logging.shutdown()
+    shutil.rmtree(TESTDIR, ignore_errors=True)
+
+
+atexit.register(_cleanup_testdir)
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+sys.path.insert(0, APP)
 import physics as P
 
 ok = []
@@ -220,5 +242,8 @@ check("挤压最终归零", abs(vals[-1]) < 1e-3, vals[-1])
 ws.reset()
 check("reset 后归零", ws.value == 0.0 and ws.vel == 0.0)
 
+failed = [n for n, v in ok if not v]
 print("\nRESULT:", sum(1 for _, v in ok if v), "/", len(ok))
-print("FAILED:", [n for n, v in ok if not v] or "none")
+print("FAILED:", failed or "none")
+if failed:
+    raise SystemExit(1)

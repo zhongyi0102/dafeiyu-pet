@@ -1,16 +1,31 @@
 # -*- coding: utf-8 -*-
 """验证：视觉描述风格 + 单次上限（与聊天页独立）"""
+import atexit
 import importlib.util
 import json
+import logging
 import os
+import shutil
 import sys
 import tempfile
 
 APP = os.path.dirname(os.path.abspath(__file__))    # 自适应：测试文件所在目录即项目根
 TESTDIR = os.path.join(tempfile.gettempdir(), "vision-style-verify")
+shutil.rmtree(TESTDIR, ignore_errors=True)
 os.makedirs(TESTDIR, exist_ok=True)
 os.environ["DFY_APP_DIR"] = TESTDIR          # ★ 隔离，不动用户配置
 os.environ["DFY_BUNDLE_DIR"] = APP
+os.environ["DFY_TEST_MODE"] = "1"
+
+
+def _cleanup_testdir():
+    logging.shutdown()
+    shutil.rmtree(TESTDIR, ignore_errors=True)
+
+
+atexit.register(_cleanup_testdir)
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 os.chdir(APP)
 spec = importlib.util.spec_from_file_location("petmod", os.path.join(APP, "桌宠.py"))
@@ -257,8 +272,9 @@ ck("旧配置补上限",
    mod.migrate_and_validate({})[0]["look_screen"]["max_tokens"] == 1200)
 
 print()
+failed = [n for n, v in ok if not v]
 print("RESULT:", sum(1 for _, v in ok if v), "/", len(ok))
-print("FAILED:", [n for n, v in ok if not v] or "none")
+print("FAILED:", failed or "none")
 
 sw.hide()
 for w in c.pets:
@@ -266,3 +282,5 @@ for w in c.pets:
 if c.tray:
     c.tray.hide()
 app.quit()
+if failed:
+    raise SystemExit(1)

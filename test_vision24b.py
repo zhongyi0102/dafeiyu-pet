@@ -1,17 +1,32 @@
 # -*- coding: utf-8 -*-
 """验证第 24 批视觉面板改动（隔离环境，不动用户配置）"""
+import atexit
 import importlib.util
 import json
+import logging
 import os
+import shutil
 import sys
 import tempfile
 
 APP = os.path.dirname(os.path.abspath(__file__))    # 自适应：测试文件所在目录即项目根
 # ★ 用隔离目录，避免覆盖用户配置
 TESTDIR = os.path.join(tempfile.gettempdir(), "vision24-verify")
+shutil.rmtree(TESTDIR, ignore_errors=True)
 os.makedirs(TESTDIR, exist_ok=True)
 os.environ["DFY_APP_DIR"] = TESTDIR
 os.environ["DFY_BUNDLE_DIR"] = APP
+os.environ["DFY_TEST_MODE"] = "1"
+
+
+def _cleanup_testdir():
+    logging.shutdown()
+    shutil.rmtree(TESTDIR, ignore_errors=True)
+
+
+atexit.register(_cleanup_testdir)
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 os.chdir(APP)
 spec = importlib.util.spec_from_file_location("petmod", os.path.join(APP, "桌宠.py"))
@@ -189,7 +204,7 @@ c.cfg["look_screen"] = {"vision_key": "sk-keep-me",
                         "vision_model": "vision-x"}
 sw.reload()
 app.processEvents()
-ck("Key 被重填", sw.vision_key.text() == "sk-keep-me", sw.vision_key.text())
+ck("Key 被重填", sw.vision_key.text() == "sk-keep-me", "***")
 ck("地址被重填", sw.vision_base.text() == "https://api.deepseek.com/v1", sw.vision_base.text())
 ck("模型被重填", sw.vision_model.currentText() == "vision-x", sw.vision_model.currentText())
 
@@ -198,7 +213,7 @@ c.open_settings("chat")
 app.processEvents()
 sw2 = c.settings_window
 ck("复用同一窗口", sw2 is sw)
-ck("Key 仍在", sw2.vision_key.text() == "sk-keep-me", sw2.vision_key.text())
+ck("Key 仍在", sw2.vision_key.text() == "sk-keep-me", "***")
 ck("模型仍在", sw2.vision_model.currentText() == "vision-x")
 
 print("=== D. 单次输出上限（SpinBox）===")
@@ -216,8 +231,9 @@ ck("大设置无 temp_spin", not hasattr(sw, "temp_spin"))
 ck("大设置无 stream_sw", not hasattr(sw, "stream_sw"))
 
 print()
+failed = [n for n, v in ok if not v]
 print("RESULT:", sum(1 for _, v in ok if v), "/", len(ok))
-print("FAILED:", [n for n, v in ok if not v] or "none")
+print("FAILED:", failed or "none")
 
 sw.hide()
 for w in c.pets:
@@ -225,3 +241,5 @@ for w in c.pets:
 if c.tray:
     c.tray.hide()
 app.quit()
+if failed:
+    raise SystemExit(1)
