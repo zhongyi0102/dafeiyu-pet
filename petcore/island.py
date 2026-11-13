@@ -3,18 +3,21 @@
 只负责显示与用户操作；原提醒队列/冷却/静默/记账仍由 PetApp 管理。
 """
 import datetime
+import re
 import time
 
-from PySide6.QtCore import Qt, QTimer, QRectF, QVariantAnimation, QEasingCurve
+from PySide6.QtCore import (Qt, QTimer, QRectF, QPoint, QVariantAnimation,
+                            QEasingCurve, Signal, QObject)
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QRegion, QCursor, QFont
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
                                QLabel, QTabWidget, QListWidget, QFrame,
                                QSpinBox, QApplication, QListWidgetItem, QInputDialog,
-                               QMessageBox, QLineEdit)
+                               QMessageBox, QLineEdit, QScrollArea, QLayout)
 
 from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
                             TEST_MODE, APP_DIR, log, mask_secrets)
 from petcore.island_state import IslandState
+from petcore.island_layout import placement, select_screen, screen_identity
 from petcore.consts import TODO_MAX
 from petcore.weather_service import summary as weather_summary, FRESH_SECONDS
 
@@ -26,6 +29,10 @@ TEXT = "#f3f2ef"
 MUTED = "#b7b6b2"
 ACCENT = "#e8bc85"
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
+
+
+class IslandSignals(QObject):
+    display_changed = Signal()
 
 
 class IslandWindow(QWidget):
@@ -54,6 +61,12 @@ class IslandWindow(QWidget):
             QSpinBox {{ background: {CONTROL}; border: 1px solid {BORDER};
                 border-radius: 4px; padding: 6px; min-height: 24px; }}
             QSpinBox:focus {{ border: 1px solid {ACCENT}; }}
+            QScrollBar:vertical {{ background: {SURFACE}; width: 10px; margin: 0; }}
+            QScrollBar:horizontal {{ background: {SURFACE}; height: 10px; margin: 0; }}
+            QScrollBar::handle {{ background: {BORDER}; border-radius: 4px; min-height: 24px; min-width: 24px; }}
+            QScrollBar::handle:hover {{ background: {MUTED}; }}
+            QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+            QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
         """)
         self.expanded = False
         self.remind_text = ""  # 与原队列的“实际显示结束”接口兼容
@@ -62,13 +75,17 @@ class IslandWindow(QWidget):
         self._remaining = 0.0
         self._last_tick = time.monotonic()
         self._screen = None
+        self._scale = None
+        self._header_summary = "大肥鱼 · 提醒与日常"
+        self._open_position = None
         root = QVBoxLayout(self)
+        root.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         root.setContentsMargins(16, 0, 16, 0)
         root.setSpacing(8)
         self.header = QPushButton("大肥鱼 · 提醒与日常")
         self.header.setFixedHeight(44)
         self.header.setAccessibleName("展开或收起大肥鱼灵动岛")
-        self.header.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0; min-height: 44px; max-height: 44px; }"
+        self.header.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0; min-height: 0; }"
                                  f"QPushButton:focus {{ border: 1px solid {ACCENT}; border-radius: 16px; }}")
         self.header.clicked.connect(self.toggle)
         root.addWidget(self.header)
@@ -76,6 +93,7 @@ class IslandWindow(QWidget):
         self.body = QWidget()
         self.body.setMinimumWidth(0)
         content = QVBoxLayout(self.body)
+        content.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(8)
         self.alert = QFrame()
@@ -115,7 +133,7 @@ class IslandWindow(QWidget):
         self.todos.itemSelectionChanged.connect(owner.update_todo_buttons)
         self.todos.itemDoubleClicked.connect(lambda _item: owner.edit_todo())
         self.water_value = QLabel()
-        self.water_value.setStyleSheet("font-size: 24px;")
+        self.water_value.setObjectName("IslandWaterValue")
         page, layout = self.page("饮水")
         layout.addWidget(self.water_value)
         self.water_hint = self.hint("仅记录你主动填写的饮水量，不把提醒确认当成已喝水。", layout)
@@ -145,13 +163,32 @@ class IslandWindow(QWidget):
         layout.addStretch()
         self.tabs.currentChanged.connect(lambda _index: owner.refresh())
         self.hint("桌宠控制 · Esc 收起 · 提醒按钮沿用原规则", content)
-        root.addWidget(self.body)
+        self.scroll = QScrollArea()
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.scroll.setWidget(self.body)
+        self.body.setAutoFillBackground(False)
+        self.scroll.viewport().setAutoFillBackground(False)
+        root.addWidget(self.scroll)
         self.fade = QVariantAnimation(self)
         self.fade.setDuration(200)
         self.fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.fade.valueChanged.connect(self.setWindowOpacity)
-        self.body.hide()
-        self.setFixedSize(280, 44)
+        self.fade.valueChanged.connect(self._animate_open)
+        self.scroll.hide()
+        # 从现有样式/布局取基准，反复缩放不累计误差；不改变主题。
+        self._base_qss = self.styleSheet() + "\nQLabel#IslandWaterValue { font-size: 24px; }"
+        self._base_styles = [(widget, widget.styleSheet()) for widget in self.findChildren(QWidget)
+                             if "px" in widget.styleSheet()]
+        self._base_layouts = []
+        for layout in self.findChildren(QLayout):
+            if layout is root:
+                continue
+            margins = layout.contentsMargins()
+            self._base_layouts.append((layout, (margins.left(), margins.top(), margins.right(), margins.bottom()),
+                                       layout.spacing()))
+        self.resize(280, 44)
+        self.place()
 
     @staticmethod
     def button(text, callback, layout):
@@ -194,27 +231,81 @@ class IslandWindow(QWidget):
         return page, layout
 
     def place(self):
-        screen = self.owner.app.main_pet.screen() if self.owner.app.main_pet else None
-        screen = screen or QApplication.primaryScreen()
+        screen = self.owner.target_screen()
         if screen is None:
             return
         area = screen.availableGeometry()
         self._screen = screen
-        self.setFixedWidth(min(460 if self.expanded else 280, area.width() - 16))
-        self.setFixedHeight(min((540 if self.reminder else 410) if self.expanded else 44,
-                                area.height() - 16))
-        self.move(area.left() + max(0, (area.width() - self.width()) // 2), area.top() + 8)
+        self.fade.stop()
+        self.setWindowOpacity(1.0)
+        options = self.owner.state.data["display"]
+        self._apply_scale(options["size"] / 100)
+        side = not self.expanded and options["dock"] != "top"
+        scale = self._scale
+        margin = round((4 if side else 16) * scale)
+        self.layout().setContentsMargins(margin, round(4 * scale) if side else 0,
+                                         margin, round((4 if side else 16 if self.expanded else 0) * scale))
+        self.header.setFixedHeight(round((120 if side else 44) * scale))
+        self.body.setMinimumHeight(round(((540 if self.reminder else 410) - 68) * scale))
+        self.header.setText("大\n肥\n鱼" if side else self._header_summary)
+        self.header.setToolTip(self._header_summary if side else "展开或收起灵动岛")
+        x, y, width, height = placement((area.x(), area.y(), area.width(), area.height()), options,
+                                        self.expanded, bool(self.reminder))
+        self.setFixedSize(width, height)
+        self.move(x, y)
+        self._open_position = self.pos()
+        self._update_mask()
+
+    def _apply_scale(self, scale):
+        if self._scale == scale:
+            return
+        self._scale = scale
+        def scaled_qss(style):
+            return re.sub(r"(\d+(?:\.\d+)?)px", lambda match: "%dpx" % max(1, round(float(match[1]) * scale)), style)
+        self.setStyleSheet(scaled_qss(self._base_qss))
+        for widget, style in self._base_styles:
+            widget.setStyleSheet(scaled_qss(style))
+        for layout, margins, spacing in self._base_layouts:
+            layout.setContentsMargins(*(round(value * scale) for value in margins))
+            if spacing >= 0:
+                layout.setSpacing(round(spacing * scale))
+        self.layout().setSpacing(round(8 * scale))
+        self.alert_text.setMaximumHeight(round(100 * scale))
+
+    def set_header_summary(self, text):
+        self._header_summary = text
+        side = not self.expanded and self.owner.state.data["display"]["dock"] != "top"
+        self.header.setText("大\n肥\n鱼" if side else text)
+        if side:
+            self.header.setToolTip(text)
+
+    def _animate_open(self, value):
+        self.setWindowOpacity(float(value))
+        if self._open_position is None or self._screen is None:
+            return
+        # 只移动窗口，不逐帧缩放控件；动画范围始终在本屏内。
+        shift = round(12 * self._scale * (1 - float(value)))
+        dock = self.owner.state.data["display"]["dock"]
+        delta = QPoint(shift if dock == "left" else -shift if dock == "right" else 0,
+                       shift if dock == "top" else 0)
+        candidate = self._open_position + delta
+        area = self._screen.availableGeometry()
+        self.move(max(area.left(), min(area.right() - self.width() + 1, candidate.x())),
+                  max(area.top(), min(area.bottom() - self.height() + 1, candidate.y())))
 
     def set_expanded(self, expanded):
         if self.reminder and not expanded:
             return  # 有未处理提醒时不把内容藏进胶囊却仍占用显示锁。
         self.expanded = bool(expanded)
         self.fade.stop()
-        self.layout().setContentsMargins(16, 0, 16, 16 if expanded else 0)
-        self.body.setVisible(self.expanded)
-        self.setFixedSize(460, 540 if self.reminder else 410) if expanded else self.setFixedSize(280, 44)
+        # 清除旧固定尺寸约束，几何由当前停靠/缩放统一计算。
+        self.setMinimumSize(0, 0)
+        self.setMaximumSize(16777215, 16777215)
+        self.scroll.setVisible(self.expanded)
         self.place()
         if expanded:
+            self.scroll.verticalScrollBar().setValue(0)
+            self.scroll.horizontalScrollBar().setValue(0)
             self.owner.refresh()
             if not TEST_MODE and self.owner.animations_on():
                 self.fade.setStartValue(0.0)
@@ -271,7 +362,6 @@ class IslandWindow(QWidget):
         self.remind_text = ""
         self.alert.hide()
         if self.expanded:
-            self.setFixedSize(460, 410)
             self.place()
 
     def pulse(self):
@@ -286,11 +376,15 @@ class IslandWindow(QWidget):
         if self.expanded and not self.reminder and not hovered and not self.isActiveWindow():
             self.set_expanded(False)
 
-    def resizeEvent(self, event):
+    def _update_mask(self):
         path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()), 24 if self.expanded else 22,
-                            24 if self.expanded else 22)
+        radius = min(round((24 if self.expanded else 22) * (self._scale or 1)),
+                     self.width() / 2, self.height() / 2)
+        path.addRoundedRect(QRectF(self.rect()), radius, radius)
         self.setMask(QRegion(path.toFillPolygon().toPolygon()))
+
+    def resizeEvent(self, event):
+        self._update_mask()
         super().resizeEvent(event)
 
     def hideEvent(self, event):
@@ -303,7 +397,8 @@ class IslandWindow(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QColor(BORDER))
         painter.setBrush(QColor(SURFACE))
-        radius = 24 if self.expanded else 22
+        radius = min(round((24 if self.expanded else 22) * (self._scale or 1)),
+                     self.width() / 2, self.height() / 2)
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), radius, radius)
 
 
@@ -311,6 +406,7 @@ class IslandController:
     def __init__(self, app):
         self.app = app
         self.state = IslandState(APP_DIR)
+        self.signals = IslandSignals(app)
         self.window = IslandWindow(self)
         self._todo_snapshot = None
         self._temporary_hidden = False
@@ -323,6 +419,12 @@ class IslandController:
         self.timer = QTimer(app)
         self.timer.timeout.connect(self.tick)
         QApplication.instance().aboutToQuit.connect(self.stop)
+        self._screens = []
+        qt_app = QApplication.instance()
+        qt_app.screenAdded.connect(self._screens_changed)
+        qt_app.screenRemoved.connect(self._screens_changed)
+        qt_app.primaryScreenChanged.connect(self._screens_changed)
+        self._screens_changed()
         self.refresh()
         self.show_weather(app._weather_service.cached(app.cfg.get("city", "汕头")), "缓存")
         water = self.state.water()
@@ -345,6 +447,42 @@ class IslandController:
 
     def animations_on(self):
         return self.app.main_pet is not None and self.app.main_pet._anim_enabled()
+
+    def target_screen(self):
+        pet = self.app.main_pet
+        return select_screen(QApplication.screens(), QApplication.primaryScreen(),
+                             pet.screen() if pet is not None else None, self.state.data["display"])
+
+    def screen_choices(self):
+        primary = QApplication.primaryScreen()
+        return [(screen_identity(screen), "%s · %d × %d%s" % (
+            screen.model() or screen.name(), screen.geometry().width(), screen.geometry().height(),
+            " · 主屏" if screen == primary else "")) for screen in QApplication.screens()]
+
+    def _screens_changed(self, *_args):
+        screens = QApplication.screens()
+        for screen in screens:
+            if screen not in self._screens:
+                screen.geometryChanged.connect(self._display_geometry_changed)
+                screen.availableGeometryChanged.connect(self._display_geometry_changed)
+                screen.logicalDotsPerInchChanged.connect(self._display_geometry_changed)
+        self._screens = screens
+        self._display_geometry_changed()
+
+    def _display_geometry_changed(self, *_args):
+        self.window.place()
+        screen = self.window._screen
+        self._placement_key = (screen, screen.availableGeometry()) if screen else None
+        self.signals.display_changed.emit()
+
+    def set_display_options(self, changes):
+        try:
+            self.state.set_display(changes)
+        except OSError:
+            log("[灵动岛] 显示设置保存失败，状态未改变")
+            return False
+        self._display_geometry_changed()
+        return True
 
     def play_reminder_sound(self, kind):
         # 使用原宠物的音色数据，不改 remind_kind，也不启动第二套声音服务。
@@ -428,7 +566,7 @@ class IslandController:
                 self.window.show()
         if not self.window.isVisible():
             return  # 隐藏时不重建列表、不重绘内容、不发起网络请求
-        screen = self.app.main_pet.screen() if self.app.main_pet is not None else QApplication.primaryScreen()
+        screen = self.target_screen()
         placement_key = (screen, screen.availableGeometry()) if screen else None
         if placement_key != self._placement_key:
             self._placement_key = placement_key
@@ -585,7 +723,7 @@ class IslandController:
             "%s：%s · 每 %d 分钟" % (title, "开启" if self.app._rem_on(kind) else "关闭",
                                     self.app._rem_minutes(kind))
             for kind, title in (("water", "喝水"), ("stand", "起身"), ("eyes", "护眼"))))
-        self.window.header.setText("大肥鱼 · %s" % (
+        self.window.set_header_summary("大肥鱼 · %s" % (
             REMIND_TITLES.get(self.window.reminder["kind"], "提醒") if self.window.reminder
             else "待办 %d · 饮水 %d ml" % (len(rows), water["total"])))
 

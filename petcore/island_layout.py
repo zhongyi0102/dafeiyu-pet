@@ -1,0 +1,67 @@
+"""信息岛显示偏好和定位的纯计算；Qt 已处理系统 DPI，不重复乘像素比。"""
+
+DEFAULT_DISPLAY = {"dock": "top", "size": 100, "offset": 0,
+                   "screen_mode": "pet", "screen_id": ""}
+
+
+def display_options(value):
+    value = value if isinstance(value, dict) else {}
+    result = dict(DEFAULT_DISPLAY)
+    for key, choices in (("dock", ("top", "left", "right")),
+                         ("screen_mode", ("pet", "primary", "fixed"))):
+        if value.get(key) in choices:
+            result[key] = value[key]
+    for key, low, high in (("size", 80, 140), ("offset", -100, 100)):
+        number = value.get(key)
+        if isinstance(number, int) and not isinstance(number, bool):
+            result[key] = max(low, min(high, number))
+    result["size"] = (result["size"] + 2) // 5 * 5
+    identity = value.get("screen_id")
+    if isinstance(identity, str):
+        result["screen_id"] = identity[:1024]
+    return result
+
+
+def placement(area, options, expanded=False, reminder=False):
+    """返回逻辑坐标 (x, y, width, height)；用最大提醒面板预留移动范围。"""
+    x, y, width, height = area
+    options = display_options(options)
+    scale = options["size"] / 100
+    gap = min(8, max(0, (min(width, height) - 1) // 2))
+    free_w, free_h = max(1, width - 2 * gap), max(1, height - 2 * gap)
+    panel_w, panel_h = min(round(460 * scale), free_w), min(round(540 * scale), free_h)
+    if expanded:
+        w, h = panel_w, min(round((540 if reminder else 410) * scale), free_h)
+    elif options["dock"] == "top":
+        w, h = min(round(280 * scale), free_w), min(round(44 * scale), free_h)
+    else:
+        w, h = min(round(44 * scale), free_w), min(round(128 * scale), free_h)
+    offset = options["offset"] / 100
+    if options["dock"] == "top":
+        center = x + width / 2 + max(0, (free_w - panel_w) / 2) * offset
+        left, top = round(center - w / 2), y + gap
+    else:
+        center = y + height / 2 + max(0, (free_h - panel_h) / 2) * offset
+        left = x if options["dock"] == "left" else x + width - w
+        top = round(center - h / 2)
+    return (max(x, min(x + max(0, width - w), left)),
+            max(y, min(y + max(0, height - h), top)), w, h)
+
+
+def screen_identity(screen):
+    """优先使用硬件序列号；无序列号时以型号与 Qt 屏幕名兜底。"""
+    serial = screen.serialNumber().strip()
+    parts = [screen.manufacturer(), screen.model(), serial or screen.name()]
+    return "|".join(parts)
+
+
+def select_screen(screens, primary, pet_screen, options):
+    options = display_options(options)
+    if options["screen_mode"] == "fixed":
+        selected = next((screen for screen in screens
+                         if screen_identity(screen) == options["screen_id"]), None)
+        if selected is not None:
+            return selected
+    elif options["screen_mode"] == "pet" and pet_screen in screens:
+        return pet_screen
+    return primary if primary in screens else next(iter(screens), None)

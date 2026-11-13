@@ -4193,7 +4193,7 @@ class SettingsWindow(QDialog):
         lay.addStretch(1)
 
     def _build_island_page(self, lay):
-        self._title(lay, "灵动岛", "由桌宠控制的顶部信息入口，不增加独立 EXE。")
+        self._title(lay, "灵动岛", "由桌宠控制的屏幕边缘信息入口，不增加独立 EXE。")
         self._island_enabled = QCheckBox("启用灵动岛")
         self._island_enabled.setChecked(self.app._island.state.data["enabled"])
         self._island_enabled.toggled.connect(self._set_island_enabled)
@@ -4206,11 +4206,70 @@ class SettingsWindow(QDialog):
         row.addWidget(self._island_open_btn)
         row.addStretch(1)
         lay.addLayout(row)
-        lay.addWidget(self._sub_hint("包含待办、饮水、休息、天气与余额。鼠标靠近顶部胶囊展开；天气和余额只主动查询。"))
+        lay.addWidget(self._sub_hint("包含待办、饮水、休息、天气与余额。鼠标靠近胶囊展开；天气和余额只主动查询。"))
         lay.addWidget(self._sub_hint("关闭岛后，待办和健康提醒回到原宠物气泡；间隔与免打扰仍在「提醒」页设置。"))
+        lay.addWidget(self._hsep())
+        display_form = QFormLayout()
+        display_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self._island_dock = QComboBox()
+        for label, value in (("顶部", "top"), ("左侧", "left"), ("右侧", "right")):
+            self._island_dock.addItem(label, value)
+        self._island_dock.setAccessibleName("灵动岛停靠位置")
+        display_form.addRow("停靠位置", self._island_dock)
+        self._island_screen = QComboBox()
+        self._island_screen.setAccessibleName("灵动岛显示屏")
+        self._island_screen.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._island_screen.setMinimumContentsLength(12)
+        display_form.addRow("显示屏", self._island_screen)
+        self._island_size = QSpinBox()
+        self._island_size.setRange(80, 140)
+        self._island_size.setSingleStep(5)
+        self._island_size.setSuffix("%")
+        self._island_size.setKeyboardTracking(False)
+        self._island_size.setAccessibleName("灵动岛大小百分比")
+        display_form.addRow("岛体大小", self._island_size)
+        position_row = QHBoxLayout()
+        self._island_position_label = QLabel("水平位置")
+        self._island_less = QPushButton("←")
+        self._island_more = QPushButton("→")
+        self._island_offset = QSlider(Qt.Orientation.Horizontal)
+        self._island_offset.setRange(-100, 100)
+        self._island_offset.setSingleStep(5)
+        self._island_offset.setPageStep(10)
+        self._island_position_label.setBuddy(self._island_offset)
+        self._island_position_value = QLabel("居中")
+        position_row.addWidget(self._island_less)
+        position_row.addWidget(self._island_offset, 1)
+        position_row.addWidget(self._island_more)
+        position_row.addWidget(self._island_position_value)
+        display_form.addRow(self._island_position_label, position_row)
+        lay.addLayout(display_form)
+        self._island_display_hint = self._sub_hint("")
+        lay.addWidget(self._island_display_hint)
+        reset_row = QHBoxLayout()
+        center = QPushButton("恢复居中")
+        center.clicked.connect(lambda _=False: self._save_island_display({"offset": 0}))
+        size_default = QPushButton("恢复100%")
+        size_default.clicked.connect(lambda _=False: self._save_island_display({"size": 100}))
+        reset_row.addWidget(center)
+        reset_row.addWidget(size_default)
+        reset_row.addStretch(1)
+        lay.addLayout(reset_row)
+        lay.addWidget(self._sub_hint("侧边收起为竖胶囊，展开仍使用横向功能面板。大小只影响岛体，不改变设置窗口或宠物大小。"))
         self._island_status = self._sub_hint("")
         lay.addWidget(self._island_status)
         self._refresh_island_controls()
+        self._island_dock.currentIndexChanged.connect(lambda _index: self._save_island_display(
+            {"dock": self._island_dock.currentData(), "offset": 0}))
+        self._island_screen.currentIndexChanged.connect(self._save_island_screen)
+        self._island_size.valueChanged.connect(lambda value: self._save_island_display({"size": value}))
+        self._island_offset.valueChanged.connect(self._island_offset_changed)
+        self._island_offset.sliderReleased.connect(lambda: self._save_island_display({"offset": self._island_offset.value()}))
+        self._island_less.clicked.connect(lambda _=False: self._save_island_display(
+            {"offset": max(-100, self._island_offset.value() - 5)}))
+        self._island_more.clicked.connect(lambda _=False: self._save_island_display(
+            {"offset": min(100, self._island_offset.value() + 5)}))
+        self.app._island.signals.display_changed.connect(self._refresh_island_controls)
         lay.addStretch(1)
 
     def _refresh_island_controls(self, message=None):
@@ -4220,8 +4279,61 @@ class SettingsWindow(QDialog):
         self._island_enabled.blockSignals(True)
         self._island_enabled.setChecked(enabled)
         self._island_enabled.blockSignals(False)
+        options = self.app._island.state.data["display"]
+        for widget, value in ((self._island_dock, options["dock"]),
+                              (self._island_size, options["size"]),
+                              (self._island_offset, options["offset"])):
+            widget.blockSignals(True)
+            widget.setCurrentIndex(widget.findData(value)) if isinstance(widget, QComboBox) else widget.setValue(value)
+            widget.blockSignals(False)
+        choices = self.app._island.screen_choices()
+        entries = [("跟随宠物所在屏幕", ["pet", ""]), ("跟随主屏", ["primary", ""])]
+        entries += [(label, ["fixed", identity]) for identity, label in choices]
+        missing = options["screen_mode"] == "fixed" and options["screen_id"] not in {identity for identity, _ in choices}
+        if missing:
+            entries.append(("所选显示器未连接", ["fixed", options["screen_id"]]))
+        wanted = [options["screen_mode"], options["screen_id"] if options["screen_mode"] == "fixed" else ""]
+        self._island_screen.blockSignals(True)
+        self._island_screen.clear()
+        for label, value in entries:
+            self._island_screen.addItem(label, value)
+        self._island_screen.setCurrentIndex(self._island_screen.findData(wanted))
+        self._island_screen.blockSignals(False)
+        side = options["dock"] != "top"
+        self._island_position_label.setText("上下位置" if side else "水平位置")
+        self._island_offset.setAccessibleName("灵动岛上下位置" if side else "灵动岛水平位置")
+        self._island_less.setText("↑" if side else "←")
+        self._island_more.setText("↓" if side else "→")
+        self._island_less.setAccessibleName("向上微调" if side else "向左微调")
+        self._island_more.setAccessibleName("向下微调" if side else "向右微调")
+        self._island_less.setEnabled(options["offset"] > -100)
+        self._island_more.setEnabled(options["offset"] < 100)
+        self._update_island_position_text(options["offset"])
+        self._island_display_hint.setText("所选显示器断开，暂时显示在主屏；重新连接后自动恢复。" if missing else
+                                         "位置按可移动范围保存；换屏或调整大小后保持相对位置，展开面板不会越出工作区。")
         self._island_status.setText(message or ("已启用；全屏、锁屏或截图时可能暂时隐藏。" if enabled
                                                 else "已关闭；原提醒功能仍保留。"))
+
+    def _save_island_display(self, changes):
+        saved = self.app._island.set_display_options(changes)
+        self._refresh_island_controls("显示设置已保存。" if saved else "显示设置保存失败，未改变；请重试。")
+
+    def _save_island_screen(self, _index):
+        value = self._island_screen.currentData()
+        if value is not None:
+            mode, identity = value
+            self._save_island_display({"screen_mode": mode, "screen_id": identity})
+
+    def _update_island_position_text(self, value):
+        side = self._island_dock.currentData() != "top"
+        direction = ("偏上" if side else "偏左") if value < 0 else ("偏下" if side else "偏右")
+        self._island_position_value.setText("居中" if value == 0 else "%s %d%%" % (direction, abs(value)))
+
+    def _island_offset_changed(self, value):
+        self._update_island_position_text(value)
+        # 鼠标拖动只改草稿，松手一次保存；键盘/点击轨道即时保存。
+        if not self._island_offset.isSliderDown():
+            self._save_island_display({"offset": value})
 
     def _set_island_enabled(self, enabled):
         controller = self.app._island

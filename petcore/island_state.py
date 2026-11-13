@@ -3,11 +3,13 @@ import datetime
 import json
 import os
 
+from petcore.island_layout import display_options
+
 
 class IslandState:
     def __init__(self, app_dir):
         self.path = os.path.join(app_dir, "island_state.json")
-        self.data = {"enabled": True, "water": {}}
+        self.data = {"enabled": True, "water": {}, "display": display_options(None)}
         try:
             with open(self.path, encoding="utf-8") as stream:
                 loaded = json.load(stream)
@@ -15,6 +17,7 @@ class IslandState:
                 self.data["enabled"] = loaded.get("enabled") is not False
                 if isinstance(loaded.get("water"), dict):
                     self.data["water"] = loaded["water"]
+                self.data["display"] = display_options(loaded.get("display"))
         except (OSError, ValueError):
             pass
 
@@ -32,6 +35,17 @@ class IslandState:
             self.save()
         except OSError:
             self.data["enabled"] = previous
+            raise
+
+    def set_display(self, changes):
+        previous = self.data["display"]
+        updated = dict(previous)
+        updated.update(changes)
+        self.data["display"] = display_options(updated)
+        try:
+            self.save()
+        except OSError:
+            self.data["display"] = previous
             raise
 
     def water(self, today=None):
