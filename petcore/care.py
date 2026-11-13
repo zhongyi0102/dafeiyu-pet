@@ -18,6 +18,7 @@ r"""care.py — 主动关心触发引擎（阶段①：只做框架）
 """
 import json
 import logging
+import math
 import os
 import shutil
 import time
@@ -69,6 +70,7 @@ class CareState:
         self.used = {}          # kind -> 当日已触发次数
         self.last_fire = {}     # kind -> 上次成功触发的时间戳
         self.deferred_until = {}  # kind -> 顺延重试的最早时间戳
+        self.snoozed_until = {}   # kind -> 用户显式延后的本次提醒时间
         self.started_at = 0.0   # 程序启动时间（用于前 5 分钟保护）
         self.active_until = 0.0  # 全局互斥窗口结束时间
         self.ignored_streak = {}  # kind -> 连续忽略次数（气泡超时无操作）
@@ -108,6 +110,7 @@ class CareState:
             self.last_fire = self._clean_map(data.get("last_fire"), float)
             self.deferred_until = self._clean_map(
                 data.get("deferred_until"), float)
+            self.snoozed_until = self._clean_deadlines(data.get("snoozed_until"))
             try:
                 self.started_at = float(data.get("started_at") or 0)
             except Exception:
@@ -176,11 +179,22 @@ class CareState:
             _log("[关心] 备份损坏状态失败: %s: %s"
                  % (type(ex2).__name__, ex2), logging.WARNING)
 
+    @staticmethod
+    def _clean_deadlines(raw):
+        out = {}
+        if isinstance(raw, dict):
+            for kind, value in raw.items():
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    if math.isfinite(value) and value > 0:
+                        out[str(kind)] = float(value)
+        return out
+
     def _reset_fields(self):
         self.day = self._today()
         self.used = {}
         self.last_fire = {}
         self.deferred_until = {}
+        self.snoozed_until = {}
         self.started_at = 0.0
         self.active_until = 0.0
         self.ignored_streak = {}
@@ -206,6 +220,7 @@ class CareState:
                 "used": dict(self.used),
                 "last_fire": dict(self.last_fire),
                 "deferred_until": dict(self.deferred_until),
+                "snoozed_until": dict(self.snoozed_until),
                 "started_at": self.started_at,
                 "active_until": self.active_until,
                 "ignored_streak": dict(self.ignored_streak),
@@ -265,6 +280,11 @@ class CareState:
 
     def cooldown_left(self, kind, now, cooldown_sec):
         """距离下次可触发还剩多少秒。"""
+        # 用户明确选择的「本次稍后」不是新的周期提醒；到期后仍需经过
+        # pick_next 的启动保护、静默、每日上限及顺延重试检查。
+        snoozed = float(self.snoozed_until.get(kind) or 0)
+        if snoozed > 0:
+            return max(0.0, snoozed - float(now))
         last = float(self.last_fire.get(kind) or 0)
         if last <= 0:
             return 0.0
@@ -324,6 +344,7 @@ class CareState:
         self.used[kind] = self.used_today(kind) + 1
         self.last_fire[kind] = cur
         self.deferred_until.pop(kind, None)
+        self.snoozed_until.pop(kind, None)
         self.active_until = cur + ACTIVE_HOLD_SEC
         self.save()
         _log("[关心] %s 触发（今日第 %d 次）" % (kind, self.used[kind]))
@@ -401,18 +422,13 @@ class CareState:
         self.muted_until = 0.0
         self.save()
 
-    def snooze_kind(self, kind, factor=2, now=None):
-        """「等会儿」：冷却翻倍（用 deferred 表示，避免污染正式冷却）。"""
+    def snooze_kind(self, kind, seconds, now=None):
+        """「等会儿」：按实际设置延后本次提醒，保留正式周期和计数。"""
         cur = float(now if now is not None else time.time())
-        cd = 0
-        for k, spec in self.kinds.items():
-            if k == kind:
-                cd = int(spec.get("_cooldown_sec") or 0)
-                break
-        base = cd if cd > 0 else 3600
-        self.deferred_until[kind] = cur + base * max(1, int(factor))
+        delay = max(1, int(seconds))
+        self.snoozed_until[kind] = cur + delay
         self.save()
-        _log("[关心] %s 延后（%d 倍冷却）" % (kind, factor))
+        _log("[关心] %s 本次延后 %d 秒" % (kind, delay))
 
     # ---------- 好感度（阶段⑥）----------
 
@@ -514,5 +530,6 @@ class CareState:
         cur = float(now if now is not None else time.time())
         self.last_fire.pop(kind, None)
         self.deferred_until.pop(kind, None)
+        self.snoozed_until.pop(kind, None)
         self.save()
         _log("[关心] %s 计时已重置" % kind)

@@ -2354,7 +2354,7 @@ class PetApp(QObject):
             pass
 
     def snooze_reminder(self, kind, todo_id=None, schedule_id=None):
-        """点「稍后再提醒」：N 分钟后再来一次（关心类冷却 ×2）。
+        """点「稍后再提醒」：按条目保存本次到期时间，不改原有重复时刻。
 
         防重入：同一次提醒只处理一次（防 Enter 重复 / 按钮与键盘同时触发）。
         """
@@ -2365,14 +2365,29 @@ class PetApp(QObject):
             self._ack_inflight = True
         except Exception:
             pass
-        mins = int(self._rem_extras().get("snooze_min") or REMIND_SNOOZE_MIN)
+        try:
+            mins = max(1, min(120, int(self._rem_extras().get("snooze_min")
+                                     or REMIND_SNOOZE_MIN)))
+        except (TypeError, ValueError, OverflowError):
+            mins = REMIND_SNOOZE_MIN
+        now = time.time()
+        deadline = now + mins * 60
         if kind in self._rem_next:
-            self._rem_next[kind] = time.time() + mins * 60
+            self._rem_next[kind] = deadline
+        entries = (self._rem_extras().get("todos") or []) if kind == "todo" else (
+            (self._rem_extras().get("schedules") or []) if kind == "schedule" else [])
+        entry_id = todo_id if kind == "todo" else schedule_id
+        for item in entries:
+            if item.get("id") == entry_id:
+                item["snoozed_until"] = deadline
+                item["done"] = False
+                self.save_cfg()
+                break
         self._care_last_acked = True     # 已处理，不算忽略
-        # 关心类：引擎侧也延后，避免引擎立刻又触发
+        # 关心类：持久化显式延后，不改 last_fire 和每日次数。
         try:
             if self._care is not None and kind in CARE_KINDS:
-                self._care.snooze_kind(kind, factor=2)
+                self._care.snooze_kind(kind, seconds=mins * 60, now=now)
         except Exception as ex:
             log("[关心] 延后记录失败: %s: %s"
                 % (type(ex).__name__, ex), logging.DEBUG)
@@ -2386,7 +2401,8 @@ class PetApp(QObject):
         """启动/唤醒后重新计时（错过的提醒不堆叠）。"""
         now = time.time()
         for kind in REMINDERS:
-            self._rem_next[kind] = now + self._rem_minutes(kind) * 60
+            snoozed = self._care.snoozed_until.get(kind, 0) if self._care is not None else 0
+            self._rem_next[kind] = snoozed or (now + self._rem_minutes(kind) * 60)
 
     def _check_reminders(self):
         """每秒检查：常规提醒 + 待办 + 定时提醒。"""
@@ -2413,7 +2429,8 @@ class PetApp(QObject):
         for t in todos:
             if not t.get("enabled", True) or t.get("done"):
                 continue
-            due = float(t.get("due") or 0)
+            snoozed = float(t.get("snoozed_until") or 0)
+            due = snoozed or float(t.get("due") or 0)
             if due <= 0 or now < due:
                 continue
             if blocked:
@@ -2423,16 +2440,18 @@ class PetApp(QObject):
             tmpl = self._pick_line(TODO_LINES, "remind_todo",
                                    pool_name="TODO_LINES")
 
-            def _on_shown(item=t, expected_due=due):
+            def _on_shown(item=t, expected_due=due, was_snoozed=bool(snoozed)):
                 # 走动/延迟期间删除或修改的条目不能被旧回调写回。
                 if not any(x is item for x in (self._rem_extras().get("todos") or [])):
                     return
+                current_due = float(item.get("snoozed_until") or item.get("due") or 0)
                 if (not item.get("enabled", True) or item.get("done")
-                        or item.get("due") != expected_due):
+                        or current_due != expected_due):
                     return
+                item.pop("snoozed_until", None)
                 if item.get("repeat") == "once":
                     item["done"] = True
-                else:
+                elif not was_snoozed or float(item.get("due") or 0) <= time.time():
                     item["due"] = self._next_due(item.get("at") or "12:00", item.get("repeat"))
                 self.save_cfg()
 
@@ -2464,6 +2483,7 @@ class PetApp(QObject):
             if t.get("id") == todo_id:
                 # 重复待办已在显示成功时推进 due，确认不能终止整个规则。
                 t["done"] = t.get("repeat") == "once"
+                t.pop("snoozed_until", None)
                 self.save_cfg()
                 return
 
@@ -2498,36 +2518,41 @@ class PetApp(QObject):
     def _check_schedules(self, blocked, now):
         ex = self._rem_extras()
         sch = ex.get("schedules") or []
-        nowdt = datetime.datetime.now()
+        nowdt = datetime.datetime.fromtimestamp(now)
         nowm = nowdt.hour * 60 + nowdt.minute
         for it in sch:
             if not it.get("enabled", True) or it.get("done"):
+                continue
+            snoozed = float(it.get("snoozed_until") or 0)
+            if blocked or (snoozed > 0 and now < snoozed):
                 continue
             try:
                 h, m = [int(x) for x in (it.get("at") or "12:00").split(":")]
             except Exception:
                 continue
-            if nowm != h * 60 + m:
+            if not snoozed and nowm != h * 60 + m:
                 continue
-            if it.get("repeat") == "workday" and nowdt.weekday() >= 5:
-                continue
-            if blocked:
+            if not snoozed and it.get("repeat") == "workday" and nowdt.weekday() >= 5:
                 continue
             # 同一分钟内只触发一次
             key = "sch_last_%s" % it.get("id")
-            if self._last_pick.get(key) == nowdt.strftime("%Y-%m-%d %H:%M"):
+            if not snoozed and self._last_pick.get(key) == nowdt.strftime("%Y-%m-%d %H:%M"):
                 continue
             line = (it.get("line") or "").strip() or ("%s 时间到啦！" % it.get("name", "定时提醒"))
 
             def _on_shown(item=it, pick_key=key,
-                          occurrence=nowdt.strftime("%Y-%m-%d %H:%M")):
+                          occurrence=nowdt.strftime("%Y-%m-%d %H:%M"),
+                          expected_snooze=snoozed):
                 if not any(x is item for x in (self._rem_extras().get("schedules") or [])):
                     return
-                if not item.get("enabled", True) or item.get("done"):
+                if (not item.get("enabled", True) or item.get("done")
+                        or float(item.get("snoozed_until") or 0) != expected_snooze):
                     return
+                item.pop("snoozed_until", None)
                 self._last_pick[pick_key] = occurrence
                 if item.get("repeat") == "once":
                     item["done"] = True
+                if expected_snooze or item.get("repeat") == "once":
                     self.save_cfg()
 
             if self._fire_reminder("schedule", text=line, icon=REMIND_ICON_CLOCK,
@@ -2538,6 +2563,7 @@ class PetApp(QObject):
         for it in (self._rem_extras().get("schedules") or []):
             if it.get("id") == sid and it.get("repeat") == "once":
                 it["done"] = True
+                it.pop("snoozed_until", None)
                 self.save_cfg()
                 return
 

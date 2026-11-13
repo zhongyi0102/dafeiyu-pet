@@ -3243,6 +3243,10 @@ def _merge_remind_extras(cfg, raw, issues):
                           [k for _l, k in TODO_REPEATS] else "once",
                 "at": _valid_hhmm(it.get("at"), "12:00"),
                 "due": float(it.get("due") or 0),
+                "snoozed_until": (float(it["snoozed_until"])
+                                   if _is_number(it.get("snoozed_until"))
+                                   and math.isfinite(it["snoozed_until"])
+                                   and it["snoozed_until"] > 0 else 0.0),
                 "done": bool(it.get("done", False)),
             })
         out["todos"] = cleaned
@@ -3267,6 +3271,10 @@ def _merge_remind_extras(cfg, raw, issues):
                           [k for _l, k in TODO_REPEATS] else "daily",
                 "at": at,
                 "line": (it.get("line") or "")[:120],
+                "snoozed_until": (float(it["snoozed_until"])
+                                   if _is_number(it.get("snoozed_until"))
+                                   and math.isfinite(it["snoozed_until"])
+                                   and it["snoozed_until"] > 0 else 0.0),
                 "done": bool(it.get("done", False)),
             })
         out["schedules"] = cleaned
