@@ -1,4 +1,4 @@
-﻿# 运行时生成
+# 运行时生成
 config.json
 config.json.bak
 chats.json
@@ -25,6 +25,8 @@ error.log.*
 # 打包产物
 build/
 dist/
+# 本机源码启动器（C# 源码和构建脚本入库，不提交 exe）
+/大肥鱼桌宠.exe
 
 # Python 缓存
 __pycache__/

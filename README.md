@@ -2,9 +2,9 @@
 
 DeepSeek V4 Pro 二创形象「鲸鱼娘·大肥鱼」的透明桌面宠物。
 
-> 本机日常入口固定为 `E:\dafeiyu-pet\dist\大肥鱼桌宠.exe`。
+> 本机日常入口固定为 `E:\dafeiyu-pet\大肥鱼桌宠.exe`，与 `桌宠.py` 在同一目录。
 > 本机这个 exe 是**源码启动器**，只启动 `.venv\Scripts\pythonw.exe "桌宠.py"`，不包含业务代码或素材。修改源码后重启即可生效。
-> 必须保留源码、`.venv` 和 `sprites`。配置、聊天与记忆读取 `E:\dafeiyu-pet` 中原来的源码版数据，不迁移或覆盖。`dist` 只放启动器；其中独立打包版生成的数据不用于替换源码版历史数据。下方下载的独立打包版是另一种运行方式，不用于替换本机启动器。
+> 必须保留源码、`.venv` 和 `sprites`。配置、聊天与记忆读取 `E:\dafeiyu-pet` 中原来的源码版数据，不迁移或覆盖。旧 `dist` 数据先备份到项目外，再清理旧目录。下方下载的独立打包版仅用于分发，不用于替换本机启动器。
 
 > ### ⚠️ 素材来源与授权（务必先读）
 >
@@ -66,13 +66,14 @@ python -m venv .venv
 
 ## 构建本机源码启动器
 
-使用 Windows 自带的 .NET Framework C# 编译器，不使用 PyInstaller。先生成到临时路径，验证后再备份并替换正式入口；不要在旧版仍运行时直接覆盖。
+使用 Windows 自带的 .NET Framework C# 编译器，不使用 PyInstaller。先生成到临时路径，验证后再备份并替换项目根目录的正式入口；不要在旧版仍运行时直接覆盖。测试目录必须具有隔离的 `桌宠.py` 和运行环境入口，不能测试真实数据。
 
 ```powershell
-powershell -NoProfile -File .\tools\构建源码启动器.ps1 -OutputPath .\build\source-launcher\大肥鱼桌宠.exe
+$launcherStage = Join-Path ([IO.Path]::GetTempPath()) ('dfy-source-launcher-' + [Guid]::NewGuid().ToString('N'))
+powershell -NoProfile -File .\tools\构建源码启动器.ps1 -OutputPath (Join-Path $launcherStage '大肥鱼桌宠.exe')
 ```
 
-启动器只适用于项目 `dist` 目录。开始菜单、开机自启和 `启动桌宠.bat` 均使用 `dist\大肥鱼桌宠.exe`。正常启动不显示控制台。底层进程是 `pythonw.exe`，这是直接运行源码的正常表现。
+启动器必须与 `桌宠.py` 在同一目录。开始菜单、开机自启和 `启动桌宠.bat` 均使用项目根目录的 `大肥鱼桌宠.exe`。正常启动不显示控制台。底层进程是 `pythonw.exe`，这是直接运行源码的正常表现。
 
 ## 自己打包独立 exe（非本机日常入口）
 
@@ -111,7 +112,7 @@ pip install -r requirements.txt
 pip install PySide6
 ```
 
-日常双击 `启动桌宠.bat` 或 `dist\大肥鱼桌宠.exe`（源码启动器）。也可以直接运行源码进行开发调试：
+日常双击 `启动桌宠.bat` 或 `大肥鱼桌宠.exe`（源码启动器）。也可以直接运行源码进行开发调试：
 
 ```bash
 python 桌宠.py
@@ -516,7 +517,7 @@ python 桌宠.py
 | `preprocess.py` / `preprocess2.py` | 素材预处理：抠图、去污、多尺寸生成 |
 | `make_zip.py` | 打源码分享包 |
 | `sprites/` | 精灵图（正面/侧面/背面 各尺寸 + 图标 + `anim/` 帧动画） |
-| `启动桌宠.bat` | 启动脚本（仅启动 `dist\大肥鱼桌宠.exe`） |
+| `启动桌宠.bat` | 启动脚本（仅启动根目录的 `大肥鱼桌宠.exe` 源码启动器） |
 | `requirements.txt` | 依赖清单 |
 | `桌宠.spec` | PyInstaller 打包配置 |
 | `AGENTS.md` | 开发约定：先调研同类项目、设计给选项、输出风格 |

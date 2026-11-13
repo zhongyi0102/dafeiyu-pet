@@ -11,7 +11,7 @@ def desktop_launch_command(restart=False):
         return sys.executable, flags
     launcher = os.environ.get("DFY_SOURCE_LAUNCHER", "")
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    expected = os.path.join(root, "dist", "大肥鱼桌宠.exe")
+    expected = os.path.join(root, "大肥鱼桌宠.exe")
     if (launcher and os.path.normcase(os.path.abspath(launcher)) == os.path.normcase(expected)
             and os.path.isfile(launcher)):
         return launcher, flags

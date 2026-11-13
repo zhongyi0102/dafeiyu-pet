@@ -34,12 +34,11 @@ internal static class SourceLauncher
         try
         {
             string launcher = Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
-            string dist = Path.GetDirectoryName(launcher);
-            string root = Directory.GetParent(dist).FullName;
+            string root = Path.GetDirectoryName(launcher);
             string python = Path.Combine(root, ".venv", "Scripts", "pythonw.exe");
             string script = Path.Combine(root, "桌宠.py");
             if (!File.Exists(python) || !File.Exists(script))
-                throw new FileNotFoundException("请将启动器放在项目的 dist 目录，并保留桌宠.py、.venv 和素材。运行环境缺失时请运行安装.bat。");
+                throw new FileNotFoundException("请将启动器放在桌宠.py 旁边，并保留 .venv 和素材。运行环境缺失时请运行安装.bat。");
 
             StringBuilder arguments = new StringBuilder(QuoteArgument(script));
             foreach (string arg in args)
@@ -65,7 +64,7 @@ internal static class SourceLauncher
         catch (Exception)
         {
             // 不输出环境变量或异常细节，避免泄漏配置与 Key。
-            string message = "源码启动失败。请检查启动器位于项目的 dist 目录，且桌宠.py、.venv 和素材仍在原处；必要时运行安装.bat 修复环境。";
+            string message = "源码启动失败。请检查启动器与桌宠.py 在同一目录，且 .venv 和素材仍在原处；必要时运行安装.bat 修复环境。";
             if (Environment.GetEnvironmentVariable("DFY_TEST_MODE") != "1")
                 MessageBox.Show(message, "大肥鱼桌宠", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
