@@ -124,7 +124,7 @@
 | 系统 Python | `C:\Users\32532\AppData\Local\Programs\Python\Python313\python.exe` |
 | 日常启动方式 | 仅 `E:\dafeiyu-pet\dist\大肥鱼桌宠.exe` 源码启动器；调用 `.venv\Scripts\pythonw.exe "桌宠.py"`，源码修改后重启即可生效 |
 | 源码与 `.venv` | 日常运行必需，与素材一起保留；不再为本机日常使用打包业务代码 |
-| 数据目录 | 启动器默认使用 `E:\dafeiyu-pet\dist`，素材和源码从项目根目录读取；测试仍必须显式隔离 |
+| 数据目录 | 源码启动器默认使用 `E:\dafeiyu-pet` 的原配置、聊天与记忆；`dist` 只放启动器，不作为源码版数据目录；测试仍必须显式隔离 |
 | 快捷方式 | 开始菜单 + Startup，目标统一为上述 exe |
 | Git | main 分支，远程 origin/main |
 

@@ -49,9 +49,9 @@ internal static class SourceLauncher
             info.UseShellExecute = false;
             info.CreateNoWindow = true;
             info.WorkingDirectory = root;
-            // 默认沿用原 exe 的 dist 数据，测试时允许显式隔离目录。
+            // 源码版沿用项目根目录的历史数据，测试时允许显式隔离目录。
             if (String.IsNullOrEmpty(info.EnvironmentVariables["DFY_APP_DIR"]))
-                info.EnvironmentVariables["DFY_APP_DIR"] = dist;
+                info.EnvironmentVariables["DFY_APP_DIR"] = root;
             if (String.IsNullOrEmpty(info.EnvironmentVariables["DFY_BUNDLE_DIR"]))
                 info.EnvironmentVariables["DFY_BUNDLE_DIR"] = root;
             info.EnvironmentVariables["DFY_SOURCE_LAUNCHER"] = launcher;
