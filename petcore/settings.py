@@ -1611,7 +1611,8 @@ class SettingsWindow(QDialog):
     def _build_reminder_page(self, lay):
         ex = self.app._rem_extras()
 
-        self._title(lay, "提醒", "到点宠物会走过来提醒你。免打扰时段内不弹。\n"
+        self._title(lay, "提醒", "待办、喝水、起身和护眼由灵动岛显示；岛关闭时回到宠物气泡。\n"
+                    "定时提醒仍由宠物显示。免打扰时段内不弹。\n"
                     "右侧「已用/上限」会随间隔和免打扰自动调整。")
 
         # ================= ① 健康提醒 =================
@@ -1703,19 +1704,13 @@ class SettingsWindow(QDialog):
             lambda on: self.app.set_feature("remind_todo", bool(on)))
         _tl.addWidget(self._feature_boxes["remind_todo"])
         _tl.addWidget(self._sub_hint(
-            "最多 %d 条；到点用同样的方式提醒。"
+            "待办统一在灵动岛添加、编辑、启停和删除。最多 %d 条。"
             "聊天里说「提醒我 10 分钟后 xxx」也能加。" % TODO_MAX))
-        self.todo_list = QListWidget()
-        self.todo_list.setFixedHeight(110)
-        _tl.addWidget(self.todo_list)
         _trow = QHBoxLayout()
-        for text, fn in (("添加", self._add_todo_dialog),
-                         ("编辑", self._edit_todo_dialog),
-                         ("删除", self._remove_todo_dialog),
-                         ("启用/停用", self._toggle_todo_dialog)):
-            b = QPushButton(text)
-            b.clicked.connect(lambda _=False, f=fn: f())
-            _trow.addWidget(b)
+        self._open_todos_btn = QPushButton("打开灵动岛待办")
+        self._open_todos_btn.setToolTip("打开待办页；灵动岛关闭时会先启用，不改变待办提醒开关")
+        self._open_todos_btn.clicked.connect(lambda _=False: self.app._island.open(0))
+        _trow.addWidget(self._open_todos_btn)
         _trow.addStretch(1)
         _tl.addLayout(_trow)
         _tl.addStretch(1)
@@ -1760,7 +1755,7 @@ class SettingsWindow(QDialog):
         self._feature_boxes["remind_walk"] = self._check(
             _rbody, "提醒时走到屏幕中间", self.app.is_enabled("remind_walk"),
             lambda on: self.app.set_feature("remind_walk", bool(on)),
-            "关闭后原地提醒，不移动宠物")
+            "仅用于宠物气泡提醒；灵动岛提醒不移动宠物。关闭后原地提醒")
 
         _rline = QFrame()
         _rline.setFrameShape(QFrame.Shape.HLine)
@@ -1792,7 +1787,7 @@ class SettingsWindow(QDialog):
         _dnd_row.addStretch(1)
         _rbody.addLayout(_dnd_row)
         _rbody.addWidget(self._sub_hint(
-            "期间提醒静音且不弹气泡，到点后不补发；"
+            "期间提醒静音，灵动岛与宠物气泡都不显示提醒，到点后不补发；"
             "检测到全屏 / 演示模式也会自动暂停。"))
 
         lay.addWidget(self._rule_rem_section)
@@ -1848,18 +1843,11 @@ class SettingsWindow(QDialog):
         self._refresh_remind_lists()
 
     def _refresh_remind_lists(self):
-        """刷新待办/定时列表 + 标签页标题条数 + 三个健康提醒的今日次数。"""
+        """刷新定时列表、定时条数与三个健康提醒的今日次数；待办由岛管理。"""
         try:
             ex = self.app._rem_extras()
-            todos = ex.get("todos") or []
             schs = ex.get("schedules") or []
 
-            self.todo_list.clear()
-            for t in todos:
-                mark = "✓ " if t.get("done") else ("" if t.get("enabled", True) else "⏸ ")
-                rep = dict((k, l) for l, k in TODO_REPEATS).get(t.get("repeat"), "")
-                self.todo_list.addItem("%s%s  [%s %s]" % (mark, t.get("text"),
-                                                         rep, t.get("at", "")))
             self.sch_list.clear()
             for it in schs:
                 mark = "" if it.get("enabled", True) else "⏸ "
@@ -1869,7 +1857,6 @@ class SettingsWindow(QDialog):
 
             # 标签标题带条数
             try:
-                self._rem_tabs.setTabText(0, "待办 %d" % len(todos))
                 self._rem_tabs.setTabText(1, "定时 %d" % len(schs))
             except Exception:
                 pass
@@ -1906,81 +1893,13 @@ class SettingsWindow(QDialog):
                     lab.setText("%d 次" % used)
                     lab.setToolTip("今日已确认 %d 次" % used)
         except Exception as ex:
-            log("刷新待办/定时列表失败: %s" % ex, logging.WARNING)
-
-    def _sel_todo(self):
-        ex = self.app._rem_extras()
-        todos = ex.get("todos") or []
-        r = self.todo_list.currentRow()
-        return todos[r] if 0 <= r < len(todos) else None
+            log("刷新定时列表/健康次数失败: %s" % ex, logging.WARNING)
 
     def _sel_schedule(self):
         ex = self.app._rem_extras()
         sch = ex.get("schedules") or []
         r = self.sch_list.currentRow()
         return sch[r] if 0 <= r < len(sch) else None
-
-    def _add_todo_dialog(self):
-        text, ok = QInputDialog.getText(self, "添加待办", "待办内容：")
-        if not ok or not text.strip():
-            return
-        mode, ok2 = QInputDialog.getItem(
-            self, "提醒时间", "什么时候提醒？",
-            ["几分钟后", "今天某时刻", "每天某时刻"], 0, False)
-        if not ok2:
-            return
-        if mode == "几分钟后":
-            mins, ok3 = QInputDialog.getInt(self, "几分钟后", "多少分钟后提醒？", 10, 1, 600, 5)
-            if not ok3:
-                return
-            due = time.time() + mins * 60
-            at = datetime.datetime.fromtimestamp(due).strftime("%H:%M")
-            self.app.add_todo(text.strip(), due, "once", at)
-        else:
-            at, ok3 = QInputDialog.getText(self, "时刻", "时刻（HH:MM）：", text="12:00")
-            if not ok3:
-                return
-            at = _valid_hhmm(at, "12:00")
-            repeat = "once" if mode == "今天某时刻" else "daily"
-            if mode == "今天某时刻":
-                try:
-                    h, m = [int(x) for x in at.split(":")]
-                    due = datetime.datetime.now().replace(
-                        hour=h, minute=m, second=0, microsecond=0).timestamp()
-                    if due <= time.time():
-                        due += 86400
-                except Exception:
-                    due = time.time() + 3600
-            else:
-                due = self.app._next_due(at, "daily")
-            self.app.add_todo(text.strip(), due, repeat, at)
-        self._refresh_remind_lists()
-
-    def _edit_todo_dialog(self):
-        t = self._sel_todo()
-        if not t:
-            QMessageBox.information(self, "编辑待办", "先选中一条待办")
-            return
-        text, ok = QInputDialog.getText(self, "编辑待办", "内容：",
-                                        QLineEdit.EchoMode.Normal, t.get("text", ""))
-        if ok and text.strip():
-            t["text"] = text.strip()[:100]
-            self.app.save_cfg()
-            self._refresh_remind_lists()
-
-    def _remove_todo_dialog(self):
-        t = self._sel_todo()
-        if not t:
-            return
-        self.app.remove_todo(t.get("id"))
-        self._refresh_remind_lists()
-
-    def _toggle_todo_dialog(self):
-        t = self._sel_todo()
-        if not t:
-            return
-        self.app.toggle_todo(t.get("id"))
-        self._refresh_remind_lists()
 
     def _add_schedule_dialog(self):
         name, ok = QInputDialog.getText(self, "添加定时提醒", "名称（如：吃饭）：")
