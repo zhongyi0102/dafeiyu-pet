@@ -3984,6 +3984,8 @@ def load_config_safe():
         try:
             with open(CONFIG_PATH, "r", encoding="utf-8") as f:
                 raw = json.load(f)
+            if not isinstance(raw, dict):
+                raise ValueError("config.json 顶层不是对象")
         except Exception as ex:
             try:
                 shutil.copy2(CONFIG_PATH, CONFIG_PATH + ".bak")

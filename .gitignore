@@ -4,6 +4,7 @@ config.json.bak
 chats.json
 chats.json.bak
 memory.json
+memory.json.corrupt.*
 screen_memory.json
 screen_memory.json.bak
 proactive_state.json

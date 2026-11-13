@@ -12,6 +12,7 @@ import math
 import os
 import random
 import re
+import shutil
 import sys
 import threading
 import time
@@ -68,6 +69,7 @@ class MemoryStore:
         self.path = path
         self.items = []
         self.next_id = 1
+        self._save_blocked = False
         self._block_cache_day = None
         self._block_cache = ""
         self.load()
@@ -127,11 +129,18 @@ class MemoryStore:
         }
 
     def load(self):
+        self._save_blocked = False
         try:
             if os.path.exists(self.path):
                 with open(self.path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                items = data.get("memories") or []
+                if not isinstance(data, dict):
+                    raise ValueError("memory.json 顶层不是对象")
+                items = data.get("memories", [])
+                if items is None:
+                    items = []
+                if not isinstance(items, list):
+                    raise ValueError("memory.json memories 不是列表")
                 self.items = [self.normalize(m) for m in items
                               if isinstance(m, dict)
                               and (m.get("text") or "").strip()]
@@ -140,11 +149,25 @@ class MemoryStore:
                 max_id = max([m["id"] for m in self.items] or [0])
                 self.next_id = max(int(data.get("next_id") or 1), max_id + 1)
         except Exception as ex:
-            log("读取 memory.json 失败: %s" % ex, logging.WARNING)
+            log("读取 memory.json 失败: %s" % type(ex).__name__, logging.WARNING)
+            self._save_blocked = True
+            try:
+                bak = "%s.corrupt.%s.%s" % (
+                    self.path, time.strftime("%Y%m%d_%H%M%S"), time.time_ns())
+                with open(self.path, "rb") as src, open(bak, "xb") as dst:
+                    shutil.copyfileobj(src, dst)
+                self._save_blocked = False
+                log("memory.json 损坏，已备份到 %s" % bak, logging.WARNING)
+            except Exception as backup_ex:
+                log("备份 memory.json 失败，已阻止覆盖保存: %s"
+                    % type(backup_ex).__name__, logging.ERROR)
             self.items, self.next_id = [], 1
         self.invalidate_block()
 
     def save(self):
+        if self._save_blocked:
+            log("memory.json 原文件尚未备份，跳过保存", logging.ERROR)
+            return
         try:
             tmp = self.path + ".tmp"
             data = {
