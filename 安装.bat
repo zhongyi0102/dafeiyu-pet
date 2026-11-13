@@ -142,7 +142,7 @@ echo      右键宠物可以打开菜单；首次使用请设置 API Key
 echo.
 timeout /t 2 >nul
 if not exist "dist\大肥鱼桌宠.exe" (
-    echo      开发环境已准备好。请先打包生成 dist\大肥鱼桌宠.exe，再运行「启动桌宠.bat」。
+    echo      源码环境已准备好。请先构建源码启动器 dist\大肥鱼桌宠.exe，再运行「启动桌宠.bat」。
     pause
     exit /b 0
 )

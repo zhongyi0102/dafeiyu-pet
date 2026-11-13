@@ -54,6 +54,7 @@ import pet_voice as VOICE  # noqa: E402
 VOICE.log = log          # 让 pet_voice 的日志写进本程序的 error.log
 import proactive as PRO      # noqa: E402  主动搭话
 from petcore.care import CareState      # noqa: E402  主动关心引擎
+from petcore.source_launcher import desktop_launch_command  # noqa: E402
 
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
@@ -4736,11 +4737,13 @@ class PetApp(QObject):
                            "Start Menu", "Programs", "Startup", "大肥鱼桌宠.lnk")
         try:
             if on:
+                exe, args = desktop_launch_command()
+                def ps_quote(value):
+                    return "'" + value.replace("'", "''") + "'"
                 ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');"
-                      "$s.TargetPath='{}';$s.Arguments='\"{}\"';$s.WorkingDirectory='{}';$s.Save()"
-                      .format(lnk, PYTHONW,
-                              "" if getattr(sys, "frozen", False) else os.path.join(APP_DIR, "桌宠.py"),
-                              APP_DIR))
+                      "$s.TargetPath={};$s.Arguments={};$s.WorkingDirectory={};$s.Save()"
+                      .format(lnk.replace("'", "''"), ps_quote(exe),
+                              ps_quote(subprocess.list2cmdline(args)), ps_quote(APP_DIR)))
                 subprocess.run(["powershell", "-NoProfile", "-Command", ps],
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=True)
                 self.say_main("已开机自启，明天见～")
@@ -4867,19 +4870,10 @@ class PetApp(QObject):
 
         新进程带 --restart 参数，会轮询等待本进程释放单实例 Mutex，
         因此不会因「已有实例」而启动失败。
-        仅源码运行时真正重启；打包 exe 同样适用（sys.executable 就是 exe）。
+        源码启动器、直接运行源码和独立打包版均使用各自入口。
         """
         try:
-            frozen = bool(getattr(sys, "frozen", False))
-            if frozen:
-                # 打包版：直接重启 exe
-                exe = sys.executable
-                args = ["--restart"]
-            else:
-                # 源码版：用同一个 pythonw 重新跑 桌宠.py
-                exe = sys.executable
-                script = os.path.abspath(__file__)
-                args = [script, "--restart"]
+            exe, args = desktop_launch_command(restart=True)
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             subprocess.Popen([exe] + args, cwd=APP_DIR, creationflags=flags,
                              close_fds=True)

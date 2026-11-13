@@ -122,8 +122,9 @@
 | 项目根目录 | `E:\dafeiyu-pet` |
 | Python | 3.13.13（`.venv`） |
 | 系统 Python | `C:\Users\32532\AppData\Local\Programs\Python\Python313\python.exe` |
-| 日常启动方式 | 仅 `E:\dafeiyu-pet\dist\大肥鱼桌宠.exe`；源码修改须重新打包到此路径才生效 |
-| 源码与 `.venv` | 仅用于开发、回归和打包，不作为日常运行入口 |
+| 日常启动方式 | 仅 `E:\dafeiyu-pet\dist\大肥鱼桌宠.exe` 源码启动器；调用 `.venv\Scripts\pythonw.exe "桌宠.py"`，源码修改后重启即可生效 |
+| 源码与 `.venv` | 日常运行必需，与素材一起保留；不再为本机日常使用打包业务代码 |
+| 数据目录 | 启动器默认使用 `E:\dafeiyu-pet\dist`，素材和源码从项目根目录读取；测试仍必须显式隔离 |
 | 快捷方式 | 开始菜单 + Startup，目标统一为上述 exe |
 | Git | main 分支，远程 origin/main |
 
@@ -143,7 +144,7 @@ $py  = Join-Path $dir '.venv\Scripts\python.exe'
 Get-Process pythonw,python,'大肥鱼桌宠' -ErrorAction SilentlyContinue | Stop-Process -Force
 
 # 生效（改代码后）
-# 经用户授权重新打包并更新 dist\大肥鱼桌宠.exe，再由用户手动启动
+# 用户右键托盘 → 重启，或退出后双击 dist\大肥鱼桌宠.exe；不需要重新打包
 ```
 
 ### 备份位置

@@ -3,7 +3,8 @@
 DeepSeek V4 Pro 二创形象「鲸鱼娘·大肥鱼」的透明桌面宠物。
 
 > 本机日常入口固定为 `E:\dafeiyu-pet\dist\大肥鱼桌宠.exe`。
-> `启动桌宠.bat` 也只启动这个 exe。源码和 `.venv` 用于开发、回归与打包；修改源码后须重新打包才会在 exe 中生效。
+> 本机这个 exe 是**源码启动器**，只启动 `.venv\Scripts\pythonw.exe "桌宠.py"`，不包含业务代码或素材。修改源码后重启即可生效。
+> 必须保留源码、`.venv` 和 `sprites`。配置、聊天等数据仍使用 `E:\dafeiyu-pet\dist`，不迁移或覆盖。下方下载的独立打包版是另一种运行方式，不用于替换本机启动器。
 
 > ### ⚠️ 素材来源与授权（务必先读）
 >
@@ -63,7 +64,17 @@ python -m venv .venv
 
 ---
 
-## 自己打包 exe
+## 构建本机源码启动器
+
+使用 Windows 自带的 .NET Framework C# 编译器，不使用 PyInstaller。先生成到临时路径，验证后再备份并替换正式入口；不要在旧版仍运行时直接覆盖。
+
+```powershell
+powershell -NoProfile -File .\tools\构建源码启动器.ps1 -OutputPath .\build\source-launcher\大肥鱼桌宠.exe
+```
+
+启动器只适用于项目 `dist` 目录。开始菜单、开机自启和 `启动桌宠.bat` 均使用 `dist\大肥鱼桌宠.exe`。正常启动不显示控制台。底层进程是 `pythonw.exe`，这是直接运行源码的正常表现。
+
+## 自己打包独立 exe（非本机日常入口）
 
 ```bash
 # 1. 准备素材包（把 sprites/ 打成 zip，供 exe 内置）
@@ -71,9 +82,9 @@ python -m venv .venv
 
 # 2. 打包
 .venv\Scripts\pip install pyinstaller
-.venv\Scripts\python -m PyInstaller 桌宠.spec --noconfirm --clean
+.venv\Scripts\python -m PyInstaller 桌宠.spec --noconfirm --clean --distpath build\standalone-dist
 
-# 产物：dist\大肥鱼桌宠.exe（约 457 MB，单文件含素材）
+# 产物：build\standalone-dist\大肥鱼桌宠.exe（约 457 MB，单文件含素材）
 ```
 
 - **必须用 `桌宠.spec`**，不要直接用 `pyinstaller 桌宠.py`——spec 里配了素材打包、图标、隐式导入。
@@ -100,7 +111,7 @@ pip install -r requirements.txt
 pip install PySide6
 ```
 
-日常双击 `启动桌宠.bat`（启动 `dist\大肥鱼桌宠.exe`）。开发调试时才直接运行源码：
+日常双击 `启动桌宠.bat` 或 `dist\大肥鱼桌宠.exe`（源码启动器）。也可以直接运行源码进行开发调试：
 
 ```bash
 python 桌宠.py
