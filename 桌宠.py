@@ -2302,18 +2302,57 @@ class PetApp(QObject):
         try:
             if getattr(self, "_ack_inflight", False):
                 log("[提醒] 忽略重复确认（%s）" % kind)
-                return
+                return False
             self._ack_inflight = True
         except Exception:
             pass
         try:
-            self._do_acknowledge(kind, todo_id, schedule_id)
-        finally:
-            # 动作播完后才允许下一次确认（由 _ack_action_then_return 清）
-            pass
+            return self._do_acknowledge(kind, todo_id, schedule_id)
+        except Exception:
+            self._ack_inflight = False
+            raise
+
+    def _persist_reminder_ack(self, kind, todo_id=None, schedule_id=None):
+        """条目确认和今日次数一次保存；失败原对象回滚，允许用户重试。"""
+        ex = self._rem_extras()
+        previous_counts = ex.get("done_today")
+        counts = dict(previous_counts or {})
+        today = datetime.date.today().isoformat()
+        if counts.get("date") != today:
+            counts = {"date": today, "water": 0, "stand": 0, "eyes": 0, "todo": 0}
+        key = kind if kind in ("water", "stand", "eyes") else "todo"
+        counts[key] = int(counts.get(key, 0)) + 1
+        ex["done_today"] = counts
+        item = None
+        entries = ex.get("todos" if todo_id else "schedules") or []
+        entry_id = todo_id or schedule_id
+        if entry_id:
+            item = next((it for it in entries if it.get("id") == entry_id), None)
+        previous_item = dict(item) if item is not None else None
+        if item is not None:
+            if todo_id:
+                item["done"] = item.get("repeat") == "once"
+                item["completed_at"] = time.time()
+                item.pop("snoozed_until", None)
+            elif item.get("repeat") == "once":
+                item["done"] = True
+                item.pop("snoozed_until", None)
+        if self.save_cfg():
+            return True
+        if previous_counts is None:
+            ex.pop("done_today", None)
+        else:
+            ex["done_today"] = previous_counts
+        if item is not None:
+            item.clear()
+            item.update(previous_item)
+        self._ack_inflight = False
+        return False
 
     def _do_acknowledge(self, kind, todo_id=None, schedule_id=None):
         """acknowledge_reminder 的实际执行体。"""
+        if not self._persist_reminder_ack(kind, todo_id, schedule_id):
+            return False
         self._care_last_acked = True     # 已处理，不算忽略
         # 关心类：清零连续忽略计数 + 好感 +2（待办/日程不参与）
         try:
@@ -2323,11 +2362,6 @@ class PetApp(QObject):
         except Exception as ex:
             log("[关心] 记录确认失败: %s: %s"
                 % (type(ex).__name__, ex), logging.DEBUG)
-        self._bump_done(kind)
-        if todo_id:
-            self._todo_mark_done(todo_id)
-        if schedule_id:
-            self._schedule_mark_done(schedule_id)
         pet = self.main_pet
         if pet is not None:
             pet.hide_remind_bubble()
@@ -2337,6 +2371,7 @@ class PetApp(QObject):
         # 回应动作播完再回位；没素材就轻微蹦跳
         self._ack_action_then_return(pet)
         log("[提醒] 已确认 %s" % kind)
+        return True
 
     def _ack_action_then_return(self, pet):
         """点「知道了」后的回应动作，结束后再回位。
@@ -2426,7 +2461,7 @@ class PetApp(QObject):
         try:
             if getattr(self, "_ack_inflight", False):
                 log("[提醒] 忽略重复延后（%s）" % kind)
-                return
+                return False
             self._ack_inflight = True
         except Exception:
             pass
@@ -2437,32 +2472,42 @@ class PetApp(QObject):
             mins = REMIND_SNOOZE_MIN
         now = time.time()
         deadline = now + mins * 60
-        if kind in self._rem_next:
-            self._rem_next[kind] = deadline
         entries = (self._rem_extras().get("todos") or []) if kind == "todo" else (
             (self._rem_extras().get("schedules") or []) if kind == "schedule" else [])
         entry_id = todo_id if kind == "todo" else schedule_id
         for item in entries:
             if item.get("id") == entry_id:
+                previous = dict(item)
                 item["snoozed_until"] = deadline
                 item["done"] = False
                 if kind == "todo":
                     item["completed_at"] = 0.0
-                self.save_cfg()
+                if not self.save_cfg():
+                    item.clear()
+                    item.update(previous)
+                    self._ack_inflight = False
+                    return False
                 break
-        self._care_last_acked = True     # 已处理，不算忽略
         # 关心类：持久化显式延后，不改 last_fire 和每日次数。
         try:
             if self._care is not None and kind in CARE_KINDS:
-                self._care.snooze_kind(kind, seconds=mins * 60, now=now)
+                if not self._care.snooze_kind(kind, seconds=mins * 60, now=now):
+                    self._ack_inflight = False
+                    return False
         except Exception as ex:
             log("[关心] 延后记录失败: %s: %s"
                 % (type(ex).__name__, ex), logging.DEBUG)
+            self._ack_inflight = False
+            return False
+        if kind in self._rem_next:
+            self._rem_next[kind] = deadline
+        self._care_last_acked = True     # 已处理，不算忽略
         if self.main_pet is not None:
             self.main_pet.hide_remind_bubble()
         self._return_pet_after_remind()
         self._say_short(self._remind_reply(REMIND_SNOOZE_LINES, "snooze"))
         log("[提醒] %s 延后 %d 分钟" % (kind, mins))
+        return True
 
     def _reset_reminder_clock(self):
         """启动/唤醒后重新计时（错过的提醒不堆叠）。"""

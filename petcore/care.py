@@ -239,9 +239,11 @@ class CareState:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
             os.replace(tmp, self.path)
+            return True
         except Exception as ex:
             _log("[关心] 保存 care_state.json 失败: %s: %s"
                  % (type(ex).__name__, ex), logging.ERROR)
+            return False
 
     # ---------- 跨天 ----------
 
@@ -426,9 +428,13 @@ class CareState:
         """「等会儿」：按实际设置延后本次提醒，保留正式周期和计数。"""
         cur = float(now if now is not None else time.time())
         delay = max(1, int(seconds))
+        previous = dict(self.snoozed_until)
         self.snoozed_until[kind] = cur + delay
-        self.save()
+        if not self.save():
+            self.snoozed_until = previous
+            return False
         _log("[关心] %s 本次延后 %d 秒" % (kind, delay))
+        return True
 
     # ---------- 好感度（阶段⑥）----------
 

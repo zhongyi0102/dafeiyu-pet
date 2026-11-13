@@ -58,6 +58,7 @@ class IslandWindow(QWidget):
         self.expanded = False
         self.remind_text = ""  # 与原队列的“实际显示结束”接口兼容
         self.reminder = None
+        self._response_failed = False
         self._remaining = 0.0
         self._last_tick = time.monotonic()
         self._screen = None
@@ -248,6 +249,7 @@ class IslandWindow(QWidget):
         if TEST_MODE or not self.isVisible() or self.reminder:
             return False
         self.reminder = dict(ctx)
+        self._response_failed = False
         self.remind_text = str(ctx["text"])
         self._remaining = float(REMIND_BUBBLE_HOLD)
         self._last_tick = time.monotonic()
@@ -265,6 +267,7 @@ class IslandWindow(QWidget):
 
     def clear_reminder(self):
         self.reminder = None
+        self._response_failed = False
         self.remind_text = ""
         self.alert.hide()
         if self.expanded:
@@ -276,7 +279,7 @@ class IslandWindow(QWidget):
         elapsed = max(0.0, now - self._last_tick)
         self._last_tick = now
         hovered = self.rect().contains(self.mapFromGlobal(QCursor.pos()))
-        if self.reminder and not hovered and not self.isActiveWindow():
+        if self.reminder and not self._response_failed and not hovered and not self.isActiveWindow():
             self._remaining -= elapsed
             if self._remaining <= 0:
                 self.clear_reminder()
@@ -316,6 +319,7 @@ class IslandController:
         self._weather_view_id = 0
         self._weather_city = None
         self._editing = False
+        self._responding = False
         self.timer = QTimer(app)
         self.timer.timeout.connect(self.tick)
         QApplication.instance().aboutToQuit.connect(self.stop)
@@ -610,13 +614,24 @@ class IslandController:
 
     def respond(self, action):
         ctx = self.window.reminder
-        if ctx is None:
+        if ctx is None or self._responding or action not in ("know", "snooze"):
+            return
+        self._responding = True
+        try:
+            operation = self.app.acknowledge_reminder if action == "know" else self.app.snooze_reminder
+            saved = operation(ctx["kind"], ctx.get("todo_id"), ctx.get("schedule_id"))
+        except Exception as error:
+            saved = False
+            log("[灵动岛] 提醒操作失败：%s" % mask_secrets(str(error)))
+        finally:
+            self._responding = False
+        if not saved:
+            self.window._response_failed = True
+            self.window.alert_title.setText("操作未完成，请重试；原提醒保留")
+            self.window._remaining = float(REMIND_BUBBLE_HOLD)
+            self.window._last_tick = time.monotonic()
             return
         self.window.clear_reminder()
-        if action == "know":
-            self.app.acknowledge_reminder(ctx["kind"], ctx.get("todo_id"), ctx.get("schedule_id"))
-        else:
-            self.app.snooze_reminder(ctx["kind"], ctx.get("todo_id"), ctx.get("schedule_id"))
         self.window.set_expanded(False)
         self.refresh()
 
