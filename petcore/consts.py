@@ -877,6 +877,7 @@ DEFAULT_REMINDERS = {
 
 # ---- 提醒气泡 ----
 REMIND_BUBBLE_HOLD = 12.0          # 提醒气泡停留 12 秒
+REMIND_QUEUE_GAP_SEC = 8.0         # 气泡结束后留空档，避免积压提醒连续弹出
 # 走动时长与跨屏阈值在 PetWindow 里（REMIND_WALK_FIXED_SEC / REMIND_WALK_TELEPORT_PX）
 REMIND_VERTICAL_BIAS = 0.58        # 垂直居中偏下（0.5=正中，越大越靠下）
 REMIND_BUBBLE_SCALE = 1.3          # 字号/宽度放大 1.3 倍
