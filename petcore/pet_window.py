@@ -143,6 +143,8 @@ class PetWindow(QWidget):
         self.chain_elapsed = 0.0
         self.prev_action_key = None
         self._action_fade = 0.0
+        self._action_outgoing = None
+        self._temp_resume_frame = None
         self.squash_t = 0.0
         self._squash_pending = False
         self._sys_anim_cache = None
@@ -601,7 +603,7 @@ class PetWindow(QWidget):
         """保留接口：镜头补偿现在只做平移，缩放恒为 1。"""
         return 1.0
 
-    def _start_frame_anim(self, action, start_index=0):
+    def _start_frame_anim(self, action, start_index=0, transition=True):
         """开始播放某动作的帧序列（返回是否成功）。
 
         start_index: 从第几帧开始播（情绪动作用来跳过与待机几乎相同的
@@ -610,6 +612,8 @@ class PetWindow(QWidget):
         frames = self._frame_list(action)
         if not frames:
             return False
+        if transition:
+            self._begin_action_transition()
         spec = action_spec(action) or {}
         fps = spec.get("fps") or FRAME_ANIM_FPS_DEFAULT
         try:
@@ -653,7 +657,9 @@ class PetWindow(QWidget):
         except Exception:
             pass
 
-    def _stop_frame_anim(self):
+    def _stop_frame_anim(self, transition=True):
+        if transition and self._frame_action is not None:
+            self._begin_action_transition()
         self._frame_action = None
         self._frame_index = 0
         self._frame_elapsed = 0.0
@@ -666,7 +672,7 @@ class PetWindow(QWidget):
         if act is None:
             return
         if not self._frame_anim_on():
-            self._stop_frame_anim()
+            self._stop_frame_anim(transition=False)
             return
         frames = self._frame_list(act)
         if not frames:
@@ -815,6 +821,85 @@ class PetWindow(QWidget):
                 p.drawText(QRectF(bx, by + 7 + i * fm.height(), bw, fm.height()),
                            Qt.AlignmentFlag.AlignCenter, l)
 
+        # 气泡和特效不进入动作过渡的快照。
+        fx = self._fx
+        if fx is not None and not fx.dead:
+            p.save()
+            p.translate(fx.rect[0], fx.rect[1])
+            fx.paint(p)
+            p.restore()
+        self._paint_character(p)
+        try:
+            self._paint_remind_bubble(p)
+        except Exception as _ex:
+            log("提醒气泡绘制失败: %s" % _ex, logging.DEBUG)
+
+    def _character_canvas(self):
+        ratio = self.devicePixelRatioF()
+        canvas = QPixmap(max(1, math.ceil(self.width() * ratio)),
+                         max(1, math.ceil(self.height() * ratio)))
+        canvas.setDevicePixelRatio(ratio)
+        canvas.fill(Qt.GlobalColor.transparent)
+        return canvas
+
+    def _clear_action_transition(self):
+        self._action_fade = 0.0
+        self._action_outgoing = None
+        self.prev_action_key = None
+
+    def _begin_action_transition(self):
+        """切换时才保存角色实际画面（含镜像/形变），不截屏、不带气泡。"""
+        if self._paused_for_hidden or not self._anim_enabled():
+            self._clear_action_transition()
+            return
+        canvas = self._character_canvas()
+        painter = QPainter(canvas)
+        try:
+            # 快速连续切换时从当前混合画面衔接，不闪回更早的动作。
+            self._paint_character(painter)
+        finally:
+            painter.end()
+        self._action_outgoing = canvas
+        self._action_fade = 1.0
+
+    def _step_action_transition(self, dt):
+        if not self._anim_enabled():
+            self._clear_action_transition()
+        elif self._action_fade > 0:
+            self._action_fade = max(0.0, self._action_fade - dt * 1000.0 / ANIM_CROSS_FADE_MS)
+            if self._action_fade == 0:
+                self._clear_action_transition()
+
+    def _paint_character(self, p, transition=True):
+        """角色层独立绘制，正常播放不额外生成画布。"""
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if transition and self._action_outgoing is not None and self._action_fade > 0 and self._anim_enabled():
+            canvas = self._character_canvas()
+            painter = QPainter(canvas)
+            try:
+                self._paint_character(painter, transition=False)
+                # 在透明画布上按预乘 alpha 混合，避免半途透明度变暗。
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+                painter.fillRect(QRectF(0, 0, self.width(), self.height()),
+                                 QColor(0, 0, 0, round(255 * (1.0 - self._action_fade))))
+                # Qt 的 Plus + setOpacity 会退回 SourceOver；先给旧画面
+                # 乘 alpha，再以不透明画笔相加，重叠处才不会变透明。
+                outgoing = self._action_outgoing.copy()
+                outgoing_painter = QPainter(outgoing)
+                try:
+                    outgoing_painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+                    outgoing_painter.fillRect(QRectF(0, 0, self.width(), self.height()),
+                                              QColor(0, 0, 0, 255 - round(255 * (1.0 - self._action_fade))))
+                finally:
+                    outgoing_painter.end()
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+                painter.drawPixmap(0, 0, outgoing)
+            finally:
+                painter.end()
+            p.drawPixmap(0, 0, canvas)
+            return
+        now = self.t * TICK / 1000.0
         cx = self.width() / 2
         moving = self.target is not None and not self.dragging
         if moving:
@@ -983,21 +1068,11 @@ class PetWindow(QWidget):
                            QColor(20, 24, 40, int(255 * (1.0 - shade))))
             p.restore()
 
-        # 时节特效画在宠物之上（矩形原点相对窗口，translate 负 margin 对齐）
-        fx = self._fx
-        if fx is not None and not fx.dead:
-            p.save()
-            p.translate(fx.rect[0], fx.rect[1])
-            fx.paint(p)
-            p.restore()
-
         cur_key = self._sprite_key()
         # 朝向/动作切换：150ms 交叉淡入（减少动效时直接切）
         fade = self.cross_t if self.cross_t > 0 else 0.0
-        action_fade = self._action_fade if self._action_fade > 0 else 0.0
         if not self._anim_enabled():
             fade = 0.0
-            action_fade = 0.0
 
         # 帧序列动画优先；没有帧（或朝向不匹配）才回到三视图 + 代码变形
         frame_pix = self._current_frame_pix() if self._frame_anim_active() else None
@@ -1005,27 +1080,12 @@ class PetWindow(QWidget):
             spec = self._frame_spec(self._frame_action) or {}
             face = self._frame_facing(spec)
             mirror = -1 if (face == "side" and self.facing < 0) else 1
-            if action_fade > 0:
-                # 切动作时与上一张图做一次交叉淡入，避免硬切
-                if self.prev_action_key is not None:
-                    draw_one(self.prev_action_key, action_fade * 0.55)
-                draw_pix(frame_pix, mirror, 1.0 - action_fade * 0.55)
-            else:
-                draw_pix(frame_pix, mirror, 1.0)
+            draw_pix(frame_pix, mirror, 1.0)
         elif fade > 0 and self.prev_key is not None:
             draw_one(self.prev_key, fade)
             draw_one(cur_key, 1.0 - fade)
-        elif action_fade > 0 and self.prev_action_key is not None and self.prev_action_key != cur_key:
-            draw_one(self.prev_action_key, action_fade * 0.55)
-            draw_one(cur_key, 1.0 - action_fade * 0.55)
         else:
             draw_one(cur_key, 1.0)
-
-        # 提醒气泡画在最上层（不受宠物缩放影响）
-        try:
-            self._paint_remind_bubble(p)
-        except Exception as _ex:
-            log("提醒气泡绘制失败: %s" % _ex, logging.DEBUG)
 
     def _sprite_key(self):
         # 「原地待着」只用正面：不显示侧面/背面，也不镜像
@@ -1187,16 +1247,27 @@ class PetWindow(QWidget):
             self._turn_swapped = False
             self._turn_w_comp = 1.0
 
-    def _turn_interrupt(self):
+    def _turn_interrupt(self, transition=True):
         """被打断（拖拽/点击/甩抛）：立即切到目标朝向，不等动画。"""
-        if self._turn_t <= 0:
+        if self._turn_t <= 0 and self._turn_frame_action is None:
             return
-        self._turn_mid_swap()
+        if transition:
+            self._begin_action_transition()
+        if self._turn_frame_action is not None:
+            if self._turn_target_dir:
+                self.dir = self._turn_target_dir
+            if self._turn_target_facing is not None:
+                self.facing = self._turn_target_facing
+            self._stop_turn_frame_anim()
+            self._stop_frame_anim(transition=False)
+        else:
+            self._turn_mid_swap()
+        self.cross_t = 0.0
         self._turn_t = 0.0
         self._turn_swapped = False
-        if self._turn_frame_action is not None:
-            self._stop_turn_frame_anim()
-            self._stop_frame_anim()
+        self._turn_w_comp = 1.0
+        self._turn_target_dir = None
+        self._turn_target_facing = None
 
     # ---------- 转向帧动画 ----------
     @staticmethod
@@ -1228,6 +1299,7 @@ class PetWindow(QWidget):
         frames = self._frame_list(name)
         if not frames:
             return False
+        self._begin_action_transition()
         spec = ACTIONS.get(name) or {}
         try:
             fps = max(1.0, float(spec.get("fps") or FRAME_ANIM_FPS_DEFAULT))
@@ -1252,8 +1324,9 @@ class PetWindow(QWidget):
 
     def _finish_turn_frame(self):
         """转向帧播完：切到目标朝向并停止帧动画（无缝接静态图）。"""
+        self._begin_action_transition()
         self._stop_turn_frame_anim()
-        self._stop_frame_anim()
+        self._stop_frame_anim(transition=False)
         if self._turn_target_dir and self._turn_target_dir != self.dir:
             self.prev_key = self._sprite_key()
             self.dir = self._turn_target_dir
@@ -1543,12 +1616,13 @@ class PetWindow(QWidget):
         dur = self._combo_durs[self._combo_step]
         # 有素材就播素材，没有就用同名代码动作代替
         if name in ACTIONS:
+            self._begin_action_transition()
             self.chain_action = name
             self.chain_dur = dur
             self.chain_elapsed = 0.0
             self.prev_action_key = self._sprite_key()
-            if not self._start_frame_anim(name):
-                self._stop_frame_anim()
+            if not self._start_frame_anim(name, transition=False):
+                self._stop_frame_anim(transition=False)
         else:
             self._play_temp(name, total=dur)
 
@@ -1578,14 +1652,20 @@ class PetWindow(QWidget):
 
     def _start_chain_action(self, name):
         spec = ACTIONS.get(name, {"duration": 1.0, "moves": False})
+        self._begin_action_transition()
+        self._interrupt_combo()
+        self._turn_interrupt(transition=False)
+        self.action = None
+        self.action_t = 0.0
+        self._squash_pending = False
+        self._temp_resume_frame = None
         self.prev_action_key = self._sprite_key()
         self.chain_action = name
         self.chain_dur = max(0.1, float(spec.get("duration", 1.0)))
         self.chain_elapsed = 0.0
-        self._action_fade = 1.0 if self._anim_enabled() else 0.0
         # 有帧序列就用帧播放，没有则沿用代码变形
-        if not self._start_frame_anim(name):
-            self._stop_frame_anim()
+        if not self._start_frame_anim(name, transition=False):
+            self._stop_frame_anim(transition=False)
         # 待机时偶尔冒一句（替代原来 _maybe_idle_action 的说话分支）
         if (self._is_autonomous_speaker() and name.startswith("idle_")
                 and self.t - self.last_speak_tick >= 1500
@@ -1612,13 +1692,33 @@ class PetWindow(QWidget):
         """临时动作（摸头/戳脸/抚摸/单击回应），结束后回到动画链。
 
         squash=True 时在动作**结束时**做一次 Q 弹挤压（由 tick 触发）。"""
+        self._begin_action_transition()
+        self._interrupt_combo()
+        self._turn_interrupt(transition=False)
+        if self.action_t <= 0:
+            index = self._frame_index if self._frame_action == self.chain_action else 0
+            elapsed = self._frame_elapsed if self._frame_action == self.chain_action else 0.0
+            self._temp_resume_frame = (self.chain_action, index, elapsed)
+        self.target = None
         self.action = name
         self.action_total = max(0.001, float(total))
         self.action_t = self.action_total
         self._squash_pending = bool(squash)
         # 临时动作同样优先用帧序列
-        if not self._start_frame_anim(name):
-            self._stop_frame_anim()
+        if not self._start_frame_anim(name, transition=False):
+            self._stop_frame_anim(transition=False)
+
+    def _finish_temp_action(self):
+        self._begin_action_transition()
+        self.action = None
+        self.action_t = 0.0
+        saved = self._temp_resume_frame
+        self._temp_resume_frame = None
+        index = saved[1] if saved and saved[0] == self.chain_action else 0
+        if not self._start_frame_anim(self.chain_action, start_index=index, transition=False):
+            self._stop_frame_anim(transition=False)
+        elif saved and saved[0] == self.chain_action:
+            self._frame_elapsed = saved[2]
 
     def _anim_enabled(self):
         """手动开关优先；auto 时读 Windows「显示动画」设置"""
@@ -1700,6 +1800,7 @@ class PetWindow(QWidget):
             return
         self.t += 1
         dt = TICK / 1000.0
+        self._step_action_transition(dt)
 
         # 提醒走动优先：期间不做普通散步/跟随
         if self._step_remind_walk():
@@ -1714,8 +1815,6 @@ class PetWindow(QWidget):
             self.cross_t = max(0.0, self.cross_t - dt * 1000.0 / ANIM_CROSS_FADE_MS)
         if self.squash_t > 0:
             self.squash_t = max(0.0, self.squash_t - dt * 2.2)
-        if self._action_fade > 0:
-            self._action_fade = max(0.0, self._action_fade - dt * 1000.0 / ANIM_CROSS_FADE_MS)
 
         # 临时动作倒计时（受播放速率影响）
         if self.action_t > 0:
@@ -1723,14 +1822,15 @@ class PetWindow(QWidget):
                 _rate = max(0.25, min(8.0, float(self.app.cfg.get("anim_rate", 1.0))))
             except Exception:
                 _rate = 1.0
-            self.action_t = max(0.0, self.action_t - 0.03 * _rate)
-            if self.action_t == 0:
-                self.action = None
+            if self.action_t <= dt * _rate:
+                self._finish_temp_action()
                 # 动作播完时的 Q 弹挤压（减少动效时跳过）
                 if self._squash_pending:
                     self._squash_pending = False
                     if self._anim_enabled():
                         self.squash_t = SQUASH_UNITS
+            else:
+                self.action_t -= dt * _rate
 
         # 转身过程推进（350ms，最窄处换图）
         self._step_turn(dt)
@@ -1739,7 +1839,8 @@ class PetWindow(QWidget):
         self._step_frame_anim(dt)
 
         # 连招推进 / 久无互动升级
-        self._step_combo(dt)
+        if self.action_t <= 0 and not self.dragging and not self._turn_frame_active() and self._turn_t <= 0:
+            self._step_combo(dt)
         self._update_idle_stage()
 
         # 提醒气泡：悬停时冻结剩余时间，移开后继续倒计时
@@ -1793,7 +1894,8 @@ class PetWindow(QWidget):
         if self.remind_text and self._remind_active():
             self.chain_elapsed = 0.0      # 不推进 → 不会切到别的动作
         # 动画链推进：动作播完按权重选下一个（先看要不要放连招）
-        elif self._combo is None and self.chain_action is not None:
+        elif (self.action_t <= 0 and not self.dragging and not self._turn_frame_active()
+              and self._turn_t <= 0 and self._combo is None and self.chain_action is not None):
             self.chain_elapsed += dt
             if self.chain_elapsed >= self.chain_dur:
                 combo = self._pick_combo()
@@ -1807,6 +1909,9 @@ class PetWindow(QWidget):
             return
 
         if self.dragging:
+            self.update()
+            return
+        if self.action_t > 0:
             self.update()
             return
 
@@ -2705,16 +2810,19 @@ class PetWindow(QWidget):
             if not self.dragging and self._update_stroke(e):
                 return
             if not self.dragging and delta.manhattanLength() > DRAG_THRESHOLD:
+                self._begin_action_transition()
                 self.dragging = True
                 # 被打断：停止连招/转身，切到「被抓起」姿势
                 self._interrupt_combo()
-                self._turn_interrupt()
+                self._turn_interrupt(transition=False)
                 self.mark_interact()
                 self.action = None
                 self.action_t = 0.0
+                self._temp_resume_frame = None
+                self._squash_pending = False
                 # 有「被抓起」素材就播它（循环），没有则保持原样
-                if not self._start_frame_anim("drag"):
-                    self._stop_frame_anim()
+                if not self._start_frame_anim("drag", transition=False):
+                    self._stop_frame_anim(transition=False)
                 self.drag_offset = e.globalPosition().toPoint() - QPoint(self.x(), self.y())
                 if self._physics_feature_on():
                     # 进入拖拽：用「按下点」算抓取偏移，之后由 tick 里的弹簧平滑追随
@@ -2733,10 +2841,15 @@ class PetWindow(QWidget):
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
             if self.dragging:
+                self._begin_action_transition()
                 self.dragging = False
                 self.drag_offset = None
                 self.drag_start_pos = None
                 self.target = None
+                self._turn_interrupt(transition=False)
+                self.chain_elapsed = 0.0
+                if not self._start_frame_anim(self.chain_action, transition=False):
+                    self._stop_frame_anim(transition=False)
                 self.rest_until = self.t * TICK + random.randint(6000, 14000)
                 # 甩抛：最近 100ms 速度决定初速度；速度太小原地放下
                 if self._dragging_physics:
@@ -2819,10 +2932,9 @@ class PetWindow(QWidget):
         self.say(random.choice(lines))
         # 播对应的吃饭动画（画师原画）
         act = FOOD_ANIM.get(food)
-        if act and self._start_frame_anim(act):
-            self.chain_action = act
-            self.chain_dur = float(ACTIONS.get(act, {}).get("duration", 10.0))
-            self.chain_elapsed = 0.0
+        if act and self._frame_list(act):
+            duration = float(ACTIONS.get(act, {}).get("duration", 10.0))
+            self._play_temp(act, total=duration)
         self.mark_interact()
 
     def contextMenuEvent(self, e):
@@ -2845,6 +2957,7 @@ class PetWindow(QWidget):
         self.update()
 
     def set_size(self, mult):
+        self._clear_action_transition()
         self.cur_h = int(340 * mult)
         self.pet["size"] = mult
         self.cross_t = 0.0

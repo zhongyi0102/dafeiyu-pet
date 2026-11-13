@@ -3443,7 +3443,7 @@ class PetApp(QObject):
             if not w._anim_enabled():
                 w.cross_t = 0.0
                 w.squash_t = 0.0
-                w._action_fade = 0.0
+                w._clear_action_transition()
             w.update()
         label = dict((k, l) for l, k in ANIMATION_MODE_CHOICES).get(mode, mode)
         self.say_main("动画效果：" + label)
