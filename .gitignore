@@ -11,6 +11,8 @@ proactive_state.json
 care_state.json
 island_state.json
 island_state.json.tmp
+weather_cache.json
+weather_cache.json.tmp
 persona_lines_cache.json
 persona_lines.json
 chat_images/

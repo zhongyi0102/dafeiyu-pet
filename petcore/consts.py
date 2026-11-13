@@ -3249,6 +3249,14 @@ def _merge_remind_extras(cfg, raw, issues):
                                    and math.isfinite(it["snoozed_until"])
                                    and it["snoozed_until"] > 0 else 0.0),
                 "done": bool(it.get("done", False)),
+                "notified_at": (float(it["notified_at"])
+                                if _is_number(it.get("notified_at"))
+                                and math.isfinite(it["notified_at"])
+                                and it["notified_at"] > 0 else 0.0),
+                "completed_at": (float(it["completed_at"])
+                                 if _is_number(it.get("completed_at"))
+                                 and math.isfinite(it["completed_at"])
+                                 and it["completed_at"] > 0 else 0.0),
             })
         out["todos"] = cleaned
     elif todos is not None:

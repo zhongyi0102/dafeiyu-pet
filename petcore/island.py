@@ -9,11 +9,14 @@ from PySide6.QtCore import Qt, QTimer, QRectF, QVariantAnimation, QEasingCurve
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QRegion, QCursor, QFont
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
                                QLabel, QTabWidget, QListWidget, QFrame,
-                               QSpinBox, QApplication)
+                               QSpinBox, QApplication, QListWidgetItem, QInputDialog,
+                               QMessageBox, QLineEdit)
 
 from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
                             TEST_MODE, APP_DIR, log, mask_secrets)
 from petcore.island_state import IslandState
+from petcore.consts import TODO_MAX
+from petcore.weather_service import summary as weather_summary, FRESH_SECONDS
 
 
 SURFACE = "#151517"
@@ -98,10 +101,18 @@ class IslandWindow(QWidget):
         self.tabs.setMinimumWidth(0)
         content.addWidget(self.tabs)
         self.todos = QListWidget()
-        self.todos.setAccessibleName("原待办列表，只读")
+        self.todos.setAccessibleName("待办列表")
         page, layout = self.page("待办")
         layout.addWidget(self.todos)
-        self.button("管理待办与定时", lambda: owner.app.open_settings("reminder"), layout)
+        row = QHBoxLayout()
+        self.button("添加", owner.add_todo, row)
+        self.todo_edit = self.button("编辑", owner.edit_todo, row)
+        self.todo_toggle = self.button("启用/停用", owner.toggle_todo, row)
+        self.todo_remove = self.button("删除", owner.remove_todo, row)
+        layout.addLayout(row)
+        self.todo_hint = self.hint("内容最多100字；定时日程仍在桌宠提醒设置中。", layout)
+        self.todos.itemSelectionChanged.connect(owner.update_todo_buttons)
+        self.todos.itemDoubleClicked.connect(lambda _item: owner.edit_todo())
         self.water_value = QLabel()
         self.water_value.setStyleSheet("font-size: 24px;")
         page, layout = self.page("饮水")
@@ -120,10 +131,12 @@ class IslandWindow(QWidget):
         self.button("设置提醒间隔与免打扰", lambda: owner.app.open_settings("reminder"), layout)
         layout.addStretch()
         page, layout = self.page("天气")
-        self.weather = self.hint("尚未查询。点击刷新使用桌宠现有天气服务。", layout)
+        self.weather = self.hint("尚未查询。点击刷新查看天气。", layout)
+        self.forecast = QListWidget()
+        self.forecast.setAccessibleName("天气预报，接口实际返回天数")
+        layout.addWidget(self.forecast)
         self.weather_button = self.button("刷新天气", owner.query_weather, layout)
-        self.hint("本阶段先接现有实况；预报尚未接入。", layout)
-        layout.addStretch()
+        self.weather_status = self.hint("手动查询；来源 wttr.in。", layout)
         page, layout = self.page("余额")
         self.balance = self.hint("", layout)
         self.balance_button = self.button("查询余额", owner.query_balance, layout)
@@ -300,10 +313,14 @@ class IslandController:
         self._temporary_hidden = False
         self._placement_key = None
         self._last_refresh = 0.0
+        self._weather_view_id = 0
+        self._weather_city = None
+        self._editing = False
         self.timer = QTimer(app)
         self.timer.timeout.connect(self.tick)
         QApplication.instance().aboutToQuit.connect(self.stop)
         self.refresh()
+        self.show_weather(app._weather_service.cached(app.cfg.get("city", "汕头")), "缓存")
         water = self.state.water()
         self.window.goal.setValue(water["goal"])
         self.window.serving.setValue(water["serving"])
@@ -412,28 +429,150 @@ class IslandController:
         if placement_key != self._placement_key:
             self._placement_key = placement_key
             self.window.place()
-        self.window.pulse()
+        if not self._editing:
+            self.window.pulse()
         if self.window.expanded and time.monotonic() - self._last_refresh >= 10:
             self.refresh()
 
+    def update_todo_buttons(self):
+        enabled = self.selected_todo() is not None
+        for button in (self.window.todo_edit, self.window.todo_toggle, self.window.todo_remove):
+            button.setEnabled(enabled)
+
+    def selected_todo(self):
+        selected = self.window.todos.currentItem()
+        if selected is None:
+            return None
+        todo_id = selected.data(Qt.ItemDataRole.UserRole)
+        return next((item for item in self.app._rem_extras().get("todos") or []
+                     if item.get("id") == todo_id), None)
+
+    def _run_todo_dialog(self, operation):
+        if TEST_MODE:
+            return
+        self._editing = True
+        try:
+            operation()
+        finally:
+            self._editing = False
+            self.window._last_tick = time.monotonic()
+            self.refresh()
+            self.window.todos.setFocus()
+
+    def add_todo(self):
+        def operation():
+            if len(self.app._rem_extras().get("todos") or []) >= TODO_MAX:
+                self.window.todo_hint.setText("最多 %d 条，请先删除不需要的待办。" % TODO_MAX)
+                return
+            text, ok = QInputDialog.getText(self.window, "添加待办", "待办内容（最多100字）：")
+            if not ok:
+                return
+            text = text.strip()
+            if not text or len(text) > 100:
+                self.window.todo_hint.setText("内容不能为空，也不能超过100字；未保存。")
+                return
+            mode, ok = QInputDialog.getItem(self.window, "提醒时间", "什么时候提醒？",
+                                           ["几分钟后", "指定时刻（已过则明天）", "每天某时刻", "工作日某时刻"], 0, False)
+            if not ok:
+                return
+            repeat = "once"
+            if mode == "几分钟后":
+                minutes, ok = QInputDialog.getInt(self.window, "几分钟后", "多少分钟后提醒？", 10, 1, 600, 5)
+                if not ok:
+                    return
+                due = time.time() + minutes*60
+                at = datetime.datetime.fromtimestamp(due).strftime("%H:%M")
+            else:
+                at, ok = QInputDialog.getText(self.window, "时刻", "时刻（HH:MM）：", text="12:00")
+                if not ok:
+                    return
+                at = at.strip()
+                try:
+                    datetime.datetime.strptime(at, "%H:%M")
+                    if len(at) != 5:
+                        raise ValueError()
+                except ValueError:
+                    self.window.todo_hint.setText("时刻格式不正确，未保存。请使用 HH:MM。")
+                    return
+                repeat = "workday" if mode == "工作日某时刻" else "daily" if mode == "每天某时刻" else "once"
+                due = self.app._next_due(at, repeat)
+            todo_id = self.app.add_todo(text, due, repeat, at)
+            self.window.todo_hint.setText("已保存。" if todo_id else "未能添加，请检查条数限制。")
+        self._run_todo_dialog(operation)
+
+    def edit_todo(self):
+        def operation():
+            item = self.selected_todo()
+            if item is None:
+                return
+            todo_id = item["id"]
+            text, ok = QInputDialog.getText(self.window, "编辑待办", "内容（不改提醒时间）：",
+                                            QLineEdit.EchoMode.Normal, item.get("text", ""))
+            if ok:
+                self.window.todo_hint.setText("已保存。" if self.app.edit_todo(todo_id, text)
+                                              else "内容无效或待办已被删除，未保存。")
+        self._run_todo_dialog(operation)
+
+    def toggle_todo(self):
+        item = self.selected_todo()
+        if item is not None:
+            saved = self.app.toggle_todo(item["id"])
+            self.window.todo_hint.setText("状态已保存。" if saved else "状态保存失败，未改变。")
+            self.refresh()
+
+    def remove_todo(self):
+        def operation():
+            item = self.selected_todo()
+            if item is None:
+                return
+            todo_id = item["id"]
+            question = QMessageBox(self.window)
+            question.setWindowTitle("删除待办")
+            question.setTextFormat(Qt.TextFormat.PlainText)
+            question.setText("删除这条待办？\n" + item.get("text", ""))
+            question.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            question.setDefaultButton(QMessageBox.StandardButton.No)
+            if question.exec() == QMessageBox.StandardButton.Yes:
+                saved = self.app.remove_todo(todo_id)
+                self.window.todo_hint.setText("已删除选中的待办。" if saved else "删除保存失败，待办仍保留。")
+        self._run_todo_dialog(operation)
+
     def refresh(self):
         self._last_refresh = time.monotonic()
+        city = self.app.cfg.get("city", "汕头")
+        if city != self._weather_city:
+            self.show_weather(self.app._weather_service.cached(city), "缓存")
         rows = []
         # 直接读取原列表；不将旧 done 状态擅自反向迁移。
         for item in self.app._rem_extras().get("todos") or []:
-            status = "已提醒/完成" if item.get("done") else (
-                "已停用" if not item.get("enabled", True) else "待提醒")
+            if item.get("done"):
+                status = "已完成" if item.get("completed_at") else "已提醒" if item.get("notified_at") else "旧记录：已提醒/完成"
+            else:
+                status = "已停用" if not item.get("enabled", True) else "待提醒"
+            repeat = {"daily": "每天", "workday": "工作日"}.get(item.get("repeat"))
+            if repeat:
+                status += " · " + repeat
             deadline = item.get("snoozed_until") or item.get("due") or 0
             try:
                 stamp = datetime.datetime.fromtimestamp(deadline).strftime("%m-%d %H:%M") if deadline else "未设时间"
             except (ValueError, TypeError, OSError, OverflowError):
                 stamp = "时间无效"
-            rows.append("%s · %s\n%s" % (stamp, status, item.get("text") or ""))
+            rows.append((item.get("id"), "%s · %s\n%s" % (stamp, status, item.get("text") or "")))
         snapshot = tuple(rows)
         if snapshot != self._todo_snapshot:
             self._todo_snapshot = snapshot
+            selected = self.selected_todo()
+            selected_id = selected.get("id") if selected else None
             self.window.todos.clear()
-            self.window.todos.addItems(rows or ["没有待办。原列表与编辑入口仍保留。"])
+            for todo_id, text in rows:
+                item = QListWidgetItem(text)
+                item.setData(Qt.ItemDataRole.UserRole, todo_id)
+                self.window.todos.addItem(item)
+                if todo_id == selected_id:
+                    self.window.todos.setCurrentItem(item)
+            if not rows:
+                self.window.todos.addItem("没有待办，点击添加。")
+        self.update_todo_buttons()
         water = self.state.water()
         self.window.water_value.setText("%d / %d ml" % (water["total"], water["goal"]))
         self.window.drink_button.setText("记录 %d ml" % water["serving"])
@@ -485,14 +624,53 @@ class IslandController:
         if TEST_MODE:
             return
         self.window.weather_button.setEnabled(False)
-        self.window.weather.setText("正在查询天气…")
-        def done(text):
-            self.window.weather.setText(mask_secrets(text))
+        self.window.weather_status.setText("正在查询天气…")
+        self._weather_view_id += 1
+        request_id = self._weather_view_id
+        city = self.app.cfg.get("city", "汕头")
+        def done(snapshot, message):
+            if request_id != self._weather_view_id:
+                return
+            if city != self.app.cfg.get("city", "汕头"):
+                snapshot, message = self.app._weather_service.cached(self.app.cfg.get("city", "汕头")), "城市已改变，请刷新"
+            self.show_weather(snapshot, message)
             self.window.weather_button.setEnabled(True)
         try:
-            self.app._get_weather(on_done=done)
+            self.app._weather_service.request(city, done, force=True)
         except Exception:
-            done("查询未能启动，请重试。")
+            done(self.app._weather_service.cached(city), "查询未能启动，请重试。")
+
+    def show_weather(self, snapshot, message=""):
+        self._weather_city = self.app.cfg.get("city", "汕头")
+        self.window.forecast.clear()
+        if snapshot is None:
+            self.window.weather.setText("暂无天气数据。")
+            self.window.weather_status.setStyleSheet("color: %s;" % MUTED)
+            self.window.weather_status.setText(message if message != "缓存" else "点击刷新；手动查询。")
+            return
+        details = [weather_summary(snapshot)]
+        if "feels_like" in snapshot:
+            details.append("体感 %g°" % snapshot["feels_like"])
+        if "humidity" in snapshot:
+            details.append("湿度 %g%%" % snapshot["humidity"])
+        self.window.weather.setText(" · ".join(details))
+        today = datetime.date.today().isoformat()
+        days = [row for row in snapshot["days"] if row["date"] >= today]
+        for row in days:
+            line = "%s  %s  %g～%g°" % (row["date"][5:], row["description"], row["low"], row["high"])
+            if "rain" in row:
+                line += "  降雨最高 %g%%" % row["rain"]
+            self.window.forecast.addItem(line)
+        if not days:
+            self.window.forecast.addItem("缓存中无当前日期的预报，请刷新。")
+        stamp = datetime.datetime.fromtimestamp(snapshot["fetched_at"]).strftime("%m-%d %H:%M")
+        stale = time.time()-snapshot["fetched_at"] >= FRESH_SECONDS
+        warning = bool(message and message != "缓存") or stale
+        status = "上次更新 %s · %s" % (stamp, "过期缓存，非实时" if stale else "缓存" if message == "缓存" else "wttr.in")
+        if message and message != "缓存":
+            status += "\n" + message
+        self.window.weather_status.setStyleSheet("color: %s;" % (ACCENT if warning else MUTED))
+        self.window.weather_status.setText(status)
 
     def query_balance(self):
         if TEST_MODE:

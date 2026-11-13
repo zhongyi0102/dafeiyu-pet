@@ -57,6 +57,7 @@ from petcore.care import CareState      # noqa: E402  主动关心引擎
 from petcore.source_launcher import desktop_launch_command  # noqa: E402
 from petcore.ocr_service import OcrService  # noqa: E402  独立 Tkinter 取字
 from petcore.island import IslandController  # noqa: E402  同进程信息岛
+from petcore.weather_service import WeatherService, summary as weather_summary
 
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
@@ -688,6 +689,8 @@ class PetApp(QObject):
         if not TEST_MODE:
             QTimer.singleShot(1000, self._ocr_service.start)
 
+        self._weather_service = WeatherService(APP_DIR, self, TEST_MODE)
+        QApplication.instance().aboutToQuit.connect(self._weather_service.stop)
         self._island = IslandController(self)
 
     def open_local_ocr(self):
@@ -795,8 +798,10 @@ class PetApp(QObject):
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=4)
             os.replace(tmp, CONFIG_PATH)
+            return True
         except Exception as ex:
             log("保存配置失败: %s" % ex, logging.ERROR)
+            return False
 
     def add_usage(self, usage):
         """把本次 usage 累加进 config.json（缓存命中/未命中/回复/合计/次数）"""
@@ -1371,6 +1376,8 @@ class PetApp(QObject):
         # 4.5) 已有提醒气泡在显示 → 本轮直接跳过，不排队重试
         try:
             island = getattr(self, "_island", None)
+            if island is not None and island._editing:
+                return True, "待办编辑中"
             if island is not None and island.active:
                 return True, "已有提醒显示中"
             pet = self.main_pet
@@ -2439,6 +2446,8 @@ class PetApp(QObject):
             if item.get("id") == entry_id:
                 item["snoozed_until"] = deadline
                 item["done"] = False
+                if kind == "todo":
+                    item["completed_at"] = 0.0
                 self.save_cfg()
                 break
         self._care_last_acked = True     # 已处理，不算忽略
@@ -2533,6 +2542,8 @@ class PetApp(QObject):
                         or current_due != expected_due):
                     return
                 item.pop("snoozed_until", None)
+                item["notified_at"] = time.time()
+                item["completed_at"] = 0.0
                 if item.get("repeat") == "once":
                     item["done"] = True
                 elif not was_snoozed or float(item.get("due") or 0) <= time.time():
@@ -2568,6 +2579,7 @@ class PetApp(QObject):
             if t.get("id") == todo_id:
                 # 重复待办已在显示成功时推进 due，确认不能终止整个规则。
                 t["done"] = t.get("repeat") == "once"
+                t["completed_at"] = time.time()
                 t.pop("snoozed_until", None)
                 self.save_cfg()
                 return
@@ -2578,26 +2590,52 @@ class PetApp(QObject):
         todos = ex.get("todos") or []
         if len(todos) >= TODO_MAX:
             return None
-        tid = "t%d" % int(time.time() * 1000 % 1000000)
+        import uuid
+        tid = "t" + uuid.uuid4().hex[:20]
         todos.append({"id": tid, "text": (text or "")[:100], "enabled": True,
                       "repeat": repeat, "at": at, "due": float(due_ts),
-                      "done": False})
+                      "done": False, "notified_at": 0.0, "completed_at": 0.0})
         ex["todos"] = todos
-        self.save_cfg()
+        if not self.save_cfg():
+            todos.pop()
+            return None
         log("[提醒] 添加待办 %s @ %s" % (tid, at))
         return tid
 
     def remove_todo(self, todo_id):
         ex = self._rem_extras()
-        ex["todos"] = [t for t in (ex.get("todos") or []) if t.get("id") != todo_id]
-        self.save_cfg()
+        previous = ex.get("todos") or []
+        ex["todos"] = [t for t in previous if t.get("id") != todo_id]
+        if not self.save_cfg():
+            ex["todos"] = previous
+            return False
+        return True
 
     def toggle_todo(self, todo_id, enabled=None):
         for t in (self._rem_extras().get("todos") or []):
             if t.get("id") == todo_id:
+                previous = t.get("enabled", True)
                 t["enabled"] = (not t.get("enabled", True)) if enabled is None else bool(enabled)
-                self.save_cfg()
-                return
+                if not self.save_cfg():
+                    t["enabled"] = previous
+                    return False
+                return True
+        return False
+
+    def edit_todo(self, todo_id, text):
+        """只修改内容，不重置到期时间、稍后状态或重复规则。"""
+        text = (text or "").strip()
+        if not text or len(text) > 100:
+            return False
+        for item in self._rem_extras().get("todos") or []:
+            if item.get("id") == todo_id:
+                previous = item["text"]
+                item["text"] = text
+                if not self.save_cfg():
+                    item["text"] = previous
+                    return False
+                return True
+        return False
 
     # ---- 自定义定时提醒 ----
     def _prepare_schedule_due(self, now):
@@ -4789,47 +4827,18 @@ class PetApp(QObject):
 
 
     def _get_weather(self, pet=None, on_done=None):
-        """查看天气：网络请求放子线程，结果通过信号回主线程。"""
-        speaker = pet or self.main_pet
-        city = self.cfg.get("city", "汕头")
-        log("天气请求城市: %s" % city)
-        if speaker is not None and not callable(on_done):
-            speaker.say("让我看看天气…")
+        """兼容原文字接口；与岛共享天气服务、缓存和并发请求。"""
         self._weather_req_id = getattr(self, "_weather_req_id", 0) + 1
         rid = self._weather_req_id
-        if callable(on_done):
-            callbacks = getattr(self, "_weather_callbacks", None)
-            if callbacks is None:
-                self._weather_callbacks = callbacks = {}
-            callbacks[rid] = on_done
-
-        def work():
-            text = ""
-            try:
-                r = requests.get(
-                    "https://wttr.in/%s?format=j1" % city,
-                    timeout=10,
-                    headers={"User-Agent": "Mozilla/5.0"},
-                )
-                log("天气接口状态: %s" % r.status_code)
-                data = r.json()
-                weather = data["current_condition"][0]
-                temp = weather["temp_C"]
-                raw_weather = (weather.get("weatherDesc") or [{}])[0].get("value", "")
-                desc = weather_cn(raw_weather)
-                tip = weather_tip(raw_weather)
-                # 认不出的天气名不硬塞英文，只说温度
-                if desc:
-                    text = "%s今天%s°，%s。%s" % (city, temp, desc, tip)
-                else:
-                    text = "%s今天%s°。%s" % (city, temp, tip)
-            except Exception as ex:
-                log("天气错误: %s: %s" % (type(ex).__name__, ex), logging.WARNING)
-                text = "天气查不到了……不是我不肯说，是它坏了"
-            self.weather_done.emit(text, rid)
-
-        import threading
-        threading.Thread(target=work, daemon=True).start()
+        def done(snapshot, message):
+            text = weather_summary(snapshot) if snapshot else message or "暂时查不到天气"
+            if snapshot and message:
+                text += "（%s）" % message
+            if callable(on_done):
+                on_done(text)
+            elif rid == self._weather_req_id:
+                self.say_main(text)
+        self._weather_service.request(self.cfg.get("city", "汕头"), done)
 
     def _on_weather_done(self, text, rid):
         """主线程：显示天气结果（丢弃过期的旧请求）。"""
@@ -4864,8 +4873,6 @@ class PetApp(QObject):
         m.addAction("看看屏幕", lambda: self._begin_region_select(pet))
         m.addAction("本地取字", self.open_local_ocr)
         m.addAction("灵动岛", lambda: self._island.open())
-        m.addAction("查看天气", lambda: self._get_weather(pet))
-        m.addAction("查看余额", lambda: self.query_balance(True))
 
         m.addSeparator()
         m.addAction("设置…", lambda: self.open_settings())
@@ -5100,6 +5107,9 @@ class PetApp(QObject):
         island = getattr(self, "_island", None)
         if island is not None:
             island.stop()
+        weather = getattr(self, "_weather_service", None)
+        if weather is not None:
+            weather.stop()
         service = getattr(self, "_ocr_service", None)
         if service is not None:
             service.stop()
