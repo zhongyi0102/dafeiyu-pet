@@ -4198,6 +4198,29 @@ class SettingsWindow(QDialog):
         self._check(lay, "开机自启", bool(cfg.get("autostart", False)),
                     lambda on: self.app.set_autostart(on))
 
+        # 独立 Tkinter 取字：只新增快捷键设置，不修改原工具界面。
+        service = self.app._ocr_service
+        _ocr_row = QHBoxLayout()
+        _ocr_label = QLabel("取字快捷键")
+        self._ocr_hotkey_edit = QLineEdit(service.config()["hotkey"].upper())
+        self._ocr_hotkey_edit.setAccessibleName("取字快捷键")
+        self._ocr_hotkey_edit.setPlaceholderText("F2 或 Ctrl+Shift+O")
+        self._ocr_hotkey_edit.setMaximumWidth(210)
+        _ocr_label.setBuddy(self._ocr_hotkey_edit)
+        _ocr_row.addWidget(_ocr_label)
+        _ocr_row.addWidget(self._ocr_hotkey_edit)
+        self._ocr_hotkey_save = QPushButton("保存快捷键")
+        self._ocr_hotkey_save.clicked.connect(self._save_ocr_hotkey)
+        self._ocr_hotkey_edit.returnPressed.connect(self._save_ocr_hotkey)
+        _ocr_row.addWidget(self._ocr_hotkey_save)
+        _ocr_row.addStretch(1)
+        lay.addLayout(_ocr_row)
+        self._ocr_hotkey_status = self._sub_hint(
+            "与看看屏幕独立；Ctrl+F2 仍退出取字服务。" + service.status)
+        lay.addWidget(self._ocr_hotkey_status)
+        service.hotkey_result.connect(self._ocr_hotkey_done)
+        service.status_changed.connect(self._ocr_hotkey_status.setText)
+
         # ---- 分隔线 ----
         lay.addWidget(self._hsep())
 
@@ -4233,6 +4256,19 @@ class SettingsWindow(QDialog):
         line = QFrame()
         line.setFrameShape(QFrame.Shape.HLine)
         return line
+
+    def _save_ocr_hotkey(self):
+        self._ocr_hotkey_save.setEnabled(False)
+        self._ocr_hotkey_status.setText("正在验证并更换快捷键…")
+        self.app._ocr_service.set_hotkey(self._ocr_hotkey_edit.text())
+
+    def _ocr_hotkey_done(self, ok, key, message):
+        self._ocr_hotkey_save.setEnabled(True)
+        self._ocr_hotkey_status.setText(message)
+        if ok:
+            self._ocr_hotkey_edit.setText(key.upper())
+        else:
+            self._ocr_hotkey_edit.setFocus()
 
     # ---- 生日：页内内联编辑 ----
     def _toggle_birthday_editor(self):

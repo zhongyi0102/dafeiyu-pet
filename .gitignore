@@ -21,6 +21,8 @@ error.log.*
 
 # 虚拟环境
 .venv/
+.ocr-venv/
+/ocr_data/
 
 # 打包产物
 build/

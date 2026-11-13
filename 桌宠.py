@@ -55,6 +55,7 @@ VOICE.log = log          # 让 pet_voice 的日志写进本程序的 error.log
 import proactive as PRO      # noqa: E402  主动搭话
 from petcore.care import CareState      # noqa: E402  主动关心引擎
 from petcore.source_launcher import desktop_launch_command  # noqa: E402
+from petcore.ocr_service import OcrService  # noqa: E402  独立 Tkinter 取字
 
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
@@ -679,6 +680,16 @@ class PetApp(QObject):
         self.tray.activated.connect(self._on_tray_activated)
         if not TEST_MODE:
             self.tray.show()
+
+        # 取字与看看屏幕是两个功能；原工具仍运行时不重复接管热键。
+        self._ocr_service = OcrService(APP_DIR, BUNDLE_DIR, self, TEST_MODE)
+        QApplication.instance().aboutToQuit.connect(self._ocr_service.stop)
+        if not TEST_MODE:
+            QTimer.singleShot(1000, self._ocr_service.start)
+
+    def open_local_ocr(self):
+        if not self._ocr_service.start(capture=True) and not TEST_MODE:
+            self.say_main(self._ocr_service.status)
 
     # ---------- 宠物集合 ----------
     def get_pet(self, pet_id):
@@ -4799,6 +4810,7 @@ class PetApp(QObject):
         self._build_action_menu(m, pet)
 
         m.addAction("看看屏幕", lambda: self._begin_region_select(pet))
+        m.addAction("本地取字", self.open_local_ocr)
         m.addAction("查看天气", lambda: self._get_weather(pet))
         m.addAction("查看余额", lambda: self.query_balance(True))
 
@@ -5026,6 +5038,9 @@ class PetApp(QObject):
 
     def quit_app(self):
         """退出：静默清理，停线程后保存配置退出。"""
+        service = getattr(self, "_ocr_service", None)
+        if service is not None:
+            service.stop()
         try:
             if self.settings_window is not None:
                 self.settings_window.close()
