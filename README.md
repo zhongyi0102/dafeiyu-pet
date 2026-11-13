@@ -2,6 +2,9 @@
 
 DeepSeek V4 Pro 二创形象「鲸鱼娘·大肥鱼」的透明桌面宠物。
 
+> 本机日常入口固定为 `E:\dafeiyu-pet\dist\大肥鱼桌宠.exe`。
+> `启动桌宠.bat` 也只启动这个 exe。源码和 `.venv` 用于开发、回归与打包；修改源码后须重新打包才会在 exe 中生效。
+
 > ### ⚠️ 素材来源与授权（务必先读）
 >
 > 本项目的**动画素材**（`sprites/anim/`，86 个动作）全部来自
@@ -97,7 +100,7 @@ pip install -r requirements.txt
 pip install PySide6
 ```
 
-双击 `启动桌宠.bat`（会自动优先使用 `.venv`），或：
+日常双击 `启动桌宠.bat`（启动 `dist\大肥鱼桌宠.exe`）。开发调试时才直接运行源码：
 
 ```bash
 python 桌宠.py
@@ -502,7 +505,7 @@ python 桌宠.py
 | `preprocess.py` / `preprocess2.py` | 素材预处理：抠图、去污、多尺寸生成 |
 | `make_zip.py` | 打源码分享包 |
 | `sprites/` | 精灵图（正面/侧面/背面 各尺寸 + 图标 + `anim/` 帧动画） |
-| `启动桌宠.bat` | 启动脚本（自动选择 `.venv` 或系统 Python） |
+| `启动桌宠.bat` | 启动脚本（仅启动 `dist\大肥鱼桌宠.exe`） |
 | `requirements.txt` | 依赖清单 |
 | `桌宠.spec` | PyInstaller 打包配置 |
 | `AGENTS.md` | 开发约定：先调研同类项目、设计给选项、输出风格 |

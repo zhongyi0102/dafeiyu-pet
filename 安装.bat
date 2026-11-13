@@ -141,7 +141,12 @@ echo      启动后请查看系统托盘（右下角）找大肥鱼
 echo      右键宠物可以打开菜单；首次使用请设置 API Key
 echo.
 timeout /t 2 >nul
-start "" ".venv\Scripts\pythonw.exe" "桌宠.py"
+if not exist "dist\大肥鱼桌宠.exe" (
+    echo      开发环境已准备好。请先打包生成 dist\大肥鱼桌宠.exe，再运行「启动桌宠.bat」。
+    pause
+    exit /b 0
+)
+start "" /d "%~dp0dist" "%~dp0dist\大肥鱼桌宠.exe"
 echo      已启动。本窗口可以关闭。
 timeout /t 3 >nul
 exit /b 0

@@ -163,6 +163,13 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+# Qt 6.12 使用 Windows 系统 ICU（未版本化符号）。PATH 中可能存在
+# Poppler 等工具的同名 ICU（版本化符号），误收集后会导致 QtCore 加载失败。
+# 不随 exe 覆盖 Windows ICU；同时去掉该错误依赖带入的数据 DLL。
+if _os.name == "nt":
+    a.binaries = [entry for entry in a.binaries
+                  if _os.path.basename(entry[0]).lower()
+                  not in ("icuuc.dll", "icudt78.dll")]
 pyz = PYZ(a.pure)
 
 exe = EXE(
