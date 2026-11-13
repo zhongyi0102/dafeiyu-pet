@@ -4830,6 +4830,7 @@ class PetApp(QObject):
                     w.raise_()
                 except Exception:
                     pass
+            w.set_animation_visible(True)
             if cfg is not None:
                 cfg["display"] = True
         else:
@@ -4837,6 +4838,7 @@ class PetApp(QObject):
                 w.hide()
             except Exception:
                 pass
+            w.set_animation_visible(False)
             if cfg is not None and not temp:
                 cfg["display"] = False
         if not temp:

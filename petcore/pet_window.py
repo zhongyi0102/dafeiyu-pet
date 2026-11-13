@@ -242,7 +242,9 @@ class PetWindow(QWidget):
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
-        self.timer.start(TICK)
+        # 初始窗口尚未显示，不依赖 hideEvent（从未 show 的窗口不会收到它）。
+        self._paused_for_hidden = True
+        self._hidden_pos_save_ms = 0
 
         # 位置防抖保存：拖动/甩抛结束后延迟 2 秒写盘，避免频繁 IO
         self._pos_save_timer = QTimer(self)
@@ -316,7 +318,10 @@ class PetWindow(QWidget):
     def _schedule_pos_save(self):
         """拖动/甩抛结束后调用：重置 2 秒防抖计时器。"""
         try:
-            self._pos_save_timer.start()
+            if self._paused_for_hidden:
+                self._hidden_pos_save_ms = POS_SAVE_DEBOUNCE_MS
+                return
+            self._pos_save_timer.start(POS_SAVE_DEBOUNCE_MS)
         except Exception:
             pass
 
@@ -655,6 +660,8 @@ class PetWindow(QWidget):
 
     def _step_frame_anim(self, dt):
         """推进帧动画（由 tick 调用，非阻塞）。"""
+        if self._paused_for_hidden:
+            return
         act = self._frame_action
         if act is None:
             return
@@ -2836,30 +2843,60 @@ class PetWindow(QWidget):
             style &= ~WS_EX_TRANSPARENT
         ctypes.windll.user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style)
 
-    def hideEvent(self, e):
-        """隐藏：暂停动画解码与 tick（省 CPU，隐藏时接近 0 占用）。
+    def set_animation_visible(self, visible):
+        """只暂停该宠物的高频任务；保留帧进度，不影响应用级提醒调度。"""
+        if visible:
+            self._paused_for_hidden = False
+            if not self.timer.isActive():
+                self.timer.start(TICK)
+            if self._hidden_pos_save_ms:
+                self._pos_save_timer.start(self._hidden_pos_save_ms)
+                self._hidden_pos_save_ms = 0
+            return
 
-        这个行为以前由「隐藏时暂停动画」开关控制，现改为永远开启；
-        旧配置里的 pause_when_hidden 字段读取时忽略（不再影响行为）。
-        """
-        super().hideEvent(e)
-        try:
-            if not self.dragging:
-                self._paused_for_hidden = True
-                if self.timer.isActive():
-                    self.timer.stop()
+        self._paused_for_hidden = True
+        self.timer.stop()
+        pending_click = self._click_timer.isActive()
+        self._click_timer.stop()
+        self.food_panel.hide()
+        if self._pos_save_timer.isActive():
+            self._hidden_pos_save_ms = max(1, self._pos_save_timer.remainingTime())
+            self._pos_save_timer.stop()
+        # 隐藏可能让鼠标释放事件丢失：取消手势，不在恢复时继续追鼠标或甩抛。
+        had_gesture = (self.dragging or self._dragging_physics
+                       or self._stroke is not None or pending_click)
+        if had_gesture:
+            self.dragging = False
+            self._dragging_physics = False
+            self.drag_offset = None
+            self.drag_start_pos = None
+            self.last_press_pos = None
+            self._press_gpos = None
+            self._press_zone = None
+            self._stroke = None
+            self._poke_pending = False
+            self.tracker.clear()
+            self.body.place(float(self.x()), float(self.y()))
+            if self._frame_action == "drag":
                 self._stop_frame_anim()
-        except Exception:
-            pass
+                self.chain_elapsed = 0.0
+            self._schedule_pos_save()
+            # 聊天窗口或另一只仍在交互时，不能解除它们的移动锁。
+            chat = getattr(self.app, "chat_window", None)
+            chat_open = chat is not None and chat.isVisible()
+            other_gesture = any(
+                pet is not self and (pet.dragging or pet._stroke is not None)
+                for pet in getattr(self.app, "pets", []))
+            if not chat_open and not other_gesture:
+                self.app.chat_paused = False
+        self.remind_hover = False
+
+    def hideEvent(self, e):
+        """隐藏时停止 tick 和帧推进；旧 pause_when_hidden 配置不再影响它。"""
+        super().hideEvent(e)
+        self.set_animation_visible(False)
 
     def showEvent(self, e):
         super().showEvent(e)
         self.app.apply_capture_exclude(self)
-        # 显示：恢复 tick 与解码
-        try:
-            if getattr(self, "_paused_for_hidden", False):
-                self._paused_for_hidden = False
-                if not self.timer.isActive():
-                    self.timer.start(TICK)
-        except Exception:
-            pass
+        self.set_animation_visible(True)
