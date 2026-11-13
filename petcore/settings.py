@@ -2224,7 +2224,6 @@ class SettingsWindow(QDialog):
 
         lay.addStretch(1)
         self._refresh_chat_hint()
-        self._refresh_memory_summary()
         self._refresh_vision_summary()
 
     # ---------- 看看屏幕：视觉配置 ----------
@@ -2542,8 +2541,6 @@ class SettingsWindow(QDialog):
                     sec.set_state("已保存", "#1a7f37")
             else:
                 sec.set_state("未保存", "#d08a00")
-        # 收起时的标题摘要跟着刷新
-        self._refresh_persona_summary()
 
     def _save_section_state(self, name, expanded):
         """把区块展开状态写进配置（只影响显示）。"""
@@ -2556,21 +2553,6 @@ class SettingsWindow(QDialog):
             self.app.save_cfg()
         except Exception as ex:
             log("保存区块状态失败: %s" % ex, logging.WARNING)
-
-    # ---------- 聊天页分组摘要 ----------
-    def _refresh_memory_summary(self):
-        """长期记忆组：标题右侧显示「N 条」。"""
-        try:
-            n = len(self.app.memory.items)
-        except Exception:
-            n = 0
-        try:
-            self._memory_section.set_summary("%d 条" % n)
-            self._memory_count.setText("当前共 %d 条记忆" % n)
-        except Exception as ex:
-            log("[%s] %s 失败: %s: %s"
-                % (__name__, "_refresh_memory_summary", type(ex).__name__, ex),
-                logging.WARNING)
 
     def _refresh_vision_summary(self):
         """看屏幕 / 视觉组：标题右侧显示「模型名 已配置」或「未配置」。"""
@@ -2588,25 +2570,6 @@ class SettingsWindow(QDialog):
         except Exception as ex:
             log("[%s] %s 失败: %s: %s"
                 % (__name__, "_refresh_vision_summary", type(ex).__name__, ex),
-                logging.WARNING)
-
-    def _refresh_persona_summary(self):
-        """人设组：标题右侧显示「无风格」或人设摘要（收起时才显示）。"""
-        try:
-            txt = (self.app.cfg.get("persona") or "").strip()
-        except Exception:
-            txt = ""
-        try:
-            if not txt:
-                self._persona_section.set_summary("无风格")
-                return
-            one = re.sub(r"\s+", " ", txt)
-            if len(one) > 18:
-                one = one[:18] + "…"
-            self._persona_section.set_summary(one)
-        except Exception as ex:
-            log("[%s] %s 失败: %s: %s"
-                % (__name__, "_refresh_persona_summary", type(ex).__name__, ex),
                 logging.WARNING)
 
 
@@ -5570,9 +5533,6 @@ class SettingsWindow(QDialog):
                 % (__name__, "reload", type(ex).__name__, ex),
                 logging.WARNING)
 
-        # 聊天页三个折叠组的标题摘要
-        self._refresh_memory_summary()
-        self._refresh_persona_summary()
         # 台词池状态行（重新打开窗口时恢复上次结果）
         try:
             self._refresh_persona_lines_status()
