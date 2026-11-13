@@ -3271,6 +3271,10 @@ def _merge_remind_extras(cfg, raw, issues):
                           [k for _l, k in TODO_REPEATS] else "daily",
                 "at": at,
                 "line": (it.get("line") or "")[:120],
+                "next_due": (float(it["next_due"])
+                             if _is_number(it.get("next_due"))
+                             and math.isfinite(it["next_due"])
+                             and it["next_due"] > 0 else 0.0),
                 "snoozed_until": (float(it["snoozed_until"])
                                    if _is_number(it.get("snoozed_until"))
                                    and math.isfinite(it["snoozed_until"])
