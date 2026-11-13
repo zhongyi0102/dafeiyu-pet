@@ -1,0 +1,79 @@
+"""灵动岛独立偏好与饮水记录；不迁移或改写桌宠原数据。"""
+import datetime
+import json
+import os
+
+
+class IslandState:
+    def __init__(self, app_dir):
+        self.path = os.path.join(app_dir, "island_state.json")
+        self.data = {"enabled": True, "water": {}}
+        try:
+            with open(self.path, encoding="utf-8") as stream:
+                loaded = json.load(stream)
+            if isinstance(loaded, dict):
+                self.data["enabled"] = loaded.get("enabled") is not False
+                if isinstance(loaded.get("water"), dict):
+                    self.data["water"] = loaded["water"]
+        except (OSError, ValueError):
+            pass
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        temporary = self.path + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as stream:
+            json.dump(self.data, stream, ensure_ascii=False, indent=2)
+        os.replace(temporary, self.path)
+
+    def set_enabled(self, enabled):
+        previous = self.data["enabled"]
+        self.data["enabled"] = bool(enabled)
+        try:
+            self.save()
+        except OSError:
+            self.data["enabled"] = previous
+            raise
+
+    def water(self, today=None):
+        today = today or datetime.date.today().isoformat()
+        previous = self.data["water"]
+        def bounded(value, default, minimum, maximum):
+            if not isinstance(value, int) or isinstance(value, bool):
+                return default
+            return max(minimum, min(maximum, value))
+        same_day = previous.get("date") == today
+        return {"date": today,
+                "goal": bounded(previous.get("goal"), 2000, 500, 6000),
+                "serving": bounded(previous.get("serving"), 250, 50, 1000),
+                "total": bounded(previous.get("total"), 0, 0, 24000) if same_day else 0,
+                "last": bounded(previous.get("last"), 0, 0, 1000) if same_day else 0}
+
+    def drink(self, undo=False, today=None):
+        previous = self.data["water"]
+        record = self.water(today)
+        if undo:
+            record["total"] = max(0, record["total"] - record["last"])
+            record["last"] = 0
+        else:
+            added = min(record["serving"], 24000 - record["total"])
+            record["total"] += added
+            record["last"] = added
+        self.data["water"] = record
+        try:
+            self.save()
+        except OSError:
+            self.data["water"] = previous
+            raise
+        return record
+
+    def set_water_options(self, goal, serving):
+        previous = self.data["water"]
+        record = self.water()
+        record.update(goal=goal, serving=serving)
+        self.data["water"] = record
+        self.data["water"] = self.water()
+        try:
+            self.save()
+        except OSError:
+            self.data["water"] = previous
+            raise

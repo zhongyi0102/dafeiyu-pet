@@ -56,6 +56,7 @@ import proactive as PRO      # noqa: E402  主动搭话
 from petcore.care import CareState      # noqa: E402  主动关心引擎
 from petcore.source_launcher import desktop_launch_command  # noqa: E402
 from petcore.ocr_service import OcrService  # noqa: E402  独立 Tkinter 取字
+from petcore.island import IslandController  # noqa: E402  同进程信息岛
 
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
@@ -686,6 +687,8 @@ class PetApp(QObject):
         QApplication.instance().aboutToQuit.connect(self._ocr_service.stop)
         if not TEST_MODE:
             QTimer.singleShot(1000, self._ocr_service.start)
+
+        self._island = IslandController(self)
 
     def open_local_ocr(self):
         if not self._ocr_service.start(capture=True) and not TEST_MODE:
@@ -1367,6 +1370,9 @@ class PetApp(QObject):
             pass
         # 4.5) 已有提醒气泡在显示 → 本轮直接跳过，不排队重试
         try:
+            island = getattr(self, "_island", None)
+            if island is not None and island.active:
+                return True, "已有提醒显示中"
             pet = self.main_pet
             if pet is not None and getattr(pet, "remind_text", ""):
                 return True, "已有提醒显示中"
@@ -1769,6 +1775,9 @@ class PetApp(QObject):
         只有关心类参与降频；待办/日程是约定，不算忽略。
         """
         try:
+            island = getattr(self, "_island", None)
+            if island is not None and island.active:
+                return  # 悬停延长时不能把仍显示的岛提醒提前判为忽略。
             kind = getattr(self, "_care_last_kind", None)
             if not kind or kind not in CARE_KINDS:
                 return
@@ -1936,6 +1945,35 @@ class PetApp(QObject):
         icon = icon or REMIND_ICONS.get(kind, REMIND_ICON_CLOCK)
         log("[提醒] %s -> %s" % (REMINDERS.get(kind, kind), text))
 
+        # 内置岛只承接已选种类；不移动宠物、不同时显示第二份气泡。
+        # 仍在原队列里记账，失败不能消耗 due / 冷却 / 每日次数。
+        island = getattr(self, "_island", None)
+        if island is not None and not TEST_MODE and kind in ("todo", "water", "stand", "eyes"):
+            ctx = {"text": text, "icon": icon, "kind": kind,
+                   "todo_id": todo_id, "schedule_id": schedule_id,
+                   "on_shown": on_shown}
+            self._remind_pending = ctx
+            delivered = False
+            try:
+                blocked, _reason = self._remind_blocked()
+                result = False if blocked else island.deliver(ctx)
+                if result is not None:
+                    delivered = bool(result)
+                    if delivered:
+                        self._care_last_kind = kind
+                        self._care_last_ts = time.time()
+                        self._care_last_acked = False
+                        if callable(on_shown):
+                            on_shown()
+                    self._finish_reminder_delivery(ctx, shown=delivered)
+                    return delivered
+                # 岛已关闭：解除接收锁，继续下方原宠物气泡流程。
+                self._remind_pending = None
+            except Exception as ex:
+                self._finish_reminder_delivery(ctx, shown=delivered)
+                log("[灵动岛] 提醒承接失败: %s" % mask_secrets(str(ex)), logging.WARNING)
+                return delivered
+
         pet = self.main_pet
         if pet is None:
             _unfire()
@@ -2006,7 +2044,9 @@ class PetApp(QObject):
         self._remind_firing = False
         if shown:
             # 只在实际显示成功后追踪气泡；接收失败不消耗缓冲时间。
-            self._remind_spacing_pet = self.main_pet
+            island = getattr(self, "_island", None)
+            self._remind_spacing_pet = (island.window if island is not None and island.active
+                                       else self.main_pet)
         if not shown:
             try:
                 if self._care is not None and ctx["kind"] in CARE_KINDS:
@@ -3539,6 +3579,9 @@ class PetApp(QObject):
     def apply_capture_exclude(self, pet=None):
         """截屏时隐藏：让系统截图/录屏 API 直接拍不到窗口；关掉开关则恢复可拍"""
         targets = [pet] if pet is not None else list(self.pets)
+        island = getattr(self, "_island", None)
+        if pet is None and island is not None:
+            targets.append(island.window)
         enabled = bool(self.is_enabled("capture_hide"))
         aff = 0x11 if enabled else 0x0  # WDA_EXCLUDEFROMCAPTURE / WDA_NONE
         for w in targets:
@@ -4745,15 +4788,20 @@ class PetApp(QObject):
         self.say_main(text)
 
 
-    def _get_weather(self, pet=None):
+    def _get_weather(self, pet=None, on_done=None):
         """查看天气：网络请求放子线程，结果通过信号回主线程。"""
         speaker = pet or self.main_pet
         city = self.cfg.get("city", "汕头")
         log("天气请求城市: %s" % city)
-        if speaker is not None:
+        if speaker is not None and not callable(on_done):
             speaker.say("让我看看天气…")
         self._weather_req_id = getattr(self, "_weather_req_id", 0) + 1
         rid = self._weather_req_id
+        if callable(on_done):
+            callbacks = getattr(self, "_weather_callbacks", None)
+            if callbacks is None:
+                self._weather_callbacks = callbacks = {}
+            callbacks[rid] = on_done
 
         def work():
             text = ""
@@ -4785,6 +4833,10 @@ class PetApp(QObject):
 
     def _on_weather_done(self, text, rid):
         """主线程：显示天气结果（丢弃过期的旧请求）。"""
+        callback = getattr(self, "_weather_callbacks", {}).pop(rid, None)
+        if callable(callback):
+            callback(text)
+            return
         if rid != getattr(self, "_weather_req_id", 0):
             return
         if text:
@@ -4811,6 +4863,7 @@ class PetApp(QObject):
 
         m.addAction("看看屏幕", lambda: self._begin_region_select(pet))
         m.addAction("本地取字", self.open_local_ocr)
+        m.addAction("灵动岛", lambda: self._island.open())
         m.addAction("查看天气", lambda: self._get_weather(pet))
         m.addAction("查看余额", lambda: self.query_balance(True))
 
@@ -4825,6 +4878,12 @@ class PetApp(QObject):
         m = QMenu(pet)
         m.addAction("显示/隐藏", lambda: self.toggle_visible(self.main_pet))
         m.addAction("回到屏幕内", lambda: pet.snap_into_screen())
+        m.addAction("打开灵动岛", lambda: self._island.open())
+        island_action = m.addAction("启用灵动岛")
+        island_action.setCheckable(True)
+        island = getattr(self, "_island", None)
+        island_action.setChecked(island.state.data["enabled"] if island else True)
+        island_action.triggered.connect(lambda _checked: self._island.toggle_enabled())
         m.addSeparator()
         # 「别吵我」：全局静默，不影响待办/日程（那是约定）
         _mute_left = 0
@@ -5038,6 +5097,9 @@ class PetApp(QObject):
 
     def quit_app(self):
         """退出：静默清理，停线程后保存配置退出。"""
+        island = getattr(self, "_island", None)
+        if island is not None:
+            island.stop()
         service = getattr(self, "_ocr_service", None)
         if service is not None:
             service.stop()
