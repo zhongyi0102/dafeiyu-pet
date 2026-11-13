@@ -611,6 +611,8 @@ class PetApp(QObject):
         self._proc_name_cache = {}
         self._last_pick = {}
         self._rem_next = {}
+        self._remind_pending = None
+        self._remind_firing = False
         # 余额查询 / 时节特效状态
         self.balance_workers = []      # 同时查询多个服务商
         self._balance_results = {}     # provider -> (ok, amount/meta/err)
@@ -1778,11 +1780,13 @@ class PetApp(QObject):
     def _care_tick(self, now=None, blocked=False):
         """每个检查周期调用一次：最多挑一条触发。
 
-        计数规则：只有 _fire_reminder 真的返回 True 才 mark_fired；
+        计数规则：只有气泡显示成功回调才 mark_fired；
         被拦住时 mark_deferred（不消耗次数、不进入正式冷却）。
         """
         try:
             if getattr(self, "_care", None) is None:
+                return
+            if self._remind_firing:
                 return
             cur = float(now if now is not None else time.time())
             self._care.roll_day(cur)
@@ -1813,19 +1817,19 @@ class PetApp(QObject):
                 return
             # 真正触发；_fire_reminder 内部还有 _in_dnd 二次判断
             fired = False
+
+            def _on_shown(k=kind):
+                shown_at = time.time()
+                self._care.mark_fired(k, shown_at)
+                # 同步旧的 _rem_next，保持设置界面显示一致。
+                self._rem_next[k] = shown_at + self._rem_minutes(k) * 60
+
             try:
-                fired = bool(self._fire_reminder(kind))
+                fired = bool(self._fire_reminder(kind, on_shown=_on_shown))
             except Exception as ex:
                 log("[关心] %s 触发异常: %s: %s"
                     % (kind, type(ex).__name__, ex), logging.WARNING)
-            if fired:
-                self._care.mark_fired(kind, cur)
-                # 同步旧的 _rem_next，保持设置界面显示一致
-                try:
-                    self._rem_next[kind] = cur + self._rem_minutes(kind) * 60
-                except Exception:
-                    pass
-            else:
+            if not fired:
                 # 被 _fire_reminder 二次判断拦住：不消耗次数
                 log("[关心] %s 被二次判断拦住，顺延（pet=%s remind_text=%r）"
                     % (kind, self.main_pet is not None,
@@ -1859,8 +1863,8 @@ class PetApp(QObject):
 
     # ---- 核心：触发一次提醒 ----
     def _fire_reminder(self, kind, text=None, title=None, icon=None, todo_id=None,
-                       schedule_id=None):
-        """触发一次提醒：走到屏幕中间 → 动作 + 气泡 + 提示音 + 系统通知。"""
+                       schedule_id=None, on_shown=None):
+        """开始提醒流程；True 只表示已接收，记账由气泡成功后的 on_shown 完成。"""
         # ===== 诊断：记录调用栈（定位重复触发来源，稳定后移除）=====
         try:
             import traceback as _tb
@@ -1902,13 +1906,18 @@ class PetApp(QObject):
             """解除「触发中」标志（所有提前返回路径都要调）。"""
             self._remind_firing = False
 
-        if text is None:
-            # 先试实时生成（开关开启时）；失败/超时/超限一律回落固定台词
-            text = self._care_live_line(kind)
-            if not text:
-                pool = REMIND_LINES.get(kind) or ["该休息一下了。"]
-                text = self._pick_line(pool, "remind_" + kind,
-                                       pool_name="%s_LINES" % kind.upper())
+        try:
+            if text is None:
+                # 先试实时生成；失败/超时/超限仍沿用原有固定台词回落。
+                text = self._care_live_line(kind)
+                if not text:
+                    pool = REMIND_LINES.get(kind) or ["该休息一下了。"]
+                    text = self._pick_line(pool, "remind_" + kind,
+                                           pool_name="%s_LINES" % kind.upper())
+        except Exception as ex:
+            _unfire()
+            log("[提醒] 台词准备失败: %s" % ex, logging.WARNING)
+            return False
         icon = icon or REMIND_ICONS.get(kind, REMIND_ICON_CLOCK)
         log("[提醒] %s -> %s" % (REMINDERS.get(kind, kind), text))
 
@@ -1934,42 +1943,62 @@ class PetApp(QObject):
             pet.remind_origin = None
 
         ctx = {"text": text, "icon": icon, "kind": kind,
-               "todo_id": todo_id, "schedule_id": schedule_id}
-        # 供「气泡超时 = 忽略」检测
-        self._care_last_kind = kind
-        self._care_last_ts = time.time()
-        self._care_last_acked = False
-
-        # 被拖拽中：不移动，直接就地提醒
-        if getattr(pet, "dragging", False):
-            self._begin_remind_at_pet(pet, ctx)
-            return True
-
-        # 隐藏中 → 先显示
+               "todo_id": todo_id, "schedule_id": schedule_id,
+               "on_shown": on_shown}
+        self._remind_pending = ctx
         try:
-            if not pet.isVisible():
-                pet.show()
-                pet.raise_()
+            # 走动被拖拽打断或隐藏冻结时，不能永久占住触发锁。
+            QTimer.singleShot(10000, lambda c=ctx: self._finish_reminder_delivery(c))
+            # 被拖拽中：不移动，直接就地提醒
+            if getattr(pet, "dragging", False):
+                self._begin_remind_at_pet(pet, ctx)
+                return True
+
+            # 隐藏中 → 先显示
+            try:
+                if not pet.isVisible():
+                    pet.show()
+                    pet.raise_()
+            except Exception as ex:
+                log("[提醒] 显示宠物失败: %s" % ex, logging.WARNING)
+
+            # 功能开关关闭：不移动，就地提醒（动作照常播）
+            if not self.is_enabled("remind_walk"):
+                self._begin_remind_at_pet(pet, ctx, animate=True)
+                return True
+
+            # 走到鼠标所在显示器的水平居中、垂直偏下
+            target = self._remind_center_target(pet)
+            if target is None:
+                self._begin_remind_at_pet(pet, ctx)
+                return True
+            tx, ty = target
+
+            # 平滑走过去（侧面朝向），到达后开始提醒。
+            pet.remind_walk_to(tx, ty, on_done=lambda c=ctx: self._begin_remind_at_pet(
+                pet, c, animate=True))
+            return True
         except Exception as ex:
-            log("[提醒] 显示宠物失败: %s" % ex, logging.WARNING)
+            self._finish_reminder_delivery(ctx)
+            log("[提醒] 触发流程失败: %s" % ex, logging.WARNING)
+            return False
 
-        # 功能开关关闭：不移动，就地提醒（动作照常播）
-        if not self.is_enabled("remind_walk"):
-            self._begin_remind_at_pet(pet, ctx, animate=True)
-            return True
-
-        # 走到鼠标所在显示器的水平居中、垂直偏下
-        target = self._remind_center_target(pet)
-        if target is None:
-            self._begin_remind_at_pet(pet, ctx)
-            return True
-        tx, ty = target
-
-        # 平滑走过去（侧面朝向），到达后开始提醒。
-        # 「减少动效」与「跨屏直达」都由 remind_walk_to 内部处理。
-        pet.remind_walk_to(tx, ty, on_done=lambda c=ctx: self._begin_remind_at_pet(
-            pet, c, animate=True))
-        return True
+    def _finish_reminder_delivery(self, ctx, shown=False):
+        """只解除当前这一轮；过期回调不能解除新提醒的触发锁。"""
+        if self._remind_pending is not ctx:
+            return
+        self._remind_pending = None
+        self._remind_firing = False
+        if not shown:
+            try:
+                if self._care is not None and ctx["kind"] in CARE_KINDS:
+                    self._care.mark_deferred(ctx["kind"])
+                pet = self.main_pet
+                if pet is not None:
+                    pet.cancel_remind_walk()
+                    self._return_pet_after_remind()
+            except Exception as ex:
+                log("[提醒] 失败流程清理异常: %s" % ex, logging.WARNING)
 
     def _remind_center_target(self, pet):
         """算提醒目标位置：鼠标所在显示器可用区的水平居中、垂直偏下。"""
@@ -1997,6 +2026,8 @@ class PetApp(QObject):
         rest_until 由气泡生命周期控制（见 pet_window 的 _sync_remind_rest），
         不再固定 +5 秒；气泡消失或点按钮并回位完成后才解除。
         """
+        if self._remind_pending is not ctx:
+            return
         text = ctx["text"]
         icon = ctx["icon"]
         kind = ctx["kind"]
@@ -2025,6 +2056,8 @@ class PetApp(QObject):
         _shown = {"done": False}
 
         def _show():
+            if self._remind_pending is not ctx:
+                return
             if _shown["done"]:
                 log("[诊断] %s 重复 _show，已忽略（防重入生效）" % kind)
                 return
@@ -2041,16 +2074,27 @@ class PetApp(QObject):
                     % (kind, " <- ".join(reversed(_fr[-5:])) or "(空)"))
             except Exception:
                 pass
+            delivered = False
             try:
-                self._show_remind_bubble(pet, text, icon, kind,
-                                         ctx.get("todo_id"),
-                                         ctx.get("schedule_id"))
+                # 延迟期间环境可能变化，显示前仍走原来的静默/总开关。
+                blocked, _reason = self._remind_blocked()
+                if blocked or pet is not self.main_pet:
+                    return
+                if self._show_remind_bubble(pet, text, icon, kind,
+                                            ctx.get("todo_id"), ctx.get("schedule_id")):
+                    delivered = True
+                    self._care_last_kind = kind
+                    self._care_last_ts = time.time()
+                    self._care_last_acked = False
+                    callback = ctx.get("on_shown")
+                    if callable(callback):
+                        callback()
             except Exception as ex:
                 log("提醒气泡失败: %s" % ex, logging.WARNING)
             finally:
                 # 气泡已显示（或失败）→ 解除「触发中」标志，
                 # 后续由 remind_text 非空继续拦住叠加
-                self._remind_firing = False
+                self._finish_reminder_delivery(ctx, shown=delivered)
                 log("[诊断] %s 气泡显示完成，_remind_firing 置 False，"
                     "remind_text=%r" % (kind,
                                         getattr(pet, "remind_text", "")[:20]))
@@ -2082,9 +2126,11 @@ class PetApp(QObject):
             pet.show_remind_bubble(text, icon, kind,
                                    hold=REMIND_BUBBLE_HOLD,
                                    todo_id=todo_id, schedule_id=schedule_id)
+            return bool(pet.remind_text) and pet._remind_active()
         except Exception as ex:
             log("提醒气泡失败: %s" % ex, logging.WARNING)
             self.say_main(text)
+            return False
 
     def _return_pet_after_remind(self):
         """提醒结束后走回提醒前的位置（用户拖拽过则不回位）。
@@ -2364,7 +2410,6 @@ class PetApp(QObject):
     def _check_todos(self, blocked, now):
         ex = self._rem_extras()
         todos = ex.get("todos") or []
-        changed = False
         for t in todos:
             if not t.get("enabled", True) or t.get("done"):
                 continue
@@ -2377,16 +2422,24 @@ class PetApp(QObject):
             # 待办用固定模板 + 内容替换，保证语气统一
             tmpl = self._pick_line(TODO_LINES, "remind_todo",
                                    pool_name="TODO_LINES")
-            self._fire_reminder("todo", text=tmpl.replace("{content}", body),
-                                icon=REMIND_ICONS["todo"], todo_id=t.get("id"))
-            # 一次性待办：标记完成；重复类：顺延到下一次
-            if t.get("repeat") == "once":
-                t["done"] = True
-            else:
-                t["due"] = self._next_due(t.get("at") or "12:00", t.get("repeat"))
-            changed = True
-        if changed:
-            self.save_cfg()
+
+            def _on_shown(item=t, expected_due=due):
+                # 走动/延迟期间删除或修改的条目不能被旧回调写回。
+                if not any(x is item for x in (self._rem_extras().get("todos") or [])):
+                    return
+                if (not item.get("enabled", True) or item.get("done")
+                        or item.get("due") != expected_due):
+                    return
+                if item.get("repeat") == "once":
+                    item["done"] = True
+                else:
+                    item["due"] = self._next_due(item.get("at") or "12:00", item.get("repeat"))
+                self.save_cfg()
+
+            if self._fire_reminder("todo", text=tmpl.replace("{content}", body),
+                                   icon=REMIND_ICONS["todo"], todo_id=t.get("id"),
+                                   on_shown=_on_shown):
+                break  # 一次只接收一条；其他到期项仍保留，不消耗。
 
     def _next_due(self, hhmm, repeat):
         """算下一次到期时间戳（每天/工作日）。"""
@@ -2409,7 +2462,8 @@ class PetApp(QObject):
     def _todo_mark_done(self, todo_id):
         for t in (self._rem_extras().get("todos") or []):
             if t.get("id") == todo_id:
-                t["done"] = True
+                # 重复待办已在显示成功时推进 due，确认不能终止整个规则。
+                t["done"] = t.get("repeat") == "once"
                 self.save_cfg()
                 return
 
@@ -2446,7 +2500,6 @@ class PetApp(QObject):
         sch = ex.get("schedules") or []
         nowdt = datetime.datetime.now()
         nowm = nowdt.hour * 60 + nowdt.minute
-        changed = False
         for it in sch:
             if not it.get("enabled", True) or it.get("done"):
                 continue
@@ -2464,15 +2517,22 @@ class PetApp(QObject):
             key = "sch_last_%s" % it.get("id")
             if self._last_pick.get(key) == nowdt.strftime("%Y-%m-%d %H:%M"):
                 continue
-            self._last_pick[key] = nowdt.strftime("%Y-%m-%d %H:%M")
             line = (it.get("line") or "").strip() or ("%s 时间到啦！" % it.get("name", "定时提醒"))
-            self._fire_reminder("schedule", text=line, icon=REMIND_ICON_CLOCK,
-                                schedule_id=it.get("id"))
-            if it.get("repeat") == "once":
-                it["done"] = True
-                changed = True
-        if changed:
-            self.save_cfg()
+
+            def _on_shown(item=it, pick_key=key,
+                          occurrence=nowdt.strftime("%Y-%m-%d %H:%M")):
+                if not any(x is item for x in (self._rem_extras().get("schedules") or [])):
+                    return
+                if not item.get("enabled", True) or item.get("done"):
+                    return
+                self._last_pick[pick_key] = occurrence
+                if item.get("repeat") == "once":
+                    item["done"] = True
+                    self.save_cfg()
+
+            if self._fire_reminder("schedule", text=line, icon=REMIND_ICON_CLOCK,
+                                   schedule_id=it.get("id"), on_shown=_on_shown):
+                break
 
     def _schedule_mark_done(self, sid):
         for it in (self._rem_extras().get("schedules") or []):
