@@ -1167,7 +1167,7 @@ class PetWindow(QWidget):
         # 30% 概率冒一句，且不与上一句重复
         # 提醒回位期间不冒（否则会把「知道了」的短回话盖掉）
         chance = st["line_chance"] if line_chance is None else line_chance
-        if getattr(self, "_suppress_turn_lines", False):
+        if getattr(self, "_suppress_turn_lines", False) or not self._is_autonomous_speaker():
             chance = 0.0
         if random.random() < chance:
             choices = [l for l in st["lines"] if l != self.last_line] or st["lines"]
@@ -1375,6 +1375,29 @@ class PetWindow(QWidget):
     def _idle_seconds(self):
         return max(0.0, time.time() - float(self.last_interact or 0))
 
+    def _is_autonomous_speaker(self):
+        """主宠负责自发冒泡；不限制 say，副宠的直接互动仍正常回应。"""
+        main = getattr(self.app, "main_pet", None)
+        return (self is main if main is not None else self.pet_id == "main")
+
+    def _visible_peer_actions(self):
+        """自动选动作时读取可见同伴；不加载帧、不新增轮询计时器。"""
+        actions, combos = set(), set()
+        for peer in getattr(self.app, "pets", []):
+            if peer is self or peer._paused_for_hidden or not peer.isVisible():
+                continue
+            # 临时回应正在播放时，不把底下暂停的待机动作当成当前表现。
+            current = peer.action if peer.action_t > 0 else peer.chain_action
+            if current:
+                actions.add(current)
+            if peer._frame_action:
+                actions.add(peer._frame_action)
+            if peer._combo:
+                combos.add(peer._combo)
+                steps = (COMBOS.get(peer._combo) or {}).get("steps") or []
+                actions.update(steps[peer._combo_step:])
+        return actions, combos
+
     def _update_idle_stage(self):
         """按久无互动时长升级状态：normal → bored → sit → sleep。"""
         sec = self._idle_seconds()
@@ -1393,7 +1416,8 @@ class PetWindow(QWidget):
                 # 睡觉：停下 + Zzz 气泡
                 self.target = None
                 self.rest_until = self._now_s() + 9999
-                self.say(random.choice(SLEEP_ZZZ_LINES))
+                if self._is_autonomous_speaker():
+                    self.say(random.choice(SLEEP_ZZZ_LINES))
             elif stage == "normal":
                 self.rest_until = 0
 
@@ -1413,10 +1437,11 @@ class PetWindow(QWidget):
         return random.choices(tiers, weights=[w[t] for t in tiers], k=1)[0]
 
     def _pick_next_action(self):
-        """先按 tier 概率选层，再按权重选动作；排除冷却中与不连续重复。"""
+        """保留权重和冷却，自动中、大动作避开可见同伴的当前表现。"""
         cats = self._category_weights()
         now = self._now_s()
         still = (self.mode == "still")
+        peer_actions, _peer_combos = self._visible_peer_actions()
 
         def pool_for(tier):
             pool, weights = [], []
@@ -1426,6 +1451,8 @@ class PetWindow(QWidget):
                 if still and spec.get("category") == "turn":
                     continue
                 if self._tier_of(name) != tier:
+                    continue
+                if tier != "small" and name in peer_actions:
                     continue
                 cw = cats.get(spec["category"], 0)
                 if cw <= 0:
@@ -1472,8 +1499,11 @@ class PetWindow(QWidget):
         if not COMBOS:
             return None
         now = self._now_s()
+        peer_actions, peer_combos = self._visible_peer_actions()
         avail = []
         for name, spec in COMBOS.items():
+            if name in peer_combos or peer_actions.intersection(spec.get("steps") or []):
+                continue
             tier = spec.get("tier", "large")
             gap = TIER_GLOBAL_GAP.get(tier, 0.0)
             last = self._tier_last.get(tier)
@@ -1557,7 +1587,8 @@ class PetWindow(QWidget):
         if not self._start_frame_anim(name):
             self._stop_frame_anim()
         # 待机时偶尔冒一句（替代原来 _maybe_idle_action 的说话分支）
-        if (name.startswith("idle_") and self.t - self.last_speak_tick >= 1500
+        if (self._is_autonomous_speaker() and name.startswith("idle_")
+                and self.t - self.last_speak_tick >= 1500
                 and self.app.is_enabled("idle_talk")):
             if random.random() < 0.06:
                 self.last_speak_tick = self.t
