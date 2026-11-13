@@ -431,6 +431,8 @@ class SettingsWindow(QDialog):
         ("proactive", "主动搭话"),
         ("voice", "语音"),
         ("general", "通用"),
+        ("local_ocr", "本地取字"),
+        ("island", "灵动岛"),
     ]
 
     # 人设台词生成完成: 成功, 消息, 池数量
@@ -613,6 +615,8 @@ class SettingsWindow(QDialog):
         self._build_proactive_page(self._pages["proactive"])
         self._build_voice_page(self._pages["voice"])
         self._build_general_page(self._pages["general"])
+        self._build_local_ocr_page(self._pages["local_ocr"])
+        self._build_island_page(self._pages["island"])
 
     def _select_page(self, key):
         for i, (k, _label) in enumerate(self.PAGES):
@@ -629,6 +633,9 @@ class SettingsWindow(QDialog):
                 self.refresh_pet_page()
         except Exception:
             pass
+
+        if 0 <= row < len(self.PAGES) and self.PAGES[row][0] == "island":
+            self._refresh_island_controls()
 
     # ---------- 通用小组件 ----------
     def _title(self, lay, text, desc=None):
@@ -4117,29 +4124,6 @@ class SettingsWindow(QDialog):
         self._check(lay, "开机自启", bool(cfg.get("autostart", False)),
                     lambda on: self.app.set_autostart(on))
 
-        # 独立 Tkinter 取字：只新增快捷键设置，不修改原工具界面。
-        service = self.app._ocr_service
-        _ocr_row = QHBoxLayout()
-        _ocr_label = QLabel("取字快捷键")
-        self._ocr_hotkey_edit = QLineEdit(service.config()["hotkey"].upper())
-        self._ocr_hotkey_edit.setAccessibleName("取字快捷键")
-        self._ocr_hotkey_edit.setPlaceholderText("F2 或 Ctrl+Shift+O")
-        self._ocr_hotkey_edit.setMaximumWidth(210)
-        _ocr_label.setBuddy(self._ocr_hotkey_edit)
-        _ocr_row.addWidget(_ocr_label)
-        _ocr_row.addWidget(self._ocr_hotkey_edit)
-        self._ocr_hotkey_save = QPushButton("保存快捷键")
-        self._ocr_hotkey_save.clicked.connect(self._save_ocr_hotkey)
-        self._ocr_hotkey_edit.returnPressed.connect(self._save_ocr_hotkey)
-        _ocr_row.addWidget(self._ocr_hotkey_save)
-        _ocr_row.addStretch(1)
-        lay.addLayout(_ocr_row)
-        self._ocr_hotkey_status = self._sub_hint(
-            "与看看屏幕独立；Ctrl+F2 仍退出取字服务。" + service.status)
-        lay.addWidget(self._ocr_hotkey_status)
-        service.hotkey_result.connect(self._ocr_hotkey_done)
-        service.status_changed.connect(self._ocr_hotkey_status.setText)
-
         # ---- 分隔线 ----
         lay.addWidget(self._hsep())
 
@@ -4175,6 +4159,79 @@ class SettingsWindow(QDialog):
         line = QFrame()
         line.setFrameShape(QFrame.Shape.HLine)
         return line
+
+    def _build_local_ocr_page(self, lay):
+        self._title(lay, "本地取字", "原 F2 截图取字工具，与看看屏幕独立；保留 Tkinter 框选与结果窗口。")
+        self._ocr_capture_btn = QPushButton("开始取字")
+        self._ocr_capture_btn.setAccessibleName("开始本地截图取字")
+        self._ocr_capture_btn.clicked.connect(lambda _=False: self.app.open_local_ocr())
+        row = QHBoxLayout()
+        row.addWidget(self._ocr_capture_btn)
+        row.addStretch(1)
+        lay.addLayout(row)
+        service = self.app._ocr_service
+        row = QHBoxLayout()
+        label = QLabel("取字快捷键")
+        self._ocr_hotkey_edit = QLineEdit(service.config()["hotkey"].upper())
+        self._ocr_hotkey_edit.setAccessibleName("取字快捷键")
+        self._ocr_hotkey_edit.setPlaceholderText("F2 或 Ctrl+Shift+O")
+        self._ocr_hotkey_edit.setMaximumWidth(210)
+        label.setBuddy(self._ocr_hotkey_edit)
+        row.addWidget(label)
+        row.addWidget(self._ocr_hotkey_edit)
+        self._ocr_hotkey_save = QPushButton("保存快捷键")
+        self._ocr_hotkey_save.clicked.connect(self._save_ocr_hotkey)
+        self._ocr_hotkey_edit.returnPressed.connect(self._save_ocr_hotkey)
+        row.addWidget(self._ocr_hotkey_save)
+        row.addStretch(1)
+        lay.addLayout(row)
+        lay.addWidget(self._sub_hint("默认 F2 取字；Ctrl+F2 仍退出取字服务。修改快捷键不改变原复制方式。"))
+        self._ocr_hotkey_status = self._sub_hint(service.status)
+        lay.addWidget(self._ocr_hotkey_status)
+        service.hotkey_result.connect(self._ocr_hotkey_done)
+        service.status_changed.connect(self._ocr_hotkey_status.setText)
+        lay.addStretch(1)
+
+    def _build_island_page(self, lay):
+        self._title(lay, "灵动岛", "由桌宠控制的顶部信息入口，不增加独立 EXE。")
+        self._island_enabled = QCheckBox("启用灵动岛")
+        self._island_enabled.setChecked(self.app._island.state.data["enabled"])
+        self._island_enabled.toggled.connect(self._set_island_enabled)
+        lay.addWidget(self._island_enabled)
+        self._island_open_btn = QPushButton("打开灵动岛")
+        self._island_open_btn.setAccessibleName("打开灵动岛")
+        self._island_open_btn.setToolTip("关闭时会先启用；不改变待办或健康提醒开关")
+        self._island_open_btn.clicked.connect(self._open_island)
+        row = QHBoxLayout()
+        row.addWidget(self._island_open_btn)
+        row.addStretch(1)
+        lay.addLayout(row)
+        lay.addWidget(self._sub_hint("包含待办、饮水、休息、天气与余额。鼠标靠近顶部胶囊展开；天气和余额只主动查询。"))
+        lay.addWidget(self._sub_hint("关闭岛后，待办和健康提醒回到原宠物气泡；间隔与免打扰仍在「提醒」页设置。"))
+        self._island_status = self._sub_hint("")
+        lay.addWidget(self._island_status)
+        self._refresh_island_controls()
+        lay.addStretch(1)
+
+    def _refresh_island_controls(self, message=None):
+        if not hasattr(self, "_island_enabled"):
+            return
+        enabled = self.app._island.state.data["enabled"]
+        self._island_enabled.blockSignals(True)
+        self._island_enabled.setChecked(enabled)
+        self._island_enabled.blockSignals(False)
+        self._island_status.setText(message or ("已启用；全屏、锁屏或截图时可能暂时隐藏。" if enabled
+                                                else "已关闭；原提醒功能仍保留。"))
+
+    def _set_island_enabled(self, enabled):
+        controller = self.app._island
+        if bool(enabled) != controller.state.data["enabled"]:
+            controller.toggle_enabled()
+        self._refresh_island_controls("开关保存失败，未改变。" if bool(enabled) != controller.state.data["enabled"] else None)
+
+    def _open_island(self):
+        self.app._island.open()
+        self._refresh_island_controls(None if self.app._island.state.data["enabled"] else "启用保存失败，请重试。")
 
     def _save_ocr_hotkey(self):
         self._ocr_hotkey_save.setEnabled(False)
@@ -5460,6 +5517,7 @@ class SettingsWindow(QDialog):
     # ---------- 刷新 ----------
     def reload(self):
         """重新读取配置并刷新所有控件（外部改了配置后调用）。"""
+        self._refresh_island_controls()
         for key, cb in getattr(self, "_feature_boxes", {}).items():
             cb.blockSignals(True)
             cb.setChecked(self.app.is_enabled(key))

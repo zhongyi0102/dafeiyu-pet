@@ -4916,8 +4916,6 @@ class PetApp(QObject):
         self._build_action_menu(m, pet)
 
         m.addAction("看看屏幕", lambda: self._begin_region_select(pet))
-        m.addAction("本地取字", self.open_local_ocr)
-        m.addAction("灵动岛", lambda: self._island.open())
 
         m.addSeparator()
         m.addAction("设置…", lambda: self.open_settings())
@@ -4930,12 +4928,6 @@ class PetApp(QObject):
         m = QMenu(pet)
         m.addAction("显示/隐藏", lambda: self.toggle_visible(self.main_pet))
         m.addAction("回到屏幕内", lambda: pet.snap_into_screen())
-        m.addAction("打开灵动岛", lambda: self._island.open())
-        island_action = m.addAction("启用灵动岛")
-        island_action.setCheckable(True)
-        island = getattr(self, "_island", None)
-        island_action.setChecked(island.state.data["enabled"] if island else True)
-        island_action.triggered.connect(lambda _checked: self._island.toggle_enabled())
         m.addSeparator()
         # 「别吵我」：全局静默，不影响待办/日程（那是约定）
         _mute_left = 0
