@@ -40,10 +40,9 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QSystemTrayIcon,
 from petcore.consts import *          # noqa: F401,F403
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
-                            GPU_AVAILABLE,
                             _FRAME_CACHE, _CHAT_THEME, _CHAT_CODE_RE,
                             _LENGTH_LINE_RE, _RECT, _LOG_READY,
-                            _coerce_pet, _default_features, _default_games,
+                            _coerce_pet, _default_features,
                             _default_pet, _default_remind_extras,
                             _default_reminders, _default_usage,
                             _excepthook, _html_escape_text, _is_number,
@@ -1765,7 +1764,7 @@ class PetWindow(QWidget):
                     return
                 self._start_chain_action(self._pick_next_action())
 
-        if self.app.chat_paused or self.app.game_active:
+        if self.app.chat_paused:
             self.update()
             return
 

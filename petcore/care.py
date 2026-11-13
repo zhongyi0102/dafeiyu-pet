@@ -80,8 +80,6 @@ class CareState:
         self.affection = 50
         self.aff_day = ""         # 当天日期（跨天重置每日上限）
         self.aff_gain_today = 0   # 当天靠聊天加了多少
-        self.aff_lose_today = 0   # 当天掉了多少
-        self.aff_last_active = "" # 最后一次互动的日期（判断久未互动）
         # 实时生成计数（阶段③）
         self.live_gen_day = ""
         self.live_gen_used = 0
@@ -136,11 +134,6 @@ class CareState:
                 self.aff_gain_today = int(data.get("aff_gain_today") or 0)
             except Exception:
                 self.aff_gain_today = 0
-            try:
-                self.aff_lose_today = int(data.get("aff_lose_today") or 0)
-            except Exception:
-                self.aff_lose_today = 0
-            self.aff_last_active = str(data.get("aff_last_active") or "")
             self.live_gen_day = str(data.get("live_gen_day") or "")
             try:
                 self.live_gen_used = int(data.get("live_gen_used") or 0)
@@ -198,8 +191,6 @@ class CareState:
         self.affection = 50
         self.aff_day = ""
         self.aff_gain_today = 0
-        self.aff_lose_today = 0
-        self.aff_last_active = ""
         self.live_gen_day = ""
         self.live_gen_used = 0
 
@@ -225,8 +216,6 @@ class CareState:
                 "affection": int(self.affection),
                 "aff_day": self.aff_day,
                 "aff_gain_today": int(self.aff_gain_today),
-                "aff_lose_today": int(self.aff_lose_today),
-                "aff_last_active": self.aff_last_active,
                 "live_gen_day": self.live_gen_day,
                 "live_gen_used": int(self.live_gen_used),
                 "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -433,10 +422,6 @@ class CareState:
     AFF_GAIN_CHAT = 1
     AFF_GAIN_CHAT_DAILY_MAX = 10
     AFF_GAIN_ACK = 2
-    AFF_LOSE_IGNORE = 1
-    AFF_LOSE_IDLE_DAY = 3
-    AFF_IDLE_DAYS = 3
-    AFF_DAILY_DOWN_MAX = 3
 
     def _aff_roll_day(self, now=None):
         """好感度的跨天重置（独立于关心计数的 day）。"""
@@ -444,7 +429,6 @@ class CareState:
         if self.aff_day != today:
             self.aff_day = today
             self.aff_gain_today = 0
-            self.aff_lose_today = 0
             return True
         return False
 
@@ -465,26 +449,10 @@ class CareState:
         self.save()
         return self.affection
 
-    def _aff_down(self, delta, now=None):
-        """掉好感（受每日掉点上限约束）。"""
-        self._aff_roll_day(now)
-        d = max(0, int(delta))
-        if d <= 0:
-            return self.affection
-        left = max(0, self.AFF_DAILY_DOWN_MAX - int(self.aff_lose_today))
-        d = min(d, left)
-        if d <= 0:
-            return self.affection
-        self.aff_lose_today = int(self.aff_lose_today) + d
-        self.affection = self._aff_clamp(self.affection - d)
-        self.save()
-        return self.affection
-
     def note_interaction(self, now=None):
-        """用户发消息：+1（每天最多 +10），并刷新最后活跃日期。"""
+        """用户发消息：+1（每天最多 +10），不互动不会扣分。"""
         try:
             self._aff_roll_day(now)
-            self.aff_last_active = self._today(now)
             if self.aff_gain_today < self.AFF_GAIN_CHAT_DAILY_MAX:
                 self.aff_gain_today = int(self.aff_gain_today) + self.AFF_GAIN_CHAT
                 self.affection = self._aff_clamp(
@@ -499,43 +467,6 @@ class CareState:
     def note_acknowledged_aff(self, now=None):
         """回应关心（点知道了）：+2。"""
         return self._aff_up(self.AFF_GAIN_ACK, now)
-
-    def note_ignored_aff(self, now=None):
-        """忽略关心：-1（受每日上限）。"""
-        return self._aff_down(self.AFF_LOSE_IGNORE, now)
-
-    def check_idle_decay(self, now=None):
-        """连续多天未互动 → 每天掉 3 点（最低到 30，不做愧疚绑架）。
-
-        返回本次掉了几点。
-        """
-        try:
-            import datetime as _dt
-            today = self._today(now)
-            if not self.aff_last_active:
-                # 从未互动过：以今天为基准，不掉
-                self.aff_last_active = today
-                self.save()
-                return 0
-            try:
-                d0 = _dt.date.fromisoformat(today)
-                d1 = _dt.date.fromisoformat(self.aff_last_active)
-            except Exception:
-                return 0
-            idle_days = (d0 - d1).days
-            if idle_days < self.AFF_IDLE_DAYS:
-                return 0
-            before = self.affection
-            self._aff_down(self.AFF_LOSE_IDLE_DAY, now)
-            got = before - self.affection
-            if got > 0:
-                _log("[好感] 已 %d 天未互动，好感 -%d（当前 %d）"
-                     % (idle_days, got, self.affection))
-            return got
-        except Exception as ex:
-            _log("[好感] 久未互动检查失败: %s: %s"
-                 % (type(ex).__name__, ex), logging.DEBUG)
-            return 0
 
     def affection_tier(self):
         """当前好感度区间名（cold / normal / clingy）。"""

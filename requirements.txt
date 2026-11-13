@@ -1,7 +1,6 @@
 PySide6>=6.5
 requests
 psutil
-pynvml
 Pillow
 pywin32
 rapidocr-onnxruntime

@@ -52,7 +52,7 @@ print()
 CFG = {
     "config_version": 2, "topmost": True, "passthrough": False, "autostart": False,
     "ds_api_key": "", "city": "重庆", "birthday": "", "animation_mode": "off",
-    "usage": mod._default_usage(), "games": mod._default_games(),
+    "usage": mod._default_usage(),
     "reminders": mod._default_reminders(), "balance_full": 20.0,
     "features": mod._default_features(),
     "pets": [{"id": "main", "size": 0.7, "x": 600, "y": 300, "mode": "still", "display": True}],

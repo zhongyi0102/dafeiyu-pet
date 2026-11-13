@@ -24,13 +24,6 @@ import time
 import traceback
 from logging.handlers import RotatingFileHandler
 
-try:
-    import pynvml
-    pynvml.nvmlInit()
-    GPU_AVAILABLE = True
-except:
-    GPU_AVAILABLE = False
-
 import requests
 
 import physics as PHYS
@@ -64,10 +57,9 @@ from petcore.care import CareState      # noqa: E402  主动关心引擎
 
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
-                            GPU_AVAILABLE,
                             _FRAME_CACHE, _CHAT_THEME, _CHAT_CODE_RE,
                             _LENGTH_LINE_RE, _RECT, _LOG_READY,
-                            _coerce_pet, _default_features, _default_games,
+                            _coerce_pet, _default_features,
                             _default_pet, _default_remind_extras,
                             _default_reminders, _default_usage,
                             _excepthook, _html_escape_text, _is_number,
@@ -503,229 +495,6 @@ def _http_error_message(status, body, kind="chat"):
 from petcore.chat import (MemoryStore, ChatWorker, SummaryWorker,   # noqa: F401
                           ChatBubble, ChatWindow, MemoryDialog)
 
-class RpsPanel(QFrame):
-    """猜拳小面板：石头剪刀布，宠物随机出（全局唯一，归属 PetApp）"""
-
-    def __init__(self, app):
-        super().__init__(None)
-        self.app = app
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
-                            | Qt.WindowType.WindowStaysOnTopHint)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setStyleSheet("""
-            QFrame { background: rgba(255,255,255,0.96); border-radius: 14px; border: 1px solid rgba(0,0,0,0.06); }
-            QPushButton { border: none; border-radius: 10px; font-size: 15px; padding: 8px 10px; background: rgba(86,134,254,0.10); }
-            QPushButton:hover { background: rgba(86,134,254,0.22); }
-            QLabel { font-size: 13px; color: #444; }
-        """)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 12, 14, 12)
-        lay.setSpacing(8)
-        self.title = QLabel("石头剪刀布，你出哪个？")
-        lay.addWidget(self.title)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        for c in RPS_CHOICES:
-            b = QPushButton(f"{RPS_EMOJI[c]} {c}")
-            b.setFixedHeight(44)
-            b.clicked.connect(lambda _, x=c: self.app.rps_play(x))
-            row.addWidget(b)
-        lay.addLayout(row)
-        self.result = QLabel("")
-        self.result.setWordWrap(True)
-        lay.addWidget(self.result)
-        bottom = QHBoxLayout()
-        bottom.addStretch(1)
-        close = QPushButton("关闭")
-        close.setFixedSize(64, 30)
-        close.clicked.connect(self.close_panel)
-        bottom.addWidget(close)
-        lay.addLayout(bottom)
-        self.setFixedSize(330, 208)
-
-        # 60 秒无操作自动关闭
-        self._idle_timer = QTimer(self)
-        self._idle_timer.setSingleShot(True)
-        self._idle_timer.setInterval(60000)
-        self._idle_timer.timeout.connect(self.close_panel)
-        self._filter_installed = False
-        self.hide()
-
-    def show_at(self, pet):
-        self.title.setText("石头剪刀布，你出哪个？")
-        self.result.setText("")
-        self.move(int(pet.x() + pet.width() / 2 - self.width() / 2),
-                  int(pet.y() - self.height() - 8))
-        if not TEST_MODE:
-            self.show()
-            self.raise_()
-        app = QApplication.instance()
-        if app is not None and not self._filter_installed:
-            app.installEventFilter(self)
-            self._filter_installed = True
-        self._idle_timer.start()
-
-    def _detach_filter(self):
-        self._idle_timer.stop()
-        if self._filter_installed:
-            app = QApplication.instance()
-            if app is not None:
-                app.removeEventFilter(self)
-            self._filter_installed = False
-
-    def close_panel(self):
-        """点面板外 / 按 Esc / 60 秒无操作都走这里，统一复位游戏状态"""
-        self._detach_filter()
-        self.hide()
-        if self.app is not None:
-            self.app._close_rps()
-
-    def eventFilter(self, obj, event):
-        et = event.type()
-        if et == QEvent.Type.MouseButtonPress:
-            try:
-                inside = self.geometry().contains(event.globalPosition().toPoint())
-            except Exception:
-                inside = False
-            if not inside:
-                self.close_panel()
-                return False
-            self._idle_timer.start()
-        elif et == QEvent.Type.KeyPress:
-            if event.key() == Qt.Key.Key_Escape:
-                self.close_panel()
-                return True
-            self._idle_timer.start()
-        return False
-
-
-class CatchGameWindow(QWidget):
-    """接食物小游戏：全屏透明窗口，鼠标左右控制大肥鱼接住掉落的食物"""
-
-    def __init__(self, app):
-        super().__init__(None)
-        self.app = app
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
-                            | Qt.WindowType.WindowStaysOnTopHint)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setMouseTracking(True)
-        # 覆盖「宠物所在的那块屏幕」（多屏时不再固定主屏）
-        pet = app.main_pet
-        screen = None
-        try:
-            if pet is not None:
-                screen = pet.screen()
-            if screen is None:
-                cpos = QApplication.primaryScreen().availableGeometry().center()
-                screen = QApplication.screenAt(cpos) or QApplication.primaryScreen()
-        except Exception:
-            screen = QApplication.primaryScreen()
-        self._screen_geo = screen.geometry()
-        self._origin = self._screen_geo.topLeft()
-        self.setGeometry(self._screen_geo)
-        self.W, self.H = self._screen_geo.width(), self._screen_geo.height()
-        pet = app.main_pet
-        self.sprites = pet.sprites if pet is not None else {}
-        self.cur_h = pet.cur_h if pet is not None else int(340 * 0.7)
-        self.pet_h = int(min(190, self.H * 0.28))
-        src = self.sprites.get(("正面", self.cur_h))
-        self.pet_w = int(self.pet_h * src.width() / max(1, src.height())) if src else 120
-        self.foods = []
-        self.score = 0
-        self.missed = 0
-        self.mouse_x = self.W / 2
-        self.start_t = time.time()
-        self.last_t = self.start_t
-        self.next_spawn = 0.0
-        self.finished = False
-        self._timer = QTimer(self)
-        self._timer.setInterval(16)
-        self._timer.timeout.connect(self._tick)
-
-    def start(self):
-        if TEST_MODE:
-            return
-        self.show()
-        self.raise_()
-        self.setFocus()
-        self._timer.start()
-
-    def _tick(self):
-        now = time.time()
-        dt = max(0.001, min(0.05, now - self.last_t))
-        self.last_t = now
-        if now - self.start_t >= CATCH_DURATION:
-            self.finish()
-            return
-        if now >= self.next_spawn:
-            self.foods.append({
-                "emoji": random.choice(FOODS),
-                "x": random.uniform(60, self.W - 60),
-                "y": -30.0,
-                "vy": random.uniform(220, 400),
-            })
-            self.next_spawn = now + random.uniform(0.35, 0.75)
-
-        pet_cx = self.mouse_x
-        pet_top = self.H - self.pet_h - 24
-        keep = []
-        for f in self.foods:
-            f["y"] += f["vy"] * dt
-            caught = (f["y"] + 26 >= pet_top and f["y"] <= pet_top + 50 and
-                      abs(f["x"] - pet_cx) <= self.pet_w / 2 + 12)
-            if caught:
-                self.score += 1
-                continue
-            if f["y"] > self.H + 40:
-                self.missed += 1
-                continue
-            keep.append(f)
-        self.foods = keep
-        self.update()
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        left = max(0, int(CATCH_DURATION - (time.time() - self.start_t)))
-        p.setPen(QColor(60, 60, 90))
-        p.setFont(QFont("Microsoft YaHei UI", 18, QFont.Weight.Bold))
-        p.drawText(QRectF(0, 24, self.W, 40), Qt.AlignmentFlag.AlignCenter,
-                   f"接到 {self.score} 个    剩余 {left} 秒")
-        p.setFont(QFont("Microsoft YaHei UI", 11))
-        p.setPen(QColor(120, 120, 140))
-        p.drawText(QRectF(0, 62, self.W, 30), Qt.AlignmentFlag.AlignCenter,
-                   "鼠标左右移动控制大肥鱼，接住掉落的食物（Esc 提前结束）")
-        p.setFont(QFont("Segoe UI Emoji", 30))
-        p.setPen(QColor(40, 40, 60))
-        for f in self.foods:
-            p.drawText(QRectF(f["x"] - 24, f["y"] - 24, 48, 48),
-                       Qt.AlignmentFlag.AlignCenter, f["emoji"])
-        src = self.sprites.get(("正面", self.cur_h))
-        if src:
-            x = self.mouse_x - self.pet_w / 2
-            y = self.H - self.pet_h - 24
-            p.drawPixmap(QRectF(x, y, self.pet_w, self.pet_h), src,
-                         QRectF(0, 0, src.width(), src.height()))
-        p.end()
-
-    def mouseMoveEvent(self, e):
-        self.mouse_x = e.position().x()
-        self.update()
-
-    def keyPressEvent(self, e):
-        if e.key() == Qt.Key.Key_Escape:
-            self.finish()
-
-    def finish(self):
-        if self.finished:
-            return
-        self.finished = True
-        self._timer.stop()
-        self.hide()
-        self.app._catch_finished(self.score)
-
-
 # ===== 设置窗口（已拆分到 petcore.settings）=====
 from petcore.settings import SettingsWindow   # noqa: F401
 
@@ -743,7 +512,7 @@ class PetApp(QObject):
     # 主动搭话：模型返回结果回主线程（line, 是否回来打招呼）
     pro_active_say = Signal(str, bool)
     """全局唯一的东西：配置、托盘、菜单、聊天、记忆、提醒、节日、截屏守卫、
-    系统监控、小游戏、用量。持有 1~N 个 PetWindow。"""
+    用量。持有 1~N 个 PetWindow。"""
 
     def __init__(self):
         self.cfg, migrated = load_config_safe()
@@ -803,16 +572,11 @@ class PetApp(QObject):
         self.main_pet = None
         self.chat_window = None
         self.memory_dialog = None
-        self.rps_panel = None
-        self.catch_win = None
         # 全局键盘拦截：提醒气泡期间 Enter/Esc 优先给「知道了 / 稍后」
         self._key_filter_installed = False
         self._install_remind_key_filter()
         self._chat_paused = False
-        self.game_active = False
-        self.game_had_pet_visible = True
         self._capture_hidden = False
-        self._game_hidden = False
         # 主动陪伴状态
         # ---- 主动搭话 ----
         self._pro_tracker = PRO.StateTracker()
@@ -846,8 +610,6 @@ class PetApp(QObject):
         self._proc_name_cache = {}
         self._last_pick = {}
         self._rem_next = {}
-        self._t = 0
-        self.last_system_check = 0
         # 余额查询 / 时节特效状态
         self.balance_workers = []      # 同时查询多个服务商
         self._balance_results = {}     # provider -> (ok, amount/meta/err)
@@ -879,19 +641,10 @@ class PetApp(QObject):
         if self.is_enabled("reminders"):
             self._rem_timer.start(1000)
 
-        # 系统监控（10 秒节流在方法内）
-        self._sys_timer = QTimer()
-        self._sys_timer.timeout.connect(self._sys_tick)
-        if self.is_enabled("system_monitor"):
-            self._sys_timer.start(TICK)
-
         # 主动陪伴（每 PROACTIVE_CHECK_SEC 检查一次）
         self._proactive_timer = QTimer()
         self._proactive_timer.timeout.connect(self._proactive_tick)
         self._proactive_timer.start(PROACTIVE_CHECK_SEC * 1000)
-
-        # 小游戏面板
-        self.rps_panel = RpsPanel(self)
 
         # 节日台词：启动 3 秒后说一次，之后每个整点说一次
         self._festival_timer = QTimer()
@@ -1104,8 +857,7 @@ class PetApp(QObject):
                     out.append(int(w.winId()))
                 except Exception:
                     pass
-            for attr in ("settings_window", "chat_window", "memory_dialog",
-                         "rps_panel", "catch_win"):
+            for attr in ("settings_window", "chat_window", "memory_dialog"):
                 w = getattr(self, attr, None)
                 if w is not None:
                     try:
@@ -1180,7 +932,7 @@ class PetApp(QObject):
             if _busy and _why != "空闲/离开":
                 return
         except Exception:
-            if self.game_active or self.chat_paused or self._in_dnd():
+            if self.chat_paused or self._in_dnd():
                 return
         pet = self.main_pet
         if pet is None or not pet.isVisible():
@@ -1551,9 +1303,7 @@ class PetApp(QObject):
         return nowm >= start or nowm < end      # 跨午夜
 
     def _notification_paused(self):
-        """系统层面是否该暂停提醒：全屏程序 / 演示模式 / 小游戏。"""
-        if self.game_active:
-            return True
+        """系统层面是否该暂停提醒：全屏程序 / 演示模式。"""
         if not self.is_enabled("remind_dnd"):
             return False
         try:
@@ -1588,8 +1338,6 @@ class PetApp(QObject):
         except Exception:
             pass
         # 3) 全屏 / 游戏 / 演示模式
-        if self.game_active:
-            return True, "小游戏中"
         try:
             if self._notification_paused():
                 return True, "全屏/演示模式"
@@ -2022,7 +1770,6 @@ class PetApp(QObject):
             self._care_last_kind = None
             if self._care is not None:
                 self._care.note_ignored(kind)
-                self._care.note_ignored_aff()
         except Exception as ex:
             log("[关心] 忽略检测失败: %s: %s"
                 % (type(ex).__name__, ex), logging.DEBUG)
@@ -2042,11 +1789,6 @@ class PetApp(QObject):
             self._care_check_ignored(cur)
             # 记忆回访（阶段④）：每天最多 2 次
             self._care_revisit_tick(cur)
-            # 好感度：连续多天未互动则衰减（最低到 30）
-            try:
-                self._care.check_idle_decay(cur)
-            except Exception:
-                pass
             # 时间窗口（sleep/meal）按真实本地时间判断
             now_dt = datetime.datetime.fromtimestamp(cur)
             cands = self._care_candidates(now_dt)
@@ -2068,7 +1810,7 @@ class PetApp(QObject):
                 log("[关心] %s 顺延（提醒总开关阻塞）" % kind)
                 self._care.mark_deferred(kind, cur)
                 return
-            # 真正触发；_fire_reminder 内部还有 game_active/_in_dnd 二次判断
+            # 真正触发；_fire_reminder 内部还有 _in_dnd 二次判断
             fired = False
             try:
                 fired = bool(self._fire_reminder(kind))
@@ -2134,9 +1876,6 @@ class PetApp(QObject):
             pass
         if not self.is_enabled("reminders"):
             log("[提醒] %s 被跳过（功能关闭）" % kind)
-            return False
-        if self.game_active:
-            log("[提醒] %s 被跳过（小游戏中）" % kind)
             return False
         if self._in_dnd():
             log("[提醒] %s 被跳过（免打扰时段）" % kind)
@@ -2858,120 +2597,7 @@ class PetApp(QObject):
         self._last_pick[key] = pick
         return pick
 
-    # ---------- 系统监控 ----------
-    def _sys_tick(self):
-        self._t += 1
-        self.check_system_status()
-
-    def check_system_status(self):
-        if not self.is_enabled("system_monitor"):
-            return
-        now = self._t * TICK
-        if now - self.last_system_check < 10000:
-            return
-        self.last_system_check = now
-
-        cpu = psutil.cpu_percent()
-        if cpu >= 90:
-            self.say_main("CPU跑满了！笨蛋，再这样我就卡死了")
-            return
-
-        ram = psutil.virtual_memory().percent
-        if ram >= 95:
-            self.say_main("内存爆了！快关点没用的……别把我关了")
-            return
-
-        if GPU_AVAILABLE:
-            try:
-                handle = pynvml.nvmlDeviceGetHandleByIndex(0)
-                temp = pynvml.nvmlDeviceGetTemperature(handle, pynvml.NVML_TEMPERATURE_GPU)
-                if temp > 80:
-                    self.say_main("鱼鳍快熟了……笨蛋，让我凉快一下")
-            except Exception as e:
-                log("GPU读取失败: %s" % e, logging.WARNING)
-
-    # ---------- 小游戏 ----------
-    def _open_rps(self):
-        if self.game_active:
-            return
-        self.game_active = True
-        self.chat_paused = True
-        self.rps_panel.show_at(self.main_pet)
-
-    def rps_play(self, choice):
-        pet_pick = random.choice(RPS_CHOICES)
-        player_win = RPS_BEATS[choice] == pet_pick
-        pet_win = RPS_BEATS[pet_pick] == choice
-        g = self.cfg["games"]
-        g["rps_total"] = int(g.get("rps_total", 0)) + 1
-        if pet_win:
-            g["rps_win"] = int(g.get("rps_win", 0)) + 1
-        self.save_cfg()
-        if player_win:
-            text = self._pick_line(RPS_LOSE_LINES, "rps_lose",
-                               pool_name="RPS_LOSE_LINES")
-            result = "你赢了"
-        elif pet_win:
-            text = self._pick_line(RPS_WIN_LINES, "rps_win",
-                               pool_name="RPS_WIN_LINES")
-            result = "我赢了"
-        else:
-            text = self._pick_line(RPS_TIE_LINES, "rps_tie",
-                               pool_name="RPS_TIE_LINES")
-            result = "平局"
-        self.rps_panel.result.setText(
-            f"你出 {RPS_EMOJI[choice]}{choice}，我出 {RPS_EMOJI[pet_pick]}{pet_pick} → {result}\n"
-            f"我共赢了 {g['rps_win']} 局 / 共 {g['rps_total']} 局")
-        if self.main_pet is not None:
-            self.main_pet._play_temp("sway", total=0.8)
-        self.say_main(text)
-
-    def _close_rps(self):
-        if self.rps_panel:
-            self.rps_panel._detach_filter()
-            self.rps_panel.hide()
-        self.game_active = False
-        self.chat_paused = False
-
-    def _open_catch(self):
-        if self.game_active:
-            return
-        self.game_active = True
-        self.chat_paused = True
-        self.game_had_pet_visible = any(w.isVisible() for w in self.pets)
-        self._game_hidden = True
-        for w in self.pets:
-            self.set_visible(w.pet_id, False, "game")
-        self.catch_win = CatchGameWindow(self)
-        self.catch_win.start()
-
-    def _catch_finished(self, score):
-        self.catch_win = None
-        self._game_hidden = False
-        self.game_active = False
-        self.chat_paused = False
-        g = self.cfg["games"]
-        g["catch_last"] = int(score)
-        best = int(g.get("catch_best", 0))
-        if score > best:
-            g["catch_best"] = int(score)
-            best = int(score)
-        self.save_cfg()
-        if self.game_had_pet_visible:
-            for w in self.pets:
-                if w.pet.get("display", True):
-                    self.set_visible(w.pet_id, True, "game")
-        if self.main_pet is not None:
-            self.main_pet._set_dir("down", 1)
-        self.say_main(self._pick_line([s.format(n=score) for s in CATCH_SCORE_LINES], "catch"))
-        box = QMessageBox(self.main_pet)
-        box.setWindowTitle("接食物")
-        box.setIcon(QMessageBox.Icon.Information)
-        box.setText(f"接到 {score} 个食物！\n历史最高：{best}")
-        box.setStandardButtons(QMessageBox.StandardButton.Ok)
-        box.exec()
-
-# ---------- 动作点播 ----------
+    # ---------- 动作点播 ----------
     def play_action(self, pet=None, name=None):
         """点播一个动作（菜单「动作」用）；移动类会真实走一段。"""
         pet = pet or self.main_pet
@@ -3172,12 +2798,6 @@ class PetApp(QObject):
                         self._rem_timer.start(1000)
                 else:
                     self._rem_timer.stop()
-            elif key == "system_monitor":
-                if on:
-                    if not self._sys_timer.isActive():
-                        self._sys_timer.start(TICK)
-                else:
-                    self._sys_timer.stop()
             elif key == "festival_lines":
                 if on:
                     if not self._festival_timer.isActive():
@@ -5037,7 +4657,7 @@ class PetApp(QObject):
     def build_menu(self, pet=None):
         """宠物右键菜单：只保留常用项，其余全部进「设置…」。
 
-        保持：模式 / 聊天 / 动作 / 小游戏 / 查看天气 / 查看余额 /
+        保持：模式 / 聊天 / 动作 / 看看屏幕 / 查看天气 / 查看余额 /
              时节特效 / 设置… / 退出
         """
         pet = pet or self.main_pet
@@ -5052,10 +4672,6 @@ class PetApp(QObject):
 
         m.addAction("聊天", self._open_chat)
         self._build_action_menu(m, pet)
-
-        gm = m.addMenu("小游戏")
-        gm.addAction("猜拳", self._open_rps)
-        gm.addAction("接食物（30 秒）", self._open_catch)
 
         m.addAction("看看屏幕", lambda: self._begin_region_select(pet))
         m.addAction("查看天气", lambda: self._get_weather(pet))
@@ -5141,7 +4757,7 @@ class PetApp(QObject):
 
         判定顺序（以 PetWindow 真实可见性为准）：
           1. 窗口真实可见 → VISIBLE
-          2. 不可见且被截屏守卫/小游戏临时隐藏 → TEMP_HIDDEN
+          2. 不可见且被截屏守卫临时隐藏 → TEMP_HIDDEN
           3. 其余不可见 → HIDDEN（配置里 display=false）
         """
         w = self.get_pet(pet_id)
@@ -5154,7 +4770,7 @@ class PetApp(QObject):
         except Exception:
             pass
         # 2) 不可见：区分临时隐藏与手动隐藏
-        if self._capture_hidden or getattr(self, "_game_hidden", False):
+        if self._capture_hidden:
             return PET_TEMP_HIDDEN
         return PET_HIDDEN
 
@@ -5194,19 +4810,16 @@ class PetApp(QObject):
         visible=True  → 显示（并写入 display=true）
         visible=False → 隐藏；reason 决定是否写配置：
                         manual / tray / settings → 写 display=false（HIDDEN）
-                        capture / game           → 不写配置（TEMP_HIDDEN）
+                        capture                  → 不写配置（TEMP_HIDDEN）
         """
         w = self.get_pet(pet_id)
         if w is None:
             return
         cfg = self._pet_cfg(pet_id)
-        temp = reason in ("capture", "game")
+        temp = reason == "capture"
         # 临时隐藏要打上"当前处于临时隐藏"的标记，get_pet_state 靠它区分
         if temp:
-            if reason == "capture":
-                self._capture_hidden = not visible
-            elif reason == "game":
-                self._game_hidden = not visible
+            self._capture_hidden = not visible
         if visible:
             if not TEST_MODE:
                 try:
@@ -5292,24 +4905,8 @@ class PetApp(QObject):
             self.quit_app()
 
     def quit_app(self):
-        """退出：静默清理（不弹任何结算框），停线程后保存配置退出"""
+        """退出：静默清理，停线程后保存配置退出。"""
         try:
-            if self.rps_panel:
-                self.rps_panel.close_panel()
-            if self.catch_win:
-                score = int(getattr(self.catch_win, "score", 0) or 0)
-                try:
-                    self.catch_win._timer.stop()
-                except Exception:
-                    pass
-                self.catch_win.hide()
-                self.catch_win = None
-                g = self.cfg.setdefault("games", _default_games())
-                g["catch_last"] = score
-                if score > int(g.get("catch_best", 0) or 0):
-                    g["catch_best"] = score
-                self.game_active = False
-                self.chat_paused = False
             if self.settings_window is not None:
                 self.settings_window.close()
                 self.settings_window = None

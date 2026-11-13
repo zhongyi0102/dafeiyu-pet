@@ -31,10 +31,9 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QSystemTrayIcon,
 from petcore.consts import *          # noqa: F401,F403
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
-                            GPU_AVAILABLE,
                             _FRAME_CACHE, _CHAT_THEME, _CHAT_CODE_RE,
                             _LENGTH_LINE_RE, _RECT, _LOG_READY,
-                            _coerce_pet, _default_features, _default_games,
+                            _coerce_pet, _default_features,
                             _default_pet, _default_remind_extras,
                             _default_reminders, _default_usage,
                             _excepthook, _html_escape_text, _is_number,
@@ -1208,7 +1207,7 @@ class SettingsWindow(QDialog):
         else:  # PET_TEMP_HIDDEN
             self.pet_vis_btn.setText(self.app.state_text(state))
             self.pet_vis_btn.setEnabled(False)
-            self.pet_vis_btn.setToolTip("当前为临时隐藏（截屏守卫或小游戏），稍后会自动恢复")
+            self.pet_vis_btn.setToolTip("当前为临时隐藏（截屏守卫），稍后会自动恢复")
 
         # 坐标 / 大小 / 模式
         for i in range(self.pet_size_box.count()):
@@ -3977,9 +3976,9 @@ class SettingsWindow(QDialog):
                 except Exception:
                     pass
             app = self.app
-            # 免打扰 / 小游戏 / 全屏 → 不弹
+            # 免打扰 / 全屏 → 不弹
             try:
-                if app.game_active or app._in_dnd() or app._notification_paused():
+                if app._in_dnd() or app._notification_paused():
                     return
             except Exception:
                 pass

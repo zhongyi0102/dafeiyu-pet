@@ -18,7 +18,7 @@ binaries = []
 hiddenimports = []
 
 # 基础依赖
-for pkg in ("psutil", "requests", "pynvml", "PIL", "yaml"):
+for pkg in ("psutil", "requests", "PIL", "yaml"):
     tmp = collect_all(pkg)
     datas += tmp[0]
     binaries += tmp[1]

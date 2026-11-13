@@ -61,19 +61,9 @@ CHAT_PATH = os.path.join(APP_DIR, "chats.json")
 MEMORY_PATH = os.path.join(APP_DIR, "memory.json")
 LOG_PATH = os.path.join(APP_DIR, "error.log")
 LOG = logging.getLogger("dafeiyu")
-# 测试模式：DFY_TEST_MODE=1 时不显示任何窗口（宠物/托盘/游戏面板），
+# 测试模式：DFY_TEST_MODE=1 时不显示宠物和托盘窗口，
 # 供自动化测试在后台跑，避免弹窗干扰桌面。业务逻辑不受影响。
 TEST_MODE = os.environ.get("DFY_TEST_MODE") == "1"
-
-try:
-    import pynvml
-    pynvml.nvmlInit()
-    GPU_AVAILABLE = True
-except Exception:
-    GPU_AVAILABLE = False
-
-
-
 
 # 默认人设：空 = 无风格。风格完全由用户在设置页「聊天 → 人设」里决定。
 DEFAULT_PERSONA = ""
@@ -833,7 +823,7 @@ PROACTIVE_LINES = {
 # ===== 宠物显示状态（唯一事实来源，不允许另存字符串/布尔值） =====
 PET_VISIBLE = "VISIBLE"          # 真实可见
 PET_HIDDEN = "HIDDEN"            # 手动隐藏（写入配置 display=false）
-PET_TEMP_HIDDEN = "TEMP_HIDDEN"  # 临时隐藏（截屏守卫 / 小游戏，不写配置）
+PET_TEMP_HIDDEN = "TEMP_HIDDEN"  # 临时隐藏（截屏守卫，不写配置）
 PET_STATE_TEXT = {
     PET_VISIBLE: "显示中",
     PET_HIDDEN: "已隐藏",
@@ -1053,15 +1043,11 @@ REVISIT_YESTERDAY_LINES = [
 AFFECTION_INIT = 50              # 初始值
 AFFECTION_MIN = 30               # 下限（不做愧疚绑架，不会更低）
 AFFECTION_MAX = 100              # 上限
-AFFECTION_DAILY_DOWN_MAX = 3     # 每天最多掉多少点
 
-# 增减规则（每项都是「每次事件的增量」）
+# 增长规则（忽略提醒、久未互动不会扣分）
 AFFECTION_GAIN_CHAT = 1          # 发一条消息
 AFFECTION_GAIN_CHAT_DAILY_MAX = 10   # 每天靠聊天最多加多少
 AFFECTION_GAIN_ACK = 2           # 回应一次关心（点「知道了」）
-AFFECTION_LOSE_IGNORE = 1        # 忽略一次关心
-AFFECTION_LOSE_IDLE_DAY = 3      # 连续 N 天未互动时每天掉多少
-AFFECTION_IDLE_DAYS = 3          # 连续多少天算「久未互动」
 
 # 区间（只影响台词池选择）
 AFFECTION_TIERS = (
@@ -1271,30 +1257,6 @@ NEUTRAL_POOLS = {
         "那就等会儿再说。",
         "好，晚点提醒你。",
     ],
-    "RPS_WIN_LINES": [
-        "这局我赢了。",
-        "我胜了。",
-        "再来一局？",
-        "承让了。",
-    ],
-    "RPS_LOSE_LINES": [
-        "这局你赢了。",
-        "我输了。",
-        "算你厉害。",
-        "再来一局。",
-    ],
-    "RPS_TIE_LINES": [
-        "这局平了。",
-        "打平了。",
-        "再来一局。",
-        "一样的。",
-    ],
-    "CATCH_SCORE_LINES": [
-        "接住了 {n} 个。",
-        "得分：{n}。",
-        "{n} 个，不错。",
-        "本局 {n} 分。",
-    ],
     # 待机/开场白（原 LINES）
     "LINES": [
         "你好呀。",
@@ -1444,42 +1406,6 @@ STROKE_LINES = [
 DRAG_THRESHOLD = 20      # 移动超过这个像素才算“拖拽”，否则可能是抚摸
 STROKE_MAX_TRAVEL = 90   # 抚摸手势的总位移上限
 STROKE_REVERSALS = 2     # 来回几次算抚摸
-
-# ===== 小游戏：猜拳 =====
-RPS_CHOICES = ["石头", "剪刀", "布"]
-RPS_EMOJI = {"石头": "✊", "剪刀": "✌️", "布": "✋"}
-RPS_BEATS = {"石头": "剪刀", "剪刀": "布", "布": "石头"}
-RPS_WIN_LINES = [
-    "哼，我赢了！还来吗？",
-    "石头剪刀布，我可是专业的。",
-    "这就是鲸鱼的预判，笨蛋。",
-    "输的人请我吃小鱼干~",
-    "赢啦，尾巴都翘起来了……才没有得意。",
-]
-RPS_LOSE_LINES = [
-    "啊……我输了，不算不算！",
-    "手滑了手滑了，再来一局！",
-    "你居然能赢我？……哼。",
-    "呜，我这是让着你的，笨蛋。",
-    "输了，得吃条小鱼干压压惊。",
-]
-RPS_TIE_LINES = [
-    "平局！再来一局啦。",
-    "想到一块去了……哼，巧合而已。",
-    "同出一样，重来重来。",
-    "默契过头了吧……才没有高兴。",
-    "这局不算，再来。",
-]
-
-# ===== 小游戏：接食物 =====
-CATCH_DURATION = 30.0     # 秒
-CATCH_SCORE_LINES = [
-    "接到 {n} 个！你还挺准的嘛。",
-    "得分 {n}！肚子有点饱了……谢啦。",
-    "{n} 个！再来一局破纪录？我等着。",
-    "只接到 {n} 个？手抖了吧，笨蛋。",
-    "{n} 个……勉强及格，下次加油。",
-]
 
 # ===== 节日 / 生日台词（想改台词直接改这里） =====
 # 节日窗口三段：ahead 提前预热几天、span 节日本身持续几天、after 过后回味几天
@@ -2918,10 +2844,6 @@ FEATURES = {
         "name": "时节特效", "group": "互动", "default": True, "needs_restart": False,
         "desc": "按日期自动播放烟花 / 飘雪 / 落叶 / 花瓣 / 月亮 / 南瓜灯",
     },
-    "system_monitor": {
-        "name": "系统监控播报", "group": "互动", "default": True, "needs_restart": False,
-        "desc": "CPU / 内存 / 显卡温度过高时冒泡提醒",
-    },
     "capture_hide": {
         "name": "截屏时隐藏", "group": "宠物", "default": True, "needs_restart": False,
         "desc": "从系统截图 / 录屏里排除，并在截图工具出现时自动隐藏（关闭后就能被拍到）",
@@ -3080,10 +3002,6 @@ def _default_usage():
             "completion_tokens": 0, "total_tokens": 0, "requests": 0}
 
 
-def _default_games():
-    return {"rps_win": 0, "rps_total": 0, "catch_best": 0, "catch_last": 0}
-
-
 def _default_reminders():
     return {k: {"on": True, "min": DEFAULT_REMIND_MIN_BY_KIND[k]} for k in REMINDERS}
 
@@ -3198,7 +3116,6 @@ def default_config():
         "turn_strength": TURN_STRENGTH_DEFAULT,
         "action_strength": ACTION_STRENGTH_DEFAULT,
         "usage": _default_usage(),
-        "games": _default_games(),
         "reminders": _default_reminders(),
         "pets": [_default_pet("main")],
     }
@@ -3518,6 +3435,10 @@ def migrate_and_validate(raw):
             feats["seasonal_fx"] = bool(sf["enabled"])
         changed = True
     cfg["features"] = feats
+    # 已移除功能的旧配置不再参与校验，写回时清理其字段。
+    if "games" in raw or (isinstance(raw.get("features"), dict)
+                          and "system_monitor" in raw["features"]):
+        changed = True
 
     # frame_anim：帧动画总开关 / 缓存上限
     fa = raw.get("frame_anim")
@@ -3784,17 +3705,6 @@ def migrate_and_validate(raw):
                 issues.append("usage.%s" % k)
     elif u is not None:
         issues.append("usage")
-
-    g = raw.get("games")
-    if isinstance(g, dict):
-        for k in cfg["games"]:
-            v = g.get(k, 0)
-            if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
-                cfg["games"][k] = v
-            else:
-                issues.append("games.%s" % k)
-    elif g is not None:
-        issues.append("games")
 
     rem = raw.get("reminders")
     if isinstance(rem, dict):
