@@ -510,6 +510,7 @@ class PetApp(QObject):
 
     # 看看屏幕 → 聊天窗口（跨线程安全：worker 线程只 emit）
     look_to_chat = Signal(str, str, str)
+    _look_event = Signal(object)
 
     # 天气查询结果回主线程（worker 线程只 emit）
     weather_done = Signal(str, int)
@@ -554,6 +555,10 @@ class PetApp(QObject):
             log("[视觉] 清除默认规则副本失败: %s: %s" % (type(ex).__name__, ex), logging.WARNING)
         # 看看屏幕结果回主线程写聊天（worker 线程只 emit）
         self.look_to_chat.connect(self._on_look_to_chat)
+        self._look_event.connect(self._on_look_event)
+        self._look_request = None
+        self._look_serial = 0
+        self._look_status = ""
         self.weather_done.connect(self._on_weather_done)
         self.pro_active_say.connect(self._on_proactive_say)
 
@@ -4750,12 +4755,81 @@ class PetApp(QObject):
             log("[看看屏幕] 截图失败: %s" % ex, logging.WARNING)
             return None, 1.0
 
+    def _new_look_request(self):
+        if self._look_request is not None:
+            self.say_main("上次看屏仍在结束，暂不重复发送。" if self._look_request["cancel"].is_set()
+                          else "正在看看屏幕；可从原菜单取消。")
+            return None
+        self._look_serial += 1
+        request = {"id": self._look_serial, "cancel": threading.Event(),
+                   "running": False, "sent": False}
+        self._look_request = request
+        return request
+
+    def _look_current(self, request):
+        return request is not None and request is self._look_request and not request["cancel"].is_set()
+
+    def _look_phase(self, request, text):
+        if self._look_current(request):
+            self._look_status = text
+            self.say_main(text)
+
+    def cancel_look_screen(self, notify=True):
+        request = self._look_request
+        if request is None:
+            return False
+        request["cancel"].set()
+        self._release_region_overlay()
+        self._restore_after_select()
+        if not request["running"]:
+            self._look_request = None
+        self._look_status = ("已取消看屏；已发出的请求可能仍计费，结果将丢弃。" if request["sent"] else
+                             "已取消看屏；不再发送后续请求。")
+        if notify:
+            self.say_main(self._look_status)
+        return True
+
+    def _on_look_event(self, envelope):
+        request, event, data = envelope
+        if request is not self._look_request:
+            return
+        if event == "ended":
+            self._look_request = None
+            return
+        if not self._look_current(request):
+            return
+        if event == "phase":
+            self._look_phase(request, data)
+        elif event == "error":
+            self._look_phase(request, data)
+        elif event == "result":
+            pil = data.get("pil")
+            if pil is not None:
+                try:
+                    self._last_shot_pil = pil.copy()
+                    self._last_shot_ts = time.time()
+                except Exception as ex:
+                    log("[看看屏幕] 缓存截图失败: %s" % type(ex).__name__, logging.WARNING)
+            self._look_phase(request, data["text"])
+            if not data.get("fallback"):
+                shot_path = ""
+                if pil is not None and (self.cfg.get("look_screen") or {}).get("save_shot"):
+                    shot_path = self._save_look_shot(pil)
+                self._on_look_to_chat("(框选)", data["text"], data.get("desc", "") + "\x00" + shot_path)
+                try:
+                    self._screen_memory.save(data.get("scene", "general"), data.get("state", ""), data["text"])
+                except Exception as ex:
+                    log("[看看屏幕] 保存看屏记忆失败: %s" % mask_secrets(str(ex)), logging.WARNING)
+
     def _begin_region_select(self, pet=None):
         """右键「看看屏幕」入口：记录前台窗口 → 检查 → 隐藏 → 框选 → 后续流程。
 
         关键：get_fg_info() 必须在框选开始前调用，否则拿到的是截图工具窗口。
         """
         speaker = pet or self.main_pet
+        if self._look_request is not None:
+            self._new_look_request()  # 忙碌反馈，不重新取前台信息或截图。
+            return False
 
         # ① 先记前台窗口（此刻焦点还在用户的应用上）
         try:
@@ -4771,14 +4845,16 @@ class PetApp(QObject):
         ok, tip = self._vision_ready_check()
         if not ok:
             self.say_main(tip)
-            return
+            return False
 
         # ③ 冷却（防止连点反复弹遮罩）
         now = time.time()
         if now - getattr(self, "_look_last", 0.0) < LOOK_SCREEN_COOLDOWN:
-            self.say_main("别急，%d 秒后再看～" % int(LOOK_SCREEN_COOLDOWN))
-            return
+            self.say_main("请等 %d 秒再看屏。" % max(1, math.ceil(LOOK_SCREEN_COOLDOWN - (now - self._look_last))))
+            return False
         self._look_last = now
+        request = self._new_look_request()
+        self._look_phase(request, "准备框选；Esc 或右键可取消。")
 
         # ④ 记住原本可见的宠物，稍后恢复
         self._look_was_visible = [w for w in self.pets if w.isVisible()]
@@ -4786,16 +4862,21 @@ class PetApp(QObject):
             self.set_visible(w.pet_id, False, "capture")
 
         # ⑤ 等窗口真正消失后再截底图（否则会拍到桌宠）
-        QTimer.singleShot(150, lambda: self._do_region_select())
+        QTimer.singleShot(150, lambda: self._do_region_select(request))
+        return True
 
-    def _do_region_select(self):
+    def _do_region_select(self, request=None):
         """截底图 → 弹遮罩。"""
+        request = request or self._look_request
+        if request is None or not self._look_current(request):
+            return
         try:
             screen = self._screen_under_cursor()
             pix, dpr = self._grab_screen_pixmap(screen)
             if pix is None or pix.isNull():
                 self._restore_after_select()
-                self.say_main("截图失败了……")
+                self._look_phase(request, "截图失败；请再次看看屏幕。")
+                self._look_request = None
                 return
             geo = screen.geometry()
             # 底图缩到逻辑尺寸显示，选区坐标即逻辑像素
@@ -4804,8 +4885,8 @@ class PetApp(QObject):
                               Qt.TransformationMode.SmoothTransformation)
             from petcore.region_select import RegionSelectOverlay
             ov = RegionSelectOverlay(disp, geo)
-            ov.selected.connect(lambda r, d=dpr, p=pix: self._on_region_selected(r, d, p))
-            ov.cancelled.connect(self._on_region_cancelled)
+            ov.selected.connect(lambda r, d=dpr, p=pix, req=request: self._on_region_selected(r, d, p, req))
+            ov.cancelled.connect(lambda req=request: self._on_region_cancelled(req))
             # 保留引用，防止被 GC
             self._region_overlay = ov
             ov.showFullScreen()
@@ -4813,8 +4894,10 @@ class PetApp(QObject):
             ov.setFocus()
         except Exception as ex:
             log("[看看屏幕] 打开框选失败: %s" % ex, logging.WARNING)
+            self._release_region_overlay()
             self._restore_after_select()
-            self.say_main("框选打不开呢……")
+            self._look_phase(request, "框选打开失败；请再次看看屏幕。")
+            self._look_request = None
 
     def _restore_after_select(self):
         """框选结束后恢复桌宠显示。"""
@@ -4841,16 +4924,24 @@ class PetApp(QObject):
                     logging.WARNING)
         self._region_overlay = None
 
-    def _on_region_cancelled(self):
+    def _on_region_cancelled(self, request=None):
         """取消：不发请求，用口吻回一句。"""
+        if request is not None and not self._look_current(request):
+            return
+        if self._look_request is not None:
+            self.cancel_look_screen()
+            return
         self._release_region_overlay()
         self._restore_after_select()
         pool = ["不看了吗？", "哼，不看就不看。", "……那你叫我看干嘛。",
                 "笨蛋主人，耍我玩呢？", "不看啦？那我自己玩去了。"]
         self.say_main(self._pick_line(pool, "look_cancel") or "不看了吗？")
 
-    def _on_region_selected(self, rect, dpr, base_pix):
+    def _on_region_selected(self, rect, dpr, base_pix, request=None):
         """框选完成：裁剪 → 缩放 → 走视觉 + 聊天两步流程。"""
+        request = request or self._look_request
+        if request is not None and (not self._look_current(request) or request["running"]):
+            return False
         try:
             region = None
             try:
@@ -4876,7 +4967,7 @@ class PetApp(QObject):
                     region = region.scaled(max(1, int(rw * k)), max(1, int(rh * k)),
                                            Qt.AspectRatioMode.KeepAspectRatio,
                                            Qt.TransformationMode.SmoothTransformation)
-                log("[看看屏幕] 发送了一张 %d×%d 的截图" % (region.width(), region.height()))
+                log("[看看屏幕] 已准备 %d×%d 选区" % (region.width(), region.height()))
             finally:
                 # 无论成功与否，立刻释放底图
                 base_pix = None
@@ -4884,13 +4975,15 @@ class PetApp(QObject):
             self._restore_after_select()
             if region is None or region.isNull():
                 self.say_main("选区怪怪的，再试一次吧")
-                return
-            self._run_look_screen(region)
+                self._look_request = None
+                return False
+            self._run_look_screen(region, request)
         except Exception as ex:
             log("[看看屏幕] 处理选区失败: %s" % ex, logging.WARNING)
             self._release_region_overlay()
             self._restore_after_select()
             self.say_main("瞧不清呢……")
+            self._look_request = None
 
     def _save_look_shot(self, pil_img):
         """把这次看屏的截图存到用户数据目录，返回路径（失败返回 ""）。
@@ -4930,7 +5023,7 @@ class PetApp(QObject):
                 % (type(ex).__name__, ex), logging.WARNING)
             return ""
 
-    def _run_look_screen(self, image):
+    def _run_look_screen(self, image, request=None):
         """两步流程：analyze_screen（视觉+OCR+场景）→ 聊天模型按人设回复。
 
         analyze_screen 内部会：
@@ -4939,12 +5032,14 @@ class PetApp(QObject):
           - 非聊天场景做 OCR，结果作为【参考文字】给视觉模型
           - 组装给聊天模型的消息（含上次看屏 + 避免重复的角度）
         """
+        request = request or self._new_look_request()
+        if request is None or not self._look_current(request) or request["running"]:
+            return False
+        request["running"] = True
         base, key, model = self._vision_cfg()
         _side, _quality, _timeout = self._vision_limits()
         _suffix, vis_tokens = self._vision_style_cfg()
-        speaker = self.main_pet
-        if speaker is not None:
-            speaker.say("看看中…")
+        self._look_phase(request, "正在处理选区并识别画面；原菜单可取消。")
 
         # QImage → PIL.Image（只在内存）
         holder = {"pil": None, "fg": getattr(self, "_look_fg_info", ("", "")),
@@ -4958,21 +5053,13 @@ class PetApp(QObject):
             image = None
             from PIL import Image as _PILImage
             holder["pil"] = _PILImage.open(io.BytesIO(raw_png)).convert("RGB")
-            # 缓存最近一次截图，供视觉工具（定位/抠图/对比等）复用
-            try:
-                self._last_shot_pil = holder["pil"].copy()
-                self._last_shot_ts = time.time()
-            except Exception:
-                pass
-            # 「把截图原图也存进聊天记录」开启时，落盘一份
-            _ls_cfg = self.cfg.get("look_screen") or {}
-            if _ls_cfg.get("save_shot"):
-                holder["shot_path"] = self._save_look_shot(holder["pil"])
+            # 缓存与可选截图保存延后到主线程接受结果，取消不能留下本次结果。
         except Exception as ex:
             log("[看看屏幕] 图片转换失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
             self.say_main("截图处理失败了呢……")
-            return
+            self._look_request = None
+            return False
 
         # 用户自定义视觉提示词（空则 None，交给场景提示词）
         _rule = (self.cfg.get("look_screen") or {}).get("vision_system") or ""
@@ -4982,17 +5069,23 @@ class PetApp(QObject):
 
         def vision_call(messages):
             """视觉请求（OpenAI 兼容 messages），返回字符串。temperature=0.2。"""
+            if request["cancel"].is_set():
+                raise InterruptedError("看屏已取消")
+            self._look_event.emit((request, "phase", "正在请求视觉识别；原菜单可取消。"))
             payload = {
                 "model": model,
                 "messages": messages,
                 "max_tokens": vis_tokens,
                 "temperature": 0.2,
             }
+            request["sent"] = True
             r = requests.post(
                 vision_join(base, "chat/completions"),
                 headers={"Authorization": "Bearer " + key,
                          "Content-Type": "application/json"},
                 json=payload, timeout=_timeout)
+            if request["cancel"].is_set():
+                raise InterruptedError("看屏已取消")
             if r.status_code != 200:
                 raise RuntimeError(_http_error_message(r.status_code, r.text,
                                                       kind="vision"))
@@ -5003,11 +5096,15 @@ class PetApp(QObject):
             if not txt and ch.get("finish_reason") == "length":
                 # token 不够，加大重试一次
                 payload["max_tokens"] = min(VISION_TOKENS_MAX, vis_tokens * 2)
+                if request["cancel"].is_set():
+                    raise InterruptedError("看屏已取消")
                 r2 = requests.post(
                     vision_join(base, "chat/completions"),
                     headers={"Authorization": "Bearer " + key,
                              "Content-Type": "application/json"},
                     json=payload, timeout=_timeout)
+                if request["cancel"].is_set():
+                    raise InterruptedError("看屏已取消")
                 if r2.status_code == 200:
                     m2 = (r2.json().get("choices") or [{}])[0].get("message") or {}
                     txt = (m2.get("content") or "").strip()
@@ -5023,26 +5120,39 @@ class PetApp(QObject):
                 fg = holder["fg"]
                 if pil is None:
                     return
+                if request["cancel"].is_set():
+                    return
                 chat_msg, scene, state = SV.analyze_screen(
                     pil, fg, self._screen_memory, vision_call,
                     is_selection=True,
                     vision_system_override=_override)
-                holder["pil"] = None
+                if request["cancel"].is_set():
+                    return
                 log("[看看屏幕] 场景=%s 状态=%s" % (scene, (state or "")[:30]))
                 if not chat_msg:
-                    self.say_main("我看了半天，没看出啥……")
+                    self._look_event.emit((request, "error", "未得到画面识别结果；请重新框选。"))
                     return
                 self._look_screen_to_chat_desc(
                     chat_msg, scene, state,
-                    shot_path=holder.get("shot_path") or "")
+                    request=request, pil=pil)
             except Exception as ex:
+                if request["cancel"].is_set():
+                    return
                 log("[看看屏幕] analyze_screen 失败: %s: %s"
-                    % (type(ex).__name__, ex), logging.WARNING)
-                self.say_main("瞧不清呢……%s" % str(ex)[:30])
+                    % (type(ex).__name__, mask_secrets(str(ex))), logging.WARNING)
+                self._look_event.emit((request, "error", "画面识别失败；请检查视觉服务后重试。"))
             finally:
                 holder["pil"] = None
+                self._look_event.emit((request, "ended", None))
 
-        threading.Thread(target=run, daemon=True).start()
+        try:
+            threading.Thread(target=run, daemon=True).start()
+            return True
+        except Exception:
+            holder["pil"] = None
+            self._look_request = None
+            self.say_main("看屏任务启动失败；请重试。")
+            return False
 
     def _look_screen_to_chat(self, title, text, ok=True, desc=None,
                              shot_path=""):
@@ -5198,18 +5308,21 @@ class PetApp(QObject):
 
 
     def _look_screen_to_chat_desc(self, chat_msg, scene="general", state="",
-                                  shot_path=""):
+                                  shot_path="", request=None, pil=None):
         """把 analyze_screen 组装好的消息交给聊天模型，用大肥鱼人设回一句。"""
         try:
             self._ask_chat_for_look(chat_msg, chat_msg, scene=scene, state=state,
-                                    shot_path=shot_path)
+                                    shot_path=shot_path, request=request, pil=pil)
         except Exception as ex:
             log("[看看屏幕] 交给聊天失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
-            self.say_main(chat_msg[:80])
+                % (type(ex).__name__, mask_secrets(str(ex))), logging.WARNING)
+            if request is not None:
+                self._look_event.emit((request, "error", "看屏回复处理失败；请重试。"))
+            else:
+                self.say_main(chat_msg[:80])
 
     def _ask_chat_for_look(self, line, desc, scene="general", state="",
-                           shot_path=""):
+                           shot_path="", request=None, pil=None):
         """把 [屏幕观察] 交给聊天模型，用大肥鱼人设回一句。
 
         - system 末尾追加 CHAT_LOOK_RULES（只在看屏路径）
@@ -5221,8 +5334,12 @@ class PetApp(QObject):
         """
         key = (self.cfg.get("ds_api_key") or "").strip()
         if not key:
-            self._look_fallback(desc, "未配置聊天 Key")
+            self._look_fallback(desc, "未配置聊天 Key", request=request, pil=pil)
             return
+        if request is not None:
+            if request["cancel"].is_set():
+                return
+            self._look_event.emit((request, "phase", "画面已识别，正在生成回复；原菜单可取消。"))
         persona = persona_from_cfg(self.cfg)
         sys_text = build_system_prompt(persona)
         try:
@@ -5255,6 +5372,10 @@ class PetApp(QObject):
                 {"role": "user", "content": user_msg},
             ]
             try:
+                if request is not None and request["cancel"].is_set():
+                    return "", "已取消"
+                if request is not None:
+                    request["sent"] = True
                 r = requests.post(
                     base_url.rstrip("/") + "/chat/completions",
                     headers={"Authorization": "Bearer " + key,
@@ -5264,6 +5385,8 @@ class PetApp(QObject):
                           "temperature": 0.9,
                           "top_p": 0.95},
                     timeout=120)
+                if request is not None and request["cancel"].is_set():
+                    return "", "已取消"
                 if r.status_code == 200:
                     try:
                         return (r.json()["choices"][0]["message"]["content"] or "").strip(), ""
@@ -5273,12 +5396,14 @@ class PetApp(QObject):
                 log("[看看屏幕] 聊天模型不可用（%s），降级显示视觉描述" % why)
                 return "", why
             except Exception as ex:
-                why = str(ex)[:40]
+                why = type(ex).__name__
                 log("[看看屏幕] 聊天请求失败（%s），降级显示视觉描述" % why)
                 return "", why
 
         def run():
             text, why = _ask_once()
+            if request is not None and request["cancel"].is_set():
+                return
             # 反套路：开头与最近 3 次撞了 → 重生成一次
             if text and recent_heads:
                 head = SV.reply_head(text)
@@ -5300,6 +5425,10 @@ class PetApp(QObject):
 
             if text:
                 text = SV.postprocess_reply(text)
+                if request is not None:
+                    self._look_event.emit((request, "result", {"text": text, "desc": desc,
+                        "scene": scene, "state": state, "pil": pil}))
+                    return
                 self.say_main(text)
                 self._look_screen_to_chat("(框选)", text, ok=True, desc=desc,
                                           shot_path=shot_path)
@@ -5309,17 +5438,23 @@ class PetApp(QObject):
                     log("[看看屏幕] 保存看屏记忆失败: %s: %s"
                         % (type(ex).__name__, ex), logging.WARNING)
             else:
-                self._look_fallback(desc, why)
+                self._look_fallback(desc, why, request=request, pil=pil)
 
-        threading.Thread(target=run, daemon=True).start()
+        if request is not None:
+            run()  # 同一个后台任务，两阶段不再另开并行任务。
+        else:
+            threading.Thread(target=run, daemon=True).start()
 
-    def _look_fallback(self, desc, why=""):
+    def _look_fallback(self, desc, why="", request=None, pil=None):
         """聊天模型不可用时：把视觉描述用人设口吻显示（不写历史）。"""
         if why:
             log("[看看屏幕] 降级原因：%s" % why)
         text = "唔……我看到了：" + (desc or "（看不清）")
         if len(text) > 120:
             text = text[:118] + "…"
+        if request is not None:
+            self._look_event.emit((request, "result", {"text": text, "fallback": True, "pil": pil}))
+            return
         # 只显示气泡，不写聊天历史
         self.say_main(text)
 
@@ -5368,7 +5503,13 @@ class PetApp(QObject):
         m.addAction("聊天", self._open_chat)
         self._build_action_menu(m, pet)
 
-        m.addAction("看看屏幕", lambda: self._begin_region_select(pet))
+        if self._look_request is not None:
+            action = m.addAction("正在结束看屏…" if self._look_request["cancel"].is_set() else "取消看看屏幕",
+                                 lambda: self.cancel_look_screen())
+            action.setEnabled(not self._look_request["cancel"].is_set())
+            action.setToolTip(self._look_status)
+        else:
+            m.addAction("看看屏幕", lambda: self._begin_region_select(pet))
 
         m.addSeparator()
         m.addAction("设置…", lambda: self.open_settings())
@@ -5617,6 +5758,7 @@ class PetApp(QObject):
     def _finish_app_exit(self):
         """仅在退出已批准后调用；保存清理后直接结束事件循环。"""
         log("[退出] 已批准，开始保存与服务清理。")
+        self.cancel_look_screen(notify=False)
         island = getattr(self, "_island", None)
         manager = getattr(island, "todo_manager", None)
         if manager is not None:

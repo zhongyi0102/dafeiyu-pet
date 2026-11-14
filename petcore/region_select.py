@@ -57,6 +57,10 @@ class RegionSelectOverlay(QWidget):
 
         # 2) 整体压暗
         p.fillRect(self.rect(), QColor(0, 0, 0, self.DIM_ALPHA))
+        p.setPen(QColor(255, 255, 255))
+        p.drawText(self.rect().adjusted(16, 16, -16, -16),
+                   Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter,
+                   "拖动框选要看的区域 · Esc / 右键取消")
 
         r = self._selection()
         if r.isNull() or r.width() <= 0 or r.height() <= 0:
@@ -149,3 +153,12 @@ class RegionSelectOverlay(QWidget):
         self.hide()
         self.cancelled.emit()
         self.close()
+
+    def closeEvent(self, event):
+        # Alt+F4 / 系统关闭也视为取消，不能让宠物一直停留在临时隐藏。
+        if not self._done:
+            self._done = True
+            self._cancelled = True
+            self._base = None
+            self.cancelled.emit()
+        super().closeEvent(event)
