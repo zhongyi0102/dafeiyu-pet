@@ -3239,6 +3239,7 @@ def _merge_remind_extras(cfg, raw, issues):
                           [k for _l, k in TODO_REPEATS] else "once",
                 "at": _valid_hhmm(it.get("at"), "12:00"),
                 "due": float(it.get("due") or 0),
+                "notify": it.get("notify") if it.get("notify") in ("text", "sound") else "sound",
                 "snoozed_until": (float(it["snoozed_until"])
                                    if _is_number(it.get("snoozed_until"))
                                    and math.isfinite(it["snoozed_until"])

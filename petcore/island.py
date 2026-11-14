@@ -591,7 +591,7 @@ class IslandWindow(QWidget):
         delivered = self.isVisible() and bool(self.remind_text)
         if not delivered:
             self.clear_reminder()
-        elif not TEST_MODE:
+        elif not TEST_MODE and ctx.get("sound", True):
             self.owner.play_reminder_sound(ctx["kind"])
         return delivered
 

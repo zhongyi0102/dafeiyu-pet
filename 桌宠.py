@@ -2054,6 +2054,14 @@ class PetApp(QObject):
         self.save_cfg()
 
     # ---- 核心：触发一次提醒 ----
+    def reminder_sound_enabled(self, kind, todo_id=None):
+        """旧记录沿用提示音；每条待办的通知选择不改变原提醒准入规则。"""
+        if kind == "todo" and todo_id:
+            item = next((row for row in self._rem_extras().get("todos") or []
+                         if row.get("id") == todo_id), None)
+            return (item or {}).get("notify", "sound") != "text"
+        return True
+
     def _fire_reminder(self, kind, text=None, title=None, icon=None, todo_id=None,
                        schedule_id=None, on_shown=None, test=False, on_result=None):
         """开始提醒流程；True 只表示已接收，记账由气泡成功后的 on_shown 完成。"""
@@ -2121,6 +2129,7 @@ class PetApp(QObject):
         if island is not None and not TEST_MODE and kind in ("todo", "water", "stand", "eyes"):
             ctx = {"text": text, "icon": icon, "kind": kind,
                    "todo_id": todo_id, "schedule_id": schedule_id,
+                   "sound": self.reminder_sound_enabled(kind, todo_id),
                    "on_shown": on_shown, "test": test, "on_result": on_result}
             self._remind_pending = ctx
             delivered = False
@@ -2328,7 +2337,13 @@ class PetApp(QObject):
             pet.show_remind_bubble(text, icon, kind,
                                    hold=REMIND_BUBBLE_HOLD,
                                    todo_id=todo_id, schedule_id=schedule_id)
-            return bool(pet.remind_text) and pet._remind_active()
+            shown = bool(pet.remind_text) and pet._remind_active()
+            if shown and not TEST_MODE and self.reminder_sound_enabled(kind, todo_id):
+                try:
+                    pet._play_remind_sound()
+                except Exception:
+                    pass  # 声音失败不影响已经成功显示的文字，也不能重复送达。
+            return shown
         except Exception as ex:
             log("提醒气泡失败: %s" % ex, logging.WARNING)
             self.say_main(text)
@@ -2784,8 +2799,10 @@ class PetApp(QObject):
                 self.save_cfg()
                 return
 
-    def add_todo(self, text, due_ts, repeat="once", at="12:00"):
+    def add_todo(self, text, due_ts, repeat="once", at="12:00", *, notify="sound"):
         """添加待办（最多 TODO_MAX 条）。"""
+        if notify not in ("text", "sound"):
+            return None
         ex = self._rem_extras()
         todos = ex.get("todos") or []
         if len(todos) >= TODO_MAX:
@@ -2794,6 +2811,7 @@ class PetApp(QObject):
         tid = "t" + uuid.uuid4().hex[:20]
         todos.append({"id": tid, "text": (text or "")[:100], "enabled": True,
                       "repeat": repeat, "at": at, "due": float(due_ts),
+                      "notify": notify,
                       "done": False, "notified_at": 0.0, "completed_at": 0.0})
         ex["todos"] = todos
         try:
@@ -2848,8 +2866,10 @@ class PetApp(QObject):
         pet = self.main_pet
         return bool(pet and pet.remind_text and pet.remind_todo_id == todo_id)
 
-    def edit_todo(self, todo_id, text, *, due_ts=None, repeat=None, at=None):
-        """默认只改内容；显式提供时间时原子重排，不改完成/确认规则。"""
+    def edit_todo(self, todo_id, text, *, due_ts=None, repeat=None, at=None, notify=None):
+        """内容/通知选择不重排；显式时间才原子重排，不改完成/确认规则。"""
+        if notify is not None and notify not in ("text", "sound"):
+            return False
         text = (text or "").strip()
         if not text or len(text) > 100:
             return False
@@ -2869,6 +2889,8 @@ class PetApp(QObject):
             if item.get("id") == todo_id:
                 previous = dict(item)
                 item["text"] = text
+                if notify is not None:
+                    item["notify"] = notify
                 if due_ts is not None:
                     item.update(due=due_ts, repeat=repeat, at=at, done=False,
                                 notified_at=0.0, completed_at=0.0)

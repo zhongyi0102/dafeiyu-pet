@@ -2130,8 +2130,7 @@ class PetWindow(QWidget):
         self._remind_fade_t0 = 0.0
         # 气泡期间保持休息
         self._sync_remind_rest()
-        # 提示音（三类不同音高）
-        self._play_remind_sound()
+        # 提示音在 PetApp 确认实际显示成功后播放，失败不可先发声。
         # 不抢焦点：Enter/Esc 由 PetApp 的全局事件过滤器处理，
         # 避免打断用户正在聊天窗口打的字。
         self.update()
@@ -2425,6 +2424,8 @@ class PetWindow(QWidget):
 
     def _play_remind_sound(self):
         """播放提醒提示音：按类型取音高，振幅低一档（真的更轻）。"""
+        if TEST_MODE:
+            return
         freq, dur, amp = self.REMIND_SOUNDS.get(
             self.remind_kind or "", self.REMIND_SOUNDS["_neutral"])
         try:
