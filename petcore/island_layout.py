@@ -22,7 +22,7 @@ def display_options(value):
     return result
 
 
-def placement(area, options, expanded=False, reminder=False, minimal=False):
+def placement(area, options, expanded=False, reminder=False, minimal=False, content_height=None):
     """返回逻辑坐标 (x, y, width, height)；用最大提醒面板预留移动范围。"""
     x, y, width, height = area
     options = display_options(options)
@@ -31,7 +31,10 @@ def placement(area, options, expanded=False, reminder=False, minimal=False):
     free_w, free_h = max(1, width - 2 * gap), max(1, height - 2 * gap)
     panel_w, panel_h = min(round(460 * scale), free_w), min(round(540 * scale), free_h)
     if expanded:
-        w, h = panel_w, min(round((540 if reminder else 410) * scale), free_h)
+        normal_height = 540 if reminder else 410
+        if not reminder and content_height is not None:
+            normal_height = max(120, min(410, content_height))
+        w, h = panel_w, min(round(normal_height * scale), free_h)
     elif options["dock"] == "top":
         w, h = min(round(280 * scale), free_w), min(round(44 * scale), free_h)
     else:

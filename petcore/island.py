@@ -18,7 +18,7 @@ from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
 from petcore.island_state import IslandState
 from petcore.island_layout import placement, select_screen, screen_identity, offset_for_delta
 from petcore.island_avoidance import WindowsAvoidance
-from petcore.todo_manager import TodoForm, TodoManagerWindow, todo_rows, todo_summary, fill_todo_list
+from petcore.todo_manager import TodoManagerWindow, todo_rows, todo_summary, fill_todo_list
 from petcore.weather_service import summary as weather_summary, FRESH_SECONDS
 
 
@@ -138,32 +138,25 @@ class IslandWindow(QWidget):
         self.tabs = QTabWidget()
         self.tabs.setStyleSheet("QStackedWidget { background: transparent; }")
         self.tabs.setMinimumWidth(0)
+        self.tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         content.addWidget(self.tabs)
         self.todos = QListWidget()
         self.todos.setAccessibleName("最近三项待处理待办")
         self.todos.setObjectName("IslandTodoPreview")
-        self.todos.setFixedHeight(150)
         self.todos.setWordWrap(True)
-        page, layout = self.page("待办")
+        self.todo_page, layout = self.page("待办")
         self.todo_count = self.hint("最近待处理", layout)
         layout.addWidget(self.todos)
+        self.todo_empty = self.hint("暂无待办", layout)
         self.todo_actions = QWidget()
         row = QHBoxLayout(self.todo_actions)
         row.setContentsMargins(0, 0, 0, 0)
-        self.todo_add = self.button("快速添加", owner.add_todo, row)
-        self.todo_edit = self.button("查看详情", owner.edit_todo, row)
-        self.button("查看全部", owner.open_todo_manager, row)
+        self.todo_add = self.button("添加", owner.add_todo, row)
+        self.button("全部待办", owner.open_todo_manager, row)
         layout.addWidget(self.todo_actions)
-        self.quick_todo = TodoForm(owner.app, quick=True)
-        layout.addWidget(self.quick_todo)
-        self.quick_todo.hide()
-        self.quick_todo.saved.connect(owner._quick_todo_saved)
-        self.quick_todo.more_requested.connect(owner._todo_more_options)
-        self.quick_todo.cancel_requested.connect(owner._cancel_quick_todo)
-        self.todo_hint = self.hint("双击查看详情；编辑与历史在「查看全部」。", layout)
-        layout.addStretch()
-        self.todos.itemSelectionChanged.connect(owner.update_todo_buttons)
-        self.todos.itemDoubleClicked.connect(lambda _item: owner.edit_todo())
+        self.todo_hint = self.hint("点击事项，在桌宠中编辑。", layout)
+        self.todos.itemClicked.connect(owner.edit_todo)
+        self.todos.itemActivated.connect(owner.edit_todo)
         self.water_value = QLabel()
         self.water_value.setObjectName("IslandWaterValue")
         page, layout = self.page("饮水")
@@ -291,11 +284,17 @@ class IslandWindow(QWidget):
                                          margin, 0 if minimal else round((4 if side else 16 if self.expanded else 0) * scale))
         self.header.setVisible(not minimal)
         self.header.setFixedHeight(round((120 if side else 44) * scale))
-        self.body.setMinimumHeight(round(((540 if self.reminder else 410) - 68) * scale))
+        self._fit_todo_preview()
+        page_height = self.tabs.currentWidget().layout().sizeHint().height()
+        self.tabs.setFixedHeight(self.tabs.tabBar().sizeHint().height() + page_height)
+        compact = self.expanded and not self.reminder and self.tabs.currentIndex() == 0
+        content_height = (self.body.layout().sizeHint().height() / scale + 68) if compact else None
+        self._content_height = content_height
+        self.body.setMinimumHeight(0 if compact else round(((540 if self.reminder else 410) - 68) * scale))
         self.header.setText("大\n肥\n鱼" if side else self._header_summary)
         self.header.setToolTip((self._header_summary + "\n" if side else "") + "短按展开/收起 · 长按半秒后沿边拖动")
         x, y, width, height = placement((area.x(), area.y(), area.width(), area.height()), options,
-                                        self.expanded, bool(self.reminder), minimal)
+                                        self.expanded, bool(self.reminder), minimal, content_height)
         self.setFixedSize(width, height)
         self.move(x, y)
         self._open_position = self.pos()
@@ -358,7 +357,7 @@ class IslandWindow(QWidget):
             return
         gesture["offset"] = options["offset"] = offset
         x, y, _w, _h = placement((area.x(), area.y(), area.width(), area.height()), options,
-                                 self.expanded, bool(self.reminder), self.minimal)
+                                 self.expanded, bool(self.reminder), self.minimal, self._content_height)
         # 只移动现有窗口，不逐帧重建控件或写配置；松手才原子保存一次。
         self.move(x, y)
         self._open_position = self.pos()
@@ -463,7 +462,13 @@ class IslandWindow(QWidget):
                 layout.setSpacing(round(spacing * scale))
         self.layout().setSpacing(round(8 * scale))
         self.alert_text.setMaximumHeight(round(100 * scale))
-        self.todos.setFixedHeight(round(150 * scale))
+
+    def _fit_todo_preview(self):
+        if self.todos.isHidden():
+            return
+        self.todos.doItemsLayout()
+        height = sum(max(1, self.todos.sizeHintForRow(index)) for index in range(self.todos.count()))
+        self.todos.setFixedHeight(min(round(240 * (self._scale or 1)), height + 4))
 
     def set_header_summary(self, text):
         self._header_summary = text
@@ -491,8 +496,6 @@ class IslandWindow(QWidget):
             return  # 按住标题时暂停自动展开/收起，不改变抓取点。
         if self.reminder and not expanded:
             return  # 有未处理提醒时不把内容藏进胶囊却仍占用显示锁。
-        if not expanded and not self.quick_todo.isHidden():
-            self.owner._cancel_quick_todo()
         opening = bool(expanded) and not self.expanded
         self.expanded = bool(expanded)
         self.fade.stop()
@@ -518,11 +521,10 @@ class IslandWindow(QWidget):
         self.update()
 
     def _on_tab_changed(self, _index):
-        if _index != 0 and not self.quick_todo.isHidden():
-            self.owner._cancel_quick_todo()
         if self.reminder is not None and self._reminder_view is not None:
             self._reminder_view["expanded"] = True
         self.owner.refresh()
+        self.place()
 
     def _scroll_position(self):
         return (self.scroll.horizontalScrollBar().value(), self.scroll.verticalScrollBar().value())
@@ -546,10 +548,6 @@ class IslandWindow(QWidget):
         if event.key() == Qt.Key.Key_Escape:
             if self._position_gesture is not None:
                 self._cancel_position_gesture()
-                event.accept()
-                return
-            if not self.quick_todo.isHidden():
-                self.owner._cancel_quick_todo()
                 event.accept()
                 return
             if self.reminder:
@@ -665,7 +663,6 @@ class IslandController:
         self._last_refresh = 0.0
         self._weather_view_id = 0
         self._weather_city = None
-        self._editing = False
         self._responding = False
         self._reminder_feedback = ""
         self._reminder_feedback_until = 0.0
@@ -701,6 +698,11 @@ class IslandController:
     @property
     def active(self):
         return bool(self.window.remind_text)
+
+    @property
+    def _editing(self):
+        manager = self.todo_manager
+        return manager is not None and manager.isVisible() and manager.form.dirty
 
     def animations_on(self):
         return self.app.main_pet is not None and self.app.main_pet._anim_enabled()
@@ -816,7 +818,6 @@ class IslandController:
         self.window.clear_reminder(refresh=False)
         self.window.set_avoiding(False)
         self._temporary_hidden = False
-        self._cancel_quick_todo()
 
     def toggle_enabled(self):
         enabled = not self.state.data["enabled"]
@@ -871,13 +872,9 @@ class IslandController:
             self._placement_key = placement_key
             self.window.place()
         self._sync_avoidance()
-        if not self._editing:
-            self.window.pulse()
+        self.window.pulse()
         if self.window.expanded and time.monotonic() - self._last_refresh >= 10:
             self.refresh()
-
-    def update_todo_buttons(self):
-        self.window.todo_edit.setEnabled(self.selected_todo() is not None)
 
     def selected_todo(self):
         selected = self.window.todos.currentItem()
@@ -888,48 +885,19 @@ class IslandController:
                      if item.get("id") == todo_id), None)
 
     def add_todo(self):
-        self._editing = True
-        self.window.todo_hint.clear()
-        self.window.todos.hide()
-        self.window.todo_count.hide()
-        self.window.todo_actions.hide()
-        self.window.quick_todo.show()
-        self.window.quick_todo.text.setFocus()
-        self.window.scroll.verticalScrollBar().setValue(0)
+        return self.open_todo_manager(new=True)
 
-    def edit_todo(self):
-        item = self.selected_todo()
+    def edit_todo(self, entry=None):
+        todo_id = entry.data(Qt.ItemDataRole.UserRole) if entry is not None else None
+        item = self.selected_todo() if todo_id is None else next(
+            (item for item in self.app._rem_extras().get("todos") or [] if item.get("id") == todo_id), None)
         if item is not None:
-            self.open_todo_manager(item["id"])
+            return self.open_todo_manager(item["id"])
 
-    def open_todo_manager(self, todo_id=None, draft=None):
+    def open_todo_manager(self, todo_id=None, *, new=False):
         if self.todo_manager is None:
             self.todo_manager = TodoManagerWindow(self.app)
-        return self.todo_manager.present(todo_id, draft)
-
-    def _quick_todo_saved(self, _tid):
-        self.window.quick_todo.load()
-        self._cancel_quick_todo()
-        self.window.todo_hint.setText("已添加待办；超过三项可在「查看全部」中管理。")
-        self.refresh()
-        self.window.todos.setFocus()
-
-    def _todo_more_options(self):
-        draft = self.window.quick_todo.draft()
-        if self.open_todo_manager(draft=draft):
-            self.window.quick_todo.load()
-            self._cancel_quick_todo()
-
-    def _cancel_quick_todo(self):
-        # 收起不清空输入；再次快速添加可继续。成功保存/迁入管理后才清空。
-        self.window.quick_todo.hide()
-        self.window.todos.show()
-        self.window.todo_count.show()
-        self.window.todo_actions.show()
-        self._editing = False
-        self.window._last_tick = time.monotonic()
-        self.window.todo_hint.setText("未保存；快速添加草稿已保留。" if self.window.quick_todo.dirty else "已取消添加。")
-        self.window.todos.setFocus()
+        return self.todo_manager.present(todo_id, new=new)
 
     def sync_todo_capture(self, hidden):
         if self.todo_manager is not None:
@@ -944,11 +912,16 @@ class IslandController:
         active_todos = len(pending)
         rows = pending[:3]
         snapshot = tuple((row.get("id"), row.get("text"), todo_summary(row)) for row in rows)
-        if snapshot != self._todo_snapshot:
+        todo_changed = snapshot != self._todo_snapshot
+        if todo_changed:
             self._todo_snapshot = snapshot
-            fill_todo_list(self.window.todos, rows, "没有待处理待办。可快速添加，或查看全部历史。")
-        self.window.todo_count.setText("最近 %d 项 · 待处理共 %d 项" % (len(rows), active_todos))
-        self.update_todo_buttons()
+            fill_todo_list(self.window.todos, rows, "暂无待办")
+        self.window.todos.setVisible(bool(rows))
+        self.window.todo_empty.setVisible(not rows)
+        self.window.todo_count.setVisible(bool(rows))
+        self.window.todo_hint.setVisible(bool(rows))
+        self.window.todo_count.setText("待处理 %d 项%s" % (
+            active_todos, " · 显示最近3项" if active_todos > 3 else ""))
         water = self.state.water()
         self.window.water_value.setText("%d / %d ml" % (water["total"], water["goal"]))
         self.window.drink_button.setText("记录 %d ml" % water["serving"])
@@ -958,6 +931,8 @@ class IslandController:
             REMIND_TITLES.get(self.window.reminder["kind"], "提醒") if self.window.reminder
             else self._reminder_feedback if time.monotonic() < self._reminder_feedback_until
             else "待办 %d · 饮水 %d ml" % (active_todos, water["total"])))
+        if todo_changed and self.window.expanded and self.window._position_gesture is None:
+            self.window.place()
 
     def _on_reminder_state_changed(self):
         if self.window.isVisible():
@@ -1069,8 +1044,6 @@ class IslandController:
             message = "本次待办已确认完成" if ctx["kind"] == "todo" else "本次提醒已确认"
         self._reminder_feedback = message
         self._reminder_feedback_until = time.monotonic() + 3.0
-        if ctx["kind"] == "todo":
-            self.window.todo_hint.setText(message + "；原时间与重复规则保留。")
         self.window.clear_reminder()
         if not keep_expanded:
             self.window.set_expanded(False)

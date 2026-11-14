@@ -754,10 +754,9 @@ class PetApp(QObject):
             island = getattr(self, "_island", None)
             if island is not None and isinstance(obj, QWidget):
                 manager = island.todo_manager
-                quick = island.window.quick_todo
                 if ((manager is not None and (obj is manager or manager.isAncestorOf(obj)))
-                        or obj is quick or quick.isAncestorOf(obj)):
-                    return False  # 表单Enter保存、Esc草稿保护，不能误确认/延后宠物气泡。
+                        or obj is island.window.todos):
+                    return False  # 表单保存/草稿保护、岛列表进入编辑，不能误确认/延后宠物气泡。
             if event.type() == QEvent.Type.KeyPress and self._remind_key_active():
                 key = event.key()
                 # 输入框里的组合键放行（Shift/Ctrl/Alt + Enter 不拦）
