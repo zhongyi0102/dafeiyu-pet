@@ -1360,6 +1360,7 @@ class PetApp(QObject):
     def reminder_status(self):
         """设置和岛共用只读快照，不清零、不保存、不改变调度。"""
         now = time.time()
+        pause_reason = self._reminder_pause_reason()
         today = datetime.date.fromtimestamp(now).isoformat()
         extras = self.cfg.get("remind_extras") or {}
         counts = extras.get("done_today") or {}
@@ -1377,13 +1378,14 @@ class PetApp(QObject):
                 # 与 _care_candidates 的动态上限保持同一口径。
                 "cap": calc_daily_max(kind, mins, dnd, bool(dnd.get("enabled", True))),
             }
-            health[kind]["reason"] = self._health_reminder_reason(kind, health[kind], now, extras)
+            health[kind]["reason"] = self._health_reminder_reason(kind, health[kind], now, extras, pause_reason)
         return {"health": health, "enabled": self.is_enabled("reminders"),
                 "todo_on": self.is_enabled("remind_todo"),
                 "now": now,
+                "pause_reason": pause_reason,
                 "dnd": self.is_enabled("remind_dnd") and bool(dnd.get("enabled", True))}
 
-    def _health_reminder_reason(self, kind, value, now, extras):
+    def _health_reminder_reason(self, kind, value, now, extras, pause_reason=""):
         """只解释现有规则，不调用决策/跨天写入，也不为界面扫描系统。"""
         if not self.is_enabled("reminders"):
             return "提醒总开关关闭"
@@ -1394,6 +1396,8 @@ class PetApp(QObject):
                 and self._in_time_window(datetime.datetime.fromtimestamp(now),
                                          dnd.get("start") or "22:00", dnd.get("end") or "08:00")):
             return "免打扰时段中"
+        if pause_reason:
+            return pause_reason
         care = getattr(self, "_care", None)
         if care is not None:
             if care.global_muted_left(now) > 0:
@@ -1501,6 +1505,31 @@ class PetApp(QObject):
         return False
 
     def _care_busy(self):
+        """复用原忙碌检查，把结果供界面只读；不为显示新增系统扫描。"""
+        blocked, reason = self._care_busy_reason()
+        previous = getattr(self, "_reminder_busy_snapshot", None)
+        self._reminder_busy_snapshot = (time.monotonic(), blocked, reason)
+        if previous is None or previous[1:] != (blocked, reason):
+            self.reminder_state_changed.emit()
+        return blocked, reason
+
+    def _reminder_pause_reason(self):
+        """读最近系统检查与即时本地交互；过期结果不冒充当前状态。"""
+        if self._capture_hidden:
+            return "截图期间暂停显示"
+        snapshot = getattr(self, "_reminder_busy_snapshot", None)
+        if snapshot is not None and 0 <= time.monotonic() - snapshot[0] <= 2.5:
+            if snapshot[1] and snapshot[2] in ("锁屏", "空闲/离开", "全屏/演示模式"):
+                return snapshot[2]
+        dnd = (self.cfg.get("remind_extras") or {}).get("dnd") or {}
+        if (self.is_enabled("remind_dnd") and dnd.get("enabled", True)
+                and self._in_time_window(datetime.datetime.fromtimestamp(time.time()),
+                                         dnd.get("start") or "22:00", dnd.get("end") or "08:00")):
+            return "免打扰时段中"
+        blocked, reason = self._reminder_interaction_busy()
+        return reason if blocked else ""
+
+    def _care_busy_reason(self):
         """统一静默判断：返回 (是否忙碌, 原因)。只写类型，不写内容。
 
         顺序：锁屏 → 空闲/离开 → 全屏/游戏/演示 → 勿扰时段
@@ -1533,6 +1562,10 @@ class PetApp(QObject):
                 return True, "免打扰时段"
         except Exception:
             pass
+        return self._reminder_interaction_busy()
+
+    def _reminder_interaction_busy(self):
+        """原本地交互拦截共用一处；不查询系统、不写数据。"""
         # 4.5) 已有提醒气泡在显示 → 本轮直接跳过，不排队重试
         try:
             island = getattr(self, "_island", None)

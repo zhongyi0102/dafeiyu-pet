@@ -22,8 +22,8 @@ from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
 from petcore.island_state import IslandState
 from petcore.island_layout import placement, select_screen, screen_identity, offset_for_delta
 from petcore.island_avoidance import WindowsAvoidance
-from petcore.todo_manager import (TodoManagerWindow, todo_rows, todo_summary,
-                                  todo_deadline, fill_todo_list)
+from petcore.todo_manager import (TodoManagerWindow, todo_rows,
+                                  todo_deadline, todo_state, fill_todo_list)
 from petcore.weather_service import summary as weather_summary, FRESH_SECONDS
 
 
@@ -38,10 +38,10 @@ POSITION_HOLD_MS = 500
 TODO_DISPLAY_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
-def todo_display_fields(row):
+def todo_display_fields(row, now=None):
     """只格式化真实日期/标记；不解析或改写用户内容。"""
-    _, _, tail = todo_summary(row).partition(" · ")
-    repeat, _, state = tail.partition(" · ")
+    repeat = {"daily": "每天", "workday": "周一至周五"}.get(row.get("repeat"), "仅一次")
+    state = todo_state(row, now)
     try:
         at = datetime.datetime.fromtimestamp(todo_deadline(row))
         date = at.strftime("%Y年%m月%d日")
@@ -250,10 +250,21 @@ class IslandWindow(QWidget):
         self.todos.itemClicked.connect(owner.edit_todo)
         self.todos.itemActivated.connect(owner.edit_todo)
         self.health_page, layout = self.page("健康")
-        self.water_reminder_status = self.hint("", layout)
-        self.health = self.hint("", layout)
-        for label in (self.water_reminder_status, self.health):
-            label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        self.health_labels = {}
+        for kind in ("water", "stand", "eyes"):
+            row = QWidget()
+            body = QVBoxLayout(row)
+            body.setContentsMargins(0, 0, 0, 0)
+            body.setSpacing(4)
+            primary = self.hint("", body)
+            primary.setTextFormat(Qt.TextFormat.RichText)
+            primary.setStyleSheet(f"color: {TEXT};")
+            secondary = self.hint("", body)
+            secondary.setStyleSheet(f"color: {MUTED}; font-size: 12px;")
+            for label in (primary, secondary):
+                label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+            self.health_labels[kind] = (primary, secondary)
+            layout.addWidget(row)
         self.health_settings = self.button("提醒设置", lambda: owner.app.open_settings("reminder"), layout)
         self.health_settings.setToolTip("在桌宠设置中调整喝水、起身、护眼提醒与免打扰。")
         page, layout = self.page("天气")
@@ -970,22 +981,23 @@ class IslandController:
         pending = todo_rows(self.app.cfg.get("remind_extras", {}).get("todos") or [], "pending")
         active_todos = len(pending)
         rows = pending[:3]
-        snapshot = tuple((row.get("id"), tuple(todo_display_fields(row).items())) for row in rows)
+        now = time.time()
+        snapshot = tuple((row.get("id"), tuple(todo_display_fields(row, now).items())) for row in rows)
         todo_changed = snapshot != self._todo_snapshot
         if todo_changed:
             self._todo_snapshot = snapshot
             fill_todo_list(self.window.todos, rows, "暂无待办")
             for index, row in enumerate(rows):
-                self.window.todos.item(index).setData(TODO_DISPLAY_ROLE, todo_display_fields(row))
+                self.window.todos.item(index).setData(TODO_DISPLAY_ROLE, todo_display_fields(row, now))
         self.window.todos.setVisible(bool(rows))
         self.window.todo_empty.setVisible(not rows)
         self.window.todo_count.setVisible(bool(rows))
         self.window.todo_hint.hide()
         self.window.todo_count.setText("待处理 %d 项%s" % (
             active_todos, " · 显示最近3项" if active_todos > 3 else ""))
-        health_before = (self.window.water_reminder_status.text(), self.window.health.text())
+        health_before = tuple(label.text() for pair in self.window.health_labels.values() for label in pair)
         self._refresh_health_status()
-        health_changed = health_before != (self.window.water_reminder_status.text(), self.window.health.text())
+        health_changed = health_before != tuple(label.text() for pair in self.window.health_labels.values() for label in pair)
         self.window.set_header_summary("大肥鱼 · %s" % (
             REMIND_TITLES.get(self.window.reminder["kind"], "提醒") if self.window.reminder
             else self._reminder_feedback if time.monotonic() < self._reminder_feedback_until
@@ -1010,26 +1022,35 @@ class IslandController:
             self.window.later.setText("关闭测试（不延后）")
             self.window.later.setAccessibleName("关闭测试，不修改延后时间")
             self.window.later.setToolTip("仅关闭预览；Esc 也不会延后正式提醒。")
-        def describe(kind, title):
+        for kind, title in (("water", "喝水"), ("stand", "起身"), ("eyes", "护眼")):
             value = status["health"][kind]
-            state = "开启" if value["on"] else "关闭"
-            if value["on"] and not status["enabled"]:
-                state = "已开启，提醒总开关关闭"
-            text = "%s：%s · 每 %d 分钟\n今日提醒 %d/%d · 已确认 %d" % (
-                title, state, value["minutes"], value["shown"], value["cap"], value["confirmed"])
+            state = {"本类提醒关闭": "已关闭", "提醒间隔尚未到时": "等待下次提醒",
+                     "等待当前提醒间隔结束": "等待提醒间隔", "本次延后尚未到时": "已延后",
+                     "等待原队列重试": "暂缓，等待重试"}.get(value["reason"], value["reason"])
+            state = state or "已开启 · 按规则提醒"
+            if self.window.reminder and self.window.reminder["kind"] == kind:
+                state = "正在提醒"
+            metrics = "每 %d 分钟 · 今日显示 %d/%d · 已确认 %d" % (
+                value["minutes"], value["shown"], value["cap"], value["confirmed"])
+            detail = ""
             if value["snoozed_until"]:
                 if value["snoozed_until"] <= status["now"]:
-                    text += "\n延后时间已到，等待原提醒规则允许。"
+                    detail = "延后已到时间，等待规则允许"
+                    if not value["reason"]:
+                        state = "延后已到时间，等待提醒"
                 else:
-                    text += "\n本次已延后至 %s；到时仍按原规则处理。" % snooze_stamp(value["snoozed_until"])
-            if value["reason"]:
-                text += "\n当前：" + value["reason"]
-            return text
-        self.window.water_reminder_status.setText(describe("water", "喝水提醒"))
-        self.window.health.setText("\n\n".join(describe(kind, title) for kind, title in (
-            ("stand", "起身提醒"), ("eyes", "护眼提醒"))))
-        self.window.todos.setToolTip("待办提醒已开启" if status["enabled"] and status["todo_on"]
-                                     else "待办提醒已关闭；保留列表和原时间，不改变条目开关。")
+                    detail = "延后至 %s" % snooze_stamp(value["snoozed_until"])
+            primary, secondary = self.window.health_labels[kind]
+            primary.setText("<b>%s</b>　%s" % (html.escape(title), html.escape(state)))
+            primary.setAccessibleName(title + "提醒 · " + state)
+            secondary.setText(metrics + ("\n" + detail if detail else ""))
+            secondary.setAccessibleName(secondary.text())
+            explanation = title + "提醒 · " + state + "\n" + secondary.text()
+            primary.setToolTip(explanation)
+            secondary.setToolTip("今日显示为实际送达次数/每日上限；确认只表示收到，不代表完成健康活动。")
+        todo_reason = ("提醒总开关关闭" if not status["enabled"] else
+                       "待办提醒关闭" if not status["todo_on"] else status["pause_reason"])
+        self.window.todos.setToolTip("暂缓提醒：" + todo_reason if todo_reason else "待办提醒已开启")
 
     def deliver(self, ctx):
         if not self.state.data["enabled"] or ctx["kind"] not in ISLAND_KINDS:

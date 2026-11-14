@@ -194,18 +194,31 @@ class TodoClockChoices(QComboBox):
         self.view().scrollTo(index, self.view().ScrollHint.PositionAtCenter)
 
 
-def todo_summary(item):
+def todo_state(item, now=None):
+    """只根据真实截止和送达标记解释状态，不重排、不迁移旧记录。"""
+    current = time.time() if now is None else float(now)
+    deadline = todo_deadline(item)
+    due = math.isfinite(deadline) and deadline <= current
     if item.get("done"):
         state = ("已完成" if item.get("completed_at") else "已提醒 · 未确认完成"
                  if item.get("notified_at") else "旧记录：已提醒/完成")
     elif item.get("snoozed_until"):
-        state = "稍后提醒"
+        state = "延后已到时间，等待提醒" if due else "已延后，未到时间"
+    elif item.get("repeat", "once") == "once" and item.get("notified_at", 0) > item.get("completed_at", 0):
+        state = "已提醒 · 未确认完成"
+    elif due:
+        state = "已到时间，等待提醒"
     elif item.get("notified_at", 0) > item.get("completed_at", 0):
         state = "本次已提醒 · 未确认完成"
     else:
-        state = "待提醒"
+        state = "未到时间" if math.isfinite(deadline) else "未设有效时间"
     if not item.get("enabled", True):
         state = "已停用 · " + state
+    return state
+
+
+def todo_summary(item, now=None):
+    state = todo_state(item, now)
     repeat = {"daily": "每天", "workday": "周一至周五"}.get(item.get("repeat"), "仅一次")
     stamp = todo_stamp(todo_deadline(item))
     if item.get("repeat") != "once" and item.get("notified_at") and not item.get("snoozed_until"):
