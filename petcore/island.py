@@ -11,15 +11,14 @@ from PySide6.QtCore import (Qt, QTimer, QRectF, QPoint, QVariantAnimation,
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QRegion, QCursor, QFont
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
                                QLabel, QTabWidget, QListWidget, QFrame,
-                               QSpinBox, QApplication, QListWidgetItem, QInputDialog,
-                               QMessageBox, QLineEdit, QScrollArea, QLayout, QSizePolicy)
+                               QSpinBox, QApplication, QScrollArea, QLayout, QSizePolicy)
 
 from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
                             TEST_MODE, APP_DIR, log, mask_secrets)
 from petcore.island_state import IslandState
 from petcore.island_layout import placement, select_screen, screen_identity, offset_for_delta
 from petcore.island_avoidance import WindowsAvoidance
-from petcore.consts import TODO_MAX
+from petcore.todo_manager import TodoForm, TodoManagerWindow, todo_rows, todo_summary, fill_todo_list
 from petcore.weather_service import summary as weather_summary, FRESH_SECONDS
 
 
@@ -66,9 +65,12 @@ class IslandWindow(QWidget):
             QTabBar::tab:focus {{ border: 1px solid {ACCENT}; }}
             QListWidget {{ background: transparent; border: none; }}
             QListWidget::item {{ padding: 8px 0; }}
-            QSpinBox {{ background: {CONTROL}; border: 1px solid {BORDER};
+            QSpinBox, QLineEdit {{ background: {CONTROL}; border: 1px solid {BORDER};
                 border-radius: 4px; padding: 6px; min-height: 24px; }}
-            QSpinBox:focus {{ border: 1px solid {ACCENT}; }}
+            QSpinBox:focus, QLineEdit:focus {{ border: 1px solid {ACCENT}; }}
+            QListWidget::item:selected {{ background: {CONTROL}; color: {TEXT}; }}
+            QListWidget:focus {{ border: 1px solid {ACCENT}; }}
+            QListWidget#IslandTodoPreview::item {{ padding: 6px 0; }}
             QScrollBar:vertical {{ background: {SURFACE}; width: 10px; margin: 0; }}
             QScrollBar:horizontal {{ background: {SURFACE}; height: 10px; margin: 0; }}
             QScrollBar::handle {{ background: {BORDER}; border-radius: 4px; min-height: 24px; min-width: 24px; }}
@@ -138,16 +140,28 @@ class IslandWindow(QWidget):
         self.tabs.setMinimumWidth(0)
         content.addWidget(self.tabs)
         self.todos = QListWidget()
-        self.todos.setAccessibleName("待办列表")
+        self.todos.setAccessibleName("最近三项待处理待办")
+        self.todos.setObjectName("IslandTodoPreview")
+        self.todos.setFixedHeight(150)
+        self.todos.setWordWrap(True)
         page, layout = self.page("待办")
+        self.todo_count = self.hint("最近待处理", layout)
         layout.addWidget(self.todos)
-        row = QHBoxLayout()
-        self.button("添加", owner.add_todo, row)
-        self.todo_edit = self.button("编辑", owner.edit_todo, row)
-        self.todo_toggle = self.button("启用/停用", owner.toggle_todo, row)
-        self.todo_remove = self.button("删除", owner.remove_todo, row)
-        layout.addLayout(row)
-        self.todo_hint = self.hint("内容最多100字；定时日程仍在桌宠提醒设置中。", layout)
+        self.todo_actions = QWidget()
+        row = QHBoxLayout(self.todo_actions)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.todo_add = self.button("快速添加", owner.add_todo, row)
+        self.todo_edit = self.button("查看详情", owner.edit_todo, row)
+        self.button("查看全部", owner.open_todo_manager, row)
+        layout.addWidget(self.todo_actions)
+        self.quick_todo = TodoForm(owner.app, quick=True)
+        layout.addWidget(self.quick_todo)
+        self.quick_todo.hide()
+        self.quick_todo.saved.connect(owner._quick_todo_saved)
+        self.quick_todo.more_requested.connect(owner._todo_more_options)
+        self.quick_todo.cancel_requested.connect(owner._cancel_quick_todo)
+        self.todo_hint = self.hint("双击查看详情；编辑与历史在「查看全部」。", layout)
+        layout.addStretch()
         self.todos.itemSelectionChanged.connect(owner.update_todo_buttons)
         self.todos.itemDoubleClicked.connect(lambda _item: owner.edit_todo())
         self.water_value = QLabel()
@@ -449,6 +463,7 @@ class IslandWindow(QWidget):
                 layout.setSpacing(round(spacing * scale))
         self.layout().setSpacing(round(8 * scale))
         self.alert_text.setMaximumHeight(round(100 * scale))
+        self.todos.setFixedHeight(round(150 * scale))
 
     def set_header_summary(self, text):
         self._header_summary = text
@@ -476,6 +491,8 @@ class IslandWindow(QWidget):
             return  # 按住标题时暂停自动展开/收起，不改变抓取点。
         if self.reminder and not expanded:
             return  # 有未处理提醒时不把内容藏进胶囊却仍占用显示锁。
+        if not expanded and not self.quick_todo.isHidden():
+            self.owner._cancel_quick_todo()
         opening = bool(expanded) and not self.expanded
         self.expanded = bool(expanded)
         self.fade.stop()
@@ -501,6 +518,8 @@ class IslandWindow(QWidget):
         self.update()
 
     def _on_tab_changed(self, _index):
+        if _index != 0 and not self.quick_todo.isHidden():
+            self.owner._cancel_quick_todo()
         if self.reminder is not None and self._reminder_view is not None:
             self._reminder_view["expanded"] = True
         self.owner.refresh()
@@ -527,6 +546,10 @@ class IslandWindow(QWidget):
         if event.key() == Qt.Key.Key_Escape:
             if self._position_gesture is not None:
                 self._cancel_position_gesture()
+                event.accept()
+                return
+            if not self.quick_todo.isHidden():
+                self.owner._cancel_quick_todo()
                 event.accept()
                 return
             if self.reminder:
@@ -636,6 +659,7 @@ class IslandController:
         self.signals = IslandSignals(app)
         self.window = IslandWindow(self)
         self._todo_snapshot = None
+        self.todo_manager = None
         self._temporary_hidden = False
         self._placement_key = None
         self._last_refresh = 0.0
@@ -792,6 +816,7 @@ class IslandController:
         self.window.clear_reminder(refresh=False)
         self.window.set_avoiding(False)
         self._temporary_hidden = False
+        self._cancel_quick_todo()
 
     def toggle_enabled(self):
         enabled = not self.state.data["enabled"]
@@ -852,11 +877,7 @@ class IslandController:
             self.refresh()
 
     def update_todo_buttons(self):
-        selected = self.selected_todo()
-        enabled = selected is not None
-        for button in (self.window.todo_edit, self.window.todo_toggle, self.window.todo_remove):
-            button.setEnabled(enabled)
-        self.window.todo_toggle.setText("停用" if (selected or {}).get("enabled", True) else "启用")
+        self.window.todo_edit.setEnabled(self.selected_todo() is not None)
 
     def selected_todo(self):
         selected = self.window.todos.currentItem()
@@ -866,134 +887,67 @@ class IslandController:
         return next((item for item in self.app._rem_extras().get("todos") or []
                      if item.get("id") == todo_id), None)
 
-    def _run_todo_dialog(self, operation):
-        if TEST_MODE:
-            return
-        self._editing = True
-        try:
-            operation()
-        finally:
-            self._editing = False
-            self.window._last_tick = time.monotonic()
-            self.refresh()
-            self.window.todos.setFocus()
-
     def add_todo(self):
-        def operation():
-            if len(self.app._rem_extras().get("todos") or []) >= TODO_MAX:
-                self.window.todo_hint.setText("最多 %d 条，请先删除不需要的待办。" % TODO_MAX)
-                return
-            text, ok = QInputDialog.getText(self.window, "添加待办", "待办内容（最多100字）：")
-            if not ok:
-                return
-            text = text.strip()
-            if not text or len(text) > 100:
-                self.window.todo_hint.setText("内容不能为空，也不能超过100字；未保存。")
-                return
-            mode, ok = QInputDialog.getItem(self.window, "提醒时间", "什么时候提醒？",
-                                           ["几分钟后", "指定时刻（已过则明天）", "每天某时刻", "工作日某时刻"], 0, False)
-            if not ok:
-                return
-            repeat = "once"
-            if mode == "几分钟后":
-                minutes, ok = QInputDialog.getInt(self.window, "几分钟后", "多少分钟后提醒？", 10, 1, 600, 5)
-                if not ok:
-                    return
-                due = time.time() + minutes*60
-                at = datetime.datetime.fromtimestamp(due).strftime("%H:%M")
-            else:
-                at, ok = QInputDialog.getText(self.window, "时刻", "时刻（HH:MM）：", text="12:00")
-                if not ok:
-                    return
-                at = at.strip()
-                try:
-                    datetime.datetime.strptime(at, "%H:%M")
-                    if len(at) != 5:
-                        raise ValueError()
-                except ValueError:
-                    self.window.todo_hint.setText("时刻格式不正确，未保存。请使用 HH:MM。")
-                    return
-                repeat = "workday" if mode == "工作日某时刻" else "daily" if mode == "每天某时刻" else "once"
-                due = self.app._next_due(at, repeat)
-            todo_id = self.app.add_todo(text, due, repeat, at)
-            self.window.todo_hint.setText("已保存。" if todo_id else "未能添加，请检查条数限制。")
-        self._run_todo_dialog(operation)
+        self._editing = True
+        self.window.todo_hint.clear()
+        self.window.todos.hide()
+        self.window.todo_count.hide()
+        self.window.todo_actions.hide()
+        self.window.quick_todo.show()
+        self.window.quick_todo.text.setFocus()
+        self.window.scroll.verticalScrollBar().setValue(0)
 
     def edit_todo(self):
-        def operation():
-            item = self.selected_todo()
-            if item is None:
-                return
-            todo_id = item["id"]
-            text, ok = QInputDialog.getText(self.window, "编辑待办", "内容（不改提醒时间）：",
-                                            QLineEdit.EchoMode.Normal, item.get("text", ""))
-            if ok:
-                self.window.todo_hint.setText("已保存。" if self.app.edit_todo(todo_id, text)
-                                              else "内容无效或待办已被删除，未保存。")
-        self._run_todo_dialog(operation)
-
-    def toggle_todo(self):
         item = self.selected_todo()
         if item is not None:
-            saved = self.app.toggle_todo(item["id"])
-            self.window.todo_hint.setText("状态已保存。" if saved else "状态保存失败，未改变。")
-            self.refresh()
+            self.open_todo_manager(item["id"])
 
-    def remove_todo(self):
-        def operation():
-            item = self.selected_todo()
-            if item is None:
-                return
-            todo_id = item["id"]
-            question = QMessageBox(self.window)
-            question.setWindowTitle("删除待办")
-            question.setTextFormat(Qt.TextFormat.PlainText)
-            question.setText("删除这条待办？\n" + item.get("text", ""))
-            question.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-            question.setDefaultButton(QMessageBox.StandardButton.No)
-            if question.exec() == QMessageBox.StandardButton.Yes:
-                saved = self.app.remove_todo(todo_id)
-                self.window.todo_hint.setText("已删除选中的待办。" if saved else "删除保存失败，待办仍保留。")
-        self._run_todo_dialog(operation)
+    def open_todo_manager(self, todo_id=None, draft=None):
+        if self.todo_manager is None:
+            self.todo_manager = TodoManagerWindow(self.app)
+        return self.todo_manager.present(todo_id, draft)
+
+    def _quick_todo_saved(self, _tid):
+        self.window.quick_todo.load()
+        self._cancel_quick_todo()
+        self.window.todo_hint.setText("已添加待办；超过三项可在「查看全部」中管理。")
+        self.refresh()
+        self.window.todos.setFocus()
+
+    def _todo_more_options(self):
+        draft = self.window.quick_todo.draft()
+        if self.open_todo_manager(draft=draft):
+            self.window.quick_todo.load()
+            self._cancel_quick_todo()
+
+    def _cancel_quick_todo(self):
+        # 收起不清空输入；再次快速添加可继续。成功保存/迁入管理后才清空。
+        self.window.quick_todo.hide()
+        self.window.todos.show()
+        self.window.todo_count.show()
+        self.window.todo_actions.show()
+        self._editing = False
+        self.window._last_tick = time.monotonic()
+        self.window.todo_hint.setText("未保存；快速添加草稿已保留。" if self.window.quick_todo.dirty else "已取消添加。")
+        self.window.todos.setFocus()
+
+    def sync_todo_capture(self, hidden):
+        if self.todo_manager is not None:
+            self.todo_manager.sync_capture(hidden)
 
     def refresh(self):
         self._last_refresh = time.monotonic()
         city = self.app.cfg.get("city", "汕头")
         if city != self._weather_city:
             self.show_weather(self.app._weather_service.cached(city), "缓存")
-        rows = []
-        active_todos = 0
-        # 直接读取原列表；不将旧 done 状态擅自反向迁移。
-        for item in self.app._rem_extras().get("todos") or []:
-            if item.get("done"):
-                status = "已完成" if item.get("completed_at") else "已提醒" if item.get("notified_at") else "旧记录：已提醒/完成"
-            else:
-                enabled = item.get("enabled", True)
-                status = "已停用" if not enabled else "稍后提醒" if item.get("snoozed_until") else "待提醒"
-                active_todos += int(bool(enabled))
-            repeat = {"daily": "每天", "workday": "工作日"}.get(item.get("repeat"))
-            if repeat:
-                status += " · " + repeat
-            deadline = item.get("snoozed_until") or item.get("due") or 0
-            try:
-                stamp = datetime.datetime.fromtimestamp(deadline).strftime("%m-%d %H:%M") if deadline else "未设时间"
-            except (ValueError, TypeError, OSError, OverflowError):
-                stamp = "时间无效"
-            rows.append((item.get("id"), "%s · %s\n%s" % (stamp, status, item.get("text") or "")))
-        snapshot = tuple(rows)
+        pending = todo_rows(self.app.cfg.get("remind_extras", {}).get("todos") or [], "pending")
+        active_todos = len(pending)
+        rows = pending[:3]
+        snapshot = tuple((row.get("id"), row.get("text"), todo_summary(row)) for row in rows)
         if snapshot != self._todo_snapshot:
             self._todo_snapshot = snapshot
-            selected = self.selected_todo()
-            selected_id = selected.get("id") if selected else None
-            self.window.todos.clear()
-            for todo_id, text in rows:
-                item = QListWidgetItem(text)
-                item.setData(Qt.ItemDataRole.UserRole, todo_id)
-                self.window.todos.addItem(item)
-                if todo_id == selected_id:
-                    self.window.todos.setCurrentItem(item)
-            if not rows:
-                self.window.todos.addItem("没有待办，点击添加。")
+            fill_todo_list(self.window.todos, rows, "没有待处理待办。可快速添加，或查看全部历史。")
+        self.window.todo_count.setText("最近 %d 项 · 待处理共 %d 项" % (len(rows), active_todos))
         self.update_todo_buttons()
         water = self.state.water()
         self.window.water_value.setText("%d / %d ml" % (water["total"], water["goal"]))

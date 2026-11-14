@@ -751,6 +751,13 @@ class PetApp(QObject):
     def eventFilter(self, obj, event):
         """应用级过滤：只在提醒气泡期间截获 Enter / Esc。"""
         try:
+            island = getattr(self, "_island", None)
+            if island is not None and isinstance(obj, QWidget):
+                manager = island.todo_manager
+                quick = island.window.quick_todo
+                if ((manager is not None and (obj is manager or manager.isAncestorOf(obj)))
+                        or obj is quick or quick.isAncestorOf(obj)):
+                    return False  # 表单Enter保存、Esc草稿保护，不能误确认/延后宠物气泡。
             if event.type() == QEvent.Type.KeyPress and self._remind_key_active():
                 key = event.key()
                 # 输入框里的组合键放行（Shift/Ctrl/Alt + Enter 不拦）
@@ -2790,7 +2797,11 @@ class PetApp(QObject):
                       "repeat": repeat, "at": at, "due": float(due_ts),
                       "done": False, "notified_at": 0.0, "completed_at": 0.0})
         ex["todos"] = todos
-        if not self.save_cfg():
+        try:
+            saved = self.save_cfg()
+        except Exception:
+            saved = False
+        if not saved:
             todos.pop()
             return None
         log("[提醒] 添加待办 %s @ %s" % (tid, at))
@@ -2801,7 +2812,11 @@ class PetApp(QObject):
         ex = self._rem_extras()
         previous = ex.get("todos") or []
         ex["todos"] = [t for t in previous if t.get("id") != todo_id]
-        if not self.save_cfg():
+        try:
+            saved = self.save_cfg()
+        except Exception:
+            saved = False
+        if not saved:
             ex["todos"] = previous
             return False
         self.reminder_state_changed.emit()
@@ -2812,24 +2827,60 @@ class PetApp(QObject):
             if t.get("id") == todo_id:
                 previous = t.get("enabled", True)
                 t["enabled"] = (not t.get("enabled", True)) if enabled is None else bool(enabled)
-                if not self.save_cfg():
+                try:
+                    saved = self.save_cfg()
+                except Exception:
+                    saved = False
+                if not saved:
                     t["enabled"] = previous
                     return False
                 self.reminder_state_changed.emit()
                 return True
         return False
 
-    def edit_todo(self, todo_id, text):
-        """只修改内容，不重置到期时间、稍后状态或重复规则。"""
+    def todo_is_presenting(self, todo_id):
+        """正在送达/显示的待办不能被重新安排，避免旧提醒确认写入新周期。"""
+        pending = getattr(self, "_remind_pending", None)
+        if pending and pending.get("todo_id") == todo_id:
+            return True
+        island = getattr(self, "_island", None)
+        if island and island.window.reminder and island.window.reminder.get("todo_id") == todo_id:
+            return True
+        pet = self.main_pet
+        return bool(pet and pet.remind_text and pet.remind_todo_id == todo_id)
+
+    def edit_todo(self, todo_id, text, *, due_ts=None, repeat=None, at=None):
+        """默认只改内容；显式提供时间时原子重排，不改完成/确认规则。"""
         text = (text or "").strip()
         if not text or len(text) > 100:
             return False
+        if due_ts is not None:
+            try:
+                due_ts = float(due_ts)
+                if not math.isfinite(due_ts) or due_ts <= 0 or repeat not in ("once", "daily", "workday"):
+                    return False
+                if not isinstance(at, str) or len(at) != 5:
+                    return False
+                datetime.datetime.strptime(at, "%H:%M")
+            except (TypeError, ValueError, OverflowError):
+                return False
+            if self.todo_is_presenting(todo_id):
+                return False
         for item in self._rem_extras().get("todos") or []:
             if item.get("id") == todo_id:
-                previous = item["text"]
+                previous = dict(item)
                 item["text"] = text
-                if not self.save_cfg():
-                    item["text"] = previous
+                if due_ts is not None:
+                    item.update(due=due_ts, repeat=repeat, at=at, done=False,
+                                notified_at=0.0, completed_at=0.0)
+                    item.pop("snoozed_until", None)
+                try:
+                    saved = self.save_cfg()
+                except Exception:
+                    saved = False
+                if not saved:
+                    item.clear()
+                    item.update(previous)
                     return False
                 self.reminder_state_changed.emit()
                 return True
@@ -3211,6 +3262,8 @@ class PetApp(QObject):
                     for w in self.pets:
                         if w.pet.get("display", True):
                             self.set_visible(w.pet_id, True, "capture")
+                if not on and getattr(self, "_island", None) is not None:
+                    self._island.sync_todo_capture(False)
             elif key == "seasonal_fx":
                 if on:
                     if not self._fx_timer.isActive():
@@ -3833,6 +3886,8 @@ class PetApp(QObject):
         island = getattr(self, "_island", None)
         if pet is None and island is not None:
             targets.append(island.window)
+            if island.todo_manager is not None:
+                targets.append(island.todo_manager)
         enabled = bool(self.is_enabled("capture_hide"))
         aff = 0x11 if enabled else 0x0  # WDA_EXCLUDEFROMCAPTURE / WDA_NONE
         for w in targets:
@@ -3855,6 +3910,8 @@ class PetApp(QObject):
             self.say_main("截屏时我会藏起来，拍不到我啦")
         else:
             self._capture_hidden = False
+            if getattr(self, "_island", None) is not None:
+                self._island.sync_todo_capture(False)
             for w in self.pets:
                 if w.pet.get("display", True) and not w.isVisible():
                     w.show()
@@ -3937,6 +3994,7 @@ class PetApp(QObject):
             return ""
 
     def _capture_guard_tick(self):
+        island = getattr(self, "_island", None)
         if not self.is_enabled("capture_hide"):
             # 关掉「截屏时隐藏」：不做任何隐藏/排除，随便拍
             if self._capture_hidden:
@@ -3945,6 +4003,8 @@ class PetApp(QObject):
                     if w.pet.get("display", True):
                         w.show()
                         w.raise_()
+            if island is not None:
+                island.sync_todo_capture(False)
             return
         try:
             # 聊天窗口打开时不按“全屏覆盖层”隐藏，保证聊天时桌宠一直在
@@ -3963,6 +4023,8 @@ class PetApp(QObject):
                 if w.pet.get("display", True):
                     w.show()
                     w.raise_()
+        if island is not None:
+            island.sync_todo_capture(self._capture_hidden)
 
     def _capture_overlay_active(self, allow_generic=True):
         """检测截图工具/全屏覆盖层：命中时自动隐藏桌宠，免得被拍进图里"""

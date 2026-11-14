@@ -1718,12 +1718,12 @@ class SettingsWindow(QDialog):
             lambda on: self._on_rem_feature_changed("remind_todo", on))
         _tl.addWidget(self._feature_boxes["remind_todo"])
         _tl.addWidget(self._sub_hint(
-            "待办统一在灵动岛添加、编辑、启停和删除。最多 %d 条。"
+            "灵动岛预览最近3项；完整列表、编辑和历史在待办管理中。最多 %d 条。"
             "聊天里说「提醒我 10 分钟后 xxx」也能加。" % TODO_MAX))
         _trow = QHBoxLayout()
-        self._open_todos_btn = QPushButton("打开灵动岛待办")
-        self._open_todos_btn.setToolTip("打开待办页；灵动岛关闭时会先启用，不改变待办提醒开关")
-        self._open_todos_btn.clicked.connect(lambda _=False: self.app._island.open(0))
+        self._open_todos_btn = QPushButton("打开待办管理")
+        self._open_todos_btn.setToolTip("直接管理待办，不必启用灵动岛；不改变待办提醒开关")
+        self._open_todos_btn.clicked.connect(lambda _=False: self.app._island.open_todo_manager())
         _trow.addWidget(self._open_todos_btn)
         _trow.addStretch(1)
         _tl.addLayout(_trow)
