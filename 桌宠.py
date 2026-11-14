@@ -54,7 +54,7 @@ import pet_voice as VOICE  # noqa: E402
 VOICE.log = log          # 让 pet_voice 的日志写进本程序的 error.log
 import proactive as PRO      # noqa: E402  主动搭话
 from petcore.care import CareState      # noqa: E402  主动关心引擎
-from petcore.source_launcher import desktop_launch_command  # noqa: E402
+from petcore.source_launcher import desktop_launch_command, update_autostart  # noqa: E402
 from petcore.ocr_service import OcrService  # noqa: E402  独立 Tkinter 取字
 from petcore.island import IslandController  # noqa: E402  同进程信息岛
 from petcore.weather_service import WeatherService, summary as weather_summary
@@ -795,16 +795,24 @@ class PetApp(QObject):
             log("[提醒] 全局键盘确认失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
 
-    def save_cfg(self):
+    def save_cfg(self, *, capture_positions=True):
         try:
-            for w in self.pets:
-                if w.isVisible():
-                    w.pet["x"], w.pet["y"] = w.x(), w.y()
             data = dict(self.cfg)
+            # 只改待写副本，失败不能把未保存的坐标混进原配置。
+            data["pets"] = [dict(p) for p in self.cfg.get("pets", [])]
+            if capture_positions:
+                positions = {w.pet_id: (w.x(), w.y()) for w in self.pets if w.isVisible()}
+                for pet in data["pets"]:
+                    if pet.get("id") in positions:
+                        pet["x"], pet["y"] = positions[pet["id"]]
             tmp = CONFIG_PATH + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=4)
             os.replace(tmp, CONFIG_PATH)
+            for original, saved in zip(self.cfg.get("pets", []), data["pets"]):
+                for key in ("x", "y"):
+                    if key in saved:
+                        original[key] = saved[key]
             return True
         except Exception as ex:
             log("保存配置失败: %s" % mask_secrets(str(ex)), logging.ERROR)
@@ -1320,13 +1328,14 @@ class PetApp(QObject):
         """提醒设置只在落盘成功后生效；失败恢复原配置对象。"""
         return self.save_settings_changes(changes)
 
-    def save_settings_changes(self, changes):
+    def save_settings_changes(self, changes, *, capture_positions=True):
         """保存替换后的配置字段；调用方须先复制嵌套对象，成功后再应用副作用。"""
         missing = object()
         previous = {key: self.cfg.get(key, missing) for key in changes}
         self.cfg.update(changes)
         try:
-            saved = self.save_cfg()
+            saved = (self.save_cfg() if capture_positions else
+                     self.save_cfg(capture_positions=False))
         except Exception as ex:
             log("[设置] 保存失败: %s" % mask_secrets(str(ex)), logging.WARNING)
             saved = False
@@ -1337,6 +1346,32 @@ class PetApp(QObject):
                 else:
                     self.cfg[key] = value
         return bool(saved)
+
+    def _pets_config_snapshot(self):
+        pets = [dict(p) for p in self.cfg.get("pets", [])]
+        positions = {w.pet_id: (w.x(), w.y()) for w in self.pets if w.isVisible()}
+        for pet in pets:
+            if pet.get("id") in positions:
+                pet["x"], pet["y"] = positions[pet["id"]]
+        return pets
+
+    def _save_pets_config(self, pets):
+        """宠物列表与窗口引用一起提交，预先计算的坐标不被旧窗口覆盖。"""
+        if not self.save_settings_changes({"pets": pets}, capture_positions=False):
+            return False
+        by_id = {p["id"]: p for p in pets}
+        for window in self.pets:
+            if window.pet_id in by_id:
+                window.pet = by_id[window.pet_id]
+        return True
+
+    def save_pet_changes(self, pet_id, changes):
+        pets = self._pets_config_snapshot()
+        for pet in pets:
+            if pet.get("id") == pet_id:
+                pet.update(changes)
+                return self._save_pets_config(pets)
+        return False
 
     def set_reminder_dnd(self, key, value):
         if key not in ("enabled", "start", "end"):
@@ -3318,10 +3353,23 @@ class PetApp(QObject):
         pet_cfg = {"id": pid, "name": default_pet_name(len(self.cfg.get("pets") or [])),
                    "size": 0.7, "x": int(x), "y": int(y),
                    "mode": "wander", "display": True}
-        self.cfg.setdefault("pets", []).append(pet_cfg)
-        w = PetWindow(self, pet_cfg)
+        # 构造时不显示，只有成功落盘才加入正在运行的宠物列表。
+        try:
+            w = PetWindow(self, pet_cfg, initially_hidden=True)
+        except Exception as ex:
+            log("[宠物] 创建失败: %s" % mask_secrets(str(ex)), logging.ERROR)
+            return False
+        pet_cfg["x"], pet_cfg["y"] = w.x(), w.y()
+        pets = self._pets_config_snapshot()
+        pets.append(pet_cfg)
+        if not self._save_pets_config(pets):
+            w.set_animation_visible(False)
+            w.food_panel.deleteLater()
+            w.deleteLater()
+            return False
         self.pets.append(w)
-        self.save_cfg()
+        if not TEST_MODE:
+            w.show()
         self.say_main("新伙伴 %s 来啦" % pid)
         log("[宠物] 添加 %s" % pid)
         if self.settings_window is not None and self.settings_window.isVisible():
@@ -3332,20 +3380,24 @@ class PetApp(QObject):
         """删除一只宠物；main 不可删，且至少保留一只。"""
         if pet_id == "main":
             return False
+        if self.get_pet(pet_id) is self.main_pet:
+            return False
         if len(self.cfg.get("pets") or []) <= 1:
+            return False
+        pets = self._pets_config_snapshot()
+        remaining = [p for p in pets if p.get("id") != pet_id]
+        if len(remaining) == len(pets) or not self._save_pets_config(remaining):
             return False
         w = self.get_pet(pet_id)
         if w is not None:
             try:
-                w.timer.stop()
+                w.set_animation_visible(False)
                 w.hide()
+                w.food_panel.deleteLater()
                 w.deleteLater()
             except Exception:
                 pass
             self.pets = [p for p in self.pets if p is not w]
-        self.cfg["pets"] = [p for p in (self.cfg.get("pets") or [])
-                            if p.get("id") != pet_id]
-        self.save_cfg()
         log("[宠物] 删除 %s" % pet_id)
         if self.settings_window is not None and self.settings_window.isVisible():
             self.settings_window.reload()
@@ -5374,27 +5426,15 @@ class PetApp(QObject):
         return True
 
     def set_autostart(self, on):
-        self.cfg["autostart"] = bool(on)
-        lnk = os.path.join(os.environ["APPDATA"], "Microsoft", "Windows",
-                           "Start Menu", "Programs", "Startup", "大肥鱼桌宠.lnk")
-        try:
-            if on:
-                exe, args = desktop_launch_command()
-                def ps_quote(value):
-                    return "'" + value.replace("'", "''") + "'"
-                ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');"
-                      "$s.TargetPath={};$s.Arguments={};$s.WorkingDirectory={};$s.Save()"
-                      .format(lnk.replace("'", "''"), ps_quote(exe),
-                              ps_quote(subprocess.list2cmdline(args)), ps_quote(APP_DIR)))
-                subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=True)
-                self.say_main("已开机自启，明天见～")
-            else:
-                if os.path.exists(lnk):
-                    os.remove(lnk)
-                self.say_main("已取消开机自启")
-        except Exception as ex:
-            QMessageBox.warning(self.main_pet, "开机自启", f"设置失败：{ex}")
+        saved, error = update_autostart(on, APP_DIR,
+            lambda: self.save_settings_changes({"autostart": bool(on)}))
+        self._autostart_error = error
+        if not saved:
+            if self.settings_window is not None:
+                self.settings_window._setting_feedback(False, error)
+            return False
+        self.say_main("已开机自启，明天见～" if on else "已取消开机自启")
+        return True
 
     # ---------- 宠物显示状态（唯一事实来源） ----------
     def get_pet_state(self, pet_id):
@@ -5459,9 +5499,10 @@ class PetApp(QObject):
         """
         w = self.get_pet(pet_id)
         if w is None:
-            return
-        cfg = self._pet_cfg(pet_id)
+            return False
         temp = reason == "capture"
+        if not temp and not self.save_pet_changes(pet_id, {"display": bool(visible)}):
+            return False
         # 临时隐藏要打上"当前处于临时隐藏"的标记，get_pet_state 靠它区分
         if temp:
             self._capture_hidden = not visible
@@ -5473,21 +5514,16 @@ class PetApp(QObject):
                 except Exception:
                     pass
             w.set_animation_visible(True)
-            if cfg is not None:
-                cfg["display"] = True
         else:
             try:
                 w.hide()
             except Exception:
                 pass
             w.set_animation_visible(False)
-            if cfg is not None and not temp:
-                cfg["display"] = False
-        if not temp:
-            self.save_cfg()
         state = self.get_pet_state(pet_id)
         log("[显示] %s -> %s（%s）" % (pet_id, state, reason))
         self.pet_state_changed.emit(pet_id, state, reason)
+        return True
 
     def toggle_visible(self, pet=None):
         """按当前状态取反（不改文字、不自己算状态）。"""

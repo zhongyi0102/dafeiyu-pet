@@ -93,7 +93,7 @@ class PetWindow(QWidget):
     全局唯一的东西（托盘/菜单/聊天/记忆/提醒/节日/截屏/监控/游戏/用量/配置）
     都在 PetApp 里，通过 self.app 访问。"""
 
-    def __init__(self, app, pet_cfg):
+    def __init__(self, app, pet_cfg, *, initially_hidden=False):
         self.app = app
         self.pet = pet_cfg
         self.pet_id = str(pet_cfg.get("id") or "main")
@@ -266,7 +266,7 @@ class PetWindow(QWidget):
             x = screen.right() - self.width() - 80
             y = screen.bottom() - self.height() - 60
         self.move(int(x), int(y))
-        if self.pet.get("display", True) and not TEST_MODE:
+        if self.pet.get("display", True) and not TEST_MODE and not initially_hidden:
             self.show()
         self.snap_into_screen()
         if app.cfg.get("passthrough", False):
@@ -333,8 +333,8 @@ class PetWindow(QWidget):
         try:
             if not self.isVisible():
                 return          # 不可见时不记（可能是临时隐藏/提醒中）
-            self.pet["x"], self.pet["y"] = self.x(), self.y()
-            self.app.save_cfg()
+            if not self.app.save_pet_changes(self.pet_id, {"x": self.x(), "y": self.y()}):
+                log("[位置] 未保存；当前位置保留，下次移动可重试", logging.WARNING)
         except Exception as ex:
             log("[位置] 保存失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
@@ -2953,6 +2953,8 @@ class PetWindow(QWidget):
 
     # ---------- 单只宠物的功能 ----------
     def set_mode(self, mode):
+        if mode not in VALID_MODES or not self.app.save_pet_changes(self.pet_id, {"mode": mode}):
+            return False
         self.mode = mode
         self.target = None
         if mode == "still":
@@ -2963,21 +2965,43 @@ class PetWindow(QWidget):
             self.cross_t = 0.0
             if ACTIONS.get(self.chain_action or "", {}).get("category") == "turn":
                 self._start_chain_action("idle_breath")
-        self.pet["mode"] = mode
-        self.app.save_cfg()
         self.update()
+        return True
 
     def set_size(self, mult):
+        if mult not in SIZE_LEVELS.values():
+            return False
+        height = int(340 * mult)
+        margin_x = int(height * 0.062) + 6
+        width = max(p.width() for k, p in self.sprites.items() if k[1] == height) + margin_x * 2
+        full_height = height + self._bubble_area_h() + MARGIN * 2 + 10
+        geo = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        x = max(geo.left(), min(geo.right() - width, self.x()))
+        y = max(geo.top(), min(geo.bottom() - full_height, self.y()))
+        if not self.app.save_pet_changes(self.pet_id, {"size": mult, "x": x, "y": y}):
+            return False
         self._clear_action_transition()
-        self.cur_h = int(340 * mult)
-        self.pet["size"] = mult
+        self.cur_h = height
         self.cross_t = 0.0
         self.prev_key = None
-        self.win_mx = int(self.cur_h * 0.062) + 6
-        self.win_w = max(p.width() for k, p in self.sprites.items() if k[1] == self.cur_h) + self.win_mx * 2
-        self.setFixedSize(self.win_w, self.cur_h + self._bubble_area_h() + MARGIN * 2 + 10)
-        self.snap_into_screen()
+        self.win_mx = margin_x
+        self.win_w = width
+        self.setFixedSize(width, full_height)
+        self.move(x, y)
         self._body_state()
+        return True
+
+    def set_position(self, x, y):
+        # 坐标可以指向另一块屏，不能在移动前夹回当前屏。
+        screen = QApplication.screenAt(QPoint(int(x), int(y))) or self.screen() or QApplication.primaryScreen()
+        geo = screen.availableGeometry()
+        x = max(geo.left(), min(geo.right() - self.width(), int(x)))
+        y = max(geo.top(), min(geo.bottom() - self.height(), int(y)))
+        if not self.app.save_pet_changes(self.pet_id, {"x": x, "y": y}):
+            return False
+        self.move(x, y)
+        self._body_state()
+        return True
 
     def snap_into_screen(self):
         geo = (self.screen() or QApplication.primaryScreen()).availableGeometry()

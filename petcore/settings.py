@@ -674,10 +674,10 @@ class SettingsWindow(QDialog):
             self._refresh_remind_lists()
 
     # ---------- 通用小组件 ----------
-    def _setting_feedback(self, saved):
+    def _setting_feedback(self, saved, message=None):
         if hasattr(self, "_settings_save_hint"):
-            self._settings_save_hint.setText("已保存。" if saved else
-                "保存失败，原设置仍生效；输入未清空，可重试。")
+            self._settings_save_hint.setText(message or ("已保存。" if saved else
+                "保存失败，原设置仍生效；输入未清空，可重试。"))
         return saved
 
     def _save_settings(self, changes):
@@ -687,7 +687,7 @@ class SettingsWindow(QDialog):
         for sync in getattr(self, "_setting_sync", []):
             sync()
 
-    def _run_setting(self, callback, value, restore):
+    def _run_setting(self, callback, value, restore, failure_message=None):
         """原生值控件失败回填；文本表单由保存函数保留原输入。"""
         try:
             saved = callback(value)
@@ -696,7 +696,7 @@ class SettingsWindow(QDialog):
             saved = False
         if saved is False:
             restore()
-            self._setting_feedback(False)
+            self._setting_feedback(False, failure_message() if failure_message else None)
             return False
         if saved is True:
             self._setting_feedback(True)
@@ -726,7 +726,7 @@ class SettingsWindow(QDialog):
             lay.addWidget(lab)
 
     def _check(self, lay, label, checked, on_toggle, desc=None, note=None,
-               indent=0):
+               indent=0, failure_message=None):
         """复选框。desc 改为复选框右侧的可点击 i 图标。"""
         cb = QCheckBox(label)
         cb.setChecked(bool(checked))
@@ -735,7 +735,7 @@ class SettingsWindow(QDialog):
                 blocked = cb.blockSignals(True)
                 cb.setChecked(not value)
                 cb.blockSignals(blocked)
-            self._run_setting(on_toggle, value, restore)
+            self._run_setting(on_toggle, value, restore, failure_message)
         cb.toggled.connect(changed)
         if desc:
             wrap = QHBoxLayout()
@@ -1092,7 +1092,7 @@ class SettingsWindow(QDialog):
         self.pet_vis_btn.clicked.connect(self._toggle_selected_visible)
         vis_row.addWidget(self.pet_vis_btn)
         snap = QPushButton("回到屏幕内")
-        snap.clicked.connect(lambda _=False: self._selected_pet() and self._selected_pet().snap_into_screen())
+        snap.clicked.connect(lambda _=False: self._apply_position(snap=True))
         vis_row.addWidget(snap)
         vis_row.addStretch(1)
         lay.addLayout(vis_row)
@@ -1175,7 +1175,7 @@ class SettingsWindow(QDialog):
 
     def _on_add_pet(self):
         """添加宠物后刷新物理组联动状态（互撞从置灰恢复可用）。"""
-        self.app.add_pet()
+        self._setting_feedback(self.app.add_pet() is not False)
         self._refresh_pet_physics_state()
 
     def _on_physics_toggle(self, on):
@@ -1233,20 +1233,22 @@ class SettingsWindow(QDialog):
                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                    QMessageBox.StandardButton.No)
         if ret == QMessageBox.StandardButton.Yes:
-            self.app.remove_pet(pet.pet_id)
-            self.reload()
+            self._setting_feedback(self.app.remove_pet(pet.pet_id))
 
     def _apply_to_selected(self, field, value):
         pet = self._selected_pet()
         if pet is None:
-            return
+            return False
         if field == "size":
-            pet.set_size(float(value))
+            saved = pet.set_size(float(value))
         elif field == "mode":
-            pet.set_mode(str(value))
+            saved = pet.set_mode(str(value))
+        else:
+            return False
         self._refresh_pet_controls()
+        return saved
 
-    def _apply_position(self, center=False):
+    def _apply_position(self, center=False, snap=False):
         pet = self._selected_pet()
         if pet is None:
             return
@@ -1254,13 +1256,15 @@ class SettingsWindow(QDialog):
             geo = pet._work_area()
             x = geo.left() + (geo.width() - pet.width()) // 2
             y = geo.top() + (geo.height() - pet.height()) // 2
+        elif snap:
+            x, y = pet.x(), pet.y()
         else:
             x, y = self.pos_x.value(), self.pos_y.value()
-        pet.move(int(x), int(y))
-        pet._body_state()
-        pet.snap_into_screen()
-        self.app.save_cfg()
-        self._refresh_pet_controls()
+        saved = pet.set_position(x, y)
+        self._setting_feedback(saved)
+        if saved:
+            self._refresh_pet_controls()
+        return saved
 
     def _toggle_selected_visible(self):
         """按钮只做一件事：按当前状态取反调用 set_visible，不自己改文字。"""
@@ -1271,9 +1275,9 @@ class SettingsWindow(QDialog):
         state = self.app.get_pet_state(pid)
         if state == PET_TEMP_HIDDEN:
             # 临时隐藏时按钮是灰的，正常点不到；兜底也走"显示"
-            self.app.set_visible(pid, True, "settings")
+            self._setting_feedback(self.app.set_visible(pid, True, "settings"))
             return
-        self.app.set_visible(pid, state != PET_VISIBLE, "settings")
+        self._setting_feedback(self.app.set_visible(pid, state != PET_VISIBLE, "settings"))
 
     def refresh_pet_page(self):
         """一次性刷新宠物页：列表文字 / 按钮文字与可用性 / X-Y 坐标。
@@ -1321,16 +1325,23 @@ class SettingsWindow(QDialog):
             self.pet_vis_btn.setToolTip("当前为临时隐藏（截屏守卫），稍后会自动恢复")
 
         # 坐标 / 大小 / 模式
-        for i in range(self.pet_size_box.count()):
-            if abs(float(self.pet_size_box.itemData(i)) - float(pet.pet.get("size", 0.7))) < 1e-6:
-                self.pet_size_box.setCurrentIndex(i)
-                break
-        for i in range(self.pet_mode_box.count()):
-            if self.pet_mode_box.itemData(i) == pet.mode:
-                self.pet_mode_box.setCurrentIndex(i)
-                break
-        self.pos_x.setValue(pet.x())
-        self.pos_y.setValue(pet.y())
+        controls = (self.pet_size_box, self.pet_mode_box, self.pos_x, self.pos_y)
+        blocked = [c.blockSignals(True) for c in controls]
+        try:
+            for i in range(self.pet_size_box.count()):
+                if abs(float(self.pet_size_box.itemData(i)) - float(pet.pet.get("size", 0.7))) < 1e-6:
+                    self.pet_size_box.setCurrentIndex(i)
+                    break
+            for i in range(self.pet_mode_box.count()):
+                if self.pet_mode_box.itemData(i) == pet.mode:
+                    self.pet_mode_box.setCurrentIndex(i)
+                    break
+            self.pos_x.setValue(pet.x())
+            self.pos_y.setValue(pet.y())
+        finally:
+            for control, was_blocked in zip(controls, blocked):
+                control.blockSignals(was_blocked)
+        self._sync_setting_values()
 
     # 兼容旧名字（别处可能还在调）
     def _refresh_pet_controls(self):
@@ -4218,7 +4229,8 @@ class SettingsWindow(QDialog):
         # ③ 开机自启
         cfg = self.app.cfg
         self._check(lay, "开机自启", bool(cfg.get("autostart", False)),
-                    lambda on: self.app.set_autostart(on))
+                    lambda on: self.app.set_autostart(on),
+                    failure_message=lambda: getattr(self.app, "_autostart_error", ""))
 
         # ---- 分隔线 ----
         lay.addWidget(self._hsep())
