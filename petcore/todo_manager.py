@@ -4,14 +4,22 @@ import math
 import re
 import time
 
-from PySide6.QtCore import Qt, QDate, QLocale, Signal, QEvent
-from PySide6.QtGui import QFont, QKeySequence, QShortcut, QColor, QTextCharFormat
+from PySide6.QtCore import Qt, QDate, QLocale, Signal, QEvent, QSize, QRectF
+from PySide6.QtGui import QFont, QKeySequence, QShortcut, QColor, QTextCharFormat, QTextDocument
 from PySide6.QtWidgets import (QWidget, QDialog, QVBoxLayout, QHBoxLayout,
                                QLabel, QLineEdit, QSpinBox, QComboBox, QMenu, QWidgetAction,
                                QPushButton, QListWidget, QListWidgetItem,
-                               QScrollArea, QSplitter, QMessageBox, QApplication, QCalendarWidget, QTabBar)
+                               QScrollArea, QSplitter, QMessageBox, QApplication, QCalendarWidget, QTabBar,
+                               QBoxLayout, QButtonGroup, QStyledItemDelegate, QStyleOptionViewItem, QStyle)
 
 from petcore import consts
+
+
+def todo_muted_color(theme):
+    """原主题次文字偏浅时向正文收敛；不更改全局或岛主题。"""
+    foreground = QColor(theme.get("fg", "#2c3040"))
+    secondary = QColor(theme.get("sub", "#626779"))
+    return QColor(*[round((a + b) / 2) for a, b in zip(foreground.getRgb()[:3], secondary.getRgb()[:3])]).name()
 
 
 def todo_group(item):
@@ -182,6 +190,68 @@ class TodoDateEdit(QPushButton):
         super().hideEvent(event)
 
 
+class TodoSegments(QWidget):
+    """原生按钮分段选择；程序回填与用户选择共用一个值。"""
+    currentIndexChanged = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._index = -1
+        self._values = []
+        self.buttons = []
+        self.group = QButtonGroup(self)
+        self.setObjectName("TodoSegments")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.row = QHBoxLayout(self)
+        self.row.setContentsMargins(4, 4, 4, 4)
+        self.row.setSpacing(4)
+        self.group.idClicked.connect(self.setCurrentIndex)
+
+    def addItem(self, label, value):
+        button = QPushButton(label, self)
+        button.setCheckable(True)
+        button.setAutoDefault(False)
+        button.setAccessibleName(label)
+        self.group.addButton(button, len(self.buttons))
+        self.buttons.append(button)
+        self._values.append(value)
+        self.row.addWidget(button)
+        if self._index < 0:
+            self.setCurrentIndex(0)
+
+    def currentData(self):
+        return self._values[self._index] if self._index >= 0 else None
+
+    def currentIndex(self):
+        return self._index
+
+    def findData(self, value):
+        return self._values.index(value) if value in self._values else -1
+
+    def setCurrentIndex(self, index):
+        if not 0 <= index < len(self.buttons):
+            return
+        changed = index != self._index
+        self._index = index
+        self.buttons[index].setChecked(True)
+        if changed:
+            self.currentIndexChanged.emit(index)
+
+
+class TodoMessage(QLabel):
+    """空反馈不占一行；保留原调用点及原位失败说明。"""
+    def setText(self, text):
+        super().setText(text)
+        self.setVisible(bool(text))
+        if self.property("todoFeedback"):
+            self.setProperty("todoTone", "error" if text and not text.startswith("已保存") else "muted")
+            self.style().unpolish(self)
+            self.style().polish(self)
+
+    def clear(self):
+        self.setText("")
+
+
 class TodoClockChoices(QComboBox):
     """打开候选时定位当前时刻附近，不改变输入草稿。"""
     def showPopup(self):
@@ -190,8 +260,12 @@ class TodoClockChoices(QComboBox):
             clock = normalize_clock(self.currentText())
         except ValueError:
             return
-        hour, minute = map(int, clock.split(":"))
-        index = self.model().index(min(self.count() - 1, hour * 2 + (minute >= 30)), 0)
+        minutes = int(clock[:2]) * 60 + int(clock[3:])
+        candidates = [(abs(int(self.itemText(i)[:2]) * 60 + int(self.itemText(i)[3:]) - minutes), i)
+                      for i in range(self.count()) if self.itemData(i) is not None]
+        if not candidates:
+            return
+        index = self.model().index(min(candidates)[1], 0)
         self.view().setCurrentIndex(index)
         self.view().scrollTo(index, self.view().ScrollHint.PositionAtCenter)
 
@@ -266,6 +340,128 @@ def fill_todo_list(widget, rows, empty):
     widget.blockSignals(False)
 
 
+_MANAGER_ROW = Qt.ItemDataRole.UserRole + 1
+
+
+class TodoListDelegate(QStyledItemDelegate):
+    """只绘制管理列表；不为每条事项创建控件，不影响岛的三项预览。"""
+    @staticmethod
+    def _document(text, size, width, bold=False):
+        document = QTextDocument()
+        document.setDocumentMargin(0)
+        font = QFont(consts.CHAT_FONT_FAMILY)
+        font.setPixelSize(size)
+        font.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
+        document.setDefaultFont(font)
+        document.setPlainText(text)
+        document.setTextWidth(max(1, width))
+        return document
+
+    def _parts(self, index, width):
+        data = index.data(_MANAGER_ROW)
+        if not data:
+            return None
+        if data.get("header"):
+            return data, self._document(data["header"], 12, width - 24), None
+        return (data, self._document(data["title"], 15, width - 92, True),
+                self._document(data["meta"], 12, width - 92))
+
+    def sizeHint(self, option, index):
+        width = self.parent().viewport().width()
+        parts = self._parts(index, width)
+        if parts is None:
+            return super().sizeHint(option, index)
+        data, title, meta = parts
+        height = title.size().height() + 20 if data.get("header") else title.size().height() + meta.size().height() + 28
+        return QSize(0, math.ceil(height))
+
+    @staticmethod
+    def _draw_document(painter, document, x, y, color):
+        context = document.documentLayout().PaintContext()
+        context.palette.setColor(context.palette.ColorRole.Text, QColor(color))
+        painter.save()
+        painter.translate(x, y)
+        document.documentLayout().draw(painter, context)
+        painter.restore()
+
+    def paint(self, painter, option, index):
+        parts = self._parts(index, option.rect.width())
+        if parts is None:
+            return super().paint(painter, option, index)
+        data, title, meta = parts
+        theme = consts._CHAT_THEME
+        fg = theme.get("fg", "#2c3040")
+        muted = todo_muted_color(theme)
+        painter.save()
+        if data.get("header"):
+            painter.fillRect(option.rect, QColor(theme.get("window", "#f5f5f5")))
+            self._draw_document(painter, title, option.rect.x() + 12, option.rect.y() + 12, muted)
+        else:
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            opt.text = ""
+            option.widget.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, option.widget)
+            painter.setPen(QColor(theme.get("border", "#e4e7ef")))
+            painter.drawLine(option.rect.bottomLeft(), option.rect.bottomRight())
+            font = QFont(consts.CHAT_FONT_FAMILY)
+            font.setPixelSize(16)
+            font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(font)
+            painter.setPen(QColor(fg))
+            painter.drawText(QRectF(option.rect.x() + 12, option.rect.y() + 12, 62, 26),
+                             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, data["clock"])
+            x, y = option.rect.x() + 80, option.rect.y() + 12
+            self._draw_document(painter, title, x, y, fg)
+            self._draw_document(painter, meta, x, y + title.size().height() + 4, muted)
+        painter.restore()
+
+
+def fill_manager_list(widget, rows, empty):
+    """按保存的真实日期分组；UserRole始终为ID，标题不可选择。"""
+    selected = widget.currentItem()
+    selected_id = selected.data(Qt.ItemDataRole.UserRole) if selected else None
+    scroll = widget.verticalScrollBar().value()
+    blocked = widget.blockSignals(True)
+    widget.clear()
+    previous_day = object()
+    for row in rows:
+        day = todo_day(row)
+        if day != previous_day:
+            date = QDate.fromString(day or "", "yyyy-MM-dd")
+            if date.isValid():
+                weekday = ("一", "二", "三", "四", "五", "六", "日")[date.dayOfWeek() - 1]
+                heading = ("%d年 " % date.year() if date.year() != QDate.currentDate().year() else "")
+                heading += "%d月%d日 周%s" % (date.month(), date.day(), weekday)
+            else:
+                heading = "未设有效日期"
+            entry = QListWidgetItem(heading)
+            entry.setFlags(Qt.ItemFlag.NoItemFlags)
+            entry.setData(_MANAGER_ROW, {"header": heading})
+            widget.addItem(entry)
+            previous_day = day
+        title = row.get("text") or "（无内容）"
+        summary = todo_summary(row)
+        meta = summary.split(" · ", 1)[1]
+        if summary.startswith("下次 "):
+            meta = "下次 · " + meta
+        if row.get("_record_kind") != "schedule":
+            meta += " · " + ("仅文字" if row.get("notify") == "text" else "文字＋提示音")
+        stamp = todo_stamp(todo_deadline(row))
+        entry = QListWidgetItem(title + "\n" + summary)
+        entry.setData(Qt.ItemDataRole.UserRole, row.get("id"))
+        entry.setData(_MANAGER_ROW, {"title": title, "clock": stamp[-5:] if day else "—", "meta": meta})
+        entry.setToolTip(title + "\n" + summary)
+        widget.addItem(entry)
+        if row.get("id") == selected_id:
+            widget.setCurrentItem(entry)
+    if not rows:
+        entry = QListWidgetItem(empty)
+        entry.setFlags(Qt.ItemFlag.NoItemFlags)
+        widget.addItem(entry)
+    widget.verticalScrollBar().setValue(scroll)
+    widget.blockSignals(blocked)
+
+
 class TodoForm(QWidget):
     """桌宠统一编辑表单；岛仅提供入口，事件更新不回填编辑字段。"""
     saved = Signal(str)
@@ -279,16 +475,24 @@ class TodoForm(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        self.title = QLabel("添加待办")
-        self.title.setStyleSheet("font-weight: 600;")
+        self.title = QLabel("新建待办")
+        self.title.setObjectName("TodoFormTitle")
         layout.addWidget(self.title)
         self.text = QLineEdit()
         self.text.setPlaceholderText("例如：把报告发给同事")
-        self.field(layout, "待办内容（最多100字）", self.text)
+        text_field = self.field(layout, "待办内容", self.text)
+        self.length = QLabel("0/100")
+        self.length.setProperty("todoTone", "muted")
+        text_header = QHBoxLayout()
+        text_header.addWidget(self.text._todo_label)
+        text_header.addStretch()
+        text_header.addWidget(self.length)
+        text_field.insertLayout(0, text_header)
+        self.text.textChanged.connect(self._update_length)
         self.line = QLineEdit()
         self.line.setPlaceholderText("留空使用默认提醒台词")
         self.field(layout, "提醒台词（可选，最多120字）", self.line)
-        self.mode = QComboBox(self)
+        self.mode = TodoSegments(self)
         self.mode.addItem("日期与时刻", "date")
         self.mode.addItem("几分钟后", "minutes")
         self.field(layout, "安排时间", self.mode)
@@ -296,33 +500,47 @@ class TodoForm(QWidget):
         self.minutes.setRange(1, 600)
         self.minutes.setSuffix(" 分钟后")
         self.minutes.setKeyboardTracking(False)
-        self.field(layout, "倒计时", self.minutes)
+        self.field(layout, "多久后提醒", self.minutes)
         self.date = TodoDateEdit(app)
         self.date_row = QWidget()
-        dates = QHBoxLayout(self.date_row)
+        dates = QVBoxLayout(self.date_row)
         dates.setContentsMargins(0, 0, 0, 0)
-        dates.setSpacing(8)
-        dates.addWidget(self.date, 1)
+        dates.setSpacing(4)
+        self.datetime_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.datetime_row.setSpacing(8)
+        self.field(self.datetime_row, "日期", self.date)
+        dates.addLayout(self.datetime_row)
+        quick_dates = QHBoxLayout()
         self.today = QPushButton("今天")
         self.tomorrow = QPushButton("明天")
         for button, offset in ((self.today, 0), (self.tomorrow, 1)):
+            button.setProperty("quiet", True)
             button.clicked.connect(lambda _checked=False, days=offset: self.date.setDate(QDate.currentDate().addDays(days)))
-            dates.addWidget(button)
-        self.field(layout, "日期", self.date_row)
-        self.date_row._todo_label.setBuddy(self.date)
+            quick_dates.addWidget(button)
+        quick_dates.addStretch()
+        dates.addLayout(quick_dates)
+        layout.addWidget(self.date_row)
         self.date.setAccessibleName("提醒日期，点击选择")
         self.clock_choices = TodoClockChoices()
         self.clock_choices.setEditable(True)
         self.clock_choices.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.clock_choices.setCompleter(None)  # 不自动补全或改写输入到一半的时刻。
-        for hour in range(24):
-            for minute in (0, 30):
-                self.clock_choices.addItem("%02d:%02d" % (hour, minute))
+        for title, clocks in (("上午", ("08:00", "09:00", "10:00")),
+                              ("下午", ("13:00", "14:00", "16:00")),
+                              ("晚上", ("18:00", "20:00", "21:00"))):
+            self.clock_choices.addItem(title)
+            self.clock_choices.model().item(self.clock_choices.count() - 1).setFlags(Qt.ItemFlag.NoItemFlags)
+            for clock in clocks:
+                self.clock_choices.addItem(clock, clock)
+        self.clock_choices.setMaxVisibleItems(12)
         self.clock = self.clock_choices.lineEdit()
         self.clock.setObjectName("TodoClockInput")
         self.clock.setPlaceholderText("例如09:00或18:30（24小时制）")
         self.clock_choices.setToolTip("可输入任意合法分钟，如09:50；下拉候选仅用于快捷选择。Ctrl+A修改，Enter保存。")
-        self.field(layout, "时刻", self.clock_choices)
+        self.field(self.datetime_row, "时刻 · 24小时制", self.clock_choices)
+        self.datetime_row.setStretch(0, 5)
+        self.datetime_row.setStretch(1, 4)
+        self.clock_choices._todo_label.setBuddy(self.clock)
         self.clock.setAccessibleName("提醒时刻，可直接输入或粘贴")
         self.repeat = QComboBox()
         for label, value in (("不重复", "once"), ("每天", "daily"), ("周一至周五", "workday")):
@@ -341,16 +559,19 @@ class TodoForm(QWidget):
                 self.notify_column = group
         layout.addLayout(options)
         self.notify.setToolTip("灵动岛开启时在岛显示，关闭时由桌宠气泡承接；不同时显示两份。")
-        for combo in (self.clock_choices, self.mode, self.repeat, self.notify):
+        for combo in (self.clock_choices, self.repeat, self.notify):
             combo.view().window().installEventFilter(self)
         self.time_note = QLabel()
         self.time_note.setWordWrap(True)
         self.time_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.time_note.setProperty("todoTone", "muted")
         layout.addWidget(self.time_note)
-        self.feedback = QLabel()
+        self.feedback = TodoMessage()
         self.feedback.setWordWrap(True)
         self.feedback.setTextFormat(Qt.TextFormat.PlainText)
         self.feedback.setAccessibleName("待办保存结果")
+        self.feedback.setProperty("todoFeedback", True)
+        self.feedback.hide()
         layout.addWidget(self.feedback)
         row = QHBoxLayout()
         self.submit = QPushButton("添加待办")
@@ -374,14 +595,14 @@ class TodoForm(QWidget):
 
     def eventFilter(self, watched, event):
         if (event.type() == QEvent.Type.Show and any(watched is combo.view().window()
-                for combo in (self.clock_choices, self.mode, self.repeat, self.notify))):
+                for combo in (self.clock_choices, self.repeat, self.notify))):
             if not consts.TEST_MODE:
                 self.app.apply_capture_exclude(watched)
         if (event.type() == QEvent.Type.KeyPress
                 and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
                 and watched in (self.text, self.line, self.mode, self.minutes, self.clock, self.clock_choices,
                                 self.repeat, self.notify)):
-            if (self.clock_choices.view().isVisible() or self.mode.view().isVisible()
+            if (self.clock_choices.view().isVisible()
                     or self.repeat.view().isVisible() or self.notify.view().isVisible()):
                 return super().eventFilter(watched, event)
             if not event.isAutoRepeat():
@@ -401,6 +622,18 @@ class TodoForm(QWidget):
         group.addWidget(label)
         group.addWidget(control)
         layout.addLayout(group)
+        return group
+
+    def _update_length(self, *_args):
+        limit = 40 if self.kind == "schedule" else 100
+        self.length.setText("%d/%d" % (len(self.text.text()), limit))
+        self.text.setAccessibleDescription("最多%d字，当前%d字" % (limit, len(self.text.text())))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "datetime_row"):
+            self.datetime_row.setDirection(QBoxLayout.Direction.TopToBottom if self.width() < 340
+                                           else QBoxLayout.Direction.LeftToRight)
 
     def draft(self):
         self.minutes.interpretText()
@@ -434,7 +667,7 @@ class TodoForm(QWidget):
         self.todo_id = item.get("id") if item else None
         schedule = self.kind == "schedule"
         noun = "定时" if schedule else "待办"
-        self.text._todo_label.setText("名称（最多40字）" if schedule else "待办内容（最多100字）")
+        self.text._todo_label.setText("名称" if schedule else "待办内容")
         self.text.setAccessibleName(self.text._todo_label.text())
         self.text.setPlaceholderText("例如：吃饭" if schedule else "例如：把报告发给同事")
         self.text.setText(item.get("name" if schedule else "text") or "" if item else "")
@@ -471,7 +704,8 @@ class TodoForm(QWidget):
         self.notify.setCurrentIndex(self.notify.findData((item or {}).get("notify", "sound")))
         if self.notify.currentIndex() < 0:
             self.notify.setCurrentIndex(self.notify.findData("sound"))
-        self.title.setText(("编辑" if item else "添加") + noun)
+        self._update_length()
+        self.title.setText(("编辑" if item else "新建") + noun)
         self.submit.setText("保存修改" if item else "添加" + noun)
         self.feedback.clear()
         self._mode_changed()
@@ -500,11 +734,9 @@ class TodoForm(QWidget):
 
     def _mode_changed(self, *_args):
         mode = "date" if self.kind == "schedule" else self.mode.currentData()
-        for control, visible in ((self.minutes, mode == "minutes"),
-                                 (self.date_row, mode == "date"),
-                                 (self.clock_choices, mode == "date")):
-            control.setVisible(visible)
-            control._todo_label.setVisible(visible)
+        self.minutes.setVisible(mode == "minutes")
+        self.minutes._todo_label.setVisible(mode == "minutes")
+        self.date_row.setVisible(mode == "date")
         self.repeat.setEnabled(mode == "date")
         self.repeat.setToolTip("几分钟后为一次性提醒；切回日期与时刻仍保留重复选择。" if mode == "minutes"
                                else "周一至周五，不包含法定节假日判断。")
@@ -519,15 +751,14 @@ class TodoForm(QWidget):
             except ValueError:
                 self.time_note.setText("填写完整时刻后显示日期说明，例如09:00或18:30。")
                 return
-            description = date_description(self.date.date().toString("yyyy-MM-dd"), clock) + " · " + self.repeat.currentText()
+            value = datetime.datetime.strptime(self.date.date().toString("yyyy-MM-dd"), "%Y-%m-%d")
+            description = "%d年%d月%d日 %s · %s" % (value.year, value.month, value.day, clock, self.repeat.currentText())
         if self.todo_id and hasattr(self, "_baseline"):
-            description += (("\n时间已修改：保存后重新安排定时，清除原稍后。" if self.kind == "schedule"
-                             else "\n时间已修改：保存后清除原稍后与送达/完成标记。") if self.schedule_changed(self.draft())
-                            else "\n时间未修改：保留原到期、稍后与完成状态。")
-        if self.kind == "schedule":
-            description += "\n由桌宠气泡提醒；保留原定时规则。"
+            if self.schedule_changed(self.draft()):
+                description += "\n时间已修改，保存后重新安排。"
         self.time_note.setText(description)
-        self.time_note.setToolTip("按电脑本地时间提醒，不自动顺延；原免打扰和提醒规则仍生效。")
+        self.time_note.setToolTip("按电脑本地时间提醒，不自动顺延；原免打扰和提醒规则仍生效。\n"
+                                  "只改内容保留原到期、稍后与完成状态；改时间才清除原标记。")
 
     def save(self):
         if self._saving:
@@ -627,11 +858,10 @@ class TodoManagerWindow(QDialog):
         root.setContentsMargins(16, 16, 16, 16)
         root.setSpacing(16)
         row = QHBoxLayout()
-        self.record_kind = QComboBox()
+        self.record_kind = TodoSegments()
         self.record_kind.addItem("待办", "todo")
         self.record_kind.addItem("定时", "schedule")
         self.record_kind.setAccessibleName("管理待办或定时")
-        self.record_kind.view().window().installEventFilter(self)
         row.addWidget(self.record_kind)
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -650,12 +880,16 @@ class TodoManagerWindow(QDialog):
         self.views.addTab("日历")
         self.views.setAccessibleName("待办列表或日历视图")
         self.views.setExpanding(False)
-        left_layout.addWidget(self.views)
+        tools = QHBoxLayout()
+        tools.addWidget(self.views)
+        tools.addStretch()
         self.filter = QComboBox()
         self.filter.setAccessibleName("待办分类")
         for title, group in (("待处理", "pending"), ("历史记录", "history"), ("已停用", "paused"), ("全部", "all")):
             self.filter.addItem(title, group)
-        left_layout.addWidget(self.filter)
+        self.filter.setMinimumWidth(0)
+        tools.addWidget(self.filter)
+        left_layout.addLayout(tools)
         self.calendar = TodoCalendar()
         self.calendar.setSelectedDate(self._calendar_day)
         self.calendar.hide()
@@ -669,6 +903,9 @@ class TodoManagerWindow(QDialog):
         self.list.setWordWrap(True)
         self.list.setAccessibleName("完整待办列表")
         self.list.setMinimumHeight(150)
+        self.list.setItemDelegate(TodoListDelegate(self.list))
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setResizeMode(QListWidget.ResizeMode.Adjust)
         left_layout.addWidget(self.list)
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
@@ -678,14 +915,15 @@ class TodoManagerWindow(QDialog):
         right = QWidget()
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(8, 0, 0, 0)
-        self.details = QLabel("选择待办查看详情，或直接添加。")
+        self.details = TodoMessage()
+        self.details.setProperty("todoTone", "muted")
         self.details.setWordWrap(True)
         self.details.setTextFormat(Qt.TextFormat.PlainText)
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        right_layout.addWidget(self.details)
         self.form = TodoForm(app)
         self.form.date.use_calendar = self._use_visible_calendar
         right_layout.addWidget(self.form)
+        right_layout.addWidget(self.details)
         row = QHBoxLayout()
         self.complete = QPushButton("确认完成")
         self.complete.setAccessibleName("确认完成已提醒的待办")
@@ -695,6 +933,8 @@ class TodoManagerWindow(QDialog):
         self.toggle.clicked.connect(self.toggle_selected)
         self.remove = QPushButton("删除待办")
         self.remove.clicked.connect(self.remove_selected)
+        self.toggle.setProperty("quiet", True)
+        self.remove.setProperty("quiet", True)
         row.addWidget(self.toggle)
         row.addStretch()
         row.addWidget(self.remove)
@@ -708,7 +948,8 @@ class TodoManagerWindow(QDialog):
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setSizes([360, 420])
         root.addWidget(self.splitter, 1)
-        self.notice = QLabel()
+        self.notice = TodoMessage()
+        self.notice.hide()
         self.notice.setWordWrap(True)
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
         root.addWidget(self.notice)
@@ -734,27 +975,36 @@ class TodoManagerWindow(QDialog):
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
 
-    def eventFilter(self, watched, event):
-        if (event.type() == QEvent.Type.Show and watched is self.record_kind.view().window()
-                and not consts.TEST_MODE):
-            self.app.apply_capture_exclude(watched)
-        return super().eventFilter(watched, event)
-
     def _apply_theme(self):
         theme = consts._CHAT_THEME
         values = {key: theme.get(key, fallback) for key, fallback in (
             ("fg", "#2c3040"), ("card", "#ffffff"), ("border", "#e4e7ef"),
-            ("focus_bg", "#eef0fd"), ("accent", "#5686fe"), ("accent_fg", "#ffffff"))}
+            ("focus_bg", "#eef0fd"), ("accent", "#5686fe"), ("accent_fg", "#ffffff"),
+            ("sub", "#626779"))}
         values["bg"] = theme.get("window", "#f5f5f5")
+        values["sub"] = todo_muted_color(theme)
+        values["error"] = theme.get("error_fg", values["fg"])
         self.setStyleSheet(consts.theme_qss(theme) + """
             QDialog { background: %(bg)s; color: %(fg)s; }
             QLabel { color: %(fg)s; background: transparent; }
+            QLabel[todoTone="muted"] { color: %(sub)s; font-size: 12px; }
+            QLabel[todoTone="error"] { color: %(error)s; font-size: 12px; }
+            QLabel#TodoFormTitle { font-size: 17px; font-weight: 600; }
             QListWidget { background: %(card)s; color: %(fg)s; border: 1px solid %(border)s; border-radius: 8px; }
-            QListWidget::item { padding: 12px 8px; border-bottom: 1px solid %(border)s; }
+            QListWidget::item { padding: 0; }
             QListWidget::item:selected { background: %(focus_bg)s; color: %(fg)s; }
             QListWidget:focus { border: 1px solid %(accent)s; }
             QScrollArea, QScrollArea > QWidget > QWidget { background: %(bg)s; }
             QPushButton[primary="true"] { background: %(accent)s; color: %(accent_fg)s; }
+            QWidget#TodoSegments { background: %(focus_bg)s; border-radius: 6px; }
+            QWidget#TodoSegments QPushButton { background: transparent; color: %(sub)s;
+                border: 1px solid transparent; border-radius: 4px; padding: 5px 10px; }
+            QWidget#TodoSegments QPushButton:checked { background: %(card)s; color: %(fg)s; }
+            QWidget#TodoSegments QPushButton:focus { border: 1px solid %(accent)s; }
+            QPushButton[quiet="true"] { background: transparent; color: %(sub)s;
+                border: 1px solid transparent; padding: 4px 8px; }
+            QPushButton[quiet="true"]:hover { background: %(focus_bg)s; color: %(fg)s; }
+            QPushButton[quiet="true"]:focus { border: 1px solid %(accent)s; }
             QLineEdit#TodoClockInput { background: %(card)s; color: %(fg)s;
                 border: 1px solid %(border)s; border-radius: 4px; padding: 8px; }
             QLineEdit#TodoClockInput:focus { border: 1px solid %(accent)s; }
@@ -834,11 +1084,12 @@ class TodoManagerWindow(QDialog):
                 "\n另有%d项日期无效，请在列表查看。" % invalid if invalid else ""))
             self.day_hint.setToolTip("标记仅含已排定日期；重复记录只显示下一次，稍后按新日期。")
         snapshot = (self._kind, in_calendar, self.filter.currentData(), self._calendar_day.toString("yyyy-MM-dd"),
-                    tuple((row.get("id"), row.get("text"), todo_summary(row)) for row in rows))
+                    QDate.currentDate().year(),
+                    tuple((row.get("id"), row.get("text"), row.get("notify"), todo_summary(row)) for row in rows))
         if snapshot != self._snapshot:
             self._snapshot = snapshot
-            fill_todo_list(self.list, rows, ("当天暂无" if in_calendar else "这个分类暂无") + noun + "。")
-        self.status.setText(noun + " · 待处理 %d · 共 %d/%d 条" % (
+            fill_manager_list(self.list, rows, ("当天暂无" if in_calendar else "这个分类暂无") + noun + "。")
+        self.status.setText("待处理 %d · 共 %d/%d 条" % (
             len(todo_rows(self.items(), "pending")), len(self.items()), consts.TODO_MAX))
         self.status.setToolTip("时间到达后仍按原提醒规则显示。")
         self._details()
@@ -910,7 +1161,7 @@ class TodoManagerWindow(QDialog):
         self.complete.setToolTip("请处理当前提醒中的确认按钮，避免重复确认。" if presenting else
                                  "补确认已提醒的待办；重复待办保留下一次时间，不播放桌宠回应动作。")
         if row:
-            text = todo_summary(row)
+            text = todo_summary(row).split(" · ", 2)[-1]
             if row.get("notified_at"):
                 text += "\n上次提醒 " + todo_stamp(row["notified_at"])
             if row.get("completed_at"):
@@ -1008,8 +1259,8 @@ class TodoManagerWindow(QDialog):
     def _saved(self, tid):
         self._loaded_id = None  # 保存已成功，允许重新载入同一条的真实时刻。
         self.select_id(tid)
-        self.notice.setText("定时已保存；沿用原定时数据和气泡提醒。" if self._kind == "schedule"
-                            else "待办已保存；灵动岛与这里使用同一份数据。")
+        self.form.feedback.setText("已保存。")
+        self.notice.clear()
 
     def toggle_selected(self):
         if self._loaded_id:
@@ -1077,10 +1328,9 @@ class TodoManagerWindow(QDialog):
 
     def sync_capture(self, hidden):
         if hidden and self.isVisible():
-            self.record_kind.hidePopup()
             self._date_pick_active = False
             self.form.date.popup.hide()
-            for combo in (self.form.clock_choices, self.form.mode, self.form.repeat, self.form.notify):
+            for combo in (self.form.clock_choices, self.form.repeat, self.form.notify):
                 combo.hidePopup()
             self._capture_hidden = True
             self._capture_focus = self.focusWidget() if self.isActiveWindow() else None
@@ -1112,9 +1362,8 @@ class TodoManagerWindow(QDialog):
         if not self.can_leave():
             event.ignore()
             return
-        self.record_kind.hidePopup()
         self.form.date.popup.hide()
-        for combo in (self.form.clock_choices, self.form.mode, self.form.repeat, self.form.notify):
+        for combo in (self.form.clock_choices, self.form.repeat, self.form.notify):
             combo.hidePopup()
         self._date_pick_active = False
         self.form.load()
@@ -1127,9 +1376,8 @@ class TodoManagerWindow(QDialog):
         event.accept()
 
     def _quit(self):
-        self.record_kind.hidePopup()
         self.form.date.popup.hide()
-        for combo in (self.form.clock_choices, self.form.mode, self.form.repeat, self.form.notify):
+        for combo in (self.form.clock_choices, self.form.repeat, self.form.notify):
             combo.hidePopup()
         self._date_pick_active = False
         self._capture_hidden = False
