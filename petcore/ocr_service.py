@@ -27,6 +27,9 @@ class OcrService(QObject):
         self.process = None
         self.status = "未启动"
         self.ready = False
+        self.phase = "idle"
+        self.busy = False
+        self.retryable = False
         self._pending_hotkey = None
         self._request_serial = 0
         self._start_capture = False
@@ -35,6 +38,12 @@ class OcrService(QObject):
         self._request_timer = QTimer(self)
         self._request_timer.setSingleShot(True)
         self._request_timer.timeout.connect(self._hotkey_timeout)
+        self._startup_timer = QTimer(self)
+        self._startup_timer.setSingleShot(True)
+        self._startup_timer.timeout.connect(self._startup_timeout)
+        self._capture_timer = QTimer(self)
+        self._capture_timer.setSingleShot(True)
+        self._capture_timer.timeout.connect(self._capture_timeout)
 
     def config(self):
         cfg = {"auto_copy": True, "hotkey": DEFAULT_HOTKEY}
@@ -52,6 +61,32 @@ class OcrService(QObject):
     def _set_status(self, text):
         self.status = text
         self.status_changed.emit(text)
+
+    def _set_phase(self, phase, text, *, retryable=False):
+        self.phase = phase
+        self.busy = phase in ("starting", "pending", "selecting", "capturing",
+                              "engine", "recognizing", "result", "empty")
+        self.retryable = retryable
+        self._set_status(text)
+
+    def _capture(self):
+        if self.busy:
+            return False
+        if not self._send({"action": "capture"}):
+            self._set_phase("error", "取字命令未送达；请再次取字重试。", retryable=True)
+            return False
+        self._set_phase("pending", "正在打开框选；Esc 可取消。")
+        self._capture_timer.start(5000)
+        return True
+
+    def _capture_timeout(self):
+        if self.phase == "pending":
+            self._set_phase("error", "框选未响应；请用 Ctrl+F2 退出取字后重试。")
+
+    def _startup_timeout(self):
+        if not self.ready:
+            self.stop()
+            self._set_phase("error", "取字服务启动超时；可重新启动取字。", retryable=True)
 
     def prepare_config(self, legacy_config=None):
         """首次复制白名单配置；已有设置不覆盖，测试不得默认读真实旧配置。"""
@@ -89,23 +124,24 @@ class OcrService(QObject):
 
     def start(self, capture=False):
         if self.test_mode:
-            self._set_status("测试模式：不启动取字服务")
+            self._set_phase("idle", "测试模式：不启动取字服务")
             return False
         if self.process is not None and self.process.poll() is None:
             if capture:
                 if self.ready:
-                    self._send({"action": "capture"})
+                    return self._capture()
                 else:
                     self._start_capture = True
             return True
+        proc = None
         try:
             if self.legacy_running():
-                self._set_status("原 F2 工具仍在运行；暂不重复启动")
+                self._set_phase("blocked", "原 F2 工具仍在运行；请先用 Ctrl+F2 退出原工具。")
                 return False
             exe = os.path.join(self.bundle_dir, ".ocr-venv", "Scripts", "python.exe")
             script = os.path.join(self.bundle_dir, "tools", "ocr_translate.py")
             if not os.path.isfile(exe) or not os.path.isfile(script):
-                self._set_status("独立取字运行环境尚未准备好")
+                self._set_phase("error", "独立取字环境缺失；请检查 .ocr-venv 与 tools/ocr_translate.py。")
                 return False
             env = os.environ.copy()
             env["DFY_OCR_DIR"] = self.data_dir
@@ -122,11 +158,15 @@ class OcrService(QObject):
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             self.process = proc
-            self._set_status("取字服务启动中")
+            self._set_phase("starting", "取字服务启动中…")
+            self._startup_timer.start(20000)
             threading.Thread(target=self._read_output, args=(proc,), daemon=True).start()
             return True
         except Exception as ex:
-            self._set_status("取字服务启动失败：%s" % type(ex).__name__)
+            if proc is not None and self.process is proc:
+                self.stop()
+            self._start_capture = False
+            self._set_phase("error", "取字服务启动失败（%s）；可重新启动取字。" % type(ex).__name__, retryable=True)
             return False
 
     def _read_output(self, proc):
@@ -154,7 +194,7 @@ class OcrService(QObject):
             self.process.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
             self.process.stdin.flush()
             return True
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError):
             return False
 
     def set_hotkey(self, value):
@@ -183,14 +223,18 @@ class OcrService(QObject):
         if proc is not self.process or not isinstance(msg, dict):
             return
         if msg.get("event") == "ready":
+            if self.ready:
+                return
             self.ready = True
-            self._set_status("取字就绪：%s" % msg.get("hotkey", DEFAULT_HOTKEY).upper())
+            self._startup_timer.stop()
+            self._set_phase("idle", "取字就绪：%s" % self.config()["hotkey"].upper())
             if self._pending_hotkey is not None:
-                self._send({"action": "hotkey", "value": self._pending_hotkey,
-                            "request_id": self._request_serial})
+                if not self._send({"action": "hotkey", "value": self._pending_hotkey,
+                                   "request_id": self._request_serial}):
+                    self._hotkey_timeout()
             if self._start_capture:
                 self._start_capture = False
-                self._send({"action": "capture"})
+                self._capture()
         elif msg.get("event") == "hotkey":
             if (self._pending_hotkey is None
                     or msg.get("request_id") != self._request_serial):
@@ -200,21 +244,73 @@ class OcrService(QObject):
             ok = bool(msg.get("ok"))
             key = msg.get("hotkey", self.config()["hotkey"])
             text = msg.get("error") or ("已保存：%s" % key.upper())
+            if not self.busy:
+                self._set_phase("idle" if ok else "error", text)
             self.hotkey_result.emit(ok, key, text)
+        elif msg.get("event") == "pipeline":
+            phase = msg.get("phase")
+            texts = {
+                "selecting": "正在框选；拖动选择区域，Esc 取消。",
+                "capturing": "正在获取选区截图…",
+                "engine": "正在加载本地识别引擎；首次取字可能稍慢。",
+                "recognizing": "正在识别选区文字…",
+                "result": "识别完成；请在原结果窗口查看或复制。",
+                "empty": "未识别到文字；可换个区域再次取字。",
+                "empty_closed": "未识别到文字；可换个区域再次取字。",
+                "cancelled": "已取消取字；可再次框选。",
+                "closed": "结果窗口已关闭；可再次取字。",
+                "busy": "取字窗口仍在使用；请先完成或关闭原窗口。",
+            }
+            if phase in texts:
+                self._capture_timer.stop()
+                if phase == "busy":
+                    self._set_status(texts[phase])
+                else:
+                    self._set_phase(phase, texts[phase])
         elif msg.get("event") == "error":
-            self._set_status(msg.get("error") or "取字服务异常")
+            self._capture_timer.stop()
+            code = msg.get("code")
+            texts = {
+                "capture": "截图失败；可重新框选取字。",
+                "engine": "本地识别引擎加载失败；可重试，仍失败请检查独立取字环境。",
+                "recognizing": "文字识别失败；可重新框选取字。",
+                "clipboard": "文字已识别，但复制失败；请在原结果窗口点击“复制”重试。",
+                "empty_clipboard": "未识别到文字，清空剪贴板失败；可换个区域再次取字。",
+                "window": "取字窗口打开失败；可重新框选取字。",
+                "runtime": "独立取字依赖加载失败；请检查 .ocr-venv 环境后重试。",
+                "instance": "已有取字实例在运行；请先用 Ctrl+F2 退出原实例。",
+            }
+            if code in ("clipboard", "empty_clipboard"):
+                self._set_status(texts[code])  # 原结果窗口仍占用取字流程。
+            else:
+                self._start_capture = False
+                self._set_phase("error", texts.get(code, "取字服务异常；可再次取字重试。"),
+                                retryable=code not in ("runtime", "instance"))
 
     def _hotkey_timeout(self):
         if self._pending_hotkey is not None:
             self._pending_hotkey = None
+            self._request_timer.stop()
             self.hotkey_result.emit(False, self.config()["hotkey"], "快捷键更换超时，请检查取字服务状态")
 
     def _on_ended(self, proc):
         if proc is not self.process:
             return
         self.ready = False
+        self._startup_timer.stop()
+        self._capture_timer.stop()
+        self._start_capture = False
         self._hotkey_timeout()
-        self._set_status("取字服务已退出，可从本地取字入口重新启动")
+        previous = self.status if self.phase == "error" else ""
+        self.process = None
+        if proc.stdin:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+        self._set_phase("error" if previous or proc.returncode else "idle",
+                        previous or ("取字服务意外退出；可重新启动取字。" if proc.returncode else
+                                     "取字服务已退出；可重新启动取字。"), retryable=True)
 
     def stop(self):
         proc = self.process
@@ -222,7 +318,12 @@ class OcrService(QObject):
         self.ready = False
         self._start_capture = False
         self._request_timer.stop()
+        self._startup_timer.stop()
+        self._capture_timer.stop()
         self._pending_hotkey = None
+        self.phase = "idle"
+        self.busy = False
+        self.retryable = False
         if proc is None:
             return
         # 只结束本管理器创建的服务，不枚举或结束其他 Python 进程。

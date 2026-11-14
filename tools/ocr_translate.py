@@ -18,12 +18,16 @@ _engine_lock = threading.Lock()
 _hotkey_handle = None
 _current_hotkey = "f2"
 
+_runtime_error = None
 if not TEST_MODE:
-    import msvcrt
-    import tkinter as tk
-    from PIL import ImageGrab
-    import pyperclip
-    import keyboard
+    try:
+        import msvcrt
+        import tkinter as tk
+        from PIL import ImageGrab
+        import pyperclip
+        import keyboard
+    except Exception as ex:
+        _runtime_error = type(ex).__name__
 
 DEFAULTS = {"auto_copy": True, "hotkey": "f2"}
 
@@ -194,14 +198,18 @@ class ResultWindow:
         self.cfg["auto_copy"] = self.copy_var.get()
         save_cfg(self.cfg)
         if self.cfg["auto_copy"]:
-            pyperclip.copy(self.text)
-            log("自动复制: 开 -> 已复制")
+            self.recopy()
         else:
             log("自动复制: 关")
 
     def recopy(self):
-        pyperclip.copy(self.text)
-        log("手动复制")
+        try:
+            pyperclip.copy(self.text)
+            log("手动复制")
+            emit("pipeline", phase="result")
+        except Exception:
+            log("复制失败，可在原窗口重试")
+            emit("error", code="clipboard")
 
     def close(self):
         try: self.win.destroy()
@@ -223,48 +231,83 @@ def run_pipeline():
     if TEST_MODE:
         return
     cfg = load_cfg()
-    root = tk.Tk(); root.withdraw()
-    sel = RegionSelector(root)
-    root.wait_window(sel.top)
-    bbox = sel.bbox
-    root.destroy()
+    emit("pipeline", phase="selecting")
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        sel = RegionSelector(root)
+        root.wait_window(sel.top)
+        bbox = sel.bbox
+    finally:
+        root.destroy()
     if not bbox:
+        emit("pipeline", phase="cancelled")
         log("已取消"); return
 
-    img = ImageGrab.grab(bbox=bbox, all_screens=True)
-    tmp = os.path.join(BASE, "_tmp_capture.png")
-    img.save(tmp)
-
-    result, _ = get_engine()(tmp)
+    stage = "capture"
+    try:
+        emit("pipeline", phase="capturing")
+        img = ImageGrab.grab(bbox=bbox, all_screens=True)
+        tmp = os.path.join(BASE, "_tmp_capture.png")
+        img.save(tmp)
+        stage = "engine"
+        emit("pipeline", phase="engine")
+        engine = get_engine()
+        stage = "recognizing"
+        emit("pipeline", phase="recognizing")
+        result, _ = engine(tmp)
+    except Exception:
+        emit("error", code=stage)
+        log("取字失败（%s）:\n%s" % (stage, traceback.format_exc()))
+        return
     if not result:
         log("未识别到文字")
+        emit("pipeline", phase="empty")
         if cfg["auto_copy"]:
-            pyperclip.copy("")
+            try:
+                pyperclip.copy("")
+            except Exception:
+                emit("error", code="empty_clipboard")
+                log("未识别到文字，清空剪贴板失败")
         show_empty()
+        emit("pipeline", phase="empty_closed")
         return
 
     lines = [r[1] for r in result]
     scores = [r[2] for r in result]
     text = "\n".join(lines)
 
+    copy_failed = False
     if cfg["auto_copy"]:
-        pyperclip.copy(text)
-        log(f"识别 {len(lines)} 行，已复制")
+        try:
+            pyperclip.copy(text)
+            log(f"识别 {len(lines)} 行，已复制")
+        except Exception:
+            copy_failed = True
+            log("文字已识别，但复制失败")
     else:
         log(f"识别 {len(lines)} 行，未复制（自动复制已关闭）")
 
     info = f"{len(lines)} 行   置信度 {sum(scores)/len(scores):.1%}"
+    emit("pipeline", phase="result")
+    if copy_failed:
+        emit("error", code="clipboard")
     ResultWindow(text, info, cfg).run()
+    emit("pipeline", phase="closed")
 
-def on_hotkey():
-    if TEST_MODE or not _pipeline_lock.acquire(blocking=False):
+def on_hotkey(from_command=False):
+    if TEST_MODE:
+        return
+    if not _pipeline_lock.acquire(blocking=False):
+        emit("pipeline", phase="busy")
         return
     try:
         # 保留原工具不吞键的行为，但退出组合键不能同时触发取字。
-        if _current_hotkey == "f2" and keyboard.is_pressed("ctrl"):
+        if not from_command and _current_hotkey == "f2" and keyboard.is_pressed("ctrl"):
             return
         run_pipeline()
     except Exception:
+        emit("error", code="window")
         log("异常:\n" + traceback.format_exc())
     finally:
         _pipeline_lock.release()
@@ -334,7 +377,7 @@ def read_commands():
             if msg.get("action") == "hotkey":
                 replace_hotkey(msg.get("value"), msg.get("request_id"))
             elif msg.get("action") == "capture":
-                threading.Thread(target=on_hotkey, daemon=True).start()
+                threading.Thread(target=on_hotkey, kwargs={"from_command": True}, daemon=True).start()
         except Exception:
             emit("error", error="取字控制命令无效")
     # 管理进程结束/管道关闭时同步退出，避免 Windows venv 转发子进程残留。
@@ -345,15 +388,25 @@ def main():
     if TEST_MODE:
         return
     _managed = "--managed" in sys.argv
+    if _runtime_error:
+        emit("error", code="runtime")
+        return
     os.makedirs(BASE, exist_ok=True)
     if not acquire_lock():
-        emit("error", error="已有取字实例在运行")
+        emit("error", code="instance")
         return
     _current_hotkey = validate_hotkey(load_cfg().get("hotkey", "f2"))
     _hotkey_handle = keyboard.add_hotkey(_current_hotkey, on_hotkey, suppress=False)
     log("截图 OCR 已启动（结果窗口 + 复制开关）")
     log("  %s 框选识别；Ctrl+F2 退出" % _current_hotkey.upper())
-    threading.Thread(target=lambda: (get_engine(), log("OCR 引擎预热完成")), daemon=True).start()
+    def warmup():
+        try:
+            get_engine()
+            log("OCR 引擎预热完成")
+        except Exception:
+            # 预热失败不终止服务；用户再次取字时仍可加载并收到明确失败状态。
+            log("OCR 引擎预热失败，取字时可重试")
+    threading.Thread(target=warmup, daemon=True).start()
     emit("ready", hotkey=_current_hotkey)
     if _managed:
         threading.Thread(target=read_commands, daemon=True).start()

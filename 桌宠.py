@@ -695,8 +695,10 @@ class PetApp(QObject):
         self._island = IslandController(self)
 
     def open_local_ocr(self):
-        if not self._ocr_service.start(capture=True) and not TEST_MODE:
+        started = self._ocr_service.start(capture=True)
+        if not started and not TEST_MODE and not self._ocr_service.busy:
             self.say_main(self._ocr_service.status)
+        return started
 
     # ---------- 宠物集合 ----------
     def get_pet(self, pet_id):

@@ -4297,8 +4297,18 @@ class SettingsWindow(QDialog):
         self._ocr_hotkey_status = self._sub_hint(service.status)
         lay.addWidget(self._ocr_hotkey_status)
         service.hotkey_result.connect(self._ocr_hotkey_done)
-        service.status_changed.connect(self._ocr_hotkey_status.setText)
+        service.status_changed.connect(self._refresh_ocr_status)
+        self._refresh_ocr_status(service.status)
         lay.addStretch(1)
+
+    def _refresh_ocr_status(self, text):
+        service = self.app._ocr_service
+        self._ocr_hotkey_status.setText(text)
+        label = "重新取字" if service.retryable else "开始取字"
+        self._ocr_capture_btn.setText(label)
+        self._ocr_capture_btn.setEnabled(not service.busy)
+        self._ocr_capture_btn.setToolTip(text if service.busy else "重新框选，不重复使用上次截图")
+        self._ocr_capture_btn.setAccessibleName(label + "：本地截图取字")
 
     def _build_island_page(self, lay):
         self._title(lay, "灵动岛", "由桌宠控制的屏幕边缘信息入口，不增加独立 EXE。")
@@ -4557,13 +4567,16 @@ class SettingsWindow(QDialog):
         self._refresh_island_controls(None if self.app._island.state.data["enabled"] else "启用保存失败，请重试。")
 
     def _save_ocr_hotkey(self):
+        if not self._ocr_hotkey_save.isEnabled():
+            return
         self._ocr_hotkey_save.setEnabled(False)
         self._ocr_hotkey_status.setText("正在验证并更换快捷键…")
         self.app._ocr_service.set_hotkey(self._ocr_hotkey_edit.text())
 
     def _ocr_hotkey_done(self, ok, key, message):
         self._ocr_hotkey_save.setEnabled(True)
-        self._ocr_hotkey_status.setText(message)
+        service = self.app._ocr_service
+        self._ocr_hotkey_status.setText(message + ("\n" + service.status if service.busy else ""))
         if ok:
             self._ocr_hotkey_edit.setText(key.upper())
         else:
