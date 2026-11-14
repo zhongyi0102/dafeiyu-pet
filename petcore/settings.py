@@ -411,6 +411,13 @@ class _CityDialog(_FieldDialog):
         if not (self.edit.text() or "").strip():
             self.set_error("城市名不能为空")
             return
+        parent = self.parent()
+        city = self.edit.text().strip()
+        if not parent._save_settings({"city": city}):
+            self.set_error("保存失败，原城市仍生效；输入已保留，请重试。")
+            return
+        parent._refresh_general_values()
+        parent.app.say_main("城市已设置为%s" % city)
         self.accept()
 
 
@@ -621,6 +628,11 @@ class SettingsWindow(QDialog):
         right.addWidget(self.stack, 1)
 
         btn_row = QHBoxLayout()
+        self._settings_save_hint = QLabel("")
+        self._settings_save_hint.setWordWrap(True)
+        self._settings_save_hint.setAccessibleName("设置保存结果")
+        self._settings_save_hint.setTextFormat(Qt.TextFormat.PlainText)
+        btn_row.addWidget(self._settings_save_hint, 1)
         btn_row.addStretch(1)
         close = QPushButton("关闭")
         close.clicked.connect(self.close)
@@ -662,6 +674,34 @@ class SettingsWindow(QDialog):
             self._refresh_remind_lists()
 
     # ---------- 通用小组件 ----------
+    def _setting_feedback(self, saved):
+        if hasattr(self, "_settings_save_hint"):
+            self._settings_save_hint.setText("已保存。" if saved else
+                "保存失败，原设置仍生效；输入未清空，可重试。")
+        return saved
+
+    def _save_settings(self, changes):
+        return self._setting_feedback(self.app.save_settings_changes(changes))
+
+    def _sync_setting_values(self):
+        for sync in getattr(self, "_setting_sync", []):
+            sync()
+
+    def _run_setting(self, callback, value, restore):
+        """原生值控件失败回填；文本表单由保存函数保留原输入。"""
+        try:
+            saved = callback(value)
+        except Exception as error:
+            log("[设置] 修改失败: %s" % type(error).__name__, logging.WARNING)
+            saved = False
+        if saved is False:
+            restore()
+            self._setting_feedback(False)
+            return False
+        if saved is True:
+            self._setting_feedback(True)
+        return True  # 尚未迁移的旧回调返回None，保留兼容，不猜已落盘。
+
     def _title(self, lay, text, desc=None):
         """页面标题。desc 不为空时，改为标题行右侧的可点击 i 图标。"""
         if desc:
@@ -690,7 +730,13 @@ class SettingsWindow(QDialog):
         """复选框。desc 改为复选框右侧的可点击 i 图标。"""
         cb = QCheckBox(label)
         cb.setChecked(bool(checked))
-        cb.toggled.connect(on_toggle)
+        def changed(value):
+            def restore():
+                blocked = cb.blockSignals(True)
+                cb.setChecked(not value)
+                cb.blockSignals(blocked)
+            self._run_setting(on_toggle, value, restore)
+        cb.toggled.connect(changed)
         if desc:
             wrap = QHBoxLayout()
             wrap.setContentsMargins(int(indent), 0, 0, 0)
@@ -761,13 +807,22 @@ class SettingsWindow(QDialog):
         def val_to_slider(v):
             return int(round((float(v) - lo) / scale)) if is_float_step else int(round(v))
 
+        confirmed = [float(value)]
+        self.__dict__.setdefault("_setting_sync", []).append(lambda: confirmed.__setitem__(0, box.value()))
+        def restore():
+            for control, old in ((s, val_to_slider(confirmed[0])), (box, confirmed[0])):
+                blocked = control.blockSignals(True)
+                control.setValue(old)
+                control.blockSignals(blocked)
+
         def from_slider(iv):
             v = slider_to_val(iv)
             if abs(box.value() - v) > 1e-9:
                 box.blockSignals(True)
                 box.setValue(v)
                 box.blockSignals(False)
-            on_change(v)
+            if self._run_setting(on_change, v, restore):
+                confirmed[0] = box.value()
 
         def from_box(v):
             iv = val_to_slider(v)
@@ -775,7 +830,8 @@ class SettingsWindow(QDialog):
                 s.blockSignals(True)
                 s.setValue(iv)
                 s.blockSignals(False)
-            on_change(float(v))
+            if self._run_setting(on_change, float(v), restore):
+                confirmed[0] = box.value()
 
         s.valueChanged.connect(from_slider)
         box.valueChanged.connect(from_box)
@@ -863,7 +919,16 @@ class SettingsWindow(QDialog):
             if cb.itemData(i) == current:
                 cb.setCurrentIndex(i)
                 break
-        cb.currentIndexChanged.connect(lambda _i: on_change(cb.currentData()))
+        confirmed = [cb.currentIndex()]
+        self.__dict__.setdefault("_setting_sync", []).append(lambda: confirmed.__setitem__(0, cb.currentIndex()))
+        def changed(_index):
+            def restore():
+                blocked = cb.blockSignals(True)
+                cb.setCurrentIndex(confirmed[0])
+                cb.blockSignals(blocked)
+            if self._run_setting(on_change, cb.currentData(), restore):
+                confirmed[0] = cb.currentIndex()
+        cb.currentIndexChanged.connect(changed)
         row.addWidget(cb, 1)
         lay.addLayout(row)
         return cb
@@ -889,8 +954,17 @@ class SettingsWindow(QDialog):
             _lg_row.setContentsMargins(0, 0, 0, 0)
             cb = QCheckBox("提醒也实时生成（耗 token）")
             cb.setChecked(bool(self.app.is_enabled("care_live_generate")))
-            cb.toggled.connect(
-                lambda on: self.app.set_feature("care_live_generate", on))
+            confirmed = [cb.isChecked()]
+            def changed(on):
+                saved = self.app.set_feature("care_live_generate", on)
+                if not saved:
+                    blocked = cb.blockSignals(True)
+                    cb.setChecked(confirmed[0])
+                    cb.blockSignals(blocked)
+                else:
+                    confirmed[0] = cb.isChecked()
+                self._setting_feedback(bool(saved))
+            cb.toggled.connect(changed)
             _lg_row.addWidget(cb)
             _lg_row.addStretch(1)
             _lg_row.addWidget(self._info_btn("提醒也实时生成", _lg_tip))
@@ -1057,8 +1131,13 @@ class SettingsWindow(QDialog):
         _col_row.setSpacing(6)
         self._pet_collision_box = QCheckBox("宠物互撞")
         self._pet_collision_box.setChecked(bool(_ph.get("pet_collision", False)))
-        self._pet_collision_box.toggled.connect(
-            lambda on: self.app.set_physics("pet_collision", bool(on)))
+        def collision_changed(on):
+            if not self.app.set_physics("pet_collision", bool(on)):
+                blocked = self._pet_collision_box.blockSignals(True)
+                self._pet_collision_box.setChecked(not on)
+                self._pet_collision_box.blockSignals(blocked)
+                self._setting_feedback(False)
+        self._pet_collision_box.toggled.connect(collision_changed)
         _col_row.addWidget(self._pet_collision_box)
         _col_row.addWidget(self._info_btn(
             "宠物互撞",
@@ -1101,8 +1180,9 @@ class SettingsWindow(QDialog):
 
     def _on_physics_toggle(self, on):
         """甩抛物理开关：写配置 + 子项置灰联动。"""
-        self.app.set_feature("physics", bool(on))
+        saved = self.app.set_feature("physics", bool(on))
         self._refresh_pet_physics_state()
+        return saved
 
     def _refresh_pet_physics_state(self):
         """物理组联动：主开关关 → 子项置灰；宠物只有一只 → 互撞置灰。"""
@@ -1479,29 +1559,34 @@ class SettingsWindow(QDialog):
             pass
 
     def _reset_physics(self):
-        self.app.cfg["physics"] = dict(DEFAULT_PHYSICS)
-        self.app.save_cfg()
+        if not self._save_settings({"physics": dict(DEFAULT_PHYSICS)}):
+            return False
         self._refresh_motion_controls()
+        self._sync_setting_values()
         self.app.say_main("物理参数已恢复默认")
+        return True
 
     # ---- 强度 / tier / 调试 ----
     def _set_strength(self, key, value):
         try:
-            self.app.cfg[key] = max(0.0, min(1.0, float(value)))
+            strength = max(0.0, min(1.0, float(value)))
         except Exception:
-            return
-        self.app.save_cfg()
+            return False
+        if not self._save_settings({key: strength}):
+            return False
         label = "转向强度" if key == "turn_strength" else "代码动作强度"
         pct = int(round(float(value) * 100))
         self.app.say_main("%s：%d%%" % (label, pct))
+        return True
 
     def _set_tier_weight(self, key, value):
         tiers = self.app.cfg.get("animation_tiers")
         if not isinstance(tiers, dict):
             tiers = dict(ANIMATION_TIERS_DEFAULT)
+        else:
+            tiers = dict(tiers)
         tiers[key] = max(0.0, min(1.0, float(value) / 100.0))
-        self.app.cfg["animation_tiers"] = tiers
-        self.app.save_cfg()
+        return self._save_settings({"animation_tiers": tiers})
 
     def _on_debug_toggled(self, expanded):
         """展开时启动自动刷新，收起时停止并只更新标题小字。"""
@@ -1556,14 +1641,17 @@ class SettingsWindow(QDialog):
         fa = self.app.cfg.get("frame_anim")
         if not isinstance(fa, dict):
             fa = {}
+        else:
+            fa = dict(fa)
         fa["enabled"] = bool(on)
-        self.app.cfg["frame_anim"] = fa
-        self.app.save_cfg()
+        if not self._save_settings({"frame_anim": fa}):
+            return False
         if not on:
             for w in self.app.pets:
                 w._stop_frame_anim()
         self.app.say_main("帧序列动画：" + ("开" if on else "关"))
         self._refresh_frame_stat()
+        return True
 
     def _reload_frames(self):
         _FRAME_CACHE.clear()
@@ -1599,44 +1687,46 @@ class SettingsWindow(QDialog):
         return out
 
     def _set_anim_rate(self, rate):
-        self.app.cfg["anim_rate"] = float(rate)
-        self.app.save_cfg()
+        if not self._save_settings({"anim_rate": float(rate)}):
+            return False
         self.app.say_main("播放速率 %.2gx" % float(rate))
+        return True
 
     def _set_bubble_scale(self, percent):
         v = max(50, min(150, int(percent))) / 100.0
-        self.app.cfg["bubble_scale"] = v
-        self.app.save_cfg()
+        if not self._save_settings({"bubble_scale": v}):
+            return False
         # 立即生效：重设窗口尺寸（气泡区跟着变）
         for w in self.app.pets:
             try:
                 w.apply_bubble_scale()
             except Exception:
                 pass
+        return True
 
     def _set_anim_cfg(self, key, value):
-        self.app.cfg[key] = value
-        self.app.save_cfg()
+        return self._save_settings({key: value})
 
     def _set_anim_weight(self, key, value):
         w = self.app.cfg.get("animation_weights")
         if not isinstance(w, dict):
             w = {}
+        else:
+            w = dict(w)
         w[key] = max(0, min(50, float(value)))
-        self.app.cfg["animation_weights"] = w
-        self.app.save_cfg()
+        return self._save_settings({"animation_weights": w})
 
     def _reset_anim(self):
-        self.app.cfg["animation_weights"] = dict(ACTION_CATEGORY_WEIGHTS)
-        self.app.cfg["animation_mode"] = "auto"
-        self.app.cfg["animation_tiers"] = dict(ANIMATION_TIERS_DEFAULT)
-        self.app.cfg["turn_strength"] = TURN_STRENGTH_DEFAULT
-        self.app.cfg["action_strength"] = ACTION_STRENGTH_DEFAULT
-        self.app.save_cfg()
+        if not self._save_settings({"animation_weights": dict(ACTION_CATEGORY_WEIGHTS),
+                "animation_mode": "auto", "animation_tiers": dict(ANIMATION_TIERS_DEFAULT),
+                "turn_strength": TURN_STRENGTH_DEFAULT, "action_strength": ACTION_STRENGTH_DEFAULT}):
+            return False
         self._refresh_motion_controls()
         self._refresh_frame_stat()
         self._refresh_debug()
+        self._sync_setting_values()
         self.app.say_main("动画参数已恢复默认")
+        return True
 
     # ---------- 提醒页 ----------
     def _build_reminder_page(self, lay):
@@ -1955,9 +2045,10 @@ class SettingsWindow(QDialog):
         b = self.app.cfg.get("balance")
         if not isinstance(b, dict):
             b = {}
+        else:
+            b = dict(b)
         b["provider"] = v
-        self.app.cfg["balance"] = b
-        self.app.save_cfg()
+        return self._save_settings({"balance": b})
 
     def _on_balance_click(self):
         """点「立即查询」：禁用按钮、显示查询中…，结果回同一行。"""
@@ -4545,11 +4636,12 @@ class SettingsWindow(QDialog):
             m = int(self._bd_month.value())
             d = int(self._bd_day.value())
             text = "%02d-%02d" % (m, d)
-            self.app.cfg["birthday"] = text
-            self.app.save_cfg()
+            if not self._save_settings({"birthday": text}):
+                return False
             self._refresh_general_values()
             self._hide_birthday_editor()
             self.app.say_main("生日记住啦！到那天我会准时说生日快乐")
+            return True
         except Exception as ex:
             log("[设置] 保存生日失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
@@ -4573,12 +4665,7 @@ class SettingsWindow(QDialog):
         try:
             cur = self.app.cfg.get("city", "汕头")
             dlg = _CityDialog(self, cur)
-            if dlg.exec() == QDialog.DialogCode.Accepted:
-                city = (dlg.edit.text() or "").strip()
-                self.app.cfg["city"] = city
-                self.app.save_cfg()
-                self._refresh_general_values()
-                self.app.say_main("城市已设置为%s" % city)
+            dlg.exec()
         except Exception as ex:
             log("[设置] 打开城市对话框失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
@@ -4861,11 +4948,29 @@ class SettingsWindow(QDialog):
 
     def _set_voice(self, patch):
         try:
-            self.app.save_voice_cfg(patch)
+            saved = self.app.save_voice_cfg(patch)
+            if saved is False:
+                cfg = self.app.voice_cfg()
+                for widget, value in ((self._voice_enabled, cfg.get("enabled", False)),
+                                      (self._voice_vol, cfg.get("volume", 80)),
+                                      (self._voice_vol_box, cfg.get("volume", 80))):
+                    blocked = widget.blockSignals(True)
+                    if isinstance(widget, QCheckBox):
+                        widget.setChecked(bool(value))
+                    else:
+                        widget.setValue(int(value))
+                    widget.blockSignals(blocked)
+                blocked = self._voice_engine.blockSignals(True)
+                self._voice_engine.setCurrentIndex(self._voice_engine.findData(cfg.get("engine", "edge")))
+                self._voice_engine.blockSignals(blocked)
+                self._voice_status.setText("保存失败，原语音设置仍生效；输入已保留，请重试。")
+                return self._setting_feedback(False)
             self._refresh_voice_status()
+            return self._setting_feedback(True)
         except Exception as ex:
             log("[设置] 保存语音配置失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
+            return self._setting_feedback(False)
 
     def _refresh_voice_status(self):
         try:
@@ -5794,6 +5899,7 @@ class SettingsWindow(QDialog):
         if page:
             self._select_page(page)
         self.reload()
+        self._sync_setting_values()
         self.show()
         self.raise_()
         self.activateWindow()

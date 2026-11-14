@@ -807,7 +807,7 @@ class PetApp(QObject):
             os.replace(tmp, CONFIG_PATH)
             return True
         except Exception as ex:
-            log("保存配置失败: %s" % ex, logging.ERROR)
+            log("保存配置失败: %s" % mask_secrets(str(ex)), logging.ERROR)
             return False
 
     def add_usage(self, usage):
@@ -1318,13 +1318,17 @@ class PetApp(QObject):
 
     def _save_reminder_changes(self, changes):
         """提醒设置只在落盘成功后生效；失败恢复原配置对象。"""
+        return self.save_settings_changes(changes)
+
+    def save_settings_changes(self, changes):
+        """保存替换后的配置字段；调用方须先复制嵌套对象，成功后再应用副作用。"""
         missing = object()
         previous = {key: self.cfg.get(key, missing) for key in changes}
         self.cfg.update(changes)
         try:
             saved = self.save_cfg()
         except Exception as ex:
-            log("[提醒] 设置保存失败: %s" % mask_secrets(str(ex)), logging.WARNING)
+            log("[设置] 保存失败: %s" % mask_secrets(str(ex)), logging.WARNING)
             saved = False
         if not saved:
             for key, value in previous.items():
@@ -3362,7 +3366,7 @@ class PetApp(QObject):
 
     def set_feature(self, key, on):
         if key not in FEATURES:
-            return
+            return False
         if key in ("reminders", "remind_todo", "remind_schedule", "remind_dnd"):
             if key == "remind_dnd":
                 return self.set_reminder_dnd("enabled", on)
@@ -3374,12 +3378,11 @@ class PetApp(QObject):
             self.say_main("%s：%s" % (FEATURES[key]["name"], "开" if on else "关"))
             self.reminder_state_changed.emit()
             return True
-        f = self.cfg.get("features")
-        if not isinstance(f, dict):
-            f = {}
+        current = self.cfg.get("features")
+        f = dict(current) if isinstance(current, dict) else {}
         f[key] = bool(on)
-        self.cfg["features"] = f
-        self.save_cfg()
+        if not self.save_settings_changes({"features": f}):
+            return False
         self._apply_feature_side_effects(key, bool(on))
         # 自动记忆：开启时在聊天窗口提示一次（不入会话历史）
         if key == "auto_memory" and on:
@@ -3404,6 +3407,7 @@ class PetApp(QObject):
             msg += "（重启生效）"
         self.say_main(msg)
         log("[功能] %s -> %s" % (key, on))
+        return True
 
     def _apply_feature_side_effects(self, key, on):
         """开关变化后立刻做的联动：停/起定时器、恢复显示等。"""
@@ -3522,8 +3526,8 @@ class PetApp(QObject):
         cur = self.voice_cfg()
         if isinstance(patch, dict):
             cur.update(patch)
-        self.cfg["voice"] = VOICE.normalize_voice_cfg(cur)
-        self.save_cfg()
+        if not self.save_settings_changes({"voice": VOICE.normalize_voice_cfg(cur)}):
+            return False
         return self.cfg["voice"]
 
     def make_voice_file(self, text):
@@ -4062,8 +4066,11 @@ class PetApp(QObject):
                 log("[截屏] 排除截屏异常: %s" % ex, logging.ERROR)
 
     def set_hide_in_capture(self, on):
-        self.cfg.setdefault("features", {})["capture_hide"] = bool(on)
-        self.save_cfg()
+        current = self.cfg.get("features")
+        features = dict(current) if isinstance(current, dict) else {}
+        features["capture_hide"] = bool(on)
+        if not self.save_settings_changes({"features": features}):
+            return False
         self.apply_capture_exclude()
         if on:
             self.say_main("截屏时我会藏起来，拍不到我啦")
@@ -4076,13 +4083,14 @@ class PetApp(QObject):
                     w.show()
                     w.raise_()
             self.say_main("现在可以拍到我啦")
+        return True
 
     def set_animation_mode(self, mode):
         """动画效果：auto 跟随系统「显示动画」，on 总开，off 总关（跳过挤压与淡入）"""
         if mode not in ("auto", "on", "off"):
-            return
-        self.cfg["animation_mode"] = mode
-        self.save_cfg()
+            return False
+        if not self.save_settings_changes({"animation_mode": mode}):
+            return False
         for w in self.pets:
             w._sys_anim_cache = None
             if not w._anim_enabled():
@@ -4092,6 +4100,7 @@ class PetApp(QObject):
             w.update()
         label = dict((k, l) for l, k in ANIMATION_MODE_CHOICES).get(mode, mode)
         self.say_main("动画效果：" + label)
+        return True
 
     def animation_mode_label(self):
         mode = self.cfg.get("animation_mode", "auto")
@@ -4109,13 +4118,14 @@ class PetApp(QObject):
         """修改 physics 字段并落盘（设置页在第 5 批做，先给菜单入口）"""
         ph = self._physics_cfg()
         ph[key] = value
-        self.cfg["physics"] = ph
-        self.save_cfg()
+        if not self.save_settings_changes({"physics": ph}):
+            return False
         for w in self.pets:
             w._body_state()
             w.update()
         label = {"top_bounce": "顶部反弹", "pet_collision": "宠物互撞"}.get(key, key)
         self.say_main("%s：%s" % (label, "开" if value else "关" if isinstance(value, bool) else value))
+        return True
 
     def _edit_physics_value(self, name, key, lo, hi, step):
         ph = self._physics_cfg()
@@ -5345,19 +5355,23 @@ class PetApp(QObject):
 
     # ---------- 全局开关 ----------
     def set_passthrough(self, on):
-        self.cfg["passthrough"] = bool(on)
+        if not self.save_settings_changes({"passthrough": bool(on)}):
+            return False
         for w in self.pets:
             w._apply_passthrough(bool(on))
         if on:
             self.say_main("我隐身了！右键托盘图标解除～")
+        return True
 
     def set_topmost(self, on):
-        self.cfg["topmost"] = bool(on)
+        if not self.save_settings_changes({"topmost": bool(on)}):
+            return False
         for w in self.pets:
             w.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, bool(on))
             # 只重绘可见的，不改变显示状态
             if w.isVisible():
                 w.show()
+        return True
 
     def set_autostart(self, on):
         self.cfg["autostart"] = bool(on)
