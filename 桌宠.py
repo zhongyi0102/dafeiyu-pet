@@ -506,6 +506,7 @@ from petcore.settings import SettingsWindow   # noqa: F401
 class PetApp(QObject):
     # 宠物显示状态变化（pet_id, state, reason）——设置窗口监听后刷新列表
     pet_state_changed = Signal(str, str, str)
+    reminder_state_changed = Signal()
 
     # 看看屏幕 → 聊天窗口（跨线程安全：worker 线程只 emit）
     look_to_chat = Signal(str, str, str)
@@ -831,21 +832,22 @@ class PetApp(QObject):
         self.save_cfg()
 
     def set_reminder_on(self, kind, on):
-        self.cfg["reminders"][kind]["on"] = bool(on)
-        self.save_cfg()
+        if kind not in REMINDERS:
+            return False
+        reminders = {k: dict(v) for k, v in self.cfg["reminders"].items()}
+        reminders[kind]["on"] = bool(on)
+        if not self._save_reminder_changes({"reminders": reminders}):
+            return False
         if on:
             self._rem_next[kind] = time.time() + self._rem_minutes(kind) * 60
             self.say_main(f"{REMINDERS[kind]}已打开（每 {self._rem_minutes(kind)} 分钟）")
         else:
             self.say_main(f"{REMINDERS[kind]}已关闭")
+        self.reminder_state_changed.emit()
+        return True
 
     def set_reminder_interval(self, mins):
-        mins = max(1, int(mins))
-        for kind in REMINDERS:
-            self.cfg["reminders"][kind]["min"] = mins
-        self.save_cfg()
-        self._reset_reminder_clock()
-        self.say_main(f"提醒间隔改成 {mins} 分钟啦")
+        return self.set_all_reminder_min(mins)
 
     def _custom_reminder_interval(self):
         cur = self._rem_minutes("water")
@@ -1285,20 +1287,91 @@ class PetApp(QObject):
         """设置某一类的独立间隔。"""
         mins = max(1, min(600, int(mins)))
         if kind not in REMINDERS:
-            return
-        self.cfg["reminders"][kind]["min"] = mins
-        self.save_cfg()
+            return False
+        reminders = {k: dict(v) for k, v in self.cfg["reminders"].items()}
+        reminders[kind]["min"] = mins
+        if not self._save_reminder_changes({"reminders": reminders}):
+            return False
         self._rem_next[kind] = time.time() + mins * 60
         self.say_main("%s 间隔改成 %d 分钟" % (REMINDERS[kind], mins))
+        self.reminder_state_changed.emit()
+        return True
 
     def set_all_reminder_min(self, mins):
         """全部统一设置（快捷项）。"""
         mins = max(1, min(600, int(mins)))
+        reminders = {k: dict(v) for k, v in self.cfg["reminders"].items()}
         for k in REMINDERS:
-            self.cfg["reminders"][k]["min"] = mins
-        self.save_cfg()
+            reminders[k]["min"] = mins
+        if not self._save_reminder_changes({"reminders": reminders}):
+            return False
         self._reset_reminder_clock()
         self.say_main("全部提醒间隔改成 %d 分钟" % mins)
+        self.reminder_state_changed.emit()
+        return True
+
+    def _save_reminder_changes(self, changes):
+        """提醒设置只在落盘成功后生效；失败恢复原配置对象。"""
+        missing = object()
+        previous = {key: self.cfg.get(key, missing) for key in changes}
+        self.cfg.update(changes)
+        try:
+            saved = self.save_cfg()
+        except Exception as ex:
+            log("[提醒] 设置保存失败: %s" % mask_secrets(str(ex)), logging.WARNING)
+            saved = False
+        if not saved:
+            for key, value in previous.items():
+                if value is missing:
+                    self.cfg.pop(key, None)
+                else:
+                    self.cfg[key] = value
+        return bool(saved)
+
+    def set_reminder_dnd(self, key, value):
+        if key not in ("enabled", "start", "end"):
+            return False
+        extras = dict(self.cfg.get("remind_extras") or {})
+        dnd = dict(extras.get("dnd") or DND_DEFAULT)
+        if key in ("start", "end"):
+            value = _valid_hhmm(str(value).strip(), "")
+            if not value:
+                return False
+        else:
+            value = bool(value)
+        dnd[key] = value
+        extras["dnd"] = dnd
+        changes = {"remind_extras": extras}
+        if key == "enabled":
+            features = dict(self.cfg.get("features") or {})
+            features["remind_dnd"] = value
+            changes["features"] = features
+        if not self._save_reminder_changes(changes):
+            return False
+        self.reminder_state_changed.emit()
+        return True
+
+    def reminder_status(self):
+        """设置和岛共用只读快照，不清零、不保存、不改变调度。"""
+        today = datetime.date.today().isoformat()
+        extras = self.cfg.get("remind_extras") or {}
+        counts = extras.get("done_today") or {}
+        dnd = extras.get("dnd") or {}
+        care = getattr(self, "_care", None)
+        used = care.used if care is not None and care.day == today else {}
+        health = {}
+        for kind in REMINDERS:
+            mins = self._rem_minutes(kind)
+            health[kind] = {
+                "on": self._rem_on(kind), "minutes": mins,
+                "shown": int(used.get(kind) or 0),
+                "confirmed": int(counts.get(kind) or 0) if counts.get("date") == today else 0,
+                # 与 _care_candidates 的动态上限保持同一口径。
+                "cap": calc_daily_max(kind, mins, dnd, bool(dnd.get("enabled", True))),
+            }
+        return {"health": health, "enabled": self.is_enabled("reminders"),
+                "todo_on": self.is_enabled("remind_todo"),
+                "dnd": self.is_enabled("remind_dnd") and bool(dnd.get("enabled", True))}
 
     # ---- 免打扰 ----
     def _in_dnd(self, now=None):
@@ -1852,6 +1925,7 @@ class PetApp(QObject):
                 self._care.mark_fired(k, shown_at)
                 # 同步旧的 _rem_next，保持设置界面显示一致。
                 self._rem_next[k] = shown_at + self._rem_minutes(k) * 60
+                self.reminder_state_changed.emit()
 
             try:
                 fired = bool(self._fire_reminder(kind, on_shown=_on_shown))
@@ -2022,21 +2096,8 @@ class PetApp(QObject):
             except Exception as ex:
                 log("[提醒] 显示宠物失败: %s" % ex, logging.WARNING)
 
-            # 功能开关关闭：不移动，就地提醒（动作照常播）
-            if not self.is_enabled("remind_walk"):
-                self._begin_remind_at_pet(pet, ctx, animate=True)
-                return True
-
-            # 走到鼠标所在显示器的水平居中、垂直偏下
-            target = self._remind_center_target(pet)
-            if target is None:
-                self._begin_remind_at_pet(pet, ctx)
-                return True
-            tx, ty = target
-
-            # 平滑走过去（侧面朝向），到达后开始提醒。
-            pet.remind_walk_to(tx, ty, on_done=lambda c=ctx: self._begin_remind_at_pet(
-                pet, c, animate=True))
+            # 原地提醒，动作照常播；旧配置的中央移动开关不再参与。
+            self._begin_remind_at_pet(pet, ctx, animate=True)
             return True
         except Exception as ex:
             self._finish_reminder_delivery(ctx)
@@ -2064,26 +2125,6 @@ class PetApp(QObject):
                     self._return_pet_after_remind()
             except Exception as ex:
                 log("[提醒] 失败流程清理异常: %s" % ex, logging.WARNING)
-
-    def _remind_center_target(self, pet):
-        """算提醒目标位置：鼠标所在显示器可用区的水平居中、垂直偏下。"""
-        try:
-            screen = QApplication.screenAt(QCursor.pos()) or pet.screen() \
-                or QApplication.primaryScreen()
-            geo = screen.availableGeometry()
-            w, h = pet.width(), pet.height()
-            # 窗口左上角目标：水平居中
-            tx = geo.left() + (geo.width() - w) / 2.0
-            # 垂直偏下：可用区高度 * bias 处作为窗口中心，再转成左上角
-            cy = geo.top() + geo.height() * REMIND_VERTICAL_BIAS
-            ty = cy - h / 2.0
-            # 夹进可用区（不盖住任务栏、完整显示）
-            tx = max(geo.left(), min(geo.right() - w, tx))
-            ty = max(geo.top(), min(geo.bottom() - h, ty))
-            return int(round(tx)), int(round(ty))
-        except Exception as ex:
-            log("计算提醒位置失败: %s" % ex, logging.WARNING)
-            return None
 
     def _begin_remind_at_pet(self, pet, ctx, animate=True):
         """宠物已就位：转正面 → 播动作 → 200ms 后弹气泡。
@@ -2371,6 +2412,7 @@ class PetApp(QObject):
         # 回应动作播完再回位；没素材就轻微蹦跳
         self._ack_action_then_return(pet)
         log("[提醒] 已确认 %s" % kind)
+        self.reminder_state_changed.emit()
         return True
 
     def _ack_action_then_return(self, pet):
@@ -2507,6 +2549,7 @@ class PetApp(QObject):
         self._return_pet_after_remind()
         self._say_short(self._remind_reply(REMIND_SNOOZE_LINES, "snooze"))
         log("[提醒] %s 延后 %d 分钟" % (kind, mins))
+        self.reminder_state_changed.emit()
         return True
 
     def _reset_reminder_clock(self):
@@ -2645,6 +2688,7 @@ class PetApp(QObject):
             todos.pop()
             return None
         log("[提醒] 添加待办 %s @ %s" % (tid, at))
+        self.reminder_state_changed.emit()
         return tid
 
     def remove_todo(self, todo_id):
@@ -2654,6 +2698,7 @@ class PetApp(QObject):
         if not self.save_cfg():
             ex["todos"] = previous
             return False
+        self.reminder_state_changed.emit()
         return True
 
     def toggle_todo(self, todo_id, enabled=None):
@@ -2664,6 +2709,7 @@ class PetApp(QObject):
                 if not self.save_cfg():
                     t["enabled"] = previous
                     return False
+                self.reminder_state_changed.emit()
                 return True
         return False
 
@@ -2679,6 +2725,7 @@ class PetApp(QObject):
                 if not self.save_cfg():
                     item["text"] = previous
                     return False
+                self.reminder_state_changed.emit()
                 return True
         return False
 
@@ -2927,6 +2974,10 @@ class PetApp(QObject):
             self.settings_window = SettingsWindow(self)
         self.settings_window.show_page(page)
 
+    def open_reminder_settings(self, kind):
+        self.open_settings("reminder")
+        self.settings_window.focus_reminder(kind)
+
     def add_pet(self):
         """添加一只新宠物（自动分配 id，错开位置）。"""
         used = {p.get("id") for p in (self.cfg.get("pets") or [])}
@@ -2996,6 +3047,17 @@ class PetApp(QObject):
     def set_feature(self, key, on):
         if key not in FEATURES:
             return
+        if key in ("reminders", "remind_todo", "remind_schedule", "remind_dnd"):
+            if key == "remind_dnd":
+                return self.set_reminder_dnd("enabled", on)
+            features = dict(self.cfg.get("features") or {})
+            features[key] = bool(on)
+            if not self._save_reminder_changes({"features": features}):
+                return False
+            self._apply_feature_side_effects(key, bool(on))
+            self.say_main("%s：%s" % (FEATURES[key]["name"], "开" if on else "关"))
+            self.reminder_state_changed.emit()
+            return True
         f = self.cfg.get("features")
         if not isinstance(f, dict):
             f = {}

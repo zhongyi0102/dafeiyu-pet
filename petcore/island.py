@@ -147,6 +147,8 @@ class IslandWindow(QWidget):
         self.water_value.setObjectName("IslandWaterValue")
         page, layout = self.page("饮水")
         layout.addWidget(self.water_value)
+        self.water_reminder_status = self.hint("", layout)
+        self.button("设置喝水提醒", lambda: owner.app.open_reminder_settings("water"), layout)
         self.water_hint = self.hint("仅记录你主动填写的饮水量，不把提醒确认当成已喝水。", layout)
         row = QHBoxLayout()
         self.drink_button = self.button("记录 250 ml", owner.drink, row)
@@ -158,7 +160,10 @@ class IslandWindow(QWidget):
         layout.addStretch()
         page, layout = self.page("休息")
         self.health = self.hint("", layout)
-        self.button("设置提醒间隔与免打扰", lambda: owner.app.open_settings("reminder"), layout)
+        row = QHBoxLayout()
+        self.button("设置起身提醒", lambda: owner.app.open_reminder_settings("stand"), row)
+        self.button("设置护眼提醒", lambda: owner.app.open_reminder_settings("eyes"), row)
+        layout.addLayout(row)
         layout.addStretch()
         page, layout = self.page("天气")
         self.weather = self.hint("尚未查询。点击刷新查看天气。", layout)
@@ -593,6 +598,7 @@ class IslandController:
         qt_app.primaryScreenChanged.connect(self._screens_changed)
         self._screens_changed()
         self.refresh()
+        app.reminder_state_changed.connect(self._on_reminder_state_changed)
         self.show_weather(app._weather_service.cached(app.cfg.get("city", "汕头")), "缓存")
         water = self.state.water()
         self.window.goal.setValue(water["goal"])
@@ -782,9 +788,11 @@ class IslandController:
             self.refresh()
 
     def update_todo_buttons(self):
-        enabled = self.selected_todo() is not None
+        selected = self.selected_todo()
+        enabled = selected is not None
         for button in (self.window.todo_edit, self.window.todo_toggle, self.window.todo_remove):
             button.setEnabled(enabled)
+        self.window.todo_toggle.setText("停用" if (selected or {}).get("enabled", True) else "启用")
 
     def selected_todo(self):
         selected = self.window.todos.currentItem()
@@ -890,12 +898,15 @@ class IslandController:
         if city != self._weather_city:
             self.show_weather(self.app._weather_service.cached(city), "缓存")
         rows = []
+        active_todos = 0
         # 直接读取原列表；不将旧 done 状态擅自反向迁移。
         for item in self.app._rem_extras().get("todos") or []:
             if item.get("done"):
                 status = "已完成" if item.get("completed_at") else "已提醒" if item.get("notified_at") else "旧记录：已提醒/完成"
             else:
-                status = "已停用" if not item.get("enabled", True) else "待提醒"
+                enabled = item.get("enabled", True)
+                status = "已停用" if not enabled else "稍后提醒" if item.get("snoozed_until") else "待提醒"
+                active_todos += int(bool(enabled))
             repeat = {"daily": "每天", "workday": "工作日"}.get(item.get("repeat"))
             if repeat:
                 status += " · " + repeat
@@ -924,18 +935,41 @@ class IslandController:
         self.window.water_value.setText("%d / %d ml" % (water["total"], water["goal"]))
         self.window.drink_button.setText("记录 %d ml" % water["serving"])
         self.window.undo_button.setEnabled(water["last"] > 0)
-        self.window.health.setText("\n\n".join(
-            "%s：%s · 每 %d 分钟" % (title, "开启" if self.app._rem_on(kind) else "关闭",
-                                    self.app._rem_minutes(kind))
-            for kind, title in (("water", "喝水"), ("stand", "起身"), ("eyes", "护眼"))))
+        self._refresh_health_status()
         self.window.set_header_summary("大肥鱼 · %s" % (
             REMIND_TITLES.get(self.window.reminder["kind"], "提醒") if self.window.reminder
-            else "待办 %d · 饮水 %d ml" % (len(rows), water["total"])))
+            else "待办 %d · 饮水 %d ml" % (active_todos, water["total"])))
+
+    def _on_reminder_state_changed(self):
+        if self.window.isVisible():
+            self.refresh()  # 不回填目标/单次输入，不触发网络查询或新轮询。
+
+    def _refresh_health_status(self):
+        status = self.app.reminder_status()
+        def describe(kind, title):
+            value = status["health"][kind]
+            state = "开启" if value["on"] else "关闭"
+            if value["on"] and not status["enabled"]:
+                state = "已开启，提醒总开关关闭"
+            return "%s：%s · 每 %d 分钟\n今日提醒 %d/%d · 已确认 %d" % (
+                title, state, value["minutes"], value["shown"], value["cap"], value["confirmed"])
+        self.window.water_reminder_status.setText(describe("water", "喝水提醒"))
+        self.window.health.setText("\n\n".join(describe(kind, title) for kind, title in (
+            ("stand", "起身提醒"), ("eyes", "护眼提醒"))))
+        self.window.todos.setToolTip("待办提醒已开启" if status["enabled"] and status["todo_on"]
+                                     else "待办提醒已关闭；保留列表和原时间，不改变条目开关。")
 
     def drink(self, undo=False):
         try:
-            self.state.drink(undo)
+            previous = self.state.water()["total"]
+            record = self.state.drink(undo)
             self.refresh()
+            amount = abs(record["total"] - previous)
+            if amount:
+                self.window.water_hint.setText("%s %d ml；今日共 %d ml。" % (
+                    "已撤销" if undo else "已记录", amount, record["total"]))
+            else:
+                self.window.water_hint.setText("没有可撤销的记录。" if undo else "今日已达记录上限，未增加饮水量。")
         except OSError as error:
             self.window.water_hint.setText("记录保存失败，请重试。")
             log("[灵动岛] 饮水保存失败：%s" % mask_secrets(str(error)))

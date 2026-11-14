@@ -879,7 +879,6 @@ DEFAULT_REMINDERS = {
 REMIND_BUBBLE_HOLD = 12.0          # 提醒气泡停留 12 秒
 REMIND_QUEUE_GAP_SEC = 8.0         # 气泡结束后留空档，避免积压提醒连续弹出
 # 走动时长与跨屏阈值在 PetWindow 里（REMIND_WALK_FIXED_SEC / REMIND_WALK_TELEPORT_PX）
-REMIND_VERTICAL_BIAS = 0.58        # 垂直居中偏下（0.5=正中，越大越靠下）
 REMIND_BUBBLE_SCALE = 1.3          # 字号/宽度放大 1.3 倍
 REMIND_SNOOZE_MIN = 10             # 「10 分钟后再提醒」默认分钟
 # 免打扰默认时段
@@ -2879,16 +2878,12 @@ FEATURES = {
         "name": "免打扰时段", "group": "提醒", "default": True, "needs_restart": False,
         "desc": "指定时段内不提醒；检测到全屏程序或演示模式也会自动暂停",
     },
-    "remind_walk": {
-        "name": "提醒时走到屏幕中间", "group": "提醒", "default": True, "needs_restart": False,
-        "desc": "提醒时 main 宠物平滑走到屏幕中央偏下，结束后走回原位",
-    },
 }
 FEATURE_DEFAULT_ON = {k: bool(v["default"]) for k, v in FEATURES.items()}
 FEATURE_GROUP_ORDER = ["互动", "提醒", "物理"]
 # 这些开关只在各自的专属设置页显示，不在「功能开关」页重复列出
 FEATURE_HIDDEN_IN_LIST = {"capture_hide", "reminders", "remind_todo",
-                          "remind_schedule", "remind_dnd", "remind_walk",
+                          "remind_schedule", "remind_dnd",
                           "physics"}
 
 
