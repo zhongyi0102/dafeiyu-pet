@@ -7,7 +7,7 @@ import re
 import time
 
 from PySide6.QtCore import (Qt, QTimer, QRectF, QPoint, QVariantAnimation,
-                            QEasingCurve, Signal, QObject)
+                            QEasingCurve, Signal, QObject, QEvent)
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QRegion, QCursor, QFont
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
                                QLabel, QTabWidget, QListWidget, QFrame,
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
 from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
                             TEST_MODE, APP_DIR, log, mask_secrets)
 from petcore.island_state import IslandState
-from petcore.island_layout import placement, select_screen, screen_identity
+from petcore.island_layout import placement, select_screen, screen_identity, offset_for_delta
 from petcore.island_avoidance import WindowsAvoidance
 from petcore.consts import TODO_MAX
 from petcore.weather_service import summary as weather_summary, FRESH_SECONDS
@@ -30,6 +30,7 @@ TEXT = "#f3f2ef"
 MUTED = "#b7b6b2"
 ACCENT = "#e8bc85"
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
+POSITION_HOLD_MS = 500
 
 
 class IslandSignals(QObject):
@@ -80,6 +81,12 @@ class IslandWindow(QWidget):
         self._scale = None
         self._header_summary = "大肥鱼 · 提醒与日常"
         self._open_position = None
+        self._position_gesture = None
+        self._position_hold = QTimer(self)
+        self._position_hold.setSingleShot(True)
+        self._position_hold.setTimerType(Qt.TimerType.PreciseTimer)
+        self._position_hold.setInterval(POSITION_HOLD_MS)
+        self._position_hold.timeout.connect(self._arm_position_gesture)
         root = QVBoxLayout(self)
         root.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         root.setContentsMargins(16, 0, 16, 0)
@@ -90,6 +97,8 @@ class IslandWindow(QWidget):
         self.header.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0; min-height: 0; }"
                                  f"QPushButton:focus {{ border: 1px solid {ACCENT}; border-radius: 16px; }}")
         self.header.clicked.connect(self.toggle)
+        self.header.installEventFilter(self)
+        self.installEventFilter(self)
         root.addWidget(self.header)
 
         self.body = QWidget()
@@ -233,6 +242,7 @@ class IslandWindow(QWidget):
         return page, layout
 
     def place(self):
+        self._cancel_position_gesture(reposition=False)
         screen = self.owner.target_screen()
         if screen is None:
             return
@@ -252,7 +262,7 @@ class IslandWindow(QWidget):
         self.header.setFixedHeight(round((120 if side else 44) * scale))
         self.body.setMinimumHeight(round(((540 if self.reminder else 410) - 68) * scale))
         self.header.setText("大\n肥\n鱼" if side else self._header_summary)
-        self.header.setToolTip(self._header_summary if side else "展开或收起灵动岛")
+        self.header.setToolTip((self._header_summary + "\n" if side else "") + "短按展开/收起 · 长按半秒后沿边拖动")
         x, y, width, height = placement((area.x(), area.y(), area.width(), area.height()), options,
                                         self.expanded, bool(self.reminder), minimal)
         self.setFixedSize(width, height)
@@ -261,8 +271,120 @@ class IslandWindow(QWidget):
         self._update_mask()
         self.setAccessibleDescription("应用避让中，靠近或点击细线展开" if minimal else
                                       "已展开" if self.expanded else "已收起")
-        self.setToolTip("应用避让中 · 靠近或点击展开" if minimal else "")
+        self.setToolTip("应用避让中 · 靠近/短按展开 · 长按半秒后沿边拖动" if minimal else "")
         self.update()
+
+    def _begin_position_gesture(self, point):
+        if self.owner._editing or not self.isVisible():
+            return
+        # 按下时先停止原淡入/位移动画，预览从正式位置起算，不累计动画偏移。
+        self.place()
+        if self._screen is None:
+            return
+        self._position_gesture = {"started": time.monotonic(), "current": point,
+                                  "press": point, "anchor": point, "armed": False,
+                                  "click_cancelled": False,
+                                  "area": self._screen.availableGeometry(),
+                                  "options": dict(self.owner.state.data["display"]),
+                                  "offset": self.owner.state.data["display"]["offset"]}
+        self.header.setDown(True)
+        self.header.setFocus(Qt.FocusReason.MouseFocusReason)
+        self._position_hold.start(POSITION_HOLD_MS)
+
+    def _arm_position_gesture(self):
+        gesture = self._position_gesture
+        if gesture is None:
+            return
+        if not QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
+            self._cancel_position_gesture()
+            return
+        # 精确定时器仍可能被事件循环推迟；不在半秒前开启移动。
+        remaining = POSITION_HOLD_MS - (time.monotonic() - gesture["started"]) * 1000
+        if remaining > 0:
+            self._position_hold.start(max(1, int(remaining) + 1))
+            return
+        gesture["armed"] = True
+        gesture["anchor"] = gesture["current"]  # 半秒前的鼠标位移不补跳到新位置。
+        self.header.setDown(False)
+        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self.header.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def _move_position_gesture(self, point):
+        gesture = self._position_gesture
+        if gesture is None:
+            return
+        gesture["current"] = point
+        if (point - gesture["press"]).manhattanLength() >= QApplication.startDragDistance():
+            gesture["click_cancelled"] = True
+        if not gesture["armed"]:
+            return
+        area = gesture["area"]
+        options = dict(gesture["options"])
+        delta = point - gesture["anchor"]
+        offset = offset_for_delta((area.x(), area.y(), area.width(), area.height()), options,
+                                  delta.x() if options["dock"] == "top" else delta.y())
+        if offset == gesture["offset"]:
+            return
+        gesture["offset"] = options["offset"] = offset
+        x, y, _w, _h = placement((area.x(), area.y(), area.width(), area.height()), options,
+                                 self.expanded, bool(self.reminder), self.minimal)
+        # 只移动现有窗口，不逐帧重建控件或写配置；松手才原子保存一次。
+        self.move(x, y)
+        self._open_position = self.pos()
+
+    def _finish_position_gesture(self, point):
+        gesture = self._position_gesture
+        if gesture is None:
+            return
+        self._move_position_gesture(point)
+        long_press = gesture["armed"] or (time.monotonic() - gesture["started"]) * 1000 >= POSITION_HOLD_MS
+        offset = gesture["offset"]
+        changed = offset != gesture["options"]["offset"]
+        self._cancel_position_gesture(reposition=False)
+        if changed:
+            if not self.owner.set_display_options({"offset": offset}):
+                self.place()  # 写盘失败返回原位置，不保留看似已保存的预览。
+                self.header.setToolTip("位置保存失败，已恢复原位置；请重试。")
+                self.setToolTip("位置保存失败，已恢复原位置；请重试。")
+                self.owner.signals.display_changed.emit()
+        elif not long_press and not gesture["click_cancelled"]:
+            self.toggle()
+
+    def _cancel_position_gesture(self, reposition=True):
+        if self._position_gesture is None:
+            return
+        self._position_gesture = None
+        self._position_hold.stop()
+        self.header.setDown(False)
+        self.header.unsetCursor()
+        self.unsetCursor()
+        self._last_tick = time.monotonic()
+        if reposition:
+            self.place()
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind in (QEvent.Type.Hide, QEvent.Type.WindowDeactivate, QEvent.Type.UngrabMouse):
+            self._cancel_position_gesture()
+        if watched is self.header or watched is self:
+            if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
+                if event.button() == Qt.MouseButton.LeftButton and (watched is self.header or not self.expanded):
+                    self._begin_position_gesture(event.globalPosition().toPoint())
+                    event.accept()
+                    return True
+            elif kind == QEvent.Type.MouseMove and self._position_gesture is not None:
+                if event.buttons() & Qt.MouseButton.LeftButton:
+                    self._move_position_gesture(event.globalPosition().toPoint())
+                else:
+                    self._cancel_position_gesture()
+                event.accept()
+                return True
+            elif kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+                if self._position_gesture is not None:
+                    self._finish_position_gesture(event.globalPosition().toPoint())
+                    event.accept()
+                    return True
+        return super().eventFilter(watched, event)
 
     @property
     def minimal(self):
@@ -312,7 +434,7 @@ class IslandWindow(QWidget):
         side = not self.expanded and self.owner.state.data["display"]["dock"] != "top"
         self.header.setText("大\n肥\n鱼" if side else text)
         if side:
-            self.header.setToolTip(text)
+            self.header.setToolTip(text + "\n短按展开/收起 · 长按半秒后沿边拖动")
 
     def _animate_open(self, value):
         self.setWindowOpacity(float(value))
@@ -329,6 +451,8 @@ class IslandWindow(QWidget):
                   max(area.top(), min(area.bottom() - self.height() + 1, candidate.y())))
 
     def set_expanded(self, expanded):
+        if self._position_gesture is not None:
+            return  # 按住标题时暂停自动展开/收起，不改变抓取点。
         if self.reminder and not expanded:
             return  # 有未处理提醒时不把内容藏进胶囊却仍占用显示锁。
         self.expanded = bool(expanded)
@@ -361,15 +485,12 @@ class IslandWindow(QWidget):
             self.set_expanded(True)
         super().enterEvent(event)
 
-    def mousePressEvent(self, event):
-        if self.minimal and event.button() == Qt.MouseButton.LeftButton:
-            self.set_expanded(True)
-            event.accept()
-            return
-        super().mousePressEvent(event)
-
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
+            if self._position_gesture is not None:
+                self._cancel_position_gesture()
+                event.accept()
+                return
             if self.reminder:
                 self.owner.respond("snooze")
             else:
@@ -379,7 +500,7 @@ class IslandWindow(QWidget):
         super().keyPressEvent(event)
 
     def show_reminder(self, ctx):
-        if TEST_MODE or not self.isVisible() or self.reminder or self.minimal:
+        if TEST_MODE or not self.isVisible() or self.reminder or self.minimal or self._position_gesture is not None:
             return False
         self.reminder = dict(ctx)
         self._response_failed = False
@@ -410,6 +531,8 @@ class IslandWindow(QWidget):
         now = time.monotonic()
         elapsed = max(0.0, now - self._last_tick)
         self._last_tick = now
+        if self._position_gesture is not None:
+            return  # 长按/拖动时提醒计时暂停，松手重新起算，不清理失败提醒。
         hovered = self.pointer_inside()
         if self.reminder and not self._response_failed and not hovered and not self.isActiveWindow():
             self._remaining -= elapsed
@@ -430,6 +553,7 @@ class IslandWindow(QWidget):
         super().resizeEvent(event)
 
     def hideEvent(self, event):
+        self._cancel_position_gesture()
         self.fade.stop()
         self.setWindowOpacity(1.0)
         super().hideEvent(event)
@@ -541,6 +665,8 @@ class IslandController:
         return True
 
     def _sync_avoidance(self):
+        if self.window._position_gesture is not None:
+            return  # 手势期间固定现有外形，免打扰/截图隐藏仍由外层 tick 优先处理。
         options = self.state.data["avoidance"]
         if not options["enabled"] or not options["apps"]:
             self.window.set_avoiding(False)

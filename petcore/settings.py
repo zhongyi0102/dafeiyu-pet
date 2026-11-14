@@ -4255,6 +4255,7 @@ class SettingsWindow(QDialog):
         reset_row.addWidget(size_default)
         reset_row.addStretch(1)
         lay.addLayout(reset_row)
+        lay.addWidget(self._sub_hint("桌面上短按胶囊/标题展开或收起，长按半秒后沿边拖动，松手保存位置。顶部左右、侧边上下移动；这里仍可精细调整。"))
         lay.addWidget(self._sub_hint("侧边收起为竖胶囊，展开仍使用横向功能面板。大小只影响岛体，不改变设置窗口或宠物大小。"))
         lay.addWidget(self._hsep())
         self._island_avoid_enabled = QCheckBox("指定应用遮挡时，收成贴边细线")

@@ -54,6 +54,18 @@ def placement(area, options, expanded=False, reminder=False, minimal=False):
             max(y, min(y + max(0, height - h), top)), w, h)
 
 
+def offset_for_delta(area, options, delta):
+    """沿停靠边的逻辑位移转为相对位置；与展开预留范围共用同一几何。"""
+    options = display_options(options)
+    axis = 0 if options["dock"] == "top" else 1
+    low = placement(area, dict(options, offset=-100))[axis]
+    high = placement(area, dict(options, offset=100))[axis]
+    span = high - low
+    if span <= 0:
+        return options["offset"]
+    return max(-100, min(100, round(options["offset"] + delta * 200 / span)))
+
+
 def screen_identity(screen):
     """优先使用硬件序列号；无序列号时以型号与 Qt 屏幕名兜底。"""
     serial = screen.serialNumber().strip()
