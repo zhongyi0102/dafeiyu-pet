@@ -5358,12 +5358,18 @@ class PetApp(QObject):
                 self.set_visible(pid, True, reason)
 
     def restart_app(self):
-        """重启：启动新进程并退出当前进程。
+        """先确认允许退出，再启动新进程并清理旧进程。
 
         新进程带 --restart 参数，会轮询等待本进程释放单实例 Mutex，
         因此不会因「已有实例」而启动失败。
         源码启动器、直接运行源码和独立打包版均使用各自入口。
         """
+        if getattr(self, "_exit_pending", False):
+            return False
+        self._exit_pending = True
+        if not self._can_exit_app():
+            self._exit_pending = False
+            return False
         try:
             exe, args = desktop_launch_command(restart=True)
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -5375,40 +5381,76 @@ class PetApp(QObject):
             except Exception:
                 pass
         except Exception as ex:
+            self._exit_pending = False
             log("[重启] 启动新进程失败: %s: %s"
-                % (type(ex).__name__, ex), logging.ERROR)
+                % (type(ex).__name__, mask_secrets(str(ex))), logging.ERROR)
             try:
-                QMessageBox.warning(self.main_pet, "重启失败",
-                                    "无法启动新进程：%s\n请手动重启。" % ex)
+                if not TEST_MODE:
+                    QMessageBox.warning(self.main_pet, "重启失败",
+                                        "无法启动新进程。当前桌宠与未保存输入仍保留，请稍后重试。")
             except Exception:
                 pass
-            return
-        # 给新进程一点启动时间，再退出（避免抢 Mutex）
-        try:
-            from PySide6.QtCore import QTimer as _QT
-            _QT.singleShot(400, self.quit_app)
-        except Exception:
-            self.quit_app()
+            return False
+        # 新进程已有 --restart 的 Mutex 等待；不再延迟后重复询问草稿，
+        # 避免等待期间又发生编辑或再次点击重启。
+        self._finish_app_exit()
+        return True
 
     def quit_app(self):
-        """退出：静默清理，停线程后保存配置退出。"""
+        """退出被取消时不停止任何服务；确认后才进行清理。"""
+        if getattr(self, "_exit_pending", False):
+            return False
+        self._exit_pending = True
+        if not self._can_exit_app():
+            self._exit_pending = False
+            return False
+        self._finish_app_exit()
+        return True
+
+    def _can_exit_app(self):
+        """复用待办草稿确认，不先清空输入、不先停止服务。"""
         island = getattr(self, "_island", None)
-        if island is not None:
-            island.stop()
-        weather = getattr(self, "_weather_service", None)
-        if weather is not None:
-            weather.stop()
-        service = getattr(self, "_ocr_service", None)
-        if service is not None:
-            service.stop()
+        manager = getattr(island, "todo_manager", None)
+        try:
+            if manager is not None:
+                if manager.form.dirty and self._capture_hidden:
+                    log("[退出] 截图隐藏中存在待办草稿，本次取消；恢复后保存或确认放弃。")
+                    return False
+                if not manager.can_leave():
+                    log("[退出] 用户保留待办草稿，本次取消；服务仍运行。")
+                    return False
+            return True
+        except Exception as ex:
+            log("[退出] 草稿检查失败，本次取消: %s" % mask_secrets(str(ex)), logging.WARNING)
+            return False
+
+    def _finish_app_exit(self):
+        """仅在退出已批准后调用；隐藏会否决 Qt quit 的窗口，不再次询问。"""
+        island = getattr(self, "_island", None)
+        manager = getattr(island, "todo_manager", None)
+        if manager is not None:
+            manager._quit()  # 保留输入直到进程退出，避免 closeEvent 再次否决。
+        for name in ("_island", "_weather_service", "_ocr_service"):
+            service = getattr(self, name, None)
+            if service is not None:
+                try:
+                    service.stop()
+                except Exception as ex:
+                    log("退出服务清理失败: %s: %s" % (name, mask_secrets(str(ex))), logging.WARNING)
         try:
             if self.settings_window is not None:
                 self.settings_window.close()
                 self.settings_window = None
-            if self.chat_window is not None:
-                self.chat_window.shutdown()
         except Exception as ex:
-            log("退出清理失败: %s" % ex, logging.WARNING)
+            log("退出设置清理失败: %s" % mask_secrets(str(ex)), logging.WARNING)
+        try:
+            if self.chat_window is not None:
+                try:
+                    self.chat_window.shutdown()
+                finally:
+                    self.chat_window.hide()  # 聊天 closeEvent 也会 ignore，退出时先隐藏。
+        except Exception as ex:
+            log("退出聊天清理失败: %s" % mask_secrets(str(ex)), logging.WARNING)
         self.save_cfg()
         if self.tray is not None:
             self.tray.hide()

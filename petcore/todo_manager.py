@@ -960,5 +960,9 @@ class TodoManagerWindow(QDialog):
         event.accept()
 
     def _quit(self):
+        self.form.date.popup.hide()
+        for combo in (self.form.clock_choices, self.form.mode, self.form.repeat, self.form.notify):
+            combo.hidePopup()
+        self._date_pick_active = False
         self._capture_hidden = False
         self.hide()
