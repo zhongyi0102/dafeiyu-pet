@@ -14,7 +14,7 @@ from PySide6.QtGui import (QColor, QPainter, QPainterPath, QRegion, QCursor, QFo
                            QTextDocument, QTextOption)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
                                QLabel, QTabWidget, QListWidget, QFrame,
-                               QSpinBox, QApplication, QScrollArea, QLayout, QSizePolicy,
+                               QApplication, QScrollArea, QLayout, QSizePolicy,
                                QStyledItemDelegate, QStyle)
 
 from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
@@ -149,9 +149,6 @@ class IslandWindow(QWidget):
             QTabBar::tab:focus {{ border: 1px solid {ACCENT}; }}
             QListWidget {{ background: transparent; border: none; }}
             QListWidget::item {{ padding: 8px 0; }}
-            QSpinBox, QLineEdit {{ background: {CONTROL}; border: 1px solid {BORDER};
-                border-radius: 4px; padding: 6px; min-height: 24px; }}
-            QSpinBox:focus, QLineEdit:focus {{ border: 1px solid {ACCENT}; }}
             QListWidget::item:selected {{ background: {CONTROL}; color: {TEXT}; }}
             QListWidget:focus {{ border: 1px solid {ACCENT}; }}
             QListWidget#IslandTodoPreview::item {{ padding: 6px 0; }}
@@ -252,30 +249,17 @@ class IslandWindow(QWidget):
         self.todos.setToolTip("单击事项或用方向键选择后按 Enter，在桌宠中编辑。")
         self.todos.itemClicked.connect(owner.edit_todo)
         self.todos.itemActivated.connect(owner.edit_todo)
-        self.water_value = QLabel()
-        self.water_value.setObjectName("IslandWaterValue")
         page, layout = self.page("饮水")
-        layout.addWidget(self.water_value)
         self.water_reminder_status = self.hint("", layout)
         self.button("设置喝水提醒", lambda: owner.app.open_reminder_settings("water"), layout)
-        self.water_hint = self.hint("仅记录你主动填写的饮水量，不把提醒确认当成已喝水。", layout)
-        row = QHBoxLayout()
-        self.drink_button = self.button("记录 250 ml", owner.drink, row)
-        self.undo_button = self.button("撤销上一笔", lambda: owner.drink(True), row)
-        layout.addLayout(row)
-        self.goal = self.spin("每日目标（ml）", 500, 6000, 100, layout)
-        self.serving = self.spin("单次饮水（ml）", 50, 1000, 50, layout)
-        self.button("保存饮水设置", owner.save_water_options, layout)
-        layout.addStretch()
         page, layout = self.page("休息")
         self.health = self.hint("", layout)
-        for label in (self.water_reminder_status, self.water_hint, self.health):
+        for label in (self.water_reminder_status, self.health):
             label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         row = QHBoxLayout()
         self.button("设置起身提醒", lambda: owner.app.open_reminder_settings("stand"), row)
         self.button("设置护眼提醒", lambda: owner.app.open_reminder_settings("eyes"), row)
         layout.addLayout(row)
-        layout.addStretch()
         page, layout = self.page("天气")
         self.weather = self.hint("尚未查询。点击刷新查看天气。", layout)
         self.forecast = QListWidget()
@@ -289,7 +273,6 @@ class IslandWindow(QWidget):
         self.hint("仅主动查询，不自动联网；Key 不传入岛界面。", layout)
         layout.addStretch()
         self.tabs.currentChanged.connect(self._on_tab_changed)
-        self.body.setToolTip("Esc 收起；灵动岛由桌宠控制，提醒沿用原规则。")
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setWidgetResizable(True)
@@ -307,7 +290,7 @@ class IslandWindow(QWidget):
         for widget in self.body.findChildren(QWidget):
             widget.installEventFilter(self)
         # 从现有样式/布局取基准，反复缩放不累计误差；不改变主题。
-        self._base_qss = self.styleSheet() + "\nQLabel#IslandWaterValue { font-size: 24px; }"
+        self._base_qss = self.styleSheet()
         self._base_styles = [(widget, widget.styleSheet()) for widget in self.findChildren(QWidget)
                              if "px" in widget.styleSheet()]
         self._base_layouts = []
@@ -336,20 +319,6 @@ class IslandWindow(QWidget):
         label.setStyleSheet(f"color: {MUTED};")
         layout.addWidget(label)
         return label
-
-    @staticmethod
-    def spin(title, minimum, maximum, step, layout):
-        row = QHBoxLayout()
-        label = QLabel(title)
-        spin = QSpinBox()
-        spin.setRange(minimum, maximum)
-        spin.setSingleStep(step)
-        spin.setAccessibleName(title)
-        label.setBuddy(spin)
-        row.addWidget(label)
-        row.addWidget(spin)
-        layout.addLayout(row)
-        return spin
 
     def page(self, title):
         page = QWidget()
@@ -383,7 +352,7 @@ class IslandWindow(QWidget):
         self._fit_todo_preview(panel_width - round(32 * scale))
         page_height = self.tabs.currentWidget().layout().sizeHint().height()
         self.tabs.setFixedHeight(self.tabs.tabBar().sizeHint().height() + page_height)
-        compact = self.expanded and not self.reminder and self.tabs.currentIndex() == 0
+        compact = self.expanded and not self.reminder and self.tabs.currentIndex() in (0, 1, 2)
         content_height = (self.body.layout().sizeHint().height() / scale + 68) if compact else None
         self._content_height = content_height
         self.body.setMinimumHeight(0 if compact else round(((540 if self.reminder else 410) - 68) * scale))
@@ -778,11 +747,6 @@ class IslandController:
         self.refresh()
         app.reminder_state_changed.connect(self._on_reminder_state_changed)
         self.show_weather(app._weather_service.cached(app.cfg.get("city", "汕头")), "缓存")
-        water = self.state.water()
-        self.window.goal.setValue(water["goal"])
-        self.window.serving.setValue(water["serving"])
-        self.window.goal.valueChanged.connect(self._water_options_changed)
-        self.window.serving.valueChanged.connect(self._water_options_changed)
         balance = app._balance_cfg()
         try:
             if balance.get("last_value") is None:
@@ -1023,21 +987,20 @@ class IslandController:
         self.window.todo_hint.hide()
         self.window.todo_count.setText("待处理 %d 项%s" % (
             active_todos, " · 显示最近3项" if active_todos > 3 else ""))
-        water = self.state.water()
-        self.window.water_value.setText("%d / %d ml" % (water["total"], water["goal"]))
-        self.window.drink_button.setText("记录 %d ml" % water["serving"])
-        self.window.undo_button.setEnabled(water["last"] > 0)
+        health_before = (self.window.water_reminder_status.text(), self.window.health.text())
         self._refresh_health_status()
+        health_changed = health_before != (self.window.water_reminder_status.text(), self.window.health.text())
         self.window.set_header_summary("大肥鱼 · %s" % (
             REMIND_TITLES.get(self.window.reminder["kind"], "提醒") if self.window.reminder
             else self._reminder_feedback if time.monotonic() < self._reminder_feedback_until
-            else "待办 %d · 饮水 %d ml" % (active_todos, water["total"])))
-        if todo_changed and self.window.expanded and self.window._position_gesture is None:
+            else "待办 %d · 健康提醒" % active_todos))
+        page_changed = todo_changed if self.window.tabs.currentIndex() == 0 else health_changed if self.window.tabs.currentIndex() in (1, 2) else False
+        if page_changed and self.window.expanded and self.window._position_gesture is None:
             self.window.place()
 
     def _on_reminder_state_changed(self):
         if self.window.isVisible():
-            self.refresh()  # 不回填目标/单次输入，不触发网络查询或新轮询。
+            self.refresh()  # 只更新显示，不触发网络查询或新轮询。
 
     def _refresh_health_status(self):
         status = self.app.reminder_status()
@@ -1069,42 +1032,6 @@ class IslandController:
             ("stand", "起身提醒"), ("eyes", "护眼提醒"))))
         self.window.todos.setToolTip("待办提醒已开启" if status["enabled"] and status["todo_on"]
                                      else "待办提醒已关闭；保留列表和原时间，不改变条目开关。")
-
-    def _water_draft_notice(self):
-        water = self.state.water()
-        if (self.window.goal.value(), self.window.serving.value()) != (water["goal"], water["serving"]):
-            return "饮水设置尚未保存；当前仍按 %d ml 记录，目标仍为 %d ml。" % (water["serving"], water["goal"])
-        return ""
-
-    def _water_options_changed(self, _value):
-        self.window.water_hint.setText(self._water_draft_notice() or "输入与已保存设置一致，无需保存。")
-
-    def drink(self, undo=False):
-        try:
-            previous = self.state.water()["total"]
-            record = self.state.drink(undo)
-            self.refresh()
-            amount = abs(record["total"] - previous)
-            if amount:
-                self.window.water_hint.setText("%s %d ml；今日共 %d ml。" % (
-                    "已撤销" if undo else "已记录", amount, record["total"]))
-            else:
-                self.window.water_hint.setText("没有可撤销的记录。" if undo else "今日已达记录上限，未增加饮水量。")
-            notice = self._water_draft_notice()
-            if notice:
-                self.window.water_hint.setText(self.window.water_hint.text() + "\n" + notice)
-        except OSError as error:
-            notice = self._water_draft_notice()
-            self.window.water_hint.setText("记录保存失败，请重试。" + ("\n" + notice if notice else ""))
-            log("[灵动岛] 饮水保存失败：%s" % mask_secrets(str(error)))
-
-    def save_water_options(self):
-        try:
-            self.state.set_water_options(self.window.goal.value(), self.window.serving.value())
-            self.window.water_hint.setText("饮水设置已保存；提醒间隔仍由桌宠管理。")
-            self.refresh()
-        except OSError:
-            self.window.water_hint.setText("设置保存失败，输入已保留，请重试。\n" + (self._water_draft_notice() or "已保存的设置未改变。"))
 
     def deliver(self, ctx):
         if not self.state.data["enabled"] or ctx["kind"] not in ISLAND_KINDS:
