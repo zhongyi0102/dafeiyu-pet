@@ -1489,9 +1489,7 @@ class PetApp(QObject):
         return nowm >= start or nowm < end      # 跨午夜
 
     def _notification_paused(self):
-        """系统层面是否该暂停提醒：全屏程序 / 演示模式。"""
-        if not self.is_enabled("remind_dnd"):
-            return False
+        """系统忙碌 / 全屏 / 演示保护独立于用户设置的免打扰时段。"""
         try:
             # QUNS_BUSY(2) / QUNS_RUNNING_D3D_FULL_SCREEN(3) / QUNS_PRESENTATION_MODE(4)
             state = ctypes.c_int(0)
@@ -1941,7 +1939,8 @@ class PetApp(QObject):
     def _care_check_ignored(self, now=None):
         """检查上一条关心气泡是否超时未被处理（= 忽略）。
 
-        只有关心类参与降频；待办/日程是约定，不算忽略。
+        健康提醒超时只结束本次显示，不参与未点击降频；
+        主动搭话与记忆回访保留原降频，待办/日程不算忽略。
         """
         try:
             island = getattr(self, "_island", None)

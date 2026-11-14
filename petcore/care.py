@@ -46,8 +46,9 @@ ACTIVE_HOLD_SEC = 8
 # 这里单独定义一份，避免 care.py 对 consts 产生导入依赖
 LIVE_GEN_DAILY_MAX = 30
 
-# 同类连续忽略多少次后当天降频停提
+# 主动搭话等同类连续忽略多少次后当天降频停提；健康提醒不参与。
 IGNORE_STREAK_LIMIT = 3
+HEALTH_REMINDER_KINDS = frozenset(("water", "stand", "eyes"))
 
 # 「别吵我」默认静默小时数
 MUTE_HOURS_DEFAULT = 4
@@ -373,7 +374,9 @@ class CareState:
         return max(0.0, self.muted_until - cur)
 
     def is_streak_blocked(self, kind):
-        """同类连续忽略是否已达降频阈值。"""
+        """健康提醒不因未点击停提；保留旧忽略记录而不让其阻塞。"""
+        if kind in HEALTH_REMINDER_KINDS:
+            return False
         return int(self.ignored_streak.get(kind) or 0) >= IGNORE_STREAK_LIMIT
 
     def _stat(self, kind):
@@ -392,7 +395,9 @@ class CareState:
         _log("[关心] %s 已确认（累计 %d 次）" % (kind, st["acked"]))
 
     def note_ignored(self, kind, now=None):
-        """气泡超时无操作 = 忽略：streak +1，达阈值当天停提。"""
+        """健康提醒不记未点击降频；其他关心类沿用原忽略规则。"""
+        if kind in HEALTH_REMINDER_KINDS:
+            return
         cur = int(self.ignored_streak.get(kind) or 0) + 1
         self.ignored_streak[kind] = cur
         st = self._stat(kind)
