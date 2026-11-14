@@ -25,7 +25,7 @@ from petcore.island_layout import placement, select_screen, screen_identity, off
 from petcore.island_avoidance import WindowsAvoidance
 from petcore.todo_manager import (TodoManagerWindow, todo_rows,
                                   todo_deadline, todo_state, fill_todo_list)
-from petcore.weather_service import summary as weather_summary, FRESH_SECONDS
+from petcore.weather_service import FRESH_SECONDS
 
 
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
@@ -230,35 +230,129 @@ class IslandWindow(QWidget):
         self.todos.itemClicked.connect(owner.edit_todo)
         self.todos.itemActivated.connect(owner.edit_todo)
         self.health_page, layout = self.page("健康")
+        self.health_reason = self.hint("", layout)
+        self.health_reason.setProperty("islandTone", "accent")
+        self.health_reason.setProperty("islandSmall", True)
+        self.health_reason.setAccessibleName("健康提醒共同暂停原因")
+        self.health_reason.hide()
         self.health_labels = {}
-        for kind in ("water", "stand", "eyes"):
+        self.health_intervals = {}
+        for index, kind in enumerate(("water", "stand", "eyes")):
+            if index:
+                self.divider(layout)
             row = QWidget()
             body = QVBoxLayout(row)
-            body.setContentsMargins(0, 0, 0, 0)
+            body.setContentsMargins(0, 4, 0, 4)
             body.setSpacing(4)
-            primary = self.hint("", body)
+            heading = QHBoxLayout()
+            primary = self.hint("", heading)
+            primary.setObjectName("IslandHealthPrimary")
             primary.setTextFormat(Qt.TextFormat.RichText)
             primary.setProperty("islandTone", "primary")
+            primary.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+            interval = self.hint("", heading)
+            interval.setProperty("islandSmall", True)
+            interval.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            body.addLayout(heading)
             secondary = self.hint("", body)
             secondary.setProperty("islandSmall", True)
-            for label in (primary, secondary):
-                label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
             self.health_labels[kind] = (primary, secondary)
+            self.health_intervals[kind] = interval
             layout.addWidget(row)
         self.health_settings = self.button("提醒设置", lambda: owner.app.open_settings("reminder"), layout)
         self.health_settings.setToolTip("在桌宠设置中调整喝水、起身、护眼提醒与免打扰。")
-        page, layout = self.page("天气")
-        self.weather = self.hint("尚未查询。点击刷新查看天气。", layout)
-        self.forecast = QListWidget()
+        self.weather_page, layout = self.page("天气")
+        current = QHBoxLayout()
+        description = QVBoxLayout()
+        description.setSpacing(4)
+        self.weather_city = self.hint("", description)
+        self.weather_city.setObjectName("IslandWeatherCity")
+        self.weather_city.setProperty("islandTone", "primary")
+        self.weather = self.hint("暂无天气数据", description)
+        self.weather.setProperty("islandSmall", True)
+        current.addLayout(description, 1)
+        self.weather_temperature = self.hint("", current)
+        self.weather_temperature.setTextFormat(Qt.TextFormat.RichText)
+        self.weather_temperature.setObjectName("IslandReading")
+        self.weather_temperature.setProperty("islandTone", "primary")
+        self.weather_temperature.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.weather_temperature.hide()
+        layout.addLayout(current)
+        self.weather_extra = self.hint("", layout)
+        self.weather_extra.setProperty("islandSmall", True)
+        self.weather_extra.hide()
+        # 预报是显示行，不是第二层滚动列表；预建上限行以复用原缩放基准。
+        self.forecast = QWidget()
         self.forecast.setAccessibleName("天气预报，接口实际返回天数")
+        forecast_layout = QVBoxLayout(self.forecast)
+        forecast_layout.setContentsMargins(0, 0, 0, 0)
+        forecast_layout.setSpacing(0)
+        self.forecast_rows = []
+        for _index in range(7):
+            row = QWidget()
+            body = QVBoxLayout(row)
+            body.setContentsMargins(0, 0, 0, 0)
+            self.divider(body)
+            line = QHBoxLayout()
+            line.setContentsMargins(0, 4, 0, 4)
+            dates = QVBoxLayout()
+            dates.setSpacing(4)
+            day = self.hint("", dates)
+            day.setProperty("islandTone", "primary")
+            day.setProperty("islandEmphasis", True)
+            date = self.hint("", dates)
+            date.setProperty("islandSmall", True)
+            line.addLayout(dates)
+            conditions = QVBoxLayout()
+            conditions.setSpacing(4)
+            condition = self.hint("", conditions)
+            condition.setProperty("islandTone", "primary")
+            rain = self.hint("", conditions)
+            rain.setProperty("islandSmall", True)
+            line.addLayout(conditions, 1)
+            temperature = self.hint("", line)
+            temperature.setObjectName("IslandForecastRange")
+            temperature.setProperty("islandTone", "primary")
+            temperature.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            body.addLayout(line)
+            forecast_layout.addWidget(row)
+            row.hide()
+            self.forecast_rows.append((row, day, date, condition, rain, temperature))
         layout.addWidget(self.forecast)
-        self.weather_button = self.button("刷新天气", owner.query_weather, layout)
-        self.weather_status = self.hint("手动查询；来源 wttr.in。", layout)
-        page, layout = self.page("余额")
+        self.forecast.hide()
+        self.forecast_empty = self.hint("", layout)
+        self.forecast_empty.setProperty("islandSmall", True)
+        self.forecast_empty.hide()
+        query = QHBoxLayout()
+        self.weather_status = self.hint("尚未查询 · wttr.in", query)
+        self.weather_status.setProperty("islandSmall", True)
+        query.setStretch(0, 1)
+        self.weather_button = self.button("刷新", owner.query_weather, query)
+        self.weather_button.setAccessibleName("刷新天气")
+        layout.addLayout(query)
+        self.weather_message = self.hint("", layout)
+        self.weather_message.setProperty("islandSmall", True)
+        self.weather_message.setProperty("islandTone", "accent")
+        self.weather_message.hide()
+        self.balance_page, layout = self.page("余额")
+        self.balance_title = self.hint("上次查询合计", layout)
+        self.balance_title.setProperty("islandSmall", True)
+        self.balance_title.hide()
         self.balance = self.hint("", layout)
+        self.balance.setObjectName("IslandReading")
+        self.balance.setProperty("islandTone", "primary")
+        self.balance_stamp = self.hint("", layout)
+        self.balance_stamp.setProperty("islandSmall", True)
+        self.balance_stamp.hide()
+        self.balance_details = self.hint("", layout)
+        self.balance_details.setProperty("islandSmall", True)
+        self.balance_details.hide()
         self.balance_button = self.button("查询余额", owner.query_balance, layout)
-        self.hint("仅主动查询，不自动联网；Key 不传入岛界面。", layout)
-        layout.addStretch()
+        self.balance_button.setToolTip("仅主动查询；在桌宠设置中配置服务商。查询失败保留上次结果。")
+        self.balance_status = self.hint("", layout)
+        self.balance_status.setProperty("islandSmall", True)
+        self.balance_status.setProperty("islandTone", "accent")
+        self.balance_status.hide()
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -311,6 +405,13 @@ class IslandWindow(QWidget):
         layout.addWidget(label)
         return label
 
+    @staticmethod
+    def divider(layout):
+        line = QFrame()
+        line.setObjectName("IslandDivider")
+        layout.addWidget(line)
+        return line
+
     def page(self, title):
         page = QWidget()
         page.setMinimumWidth(0)
@@ -341,12 +442,17 @@ class IslandWindow(QWidget):
         self.header.setFixedHeight(round((120 if side else 44) * scale))
         panel_width = placement((area.x(), area.y(), area.width(), area.height()), options, True)[2]
         self._fit_todo_preview(panel_width - round(32 * scale))
-        page_height = self.tabs.currentWidget().layout().sizeHint().height()
+        page_layout = self.tabs.currentWidget().layout()
+        page_layout.invalidate()
+        page_width = max(1, panel_width - round(32 * scale))
+        page_height = (page_layout.heightForWidth(page_width) if page_layout.hasHeightForWidth()
+                       else page_layout.sizeHint().height())
         self.tabs.setFixedHeight(self.tabs.tabBar().sizeHint().height() + page_height)
-        compact = self.expanded and not self.reminder and self.tabs.currentWidget() in (self.todo_page, self.health_page)
+        compact = self.expanded and not self.reminder
+        self.body.setMinimumHeight(0 if compact else round(((540 if self.reminder else 410) - 68) * scale))
+        self.body.layout().invalidate()
         content_height = (self.body.layout().sizeHint().height() / scale + 68) if compact else None
         self._content_height = content_height
-        self.body.setMinimumHeight(0 if compact else round(((540 if self.reminder else 410) - 68) * scale))
         self.header.setText("大\n肥\n鱼" if side else self._header_summary)
         self.header.setToolTip((self._header_summary + "\n" if side else "") + "短按展开/收起 · 长按半秒后沿边拖动")
         x, y, width, height = placement((area.x(), area.y(), area.width(), area.height()), options,
@@ -524,6 +630,10 @@ class IslandWindow(QWidget):
         self.setStyleSheet(scaled_qss(self._base_qss))
         for widget, style in self._base_styles:
             widget.setStyleSheet(scaled_qss(style))
+        for primary, _secondary in self.health_labels.values():
+            primary.setText(re.sub(r"font-size: \d+px", "font-size: %dpx" % round(12 * scale), primary.text()))
+        self.weather_temperature.setText(re.sub(
+            r"font-size: \d+px", "font-size: %dpx" % round(18 * scale), self.weather_temperature.text()))
 
     def apply_theme(self):
         # 只重绘，不place/refresh、不清列表、不送达提醒或重播声音。
@@ -542,6 +652,50 @@ class IslandWindow(QWidget):
         label.style().unpolish(label)
         label.style().polish(label)
         label.update()
+
+    def fit_data_page(self, page):
+        """只更新当前可见页的几何；不展开、抢焦点或刷新业务。"""
+        if (self.isVisible() and self.expanded and self.tabs.currentWidget() is page
+                and self._position_gesture is None):
+            position = self._scroll_position()
+            self.place()
+            self._restore_scroll(position)
+
+    def show_balance(self, data):
+        """显示原缓存合计，未知时间不补成1970年，不推算服务商金额。"""
+        try:
+            amount = float(data["last_value"])
+            if isinstance(data["last_value"], bool) or not math.isfinite(amount):
+                raise ValueError("invalid balance")
+        except (KeyError, ValueError, TypeError, OverflowError):
+            self.balance.setText("暂无余额记录")
+            self.balance.setProperty("islandEmpty", True)
+            self.balance_title.hide()
+            self.balance_stamp.hide()
+        else:
+            self.balance.setText("¥%.2f" % amount)
+            self.balance.setProperty("islandEmpty", False)
+            try:
+                timestamp = float(data.get("last_time") or 0)
+                if timestamp <= 0 or not math.isfinite(timestamp):
+                    raise ValueError("invalid time")
+                date = datetime.datetime.fromtimestamp(timestamp)
+                stamp = date.strftime("%m-%d %H:%M" if date.year == datetime.datetime.now().year
+                                      else "%Y-%m-%d %H:%M")
+            except (ValueError, TypeError, OverflowError, OSError):
+                stamp = "查询时间未知"
+            self.balance_title.show()
+            self.balance_stamp.setText(stamp + " · 非实时")
+            self.balance_stamp.show()
+        self.balance.style().unpolish(self.balance)
+        self.balance.style().polish(self.balance)
+        self.balance.setAccessibleName(self.balance.text())
+        self.fit_data_page(self.balance_page)
+
+    def health_display_snapshot(self):
+        return (self.health_reason.text(),
+                tuple(label.text() for pair in self.health_labels.values() for label in pair),
+                tuple(label.text() for label in self.health_intervals.values()))
 
     def _fit_todo_preview(self, width=None):
         if self.todos.isHidden():
@@ -789,14 +943,7 @@ class IslandController:
         self.refresh()
         app.reminder_state_changed.connect(self._on_reminder_state_changed)
         self.show_weather(app._weather_service.cached(app.cfg.get("city", "汕头")), "缓存")
-        balance = app._balance_cfg()
-        try:
-            if balance.get("last_value") is None:
-                raise ValueError("no cached balance")
-            stamp = datetime.datetime.fromtimestamp(balance.get("last_time") or 0).strftime("%m-%d %H:%M")
-            self.window.balance.setText("上次合计 ¥%.2f · %s（非实时）" % (balance["last_value"], stamp))
-        except (ValueError, TypeError, OverflowError, OSError):
-            self.window.balance.setText("尚无可用余额记录。")
+        self.window.show_balance(app._balance_cfg())
         if self.state.data["enabled"] and not TEST_MODE:
             self.start()
 
@@ -1040,11 +1187,11 @@ class IslandController:
         self.window.todo_hint.hide()
         self.window.todo_count.setText("待处理 %d 项%s" % (
             active_todos, " · 显示最近3项" if active_todos > 3 else ""))
-        health_before = tuple(label.text() for pair in self.window.health_labels.values() for label in pair)
+        health_before = self.window.health_display_snapshot()
         todo_status_before = self.window.todo_status.text()
         self._refresh_health_status()
         todo_changed = todo_changed or todo_status_before != self.window.todo_status.text()
-        health_changed = health_before != tuple(label.text() for pair in self.window.health_labels.values() for label in pair)
+        health_changed = health_before != self.window.health_display_snapshot()
         self.window.set_header_summary("大肥鱼 · %s" % (
             REMIND_TITLES.get(self.window.reminder["kind"], "提醒") if self.window.reminder
             else self._reminder_feedback if time.monotonic() < self._reminder_feedback_until
@@ -1061,6 +1208,15 @@ class IslandController:
 
     def _refresh_health_status(self):
         status = self.app.reminder_status()
+        reasons = [status["health"][kind]["reason"] for kind in ("water", "stand", "eyes")]
+        common_reasons = {"提醒总开关关闭", "免打扰时段中", "截图期间暂停显示", "锁屏",
+                          "空闲/离开", "全屏/演示模式", "提醒编辑中", "已有提醒显示中",
+                          "翻唱中", "语音播放中", "聊天输入中", "全局静默中",
+                          "启动保护中", "等待当前提醒间隔结束"}
+        health_reminder = self.window.reminder and self.window.reminder["kind"] in ("water", "stand", "eyes")
+        shared = reasons[0] if len(set(reasons)) == 1 and reasons[0] in common_reasons and not health_reminder else ""
+        self.window.health_reason.setText(shared + " · 健康提醒暂停" if shared else "")
+        self.window.health_reason.setVisible(bool(shared))
         minutes = self.app.reminder_snooze_minutes()
         self.window.later.setText("稍后 %d 分钟" % minutes)
         self.window.later.setAccessibleName("稍后 %d 分钟再提醒" % minutes)
@@ -1075,10 +1231,15 @@ class IslandController:
                      "等待当前提醒间隔结束": "等待提醒间隔", "本次延后尚未到时": "已延后",
                      "等待原队列重试": "暂缓，等待重试"}.get(value["reason"], value["reason"])
             state = state or "已开启 · 按规则提醒"
+            if shared:
+                state = "已关闭" if shared == "提醒总开关关闭" else "已暂停"
             if self.window.reminder and self.window.reminder["kind"] == kind:
                 state = "正在提醒"
-            metrics = "每 %d 分钟 · 今日显示 %d/%d · 已确认 %d" % (
-                value["minutes"], value["shown"], value["cap"], value["confirmed"])
+            interval = self.window.health_intervals[kind]
+            interval.setText("每 %d 分钟" % value["minutes"])
+            interval.setAccessibleName(title + "提醒间隔 · " + interval.text())
+            metrics = "今日显示 %d / %d · 已确认 %d" % (
+                value["shown"], value["cap"], value["confirmed"])
             detail = ""
             if value["snoozed_until"]:
                 if value["snoozed_until"] <= status["now"]:
@@ -1088,11 +1249,12 @@ class IslandController:
                 else:
                     detail = "延后至 %s" % snooze_stamp(value["snoozed_until"])
             primary, secondary = self.window.health_labels[kind]
-            primary.setText("<b>%s</b>　%s" % (html.escape(title), html.escape(state)))
+            primary.setText('<b>%s</b>　<span style="font-size: %dpx;">%s</span>' % (
+                html.escape(title), round(12 * (self.window._scale or 1)), html.escape(state)))
             primary.setAccessibleName(title + "提醒 · " + state)
             secondary.setText(metrics + ("\n" + detail if detail else ""))
             secondary.setAccessibleName(secondary.text())
-            explanation = title + "提醒 · " + state + "\n" + secondary.text()
+            explanation = title + "提醒 · " + state + "\n" + interval.text() + "\n" + secondary.text()
             primary.setToolTip(explanation)
             secondary.setToolTip("今日显示为实际送达次数/每日上限；确认只表示收到，不代表完成健康活动。")
         todo_reason = ("提醒总开关关闭" if not status["enabled"] else
@@ -1156,7 +1318,9 @@ class IslandController:
         if TEST_MODE:
             return
         self.window.weather_button.setEnabled(False)
-        self.window.weather_status.setText("正在查询天气…")
+        self.window.weather_message.setText("正在查询天气…")
+        self.window.weather_message.show()
+        self.window.fit_data_page(self.window.weather_page)
         self._weather_view_id += 1
         request_id = self._weather_view_id
         city = self.app.cfg.get("city", "汕头")
@@ -1174,44 +1338,80 @@ class IslandController:
 
     def show_weather(self, snapshot, message=""):
         self._weather_city = self.app.cfg.get("city", "汕头")
-        self.window.forecast.clear()
+        window = self.window
+        for row, *_labels in window.forecast_rows:
+            row.hide()
+        window.weather_city.setText(snapshot["city"] if snapshot else self._weather_city)
+        window.weather_temperature.setVisible(snapshot is not None)
+        window.forecast_empty.hide()
+        window.weather_message.setText(message if message and message != "缓存" else "")
+        window.weather_message.setVisible(bool(window.weather_message.text()))
         if snapshot is None:
-            self.window.weather.setText("暂无天气数据。")
-            self.window.set_weather_warning(False)
-            self.window.weather_status.setText(message if message != "缓存" else "点击刷新；手动查询。")
+            window.weather.setText("暂无天气数据，点击刷新查询。")
+            window.weather_extra.hide()
+            window.forecast.hide()
+            window.set_weather_warning(False)
+            window.weather_status.setText("尚未查询 · wttr.in")
+            window.fit_data_page(window.weather_page)
             return
-        details = [weather_summary(snapshot)]
+        window.weather.setText(snapshot.get("description") or "天气现象未知")
+        window.weather_temperature.setText('%g<span style="font-size: %dpx; font-weight: 400;">°C</span>' % (
+            snapshot["temperature"], round(18 * (window._scale or 1))))
+        window.weather_temperature.setAccessibleName("当前温度 %g 摄氏度" % snapshot["temperature"])
+        details = []
         if "feels_like" in snapshot:
             details.append("体感 %g°" % snapshot["feels_like"])
         if "humidity" in snapshot:
             details.append("湿度 %g%%" % snapshot["humidity"])
-        self.window.weather.setText(" · ".join(details))
+        window.weather_extra.setText(" · ".join(details))
+        window.weather_extra.setVisible(bool(details))
         today = datetime.date.today().isoformat()
         days = [row for row in snapshot["days"] if row["date"] >= today]
-        for row in days:
-            line = "%s  %s  %g～%g°" % (row["date"][5:], row["description"], row["low"], row["high"])
-            if "rain" in row:
-                line += "  降雨最高 %g%%" % row["rain"]
-            self.window.forecast.addItem(line)
+        tomorrow = (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
+        for values, row in zip(window.forecast_rows, days):
+            widget, day, date, condition, rain, temperature = values
+            relative_day = ("今天" if row["date"] == today else "明天" if row["date"] == tomorrow
+                            else "周" + "一二三四五六日"[datetime.date.fromisoformat(row["date"]).weekday()])
+            day.setText(relative_day)
+            date.setText(row["date"][5:] if row["date"][:4] == today[:4] else row["date"])
+            condition.setText(row["description"])
+            rain.setText("降雨最高 %g%%" % row["rain"] if "rain" in row else "")
+            rain.setVisible("rain" in row)
+            temperature.setText("%g～%g°" % (row["low"], row["high"]))
+            widget.show()
+        window.forecast.setVisible(bool(days))
         if not days:
-            self.window.forecast.addItem("缓存中无当前日期的预报，请刷新。")
-        stamp = datetime.datetime.fromtimestamp(snapshot["fetched_at"]).strftime("%m-%d %H:%M")
+            window.forecast_empty.setText("缓存中无当前日期的预报，请刷新。")
+            window.forecast_empty.show()
+        date = datetime.datetime.fromtimestamp(snapshot["fetched_at"])
+        stamp = date.strftime("%m-%d %H:%M" if date.year == datetime.date.today().year else "%Y-%m-%d %H:%M")
         stale = time.time()-snapshot["fetched_at"] >= FRESH_SECONDS
         warning = bool(message and message != "缓存") or stale
         status = "上次更新 %s · %s" % (stamp, "过期缓存，非实时" if stale else "缓存" if message == "缓存" else "wttr.in")
-        if message and message != "缓存":
-            status += "\n" + message
-        self.window.set_weather_warning(warning)
-        self.window.weather_status.setText(status)
+        window.set_weather_warning(warning)
+        window.weather_status.setText(status)
+        window.fit_data_page(window.weather_page)
 
     def query_balance(self):
         if TEST_MODE:
             return
         self.window.balance_button.setEnabled(False)
-        self.window.balance.setText("正在查询余额…")
+        self.window.balance_status.setText("正在查询余额…")
+        self.window.balance_status.show()
+        self.window.fit_data_page(self.window.balance_page)
         def done(parts, ok_count, total):
-            self.window.balance.setText("\n".join(parts) if parts else "未配置可查询的 Key，或已有查询正在进行。")
+            if ok_count:
+                # 原服务已保存合计及时间；不解析parts、也不另写配置。
+                self.window.show_balance(self.app._balance_cfg())
+                self.window.balance_details.setText(mask_secrets("\n".join(parts)))
+                self.window.balance_details.setVisible(bool(parts))
+                self.window.balance_status.hide()
+            else:
+                explanation = mask_secrets("；".join(parts)) if parts else "未配置可查询的服务，或已有查询正在进行。"
+                self.window.balance_status.setText(explanation + "\n未取得新余额，保留上次结果；可重试。")
+                self.window.balance_status.show()
             self.window.balance_button.setEnabled(True)
+            self.window.fit_data_page(self.window.balance_page)
         try:
             self.app.query_balance(manual=False, on_done=done)
         except Exception:

@@ -44,6 +44,13 @@ def theme_stylesheet(theme, font_family):
         QLabel[islandTone="primary"] {{ color: {theme.text}; }}
         QLabel[islandSmall="true"] {{ font-size: 12px; }}
         QLabel[islandEmphasis="true"] {{ font-weight: 600; }}
+        QLabel#IslandHealthPrimary {{ font-size: 15px; }}
+        QLabel#IslandWeatherCity {{ font-size: 17px; font-weight: 600; }}
+        QLabel#IslandReading {{ font-size: 32px; font-weight: 600; }}
+        QLabel#IslandReading[islandEmpty="true"] {{ font-size: 17px; font-weight: 400; }}
+        QLabel#IslandForecastRange {{ font-size: 15px; font-weight: 600; }}
+        QFrame#IslandDivider {{ background: {theme.border}; border: none;
+            min-height: 1px; max-height: 1px; }}
         QPushButton {{ background: {theme.control}; border: 1px solid {theme.border};
             border-radius: 8px; padding: 6px 10px; min-height: 24px; }}
         QPushButton:hover, QPushButton:pressed {{ background: {theme.hover}; }}
