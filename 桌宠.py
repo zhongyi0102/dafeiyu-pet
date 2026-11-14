@@ -5425,7 +5425,8 @@ class PetApp(QObject):
             return False
 
     def _finish_app_exit(self):
-        """仅在退出已批准后调用；隐藏会否决 Qt quit 的窗口，不再次询问。"""
+        """仅在退出已批准后调用；保存清理后直接结束事件循环。"""
+        log("[退出] 已批准，开始保存与服务清理。")
         island = getattr(self, "_island", None)
         manager = getattr(island, "todo_manager", None)
         if manager is not None:
@@ -5454,7 +5455,11 @@ class PetApp(QObject):
         self.save_cfg()
         if self.tray is not None:
             self.tray.hide()
-        QApplication.quit()
+        # QApplication.quit() 会再向所有顶层窗口发送 Close 事件；任意
+        # ignore() 都能让已停服务的旧实例继续占锁。草稿已在 _can_exit_app
+        # 确认，配置/聊天亦已显式保存，不能再次走可否决的关闭流程。
+        log("[退出] 保存与服务清理完成，结束事件循环。")
+        QApplication.exit(0)
 
 _MUTEX_HANDLE = None
 MUTEX_NAME = "DafeiyuPet_SingleInstance_7f3a"
@@ -5468,7 +5473,29 @@ def _is_restart_launch():
         return False
 
 
-def acquire_single_instance(wait_restart=False, timeout_sec=8.0):
+def _single_instance_kernel32():
+    """声明 Windows HANDLE 签名，避免 64 位句柄被 ctypes 默认 int 截断。"""
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    return kernel32
+
+
+def release_single_instance():
+    """启动失败或事件循环正常结束后释放本进程的单实例句柄。"""
+    global _MUTEX_HANDLE
+    if _MUTEX_HANDLE is None:
+        return
+    kernel32 = _single_instance_kernel32()
+    if not kernel32.CloseHandle(_MUTEX_HANDLE):
+        raise ctypes.WinError(ctypes.get_last_error())
+    _MUTEX_HANDLE = None
+
+
+def acquire_single_instance(wait_restart=False, timeout_sec=15.0):
     """Windows 命名 Mutex：返回 (handle, is_first)。
 
     wait_restart=True（重启模式）时，如果检测到已有实例，
@@ -5476,36 +5503,35 @@ def acquire_single_instance(wait_restart=False, timeout_sec=8.0):
     这样「托盘 → 重启」不会因 Mutex 冲突而启动失败。
     """
     global _MUTEX_HANDLE
+    if sys.platform != "win32":
+        return None, True
     try:
-        kernel32 = ctypes.windll.kernel32
-        import time as _t
-        deadline = _t.time() + float(timeout_sec)
+        kernel32 = _single_instance_kernel32()
+        deadline = time.monotonic() + max(0.0, float(timeout_sec))
         while True:
-            kernel32.SetLastError(0)
+            ctypes.set_last_error(0)
             handle = kernel32.CreateMutexW(None, False, MUTEX_NAME)
-            err = kernel32.GetLastError()
+            err = ctypes.get_last_error()
             if not handle:
-                log("创建单实例 Mutex 失败, err=%s" % err, logging.WARNING)
-                return None, True
+                raise ctypes.WinError(err)
             is_first = (err != 183)   # 183 = ERROR_ALREADY_EXISTS
             if is_first:
                 _MUTEX_HANDLE = handle
                 return handle, True
             # 已有实例：关掉这个 handle 再等
-            try:
-                kernel32.CloseHandle(handle)
-            except Exception:
-                pass
+            if not kernel32.CloseHandle(handle):
+                raise ctypes.WinError(ctypes.get_last_error())
             if not wait_restart:
                 return None, False
-            if _t.time() >= deadline:
+            if time.monotonic() >= deadline:
                 log("重启等待超时（旧进程未退出）")
                 return None, False
             log("重启模式：等待旧进程释放 Mutex…")
-            _t.sleep(0.3)
+            time.sleep(0.3)
     except Exception as ex:
-        log("单实例检查异常: %s" % ex, logging.WARNING)
-        return None, True
+        # 检查失败时不能放行第二个实例，否则两份进程可能写同一份数据。
+        log("单实例检查失败，停止启动: %s" % mask_secrets(str(ex)), logging.ERROR)
+        raise RuntimeError("无法检查桌宠单实例状态。为保护原数据，本次未启动；请查看 error.log。") from ex
 
 
 # 系统通知必需的 AppUserModelID（Win10/11 未设置时托盘通知会被静默丢弃）
@@ -5546,8 +5572,13 @@ def main():
         except Exception:
             pass
         os._exit(0)
-    controller = PetApp()
-    sys.exit(app.exec())
+    try:
+        controller = PetApp()
+        result = app.exec()
+        log("[退出] 事件循环已结束，释放单实例锁。")
+    finally:
+        release_single_instance()
+    sys.exit(result)
 
 
 if __name__ == "__main__":
@@ -5556,8 +5587,9 @@ if __name__ == "__main__":
     except Exception as ex:
         log("启动失败:\n" + traceback.format_exc(), logging.ERROR)
         try:
-            app = QApplication.instance() or QApplication(sys.argv)
-            QMessageBox.critical(None, "大肥鱼桌宠出错", str(ex))
+            if not TEST_MODE:
+                app = QApplication.instance() or QApplication(sys.argv)
+                QMessageBox.critical(None, "大肥鱼桌宠出错", str(ex))
         except Exception:
             pass
         raise
