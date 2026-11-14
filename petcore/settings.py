@@ -4211,11 +4211,18 @@ class SettingsWindow(QDialog):
         row.addWidget(self._island_open_btn)
         row.addStretch(1)
         lay.addLayout(row)
-        lay.addWidget(self._sub_hint("包含待办、饮水、休息、天气与余额。鼠标靠近胶囊展开；天气和余额只主动查询。"))
+        lay.addWidget(self._sub_hint("包含待办、健康提醒、天气与余额。鼠标靠近胶囊展开；天气和余额只主动查询。"))
         lay.addWidget(self._sub_hint("关闭岛后，待办和健康提醒回到原宠物气泡；间隔与免打扰仍在「提醒」页设置。"))
         lay.addWidget(self._hsep())
         display_form = QFormLayout()
         display_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        from petcore.island_theme import THEMES
+        self._island_theme = QComboBox()
+        for key, theme in THEMES.items():
+            self._island_theme.addItem(theme.name, key)
+        self._island_theme.setAccessibleName("灵动岛主题")
+        self._island_theme.setToolTip("只影响灵动岛；保存成功立即生效，重启后保留。")
+        display_form.addRow("主题", self._island_theme)
         self._island_dock = QComboBox()
         for label, value in (("顶部", "top"), ("左侧", "left"), ("右侧", "right")):
             self._island_dock.addItem(label, value)
@@ -4284,6 +4291,7 @@ class SettingsWindow(QDialog):
         self._island_status = self._sub_hint("")
         lay.addWidget(self._island_status)
         self._refresh_island_controls()
+        self._island_theme.currentIndexChanged.connect(self._save_island_theme)
         self._island_dock.currentIndexChanged.connect(lambda _index: self._save_island_display(
             {"dock": self._island_dock.currentData(), "offset": 0}))
         self._island_screen.currentIndexChanged.connect(self._save_island_screen)
@@ -4310,7 +4318,8 @@ class SettingsWindow(QDialog):
         self._island_enabled.setChecked(enabled)
         self._island_enabled.blockSignals(False)
         options = self.app._island.state.data["display"]
-        for widget, value in ((self._island_dock, options["dock"]),
+        for widget, value in ((self._island_theme, self.app._island.state.data["theme"]),
+                              (self._island_dock, options["dock"]),
                               (self._island_size, options["size"]),
                               (self._island_offset, options["offset"])):
             widget.blockSignals(True)
@@ -4364,6 +4373,10 @@ class SettingsWindow(QDialog):
     def _save_island_display(self, changes):
         saved = self.app._island.set_display_options(changes)
         self._refresh_island_controls("显示设置已保存。" if saved else "显示设置保存失败，未改变；请重试。")
+
+    def _save_island_theme(self, _index):
+        saved = self.app._island.set_theme(self._island_theme.currentData())
+        self._refresh_island_controls("主题已保存。" if saved else "主题保存失败，未改变；请重试。")
 
     def _save_island_avoidance(self, changes):
         saved = self.app._island.set_avoidance_options(changes)

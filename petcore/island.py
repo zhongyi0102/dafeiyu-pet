@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
 from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
                             TEST_MODE, APP_DIR, log, mask_secrets)
 from petcore.island_state import IslandState
+from petcore.island_theme import THEMES, theme_key, theme_stylesheet
 from petcore.island_layout import placement, select_screen, screen_identity, offset_for_delta
 from petcore.island_avoidance import WindowsAvoidance
 from petcore.todo_manager import (TodoManagerWindow, todo_rows,
@@ -27,12 +28,6 @@ from petcore.todo_manager import (TodoManagerWindow, todo_rows,
 from petcore.weather_service import summary as weather_summary, FRESH_SECONDS
 
 
-SURFACE = "#151517"
-CONTROL = "#242427"
-BORDER = "#36363a"
-TEXT = "#f3f2ef"
-MUTED = "#b7b6b2"
-ACCENT = "#e8bc85"
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
 POSITION_HOLD_MS = 500
 TODO_DISPLAY_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -58,16 +53,18 @@ def todo_display_fields(row, now=None):
 
 class IslandTodoDelegate(QStyledItemDelegate):
     """保持原列表的稳定ID/键盘行为，仅绘制分层事项预览。"""
-    def __init__(self, view):
+    def __init__(self, view, theme):
         super().__init__(view)
         self.view = view
         self.scale = 1.0
+        self.theme = theme
 
     def _document(self, index, width):
         fields = index.data(TODO_DISPLAY_ROLE) or {}
         escaped = {key: html.escape(str(value)) for key, value in fields.items()}
         escaped["text"] = escaped.get("text", "").replace("\n", "<br>")
         scale = self.scale
+        theme = self.theme
         doc = QTextDocument()
         doc.setDocumentMargin(0)
         font = QFont(CHAT_FONT_FAMILY)
@@ -77,19 +74,19 @@ class IslandTodoDelegate(QStyledItemDelegate):
         option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         doc.setDefaultTextOption(option)
         if width < 340 * scale:
-            schedule = (f'<div style="color:{TEXT};font-size:{round(20 * scale)}px;font-weight:600;">{escaped.get("clock", "")}</div>'
-                        f'<div style="color:{MUTED};font-size:{round(12 * scale)}px;">{escaped.get("date", "")}</div>')
+            schedule = (f'<div style="color:{theme.text};font-size:{round(20 * scale)}px;font-weight:600;">{escaped.get("clock", "")}</div>'
+                        f'<div style="color:{theme.muted};font-size:{round(12 * scale)}px;">{escaped.get("date", "")}</div>')
         else:
             schedule = (f'<table cellspacing="0" cellpadding="0" style="margin-top:{round(8 * scale)}px;">'
-                        f'<tr><td style="color:{TEXT};font-size:{round(20 * scale)}px;font-weight:600;">'
+                        f'<tr><td style="color:{theme.text};font-size:{round(20 * scale)}px;font-weight:600;">'
                         f'{escaped.get("clock", "")}&nbsp;&nbsp;</td>'
-                        f'<td style="color:{MUTED};font-size:{round(12 * scale)}px;">'
+                        f'<td style="color:{theme.muted};font-size:{round(12 * scale)}px;">'
                         f'{escaped.get("date", "")}</td></tr></table>')
         doc.setHtml(
-            f'<div style="color:{TEXT};font-size:{round(16 * scale)}px;font-weight:600;">'
+            f'<div style="color:{theme.text};font-size:{round(16 * scale)}px;font-weight:600;">'
             f'{escaped.get("text", "")}</div>'
             + schedule +
-            f'<div style="color:{MUTED};font-size:{round(12 * scale)}px;margin-top:{round(6 * scale)}px;">'
+            f'<div style="color:{theme.muted};font-size:{round(12 * scale)}px;margin-top:{round(6 * scale)}px;">'
             f'{escaped.get("state", "")} · {escaped.get("repeat", "")} · {escaped.get("notify", "")}</div>')
         doc.setTextWidth(max(1, width - round(24 * scale)))
         return doc
@@ -106,8 +103,8 @@ class IslandTodoDelegate(QStyledItemDelegate):
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
         focused = bool(option.state & QStyle.StateFlag.State_HasFocus)
-        painter.setBrush(QColor(BORDER if hovered or selected else CONTROL))
-        painter.setPen(QColor(ACCENT if focused else BORDER))
+        painter.setBrush(QColor(self.theme.hover if hovered or selected else self.theme.control))
+        painter.setPen(QColor(self.theme.accent if focused else self.theme.border))
         painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 12 * self.scale, 12 * self.scale)
         padding = round(12 * self.scale)
         painter.setClipRect(rect.adjusted(padding, padding, -padding, -padding))
@@ -131,34 +128,12 @@ class IslandWindow(QWidget):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint)
         self.owner = owner
+        self.theme = THEMES[theme_key(owner.state.data.get("theme"))]
         self.setWindowTitle("大肥鱼灵动岛")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFont(QFont(CHAT_FONT_FAMILY, 10))
-        self.setStyleSheet(f"""
-            QWidget {{ color: {TEXT}; font-family: '{CHAT_FONT_FAMILY}'; font-size: 13px; }}
-            QLabel {{ background: transparent; }}
-            QPushButton {{ background: {CONTROL}; border: 1px solid {BORDER};
-                border-radius: 8px; padding: 6px 10px; min-height: 24px; }}
-            QPushButton:hover {{ background: {BORDER}; }}
-            QPushButton:focus {{ border: 1px solid {ACCENT}; }}
-            QPushButton:disabled {{ color: {MUTED}; }}
-            QTabWidget::pane {{ border: none; }}
-            QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 10px 8px; }}
-            QTabBar::tab:selected {{ color: {TEXT}; border-bottom: 2px solid {ACCENT}; }}
-            QTabBar::tab:focus {{ border: 1px solid {ACCENT}; }}
-            QListWidget {{ background: transparent; border: none; }}
-            QListWidget::item {{ padding: 8px 0; }}
-            QListWidget::item:selected {{ background: {CONTROL}; color: {TEXT}; }}
-            QListWidget:focus {{ border: 1px solid {ACCENT}; }}
-            QListWidget#IslandTodoPreview::item {{ padding: 6px 0; }}
-            QScrollBar:vertical {{ background: {SURFACE}; width: 10px; margin: 0; }}
-            QScrollBar:horizontal {{ background: {SURFACE}; height: 10px; margin: 0; }}
-            QScrollBar::handle {{ background: {BORDER}; border-radius: 4px; min-height: 24px; min-width: 24px; }}
-            QScrollBar::handle:hover {{ background: {MUTED}; }}
-            QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
-            QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
-        """)
+        self.setStyleSheet(theme_stylesheet(self.theme, CHAT_FONT_FAMILY))
         self.expanded = False
         self.avoiding = False
         self.remind_text = ""  # 与原队列的“实际显示结束”接口兼容
@@ -183,10 +158,9 @@ class IslandWindow(QWidget):
         root.setContentsMargins(16, 0, 16, 0)
         root.setSpacing(8)
         self.header = QPushButton("大肥鱼 · 提醒与日常")
+        self.header.setObjectName("IslandHeader")
         self.header.setFixedHeight(44)
         self.header.setAccessibleName("展开或收起大肥鱼灵动岛")
-        self.header.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0; min-height: 0; }"
-                                 f"QPushButton:focus {{ border: 1px solid {ACCENT}; border-radius: 16px; }}")
         self.header.clicked.connect(self.toggle)
         self.header.installEventFilter(self)
         self.installEventFilter(self)
@@ -203,7 +177,8 @@ class IslandWindow(QWidget):
         alert_layout.setContentsMargins(0, 0, 0, 8)
         self.alert_title = QLabel()
         self.alert_title.setTextFormat(Qt.TextFormat.PlainText)
-        self.alert_title.setStyleSheet(f"color: {ACCENT}; font-weight: 600;")
+        self.alert_title.setProperty("islandTone", "accent")
+        self.alert_title.setProperty("islandEmphasis", True)
         self.alert_text = QLabel()
         self.alert_text.setTextFormat(Qt.TextFormat.PlainText)
         self.alert_text.setWordWrap(True)
@@ -230,11 +205,12 @@ class IslandWindow(QWidget):
         self.todos.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.todos.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.todos.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.todo_delegate = IslandTodoDelegate(self.todos)
+        self.todo_delegate = IslandTodoDelegate(self.todos, self.theme)
         self.todos.setItemDelegate(self.todo_delegate)
         self.todo_page, layout = self.page("待办")
         self.todo_count = self.hint("待处理", layout)
-        self.todo_count.setStyleSheet(f"color: {TEXT}; font-weight: 600;")
+        self.todo_count.setProperty("islandTone", "primary")
+        self.todo_count.setProperty("islandEmphasis", True)
         self.todo_status = self.hint("", layout)
         self.todo_status.setTextFormat(Qt.TextFormat.PlainText)
         self.todo_status.setAccessibleName("待办提醒暂停原因")
@@ -245,8 +221,7 @@ class IslandWindow(QWidget):
         row = QHBoxLayout(self.todo_actions)
         row.setContentsMargins(0, 0, 0, 0)
         self.todo_add = self.button("添加待办", owner.add_todo, row)
-        self.todo_add.setStyleSheet(f"QPushButton {{ background: {ACCENT}; color: {SURFACE}; border-color: {ACCENT}; font-weight: 600; }}"
-                                   f"QPushButton:hover, QPushButton:pressed {{ background: {TEXT}; border-color: {TEXT}; }}")
+        self.todo_add.setObjectName("IslandTodoAdd")
         self.todo_all = self.button("全部待办", owner.open_todo_manager, row)
         layout.addWidget(self.todo_actions)
         self.todo_hint = self.hint("点击事项，在桌宠中编辑。", layout)
@@ -263,9 +238,9 @@ class IslandWindow(QWidget):
             body.setSpacing(4)
             primary = self.hint("", body)
             primary.setTextFormat(Qt.TextFormat.RichText)
-            primary.setStyleSheet(f"color: {TEXT};")
+            primary.setProperty("islandTone", "primary")
             secondary = self.hint("", body)
-            secondary.setStyleSheet(f"color: {MUTED}; font-size: 12px;")
+            secondary.setProperty("islandSmall", True)
             for label in (primary, secondary):
                 label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
             self.health_labels[kind] = (primary, secondary)
@@ -305,7 +280,7 @@ class IslandWindow(QWidget):
         # 仅观察岛内原控件；提醒按钮不算转去操作其他功能，不劫持输入。
         for widget in self.body.findChildren(QWidget):
             widget.installEventFilter(self)
-        # 从现有样式/布局取基准，反复缩放不累计误差；不改变主题。
+        # 从100%样式/布局取基准，反复缩放或切主题不累计误差。
         self._base_qss = self.styleSheet()
         self._base_styles = [(widget, widget.styleSheet()) for widget in self.findChildren(QWidget)
                              if "px" in widget.styleSheet()]
@@ -332,7 +307,7 @@ class IslandWindow(QWidget):
         label = QLabel(text)
         label.setWordWrap(True)
         label.setTextFormat(Qt.TextFormat.PlainText)
-        label.setStyleSheet(f"color: {MUTED};")
+        label.setProperty("islandTone", "muted")
         layout.addWidget(label)
         return label
 
@@ -535,17 +510,38 @@ class IslandWindow(QWidget):
         if self._scale == scale:
             return
         self._scale = scale
-        def scaled_qss(style):
-            return re.sub(r"(\d+(?:\.\d+)?)px", lambda match: "%dpx" % max(1, round(float(match[1]) * scale)), style)
-        self.setStyleSheet(scaled_qss(self._base_qss))
-        for widget, style in self._base_styles:
-            widget.setStyleSheet(scaled_qss(style))
+        self._apply_style_scale(scale)
         for layout, margins, spacing in self._base_layouts:
             layout.setContentsMargins(*(round(value * scale) for value in margins))
             if spacing >= 0:
                 layout.setSpacing(round(spacing * scale))
         self.layout().setSpacing(round(8 * scale))
         self.alert_text.setMaximumHeight(round(100 * scale))
+
+    def _apply_style_scale(self, scale):
+        def scaled_qss(style):
+            return re.sub(r"(\d+(?:\.\d+)?)px", lambda match: "%dpx" % max(1, round(float(match[1]) * scale)), style)
+        self.setStyleSheet(scaled_qss(self._base_qss))
+        for widget, style in self._base_styles:
+            widget.setStyleSheet(scaled_qss(style))
+
+    def apply_theme(self):
+        # 只重绘，不place/refresh、不清列表、不送达提醒或重播声音。
+        position = self._scroll_position()
+        self.theme = THEMES[theme_key(self.owner.state.data.get("theme"))]
+        self.todo_delegate.theme = self.theme
+        self._base_qss = theme_stylesheet(self.theme, CHAT_FONT_FAMILY)
+        self._apply_style_scale(self._scale or 1)
+        self.todos.viewport().update()
+        self._restore_scroll(position)
+        self.update()
+
+    def set_weather_warning(self, warning):
+        label = self.weather_status
+        label.setProperty("islandTone", "accent" if warning else "muted")
+        label.style().unpolish(label)
+        label.style().polish(label)
+        label.update()
 
     def _fit_todo_preview(self, width=None):
         if self.todos.isHidden():
@@ -757,8 +753,8 @@ class IslandWindow(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QColor(BORDER))
-        painter.setBrush(QColor(MUTED if self.minimal else SURFACE))
+        painter.setPen(QColor(self.theme.border))
+        painter.setBrush(QColor(self.theme.muted if self.minimal else self.theme.surface))
         radius = min(round((24 if self.expanded else 22) * (self._scale or 1)),
                      self.width() / 2, self.height() / 2)
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), radius, radius)
@@ -850,6 +846,16 @@ class IslandController:
             log("[灵动岛] 显示设置保存失败，状态未改变")
             return False
         self._display_geometry_changed()
+        return True
+
+    def set_theme(self, value):
+        try:
+            self.state.set_theme(value)
+        except OSError:
+            log("[灵动岛] 主题保存失败，状态未改变")
+            return False
+        self.window.apply_theme()
+        self.signals.display_changed.emit()
         return True
 
     def set_avoidance_options(self, changes):
@@ -1171,7 +1177,7 @@ class IslandController:
         self.window.forecast.clear()
         if snapshot is None:
             self.window.weather.setText("暂无天气数据。")
-            self.window.weather_status.setStyleSheet("color: %s;" % MUTED)
+            self.window.set_weather_warning(False)
             self.window.weather_status.setText(message if message != "缓存" else "点击刷新；手动查询。")
             return
         details = [weather_summary(snapshot)]
@@ -1195,7 +1201,7 @@ class IslandController:
         status = "上次更新 %s · %s" % (stamp, "过期缓存，非实时" if stale else "缓存" if message == "缓存" else "wttr.in")
         if message and message != "缓存":
             status += "\n" + message
-        self.window.weather_status.setStyleSheet("color: %s;" % (ACCENT if warning else MUTED))
+        self.window.set_weather_warning(warning)
         self.window.weather_status.setText(status)
 
     def query_balance(self):

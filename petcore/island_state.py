@@ -5,13 +5,14 @@ import os
 
 from petcore.island_layout import display_options
 from petcore.island_avoidance import avoidance_options
+from petcore.island_theme import theme_key
 
 
 class IslandState:
     def __init__(self, app_dir):
         self.path = os.path.join(app_dir, "island_state.json")
         self.data = {"enabled": True, "water": {}, "display": display_options(None),
-                     "avoidance": avoidance_options(None)}
+                     "avoidance": avoidance_options(None), "theme": "classic"}
         try:
             with open(self.path, encoding="utf-8") as stream:
                 loaded = json.load(stream)
@@ -21,6 +22,7 @@ class IslandState:
                     self.data["water"] = loaded["water"]
                 self.data["display"] = display_options(loaded.get("display"))
                 self.data["avoidance"] = avoidance_options(loaded.get("avoidance"))
+                self.data["theme"] = theme_key(loaded.get("theme"))
         except (OSError, ValueError):
             pass
 
@@ -60,6 +62,15 @@ class IslandState:
             self.save()
         except OSError:
             self.data["avoidance"] = previous
+            raise
+
+    def set_theme(self, value):
+        previous = self.data["theme"]
+        self.data["theme"] = theme_key(value)
+        try:
+            self.save()
+        except OSError:
+            self.data["theme"] = previous
             raise
 
     def water(self, today=None):
