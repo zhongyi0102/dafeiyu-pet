@@ -198,6 +198,7 @@ class PetWindow(QWidget):
         self.remind_text = ""
         self.remind_icon = ""
         self.remind_kind = ""
+        self.remind_test = False
         self.remind_until = 0.0
         self.remind_hold = 0.0
         self.remind_hover = False
@@ -2111,6 +2112,7 @@ class PetWindow(QWidget):
         self.remind_text = text or ""
         self.remind_icon = icon or ""
         self.remind_kind = kind or ""
+        self.remind_test = False
         self.remind_hold = max(1.0, float(hold))
         self.remind_until = self.t * TICK / 1000.0 + self.remind_hold
         self.remind_hover = False
@@ -2233,16 +2235,18 @@ class PetWindow(QWidget):
         gap = 10.0
         icon_d = REMIND_ICON_DIAMETER
         title = REMIND_TITLES.get(self.remind_kind, REMIND_TITLES["water"])
+        if getattr(self, "remind_test", False):
+            title = "测试 · " + title
 
         # 左侧图标区 + 右侧内容区
         left_w = icon_d + gap
         btn_h = 30                      # 按钮等高等宽，内边距 ≥8px
         btn_gap = 8
         narrow = self.width() < REMIND_BUBBLE_MIN_W + 16
-        label1 = "知道了"
-        label2 = "稍后" if narrow else "稍后再提醒"
+        label1 = "关闭测试" if getattr(self, "remind_test", False) else "确认完成" if self.remind_kind == "todo" else "知道了"
+        label2 = "关闭测试" if getattr(self, "remind_test", False) else "稍后" if narrow else "稍后再提醒"
         # 第三个按钮：只有「关心类」才有（待办/日程是约定，不给这个选项）
-        self._remind_has_mute = self.remind_kind in CARE_KINDS
+        self._remind_has_mute = self.remind_kind in CARE_KINDS and not getattr(self, "remind_test", False)
         label3 = "别提" if narrow else "别提这个"
         w1min = fm.horizontalAdvance(label1) + 16   # 左右各 8px
         w2min = fm.horizontalAdvance(label2) + 16
@@ -2300,6 +2304,8 @@ class PetWindow(QWidget):
 
     def _remind_count_text(self):
         """按钮行右侧的「今天第 N 次」灰字（拿不到就返回空串）。"""
+        if getattr(self, "remind_test", False):
+            return "测试（不计数）"
         try:
             kind = self.remind_kind
             if not kind:
@@ -2542,6 +2548,8 @@ class PetWindow(QWidget):
         text_x = bubble.left() + pad + icon_d + gap
         text_w = bubble.right() - pad - text_x
         title = REMIND_TITLES.get(kind, REMIND_TITLES["water"])
+        if getattr(self, "remind_test", False):
+            title = "测试 · " + title
         p.setFont(getattr(self, "_remind_title_font", self.remind_font))
         p.setPen(title_fg)
         p.drawText(QRectF(text_x, bubble.top() + pad, text_w, title_h),
@@ -2560,7 +2568,9 @@ class PetWindow(QWidget):
         # ---- 按钮（等宽等高；主实心 / 次描边；内边距 ≥8px）----
         btn_font = QFont(self.remind_font)
         btn_font.setPixelSize(12)
-        btns = [(r1, "知道了", True), (r2, "稍后再提醒", False)]
+        testing = getattr(self, "remind_test", False)
+        btns = [(r1, "关闭测试" if testing else "确认完成" if self.remind_kind == "todo" else "知道了", True),
+                (r2, "关闭测试" if testing else "稍后再提醒", False)]
         if r3 is not None:
             btns.append((r3, "别提这个", False))
         for rect, label, primary in btns:

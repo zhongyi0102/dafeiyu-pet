@@ -1670,6 +1670,7 @@ class SettingsWindow(QDialog):
                             | Qt.AlignmentFlag.AlignVCenter)
             sp.valueChanged.connect(
                 lambda v, k=kind: self._on_rem_min_changed(k, int(v)))
+            sp.editingFinished.connect(lambda k=kind: self._sync_reminder_interval(k))
             row.addWidget(sp)
 
             done = QLabel("")
@@ -1683,8 +1684,8 @@ class SettingsWindow(QDialog):
             # 隐藏后不留空位，今日次数列自然靠右
             test = QPushButton("测试")
             test.setFixedWidth(52)
-            test.setToolTip("立刻弹一次%s（不影响间隔计时）" % label)
-            test.clicked.connect(lambda _=False, kk=kind: self.app._fire_reminder(kk))
+            test.setToolTip("预览%s；仍遵守提醒规则，不计次数、确认或延后。" % label)
+            test.clicked.connect(lambda _=False, kk=kind: self._test_reminder(kk))
             test.setVisible(is_dev_mode())
             row.addWidget(test)
 
@@ -1828,6 +1829,8 @@ class SettingsWindow(QDialog):
         if ok:
             saved = self.app.set_all_reminder_min(v)
             self._rem_save_hint.setText("三个提醒间隔已保存。" if saved else "保存失败，已恢复原间隔，请重试。")
+            for kind in self._rem_spins:
+                self._sync_reminder_interval(kind)
             self._refresh_reminder_controls()
 
     def _on_rem_on_changed(self, kind, on):
@@ -1844,7 +1847,29 @@ class SettingsWindow(QDialog):
         """改间隔：写配置 + 刷新上限显示（上限随间隔变化）。"""
         saved = self.app.set_reminder_min(kind, int(mins))
         self._rem_save_hint.setText("提醒间隔已保存。" if saved else "保存失败，已恢复原间隔，请重试。")
+        self._sync_reminder_interval(kind)
         self._refresh_reminder_controls()
+
+    def _sync_reminder_interval(self, kind):
+        sp = self._rem_spins[kind]
+        sp.blockSignals(True)
+        sp.setValue(self.app._rem_minutes(kind))
+        sp.lineEdit().setModified(False)
+        sp.blockSignals(False)
+
+    def _test_reminder(self, kind):
+        button = self._rem_test_btns[kind]
+        button.setEnabled(False)
+        self._rem_save_hint.setText("正在检查测试提醒条件…")
+        def finished(shown, reason):
+            button.setEnabled(True)
+            self._rem_save_hint.setText("测试提醒已显示；不会修改正式统计、好感或延后时间。" if shown
+                                       else "测试未显示：%s。" % reason)
+        try:
+            self.app.test_reminder(kind, finished)
+        except Exception as error:
+            finished(False, "发生异常，请重试")
+            log("[提醒] 测试失败：%s" % mask_secrets(str(error)), logging.WARNING)
 
     def _on_reminder_state_changed(self):
         if self.isVisible():
@@ -1857,9 +1882,9 @@ class SettingsWindow(QDialog):
             cb.setChecked(self.app._rem_on(kind))
             cb.blockSignals(False)
         for kind, sp in getattr(self, "_rem_spins", {}).items():
-            sp.blockSignals(True)
-            sp.setValue(self.app._rem_minutes(kind))
-            sp.blockSignals(False)
+            # 状态事件只能同步已提交值，不能覆盖正在输入的数字。
+            if not sp.hasFocus() and not sp.lineEdit().hasFocus() and not sp.lineEdit().isModified():
+                self._sync_reminder_interval(kind)
         for key in ("remind_todo", "remind_schedule", "remind_dnd"):
             cb = self._feature_boxes[key]
             cb.blockSignals(True)

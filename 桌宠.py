@@ -1353,7 +1353,8 @@ class PetApp(QObject):
 
     def reminder_status(self):
         """设置和岛共用只读快照，不清零、不保存、不改变调度。"""
-        today = datetime.date.today().isoformat()
+        now = time.time()
+        today = datetime.date.fromtimestamp(now).isoformat()
         extras = self.cfg.get("remind_extras") or {}
         counts = extras.get("done_today") or {}
         dnd = extras.get("dnd") or {}
@@ -1370,9 +1371,71 @@ class PetApp(QObject):
                 # 与 _care_candidates 的动态上限保持同一口径。
                 "cap": calc_daily_max(kind, mins, dnd, bool(dnd.get("enabled", True))),
             }
+            health[kind]["reason"] = self._health_reminder_reason(kind, health[kind], now, extras)
         return {"health": health, "enabled": self.is_enabled("reminders"),
                 "todo_on": self.is_enabled("remind_todo"),
+                "now": now,
                 "dnd": self.is_enabled("remind_dnd") and bool(dnd.get("enabled", True))}
+
+    def _health_reminder_reason(self, kind, value, now, extras):
+        """只解释现有规则，不调用决策/跨天写入，也不为界面扫描系统。"""
+        if not self.is_enabled("reminders"):
+            return "提醒总开关关闭"
+        if not value["on"]:
+            return "本类提醒关闭"
+        dnd = extras.get("dnd") or {}
+        if (self.is_enabled("remind_dnd") and dnd.get("enabled", True)
+                and self._in_time_window(datetime.datetime.fromtimestamp(now),
+                                         dnd.get("start") or "22:00", dnd.get("end") or "08:00")):
+            return "免打扰时段中"
+        care = getattr(self, "_care", None)
+        if care is not None:
+            if care.global_muted_left(now) > 0:
+                return "全局静默中"
+            if care.global_left(now) > 0:
+                return "等待当前提醒间隔结束"
+            if care.startup_grace_left(now) > 0:
+                return "启动保护中"
+            if care.is_kind_muted_today(kind, now):
+                return "本类今日已静默"
+            if care.day == datetime.date.fromtimestamp(now).isoformat() and care.is_streak_blocked(kind):
+                return "本类今日暂停提醒"
+        if value["cap"] > 0 and value["shown"] >= value["cap"]:
+            return "今日已达提醒上限"
+        if value["snoozed_until"] > now:
+            return "本次延后尚未到时"
+        if care is not None:
+            if care.cooldown_left(kind, now, max(60, value["minutes"] * 60)) > 0:
+                return "提醒间隔尚未到时"
+            if care.day == datetime.date.fromtimestamp(now).isoformat() and care.defer_left(kind, now) > 0:
+                return "等待原队列重试"
+        return ""  # 到时还需系统静默、原队列等二次检查，不承诺准确触发时间。
+
+    def test_reminder(self, kind, finished):
+        """源码设置的受规则约束预览，确认/稍后都只关闭，不写正式记录。"""
+        completed = False
+        def result(shown, reason=""):
+            nonlocal completed
+            if not completed:
+                completed = True
+                finished(bool(shown), reason)
+        if kind not in REMINDERS:
+            result(False, "不支持的提醒类型")
+            return False
+        reason = self.reminder_status()["health"][kind]["reason"]
+        if not reason:
+            blocked, reason = self._remind_blocked()
+            if not blocked:
+                reason = "截图期间暂停显示" if self._capture_hidden else ""
+        if not reason and (getattr(self, "_remind_firing", False) or self._reminder_spacing_blocked()):
+            reason = "已有提醒或提醒之间的缓冲间隔"
+        if reason:
+            result(False, reason)
+            return False
+        received = self._fire_reminder(kind, test=True, on_result=result)
+        if not received:
+            result(False, "当前显示条件不允许，请稍后重试")
+        return received
 
     def reminder_snooze_minutes(self):
         """按钮文案和实际延后共用原配置校验，不维护第二份默认值。"""
@@ -1986,7 +2049,7 @@ class PetApp(QObject):
 
     # ---- 核心：触发一次提醒 ----
     def _fire_reminder(self, kind, text=None, title=None, icon=None, todo_id=None,
-                       schedule_id=None, on_shown=None):
+                       schedule_id=None, on_shown=None, test=False, on_result=None):
         """开始提醒流程；True 只表示已接收，记账由气泡成功后的 on_shown 完成。"""
         # ===== 诊断：记录调用栈（定位重复触发来源，稳定后移除）=====
         try:
@@ -2034,7 +2097,7 @@ class PetApp(QObject):
         try:
             if text is None:
                 # 先试实时生成；失败/超时/超限仍沿用原有固定台词回落。
-                text = self._care_live_line(kind)
+                text = None if test else self._care_live_line(kind)
                 if not text:
                     pool = REMIND_LINES.get(kind) or ["该休息一下了。"]
                     text = self._pick_line(pool, "remind_" + kind,
@@ -2052,7 +2115,7 @@ class PetApp(QObject):
         if island is not None and not TEST_MODE and kind in ("todo", "water", "stand", "eyes"):
             ctx = {"text": text, "icon": icon, "kind": kind,
                    "todo_id": todo_id, "schedule_id": schedule_id,
-                   "on_shown": on_shown}
+                   "on_shown": on_shown, "test": test, "on_result": on_result}
             self._remind_pending = ctx
             delivered = False
             try:
@@ -2060,7 +2123,7 @@ class PetApp(QObject):
                 result = False if blocked else island.deliver(ctx)
                 if result is not None:
                     delivered = bool(result)
-                    if delivered:
+                    if delivered and not test:
                         self._care_last_kind = kind
                         self._care_last_ts = time.time()
                         self._care_last_acked = False
@@ -2098,7 +2161,7 @@ class PetApp(QObject):
 
         ctx = {"text": text, "icon": icon, "kind": kind,
                "todo_id": todo_id, "schedule_id": schedule_id,
-               "on_shown": on_shown}
+               "on_shown": on_shown, "test": test, "on_result": on_result}
         self._remind_pending = ctx
         try:
             # 走动被拖拽打断或隐藏冻结时，不能永久占住触发锁。
@@ -2137,7 +2200,7 @@ class PetApp(QObject):
                                        else self.main_pet)
         if not shown:
             try:
-                if self._care is not None and ctx["kind"] in CARE_KINDS:
+                if not ctx.get("test") and self._care is not None and ctx["kind"] in CARE_KINDS:
                     self._care.mark_deferred(ctx["kind"])
                 pet = self.main_pet
                 if pet is not None:
@@ -2145,6 +2208,9 @@ class PetApp(QObject):
                     self._return_pet_after_remind()
             except Exception as ex:
                 log("[提醒] 失败流程清理异常: %s" % ex, logging.WARNING)
+        callback = ctx.get("on_result")
+        if callable(callback):
+            callback(shown, "" if shown else "显示前条件改变或窗口暂不可用，请稍后重试")
 
     def _begin_remind_at_pet(self, pet, ctx, animate=True):
         """宠物已就位：转正面 → 播动作 → 200ms 后弹气泡。
@@ -2206,15 +2272,19 @@ class PetApp(QObject):
                 blocked, _reason = self._remind_blocked()
                 if blocked or pet is not self.main_pet:
                     return
+                if ctx.get("test") and (self._capture_hidden or self.reminder_status()["health"][kind]["reason"]):
+                    return
                 if self._show_remind_bubble(pet, text, icon, kind,
                                             ctx.get("todo_id"), ctx.get("schedule_id")):
                     delivered = True
-                    self._care_last_kind = kind
-                    self._care_last_ts = time.time()
-                    self._care_last_acked = False
-                    callback = ctx.get("on_shown")
-                    if callable(callback):
-                        callback()
+                    pet.remind_test = bool(ctx.get("test"))
+                    if not ctx.get("test"):
+                        self._care_last_kind = kind
+                        self._care_last_ts = time.time()
+                        self._care_last_acked = False
+                        callback = ctx.get("on_shown")
+                        if callable(callback):
+                            callback()
             except Exception as ex:
                 log("提醒气泡失败: %s" % ex, logging.WARNING)
             finally:
@@ -2351,6 +2421,21 @@ class PetApp(QObject):
         except Exception as ex:
             log("[提醒] 短气泡失败: %s" % ex, logging.DEBUG)
 
+    def _close_test_reminder(self, kind, todo_id=None, schedule_id=None):
+        island = getattr(self, "_island", None)
+        ctx = island.window.reminder if island is not None else None
+        if (ctx and ctx.get("test") and ctx["kind"] == kind
+                and ctx.get("todo_id") == todo_id and ctx.get("schedule_id") == schedule_id):
+            return True  # 岛由 respond 清理，保持原页面与焦点恢复逻辑。
+        pet = self.main_pet
+        if (pet is not None and getattr(pet, "remind_test", False)
+                and pet.remind_text and pet.remind_kind == kind
+                and pet.remind_todo_id == todo_id and pet.remind_schedule_id == schedule_id):
+            pet.hide_remind_bubble()
+            self._return_pet_after_remind()
+            return True
+        return False
+
     def acknowledge_reminder(self, kind, todo_id=None, schedule_id=None):
         """点「知道了」：计入今日完成数 + 清零忽略计数 + 播回应动作 + 回位。
 
@@ -2359,6 +2444,8 @@ class PetApp(QObject):
 
         防重入：同一次提醒的确认只处理一次（防 Enter 自动重复 / 按钮与键盘同时触发）。
         """
+        if self._close_test_reminder(kind, todo_id, schedule_id):
+            return True
         # 防重入：本轮提醒已确认过就直接返回
         try:
             if getattr(self, "_ack_inflight", False):
@@ -2520,6 +2607,8 @@ class PetApp(QObject):
 
         防重入：同一次提醒只处理一次（防 Enter 重复 / 按钮与键盘同时触发）。
         """
+        if self._close_test_reminder(kind, todo_id, schedule_id):
+            return True
         try:
             if getattr(self, "_ack_inflight", False):
                 log("[提醒] 忽略重复延后（%s）" % kind)

@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QRegion, QCursor, QFon
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
                                QLabel, QTabWidget, QListWidget, QFrame,
                                QSpinBox, QApplication, QListWidgetItem, QInputDialog,
-                               QMessageBox, QLineEdit, QScrollArea, QLayout)
+                               QMessageBox, QLineEdit, QScrollArea, QLayout, QSizePolicy)
 
 from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
                             TEST_MODE, APP_DIR, log, mask_secrets)
@@ -167,6 +167,8 @@ class IslandWindow(QWidget):
         layout.addStretch()
         page, layout = self.page("休息")
         self.health = self.hint("", layout)
+        for label in (self.water_reminder_status, self.water_hint, self.health):
+            label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         row = QHBoxLayout()
         self.button("设置起身提醒", lambda: owner.app.open_reminder_settings("stand"), row)
         self.button("设置护眼提醒", lambda: owner.app.open_reminder_settings("eyes"), row)
@@ -551,6 +553,14 @@ class IslandWindow(QWidget):
         self._remaining = float(REMIND_BUBBLE_HOLD)
         self._last_tick = time.monotonic()
         self.alert_title.setText(REMIND_TITLES.get(ctx["kind"], "提醒"))
+        self.know.setText("关闭测试" if ctx.get("test") else "确认完成" if ctx["kind"] == "todo" else "知道了")
+        self.know.setAccessibleName(self.know.text())
+        self.know.setToolTip("仅关闭预览，不记确认次数。" if ctx.get("test") else (
+            "将本次待办记为完成；保留原重复规则。" if ctx["kind"] == "todo"
+            else "确认收到本次提醒，不记录饮水毫升。"))
+        if ctx.get("test"):
+            self.alert_title.setText("测试 · " + self.alert_title.text())
+        self.owner._refresh_health_status()
         self.alert_text.setText(self.remind_text)
         self.alert_text.setToolTip(self.remind_text)
         self.alert.show()
@@ -651,6 +661,8 @@ class IslandController:
         water = self.state.water()
         self.window.goal.setValue(water["goal"])
         self.window.serving.setValue(water["serving"])
+        self.window.goal.valueChanged.connect(self._water_options_changed)
+        self.window.serving.valueChanged.connect(self._water_options_changed)
         balance = app._balance_cfg()
         try:
             if balance.get("last_value") is None:
@@ -1003,6 +1015,10 @@ class IslandController:
         self.window.later.setText("稍后 %d 分钟" % minutes)
         self.window.later.setAccessibleName("稍后 %d 分钟再提醒" % minutes)
         self.window.later.setToolTip("延后本次提醒；到时仍遵守免打扰、每日上限和原队列规则。")
+        if self.window.reminder and self.window.reminder.get("test"):
+            self.window.later.setText("关闭测试（不延后）")
+            self.window.later.setAccessibleName("关闭测试，不修改延后时间")
+            self.window.later.setToolTip("仅关闭预览；Esc 也不会延后正式提醒。")
         def describe(kind, title):
             value = status["health"][kind]
             state = "开启" if value["on"] else "关闭"
@@ -1011,13 +1027,27 @@ class IslandController:
             text = "%s：%s · 每 %d 分钟\n今日提醒 %d/%d · 已确认 %d" % (
                 title, state, value["minutes"], value["shown"], value["cap"], value["confirmed"])
             if value["snoozed_until"]:
-                text += "\n本次已延后至 %s；到时仍按原规则处理。" % snooze_stamp(value["snoozed_until"])
+                if value["snoozed_until"] <= status["now"]:
+                    text += "\n延后时间已到，等待原提醒规则允许。"
+                else:
+                    text += "\n本次已延后至 %s；到时仍按原规则处理。" % snooze_stamp(value["snoozed_until"])
+            if value["reason"]:
+                text += "\n当前：" + value["reason"]
             return text
         self.window.water_reminder_status.setText(describe("water", "喝水提醒"))
         self.window.health.setText("\n\n".join(describe(kind, title) for kind, title in (
             ("stand", "起身提醒"), ("eyes", "护眼提醒"))))
         self.window.todos.setToolTip("待办提醒已开启" if status["enabled"] and status["todo_on"]
                                      else "待办提醒已关闭；保留列表和原时间，不改变条目开关。")
+
+    def _water_draft_notice(self):
+        water = self.state.water()
+        if (self.window.goal.value(), self.window.serving.value()) != (water["goal"], water["serving"]):
+            return "饮水设置尚未保存；当前仍按 %d ml 记录，目标仍为 %d ml。" % (water["serving"], water["goal"])
+        return ""
+
+    def _water_options_changed(self, _value):
+        self.window.water_hint.setText(self._water_draft_notice() or "输入与已保存设置一致，无需保存。")
 
     def drink(self, undo=False):
         try:
@@ -1030,8 +1060,12 @@ class IslandController:
                     "已撤销" if undo else "已记录", amount, record["total"]))
             else:
                 self.window.water_hint.setText("没有可撤销的记录。" if undo else "今日已达记录上限，未增加饮水量。")
+            notice = self._water_draft_notice()
+            if notice:
+                self.window.water_hint.setText(self.window.water_hint.text() + "\n" + notice)
         except OSError as error:
-            self.window.water_hint.setText("记录保存失败，请重试。")
+            notice = self._water_draft_notice()
+            self.window.water_hint.setText("记录保存失败，请重试。" + ("\n" + notice if notice else ""))
             log("[灵动岛] 饮水保存失败：%s" % mask_secrets(str(error)))
 
     def save_water_options(self):
@@ -1040,7 +1074,7 @@ class IslandController:
             self.window.water_hint.setText("饮水设置已保存；提醒间隔仍由桌宠管理。")
             self.refresh()
         except OSError:
-            self.window.water_hint.setText("设置保存失败，请重试。")
+            self.window.water_hint.setText("设置保存失败，输入已保留，请重试。\n" + (self._water_draft_notice() or "已保存的设置未改变。"))
 
     def deliver(self, ctx):
         if not self.state.data["enabled"] or ctx["kind"] not in ISLAND_KINDS:
@@ -1072,11 +1106,13 @@ class IslandController:
         view = self.window._reminder_view or {}
         response_had_focus = self.window.know.hasFocus() or self.window.later.hasFocus()
         keep_expanded = view.get("expanded", False)
-        if action == "snooze":
+        if ctx.get("test"):
+            message = "测试已关闭，正式记录未改变"
+        elif action == "snooze":
             deadline = self.app.reminder_snoozed_until(ctx["kind"], ctx.get("todo_id"), ctx.get("schedule_id"))
             message = "已延后至 %s" % snooze_stamp(deadline) if deadline else "本次提醒已延后"
         else:
-            message = "本次提醒已确认"
+            message = "本次待办已确认完成" if ctx["kind"] == "todo" else "本次提醒已确认"
         self._reminder_feedback = message
         self._reminder_feedback_until = time.monotonic() + 3.0
         if ctx["kind"] == "todo":
