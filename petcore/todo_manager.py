@@ -3,12 +3,12 @@ import datetime
 import math
 import time
 
-from PySide6.QtCore import Qt, QTime, Signal, QEvent
-from PySide6.QtGui import QFont, QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QTime, QDate, QLocale, Signal, QEvent
+from PySide6.QtGui import QFont, QKeySequence, QShortcut, QColor, QTextCharFormat
 from PySide6.QtWidgets import (QWidget, QDialog, QVBoxLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QSpinBox, QComboBox, QTimeEdit,
+                               QLabel, QLineEdit, QSpinBox, QComboBox, QTimeEdit, QDateEdit,
                                QPushButton, QListWidget, QListWidgetItem,
-                               QScrollArea, QSplitter, QMessageBox, QApplication)
+                               QScrollArea, QSplitter, QMessageBox, QApplication, QCalendarWidget, QTabBar)
 
 from petcore import consts
 
@@ -34,9 +34,97 @@ def todo_deadline(item):
 
 def todo_stamp(value):
     try:
-        return datetime.datetime.fromtimestamp(value).strftime("%m-%d %H:%M")
+        return datetime.datetime.fromtimestamp(value).strftime("%Y-%m-%d %H:%M")
     except (ValueError, TypeError, OverflowError, OSError):
         return "未设有效时间"
+
+
+def todo_day(item):
+    """日历只投影真实截止时间（稍后优先），不生成未保存的重复周期。"""
+    try:
+        return datetime.datetime.fromtimestamp(todo_deadline(item)).date().isoformat()
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
+def absolute_due(day, clock, now=None):
+    """指定日期必须精确且未过期；不能偷偷顺延一天或一年。"""
+    value = datetime.datetime.strptime(day + " " + clock, "%Y-%m-%d %H:%M")
+    if value.strftime("%Y-%m-%d %H:%M") != day + " " + clock:
+        raise ValueError("日期或时刻格式无效")
+    timestamp = value.timestamp()
+    if timestamp <= (time.time() if now is None else now):
+        raise ValueError("所选日期或时刻已经过去，请修改后保存；不会自动顺延。")
+    return timestamp
+
+
+def date_description(day, clock):
+    value = datetime.datetime.strptime(day + " " + clock, "%Y-%m-%d %H:%M")
+    period = "上午" if value.hour < 12 else "下午"
+    hour = value.hour % 12 or 12
+    return "%s %s%d:%02d（%s）" % (value.strftime("%Y年%m月%d日"), period, hour, value.minute, clock)
+
+
+class TodoCalendar(QCalendarWidget):
+    """原生Qt月历；项目数是展示标记，不是新提醒记录。"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._counts = {}
+        self.setLocale(QLocale(QLocale.Language.Chinese, QLocale.Country.China))
+        self.setFirstDayOfWeek(Qt.DayOfWeek.Monday)
+        self.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        self.setAccessibleName("待办月历，有记录的日期显示条数")
+        self.setMinimumDate(QDate(1900, 1, 1))
+        self.setMaximumDate(QDate(9999, 12, 31))
+        self.setGridVisible(False)
+
+    def set_counts(self, counts):
+        if counts == self._counts:
+            return
+        for day in self._counts:
+            self.setDateTextFormat(QDate.fromString(day, "yyyy-MM-dd"), QTextCharFormat())
+        self._counts = dict(counts)
+        for day, count in counts.items():
+            fmt = QTextCharFormat()
+            fmt.setFontWeight(QFont.Weight.Bold)
+            fmt.setToolTip("%s · 当前分类 %d 条待办" % (day, count))
+            self.setDateTextFormat(QDate.fromString(day, "yyyy-MM-dd"), fmt)
+        self.updateCells()
+
+    def paintCell(self, painter, rect, date):
+        super().paintCell(painter, rect, date)
+        count = self._counts.get(date.toString("yyyy-MM-dd"))
+        if not count:
+            return
+        theme = consts._CHAT_THEME
+        painter.save()
+        font = painter.font()
+        font.setPixelSize(10)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.get("accent_fg", "#ffffff") if date == self.selectedDate()
+                              else theme.get("accent", "#5686fe")))
+        painter.drawText(rect.adjusted(2, 0, -3, -1), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom,
+                         "%d项" % count)
+        painter.restore()
+
+
+class TodoDateEdit(QDateEdit):
+    """日历弹出层沿用截图排除，避免新窗口绕过桌宠隐私开关。"""
+    def __init__(self, app, parent=None):
+        super().__init__(parent)
+        self.app = app
+        self.setCalendarPopup(True)
+        self.setCalendarWidget(TodoCalendar())
+        self.calendarWidget().installEventFilter(self)
+        self.setDisplayFormat("yyyy-MM-dd")
+        self.setDateRange(QDate(1900, 1, 1), QDate(9999, 12, 31))
+        self.setKeyboardTracking(False)
+
+    def eventFilter(self, watched, event):
+        if watched is self.calendarWidget() and event.type() == QEvent.Type.Show:
+            if not consts.TEST_MODE:
+                self.app.apply_capture_exclude(watched.window())
+        return super().eventFilter(watched, event)
 
 
 def todo_summary(item):
@@ -110,7 +198,8 @@ class TodoForm(QWidget):
         self.mode = QComboBox(self)
         self.mode.addItem("几分钟后", "minutes")
         if not quick:
-            self.mode.addItem("指定时刻（已过则明天）", "once")
+            self.mode.addItem("指定日期与时间（仅一次）", "date")
+            self.mode.addItem("今天/明天某时刻", "once")
             self.mode.addItem("每天某时刻", "daily")
             self.mode.addItem("周一至周五某时刻", "workday")
             self.field(layout, "提醒方式", self.mode)
@@ -121,6 +210,8 @@ class TodoForm(QWidget):
         self.minutes.setSuffix(" 分钟后")
         self.minutes.setKeyboardTracking(False)
         self.field(layout, "提醒时间", self.minutes)
+        self.date = TodoDateEdit(app)
+        self.field(layout, "提醒日期", self.date)
         self.clock = QTimeEdit()
         self.clock.setDisplayFormat("HH:mm")
         self.field(layout, "提醒时刻", self.clock)
@@ -147,8 +238,10 @@ class TodoForm(QWidget):
             row.addWidget(cancel)
         layout.addLayout(row)
         self.mode.currentIndexChanged.connect(self._mode_changed)
+        self.date.dateChanged.connect(self._date_preview)
+        self.clock.timeChanged.connect(self._date_preview)
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self.save)
-        for control in (self.text, self.mode, self.minutes, self.clock, self.submit):
+        for control in (self.text, self.mode, self.minutes, self.date, self.clock, self.submit):
             control.setMinimumWidth(0)
             control.installEventFilter(self)
         for button in self.findChildren(QPushButton):
@@ -158,7 +251,7 @@ class TodoForm(QWidget):
     def eventFilter(self, watched, event):
         if (event.type() == QEvent.Type.KeyPress
                 and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
-                and watched in (self.text, self.mode, self.minutes, self.clock)):
+                and watched in (self.text, self.mode, self.minutes, self.date, self.clock)):
             if not event.isAutoRepeat():
                 self.save()
             return True
@@ -175,15 +268,16 @@ class TodoForm(QWidget):
 
     def draft(self):
         self.minutes.interpretText()
+        self.date.interpretText()
         self.clock.interpretText()
         return (self.text.text(), self.mode.currentData(), self.minutes.value(),
-                self.clock.time().toString("HH:mm"))
+                self.clock.time().toString("HH:mm"), self.date.date().toString("yyyy-MM-dd"))
 
     @property
     def dirty(self):
         return self.draft() != self._baseline
 
-    def load(self, item=None, draft=None):
+    def load(self, item=None, draft=None, day=None):
         self.todo_id = item.get("id") if item else None
         keep = self.mode.findData("keep")
         if keep >= 0:
@@ -192,9 +286,19 @@ class TodoForm(QWidget):
             self.mode.insertItem(0, "保留原提醒时间与重复规则", "keep")
         self.text.setText(item.get("text") or "" if item else "")
         self.minutes.setValue(10)
+        original_day = None
+        try:
+            original_day = datetime.datetime.fromtimestamp(float((item or {}).get("due") or 0)) if item else None
+        except (ValueError, TypeError, OverflowError, OSError):
+            pass
+        loaded_day = (QDate(original_day.year, original_day.month, original_day.day)
+                      if original_day and original_day.year >= 1900 else QDate.currentDate())
+        self.date.setDate(day if day is not None else loaded_day)
         clock = QTime.fromString((item or {}).get("at", "12:00"), "HH:mm")
         self.clock.setTime(clock if clock.isValid() else QTime(12, 0))
         self.mode.setCurrentIndex(0)
+        if day is not None and not item and not self.quick:
+            self.mode.setCurrentIndex(self.mode.findData("date"))
         self.title.setText("编辑待办" if item else "快速添加" if self.quick else "添加待办")
         self.submit.setText("保存修改" if item else "添加待办")
         self.feedback.clear()
@@ -205,21 +309,32 @@ class TodoForm(QWidget):
             self.mode.setCurrentIndex(max(0, self.mode.findData(draft[1])))
             self.minutes.setValue(draft[2])
             self.clock.setTime(QTime.fromString(draft[3], "HH:mm"))
+            if len(draft) >= 5:
+                self.date.setDate(QDate.fromString(draft[4], "yyyy-MM-dd"))
 
     def _mode_changed(self, *_args):
         mode = self.mode.currentData()
         for control, visible in ((self.minutes, mode == "minutes"),
-                                 (self.clock, mode in ("once", "daily", "workday") and not self.quick)):
+                                 (self.date, mode == "date" and not self.quick),
+                                 (self.clock, mode in ("date", "once", "daily", "workday") and not self.quick)):
             control.setVisible(visible)
             control._todo_label.setVisible(visible)
         self.time_note.setText("只修改内容；原到期、稍后、重复和完成状态都保留。" if mode == "keep"
                                else "重新安排时间会清除原稍后与送达/完成标记，按新规则提醒。" if self.todo_id
                                else "到时仍遵守桌宠的提醒开关、免打扰和原队列规则。")
+        self._date_preview()
+
+    def _date_preview(self, *_args):
+        if self.mode.currentData() != "date":
+            return
+        description = date_description(self.date.date().toString("yyyy-MM-dd"), self.clock.time().toString("HH:mm"))
+        self.time_note.setText("%s · 仅一次\n按电脑本地时间提醒，不自动顺延；原免打扰和提醒规则仍生效。%s" % (
+            description, "\n重排后清除原稍后与送达/完成标记。" if self.todo_id else ""))
 
     def save(self):
         if self._saving:
             return
-        text, mode, minutes, clock = self.draft()
+        text, mode, minutes, clock, day = self.draft()
         text = text.strip()
         if not text or len(text) > 100:
             self.feedback.setText("请输入1–100字的待办内容；其他输入已保留。")
@@ -228,6 +343,13 @@ class TodoForm(QWidget):
         if self.todo_id and mode != "keep" and self.app.todo_is_presenting(self.todo_id):
             self.feedback.setText("这条待办的提醒正在处理。请先处理提醒，再修改时间；草稿已保留。")
             return
+        if mode == "date":
+            try:
+                due = absolute_due(day, clock)
+            except (ValueError, OverflowError, OSError) as error:
+                self.feedback.setText(str(error))
+                self.date.setFocus()
+                return
         self._saving = True
         self.submit.setEnabled(False)
         try:
@@ -236,7 +358,8 @@ class TodoForm(QWidget):
                 tid = self.todo_id
             else:
                 repeat = mode if mode in ("daily", "workday") else "once"
-                due = time.time() + minutes * 60 if mode == "minutes" else self.app._next_due(clock, repeat)
+                if mode != "date":
+                    due = time.time() + minutes * 60 if mode == "minutes" else self.app._next_due(clock, repeat)
                 at = datetime.datetime.fromtimestamp(due).strftime("%H:%M") if mode == "minutes" else clock
                 if self.todo_id:
                     tid = self.todo_id
@@ -266,6 +389,7 @@ class TodoManagerWindow(QDialog):
         self._capture_hidden = False
         self._capture_focus = None
         self._loaded_id = None
+        self._calendar_day = QDate.currentDate()
         self.setWindowTitle("大肥鱼桌宠 · 待办管理")
         self.setFont(QFont(consts.CHAT_FONT_FAMILY, 10))
         self.resize(850, 580)
@@ -285,16 +409,37 @@ class TodoManagerWindow(QDialog):
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 8, 0)
+        left_layout.setSpacing(8)
+        self.views = QTabBar()
+        self.views.addTab("列表")
+        self.views.addTab("日历")
+        self.views.setAccessibleName("待办列表或日历视图")
+        self.views.setExpanding(False)
+        left_layout.addWidget(self.views)
         self.filter = QComboBox()
         self.filter.setAccessibleName("待办分类")
         for title, group in (("待处理", "pending"), ("历史记录", "history"), ("已停用", "paused"), ("全部", "all")):
             self.filter.addItem(title, group)
         left_layout.addWidget(self.filter)
+        self.calendar = TodoCalendar()
+        self.calendar.setSelectedDate(self._calendar_day)
+        self.calendar.hide()
+        left_layout.addWidget(self.calendar)
+        self.day_hint = QLabel()
+        self.day_hint.setWordWrap(True)
+        self.day_hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.day_hint.hide()
+        left_layout.addWidget(self.day_hint)
         self.list = QListWidget()
         self.list.setWordWrap(True)
         self.list.setAccessibleName("完整待办列表")
+        self.list.setMinimumHeight(150)
         left_layout.addWidget(self.list)
-        self.splitter.addWidget(left)
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        left_scroll.setWidget(left)
+        self.splitter.addWidget(left_scroll)
         right = QWidget()
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(8, 0, 0, 0)
@@ -331,6 +476,8 @@ class TodoManagerWindow(QDialog):
         close.clicked.connect(self.close)
         root.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)
         self.filter.currentIndexChanged.connect(self.refresh)
+        self.views.currentChanged.connect(self._view_changed)
+        self.calendar.selectionChanged.connect(self._calendar_selected)
         self.list.currentItemChanged.connect(self._select_changed)
         self.form.saved.connect(self._saved)
         app.reminder_state_changed.connect(self._state_changed)
@@ -342,6 +489,10 @@ class TodoManagerWindow(QDialog):
 
     def _apply_theme(self):
         theme = consts._CHAT_THEME
+        values = {key: theme.get(key, fallback) for key, fallback in (
+            ("fg", "#2c3040"), ("card", "#ffffff"), ("border", "#e4e7ef"),
+            ("focus_bg", "#eef0fd"), ("accent", "#5686fe"), ("accent_fg", "#ffffff"))}
+        values["bg"] = theme.get("window", "#f5f5f5")
         self.setStyleSheet(consts.theme_qss(theme) + """
             QDialog { background: %(bg)s; color: %(fg)s; }
             QLabel { color: %(fg)s; background: transparent; }
@@ -351,10 +502,18 @@ class TodoManagerWindow(QDialog):
             QListWidget:focus { border: 1px solid %(accent)s; }
             QScrollArea, QScrollArea > QWidget > QWidget { background: %(bg)s; }
             QPushButton[primary="true"] { background: %(accent)s; color: %(accent_fg)s; }
-        """ % {key: theme.get(key, fallback) for key, fallback in (
-            ("bg", "#f5f5f5"), ("fg", "#2c3040"), ("card", "#ffffff"),
-            ("border", "#e4e7ef"), ("focus_bg", "#eef0fd"),
-            ("accent", "#5686fe"), ("accent_fg", "#ffffff"))})
+            QDateEdit, QTimeEdit { background: %(card)s; color: %(fg)s;
+                border: 1px solid %(border)s; border-radius: 4px; padding: 8px; }
+            QDateEdit:focus, QTimeEdit:focus { border: 1px solid %(accent)s; }
+            QTabBar::tab { background: transparent; color: %(fg)s; padding: 8px 16px; }
+            QTabBar::tab:selected { border-bottom: 2px solid %(accent)s; }
+            QTabBar::tab:focus { border: 1px solid %(accent)s; }
+            QCalendarWidget QWidget { background: %(card)s; color: %(fg)s; }
+            QCalendarWidget QToolButton { color: %(fg)s; background: %(card)s; padding: 4px; }
+            QCalendarWidget QAbstractItemView { selection-background-color: %(accent)s;
+                selection-color: %(accent_fg)s; alternate-background-color: %(card)s; }
+            QCalendarWidget QSpinBox { padding: 2px; }
+        """ % values)
 
     def items(self):
         return self.app.cfg.get("remind_extras", {}).get("todos") or []
@@ -365,13 +524,39 @@ class TodoManagerWindow(QDialog):
 
     def refresh(self, *_args):
         rows = todo_rows(self.items(), self.filter.currentData())
-        snapshot = tuple((row.get("id"), row.get("text"), todo_summary(row)) for row in rows)
+        in_calendar = self.views.currentIndex() == 1
+        if in_calendar:
+            counts = {}
+            for row in rows:
+                day = todo_day(row)
+                if day is not None:
+                    counts[day] = counts.get(day, 0) + 1
+            self.calendar.set_counts(counts)
+            date = self._calendar_day.toString("yyyy-MM-dd")
+            invalid = sum(todo_day(row) is None for row in rows)
+            rows = [row for row in rows if todo_day(row) == date]
+            self.day_hint.setText("%s · %s · %d 项\n标记仅含已排定日期；重复待办只显示下一次，稍后按新日期。%s" % (
+                date, self.filter.currentText(), len(rows),
+                "\n另有%d项日期无效，请在列表查看。" % invalid if invalid else ""))
+        snapshot = (in_calendar, self.filter.currentData(), self._calendar_day.toString("yyyy-MM-dd"),
+                    tuple((row.get("id"), row.get("text"), todo_summary(row)) for row in rows))
         if snapshot != self._snapshot:
             self._snapshot = snapshot
-            fill_todo_list(self.list, rows, "这个分类暂无待办。")
+            fill_todo_list(self.list, rows, "当天这个分类暂无待办。可添加当天待办。" if in_calendar else "这个分类暂无待办。")
         self.status.setText("待处理 %d · 共 %d/%d 条\n时间到达后仍按原提醒规则显示。" % (
             len(todo_rows(self.items(), "pending")), len(self.items()), consts.TODO_MAX))
         self._details()
+
+    def _view_changed(self, index):
+        self.calendar.setVisible(index == 1)
+        self.day_hint.setVisible(index == 1)
+        self.add_button.setText("添加当天待办" if index == 1 else "添加待办")
+        self.list.setAccessibleName("所选日期的待办列表" if index == 1 else "完整待办列表")
+        self.refresh()  # 切换只是浏览，不能改正在编辑的日期草稿。
+
+    def _calendar_selected(self):
+        self._calendar_day = self.calendar.selectedDate()
+        self.refresh()  # 点日期只筛选；不擅自替换已打开的编辑表单。
 
     def _details(self):
         row = self.item()
@@ -414,7 +599,7 @@ class TodoManagerWindow(QDialog):
         self._loaded_id = None
         self.list.clearSelection()
         self.list.setCurrentRow(-1)
-        self.form.load(draft=draft)
+        self.form.load(draft=draft, day=self._calendar_day if draft is None and self.views.currentIndex() == 1 else None)
         self.notice.clear()
         self._details()
         self.form.text.setFocus()
@@ -422,6 +607,9 @@ class TodoManagerWindow(QDialog):
 
     def select_id(self, tid):
         if tid == self._loaded_id:
+            if self.item(tid) is not None:
+                self._locate_calendar(self.item(tid))
+                self.refresh()
             return True
         if not self.can_leave():
             return False
@@ -434,6 +622,7 @@ class TodoManagerWindow(QDialog):
         self.filter.blockSignals(False)
         self._loaded_id = tid
         self.form.load(row)
+        self._locate_calendar(row)
         self.refresh()
         self.list.blockSignals(True)
         for index in range(self.list.count()):
@@ -444,6 +633,18 @@ class TodoManagerWindow(QDialog):
         self.list.blockSignals(False)
         self.notice.clear()
         return True
+
+    def _locate_calendar(self, row):
+        if self.views.currentIndex() == 1:
+            day = todo_day(row)
+            if day is not None:
+                self._calendar_day = QDate.fromString(day, "yyyy-MM-dd")
+                self.calendar.blockSignals(True)
+                self.calendar.setSelectedDate(self._calendar_day)
+                self.calendar.showSelectedDate()
+                self.calendar.blockSignals(False)
+            else:
+                self.views.setCurrentIndex(0)
 
     def _select_changed(self, current, _previous):
         tid = current.data(Qt.ItemDataRole.UserRole) if current else None
@@ -500,6 +701,9 @@ class TodoManagerWindow(QDialog):
 
     def sync_capture(self, hidden):
         if hidden and self.isVisible():
+            popup = self.form.date.calendarWidget().window()
+            if popup is not self and popup.isVisible():
+                popup.hide()
             self._capture_hidden = True
             self._capture_focus = self.focusWidget() if self.isActiveWindow() else None
             self.hide()  # 隐藏不关闭，不触发草稿确认。
