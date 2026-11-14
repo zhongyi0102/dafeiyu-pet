@@ -249,10 +249,9 @@ class IslandWindow(QWidget):
         self.todos.setToolTip("单击事项或用方向键选择后按 Enter，在桌宠中编辑。")
         self.todos.itemClicked.connect(owner.edit_todo)
         self.todos.itemActivated.connect(owner.edit_todo)
-        page, layout = self.page("饮水")
+        self.health_page, layout = self.page("健康")
         self.water_reminder_status = self.hint("", layout)
         self.button("设置喝水提醒", lambda: owner.app.open_reminder_settings("water"), layout)
-        page, layout = self.page("休息")
         self.health = self.hint("", layout)
         for label in (self.water_reminder_status, self.health):
             label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
@@ -352,7 +351,7 @@ class IslandWindow(QWidget):
         self._fit_todo_preview(panel_width - round(32 * scale))
         page_height = self.tabs.currentWidget().layout().sizeHint().height()
         self.tabs.setFixedHeight(self.tabs.tabBar().sizeHint().height() + page_height)
-        compact = self.expanded and not self.reminder and self.tabs.currentIndex() in (0, 1, 2)
+        compact = self.expanded and not self.reminder and self.tabs.currentWidget() in (self.todo_page, self.health_page)
         content_height = (self.body.layout().sizeHint().height() / scale + 68) if compact else None
         self._content_height = content_height
         self.body.setMinimumHeight(0 if compact else round(((540 if self.reminder else 410) - 68) * scale))
@@ -635,7 +634,7 @@ class IslandWindow(QWidget):
         position = self._scroll_position()
         if not was_expanded:
             # 仅自动从收起展开时导航；不会覆盖用户已打开的页面。
-            self.tabs.setCurrentIndex({"todo": 0, "water": 1, "stand": 2, "eyes": 2}.get(ctx["kind"], 0))
+            self.tabs.setCurrentWidget(self.health_page if ctx["kind"] in ("water", "stand", "eyes") else self.todo_page)
         self.reminder = dict(ctx)
         self._response_failed = False
         self.remind_text = str(ctx["text"])
@@ -994,7 +993,9 @@ class IslandController:
             REMIND_TITLES.get(self.window.reminder["kind"], "提醒") if self.window.reminder
             else self._reminder_feedback if time.monotonic() < self._reminder_feedback_until
             else "待办 %d · 健康提醒" % active_todos))
-        page_changed = todo_changed if self.window.tabs.currentIndex() == 0 else health_changed if self.window.tabs.currentIndex() in (1, 2) else False
+        page = self.window.tabs.currentWidget()
+        page_changed = (todo_changed if page is self.window.todo_page
+                        else health_changed if page is self.window.health_page else False)
         if page_changed and self.window.expanded and self.window._position_gesture is None:
             self.window.place()
 
