@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QSystemTrayIcon,
                                QLabel, QScrollArea, QTextEdit, QListWidget,
                                QListWidgetItem, QSizePolicy, QComboBox, QCheckBox,
                                QSlider, QSpinBox, QDoubleSpinBox, QStackedWidget,
-                               QAbstractItemView, QFormLayout, QTabWidget)
+                               QAbstractItemView, QFormLayout, QTabWidget, QGridLayout)
 
 from petcore.consts import *          # noqa: F401,F403
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
@@ -412,6 +412,26 @@ class _CityDialog(_FieldDialog):
             self.set_error("城市名不能为空")
             return
         self.accept()
+
+
+class ReminderTabs(QTabWidget):
+    """只按当前提醒标签内容占高度，不为隐藏的定时列表保留空白。"""
+    def __init__(self):
+        super().__init__()
+        self.currentChanged.connect(self.fit_content)
+
+    def fit_content(self, *_):
+        page = self.currentWidget()
+        if page is None:
+            return
+        layout = page.layout()
+        width = max(1, self.width() - 16)
+        height = layout.totalHeightForWidth(width) if layout.hasHeightForWidth() else layout.sizeHint().height()
+        self.setFixedHeight(max(0, height) + self.tabBar().sizeHint().height() + 12)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_content()
 
 
 class SettingsWindow(QDialog):
@@ -1624,41 +1644,59 @@ class SettingsWindow(QDialog):
         self._title(lay, "提醒", "待办、喝水、起身和护眼由灵动岛显示；岛关闭时回到宠物气泡。\n"
                     "定时提醒仍由宠物显示。免打扰时段内不弹。\n"
                     "右侧分开显示今日实际提醒次数/上限与已确认次数；测试不计正式提醒次数。")
+        self._rem_delivery = QLabel()
+        self._rem_delivery.setObjectName("ReminderStatus")
+        self._rem_delivery.setWordWrap(True)
+        self._rem_delivery.setTextFormat(Qt.TextFormat.PlainText)
+        lay.addWidget(self._rem_delivery)
+
+        def panel(section):
+            section.setObjectName("ReminderPanel")
+            section.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            section.layout().setContentsMargins(SPACE[3], SPACE[2], SPACE[3], SPACE[3])
+            section.body_layout.setSpacing(SPACE[2])
+            heading_font = QFont()
+            heading_font.setPixelSize(FONT_SIZE["md"])
+            heading_font.setBold(True)
+            section._title_lab.setFont(heading_font)
 
         # ================= ① 健康提醒 =================
         self._health_section = CollapsibleSection("健康提醒", expanded=True, state_key="sec_health", app=self.app)
+        panel(self._health_section)
         _hbody = self._health_section.body_layout
 
-        _hrow = QHBoxLayout()
-        _hrow.addSpacing(2)
-        _uni = QPushButton("全部统一设置…")
+        _uni = QPushButton("统一间隔…")
         _uni.setToolTip("把喝水 / 起身 / 护眼三个间隔一次改成同一个值")
         _uni.clicked.connect(self._unify_reminder_interval)
-        _hrow.addWidget(_uni)
-        _hrow.addStretch(1)
-        _hbody.addLayout(_hrow)
+        self._health_section._header.layout().addWidget(_uni)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(SPACE[2])
+        grid.setVerticalSpacing(SPACE[2])
+        for column, label in enumerate(("提醒", "间隔", "今日显示 / 上限", "已确认", "")):
+            heading = self._sub_hint(label)
+            heading.setObjectName("ReminderSecondary")
+            grid.addWidget(heading, 0, column)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnMinimumWidth(2, 96)
+        grid.setColumnMinimumWidth(3, 44)
+        _hbody.addLayout(grid)
 
         # 三行：开关 + 名称 + 间隔 + 实际提醒/上限及确认次数 + 测试
         self._rem_boxes = {}
         self._rem_spins = {}
         self._rem_done_labs = {}
+        self._rem_confirm_labs = {}
+        self._rem_reason_labs = {}
         self._rem_test_btns = {}
-        for kind, label in REMINDERS.items():
-            row = QHBoxLayout()
-            row.setSpacing(6)
-
-            cb = QCheckBox()
+        for index, (kind, label) in enumerate(REMINDERS.items()):
+            line = index * 2 + 1
+            cb = QCheckBox(label)
             cb.setChecked(self.app._rem_on(kind))
             cb.setToolTip("开启 / 关闭%s" % label)
             cb.setAccessibleName(label + "开关")
             cb.toggled.connect(lambda on, k=kind: self._on_rem_on_changed(k, on))
-            row.addWidget(cb)
-
-            name = QLabel(label)
-            name.setFixedWidth(88)
-            row.addWidget(name)
-
-            row.addWidget(QLabel("每"))
+            grid.addWidget(cb, line, 0)
             sp = QSpinBox()
             sp.setRange(1, 600)
             sp.setKeyboardTracking(False)
@@ -1671,39 +1709,46 @@ class SettingsWindow(QDialog):
             sp.valueChanged.connect(
                 lambda v, k=kind: self._on_rem_min_changed(k, int(v)))
             sp.editingFinished.connect(lambda k=kind: self._sync_reminder_interval(k))
-            row.addWidget(sp)
+            sp.setToolTip("每隔此分钟数检查提醒；仍遵守免打扰、每日上限和原队列规则。")
+            grid.addWidget(sp, line, 1)
 
             done = QLabel("")
-            done.setFixedWidth(120)
-            done.setStyleSheet("color:%s;font-size:11px;" % _CHAT_THEME.get("fg", "#2c3040"))
-            done.setAlignment(Qt.AlignmentFlag.AlignRight
-                              | Qt.AlignmentFlag.AlignVCenter)
-            row.addWidget(done)
+            done.setObjectName("ReminderMetric")
+            grid.addWidget(done, line, 2)
+            confirmed = QLabel()
+            confirmed.setObjectName("ReminderMetric")
+            confirmed.setAccessibleName(label + "今日确认次数")
+            grid.addWidget(confirmed, line, 3)
+            reason = self._sub_hint("")
+            reason.setObjectName("ReminderSecondary")
+            reason.setTextFormat(Qt.TextFormat.PlainText)
+            grid.addWidget(reason, line + 1, 0, 1, 5)
 
             # 「测试」是调试控件：打包版隐藏（见 is_dev_mode），
             # 隐藏后不留空位，今日次数列自然靠右
-            test = QPushButton("测试")
-            test.setFixedWidth(52)
+            test = QPushButton("预览")
+            test.setAccessibleName("预览" + label)
+            test.setFixedWidth(60)
             test.setToolTip("预览%s；仍遵守提醒规则，不计次数、确认或延后。" % label)
             test.clicked.connect(lambda _=False, kk=kind: self._test_reminder(kk))
             test.setVisible(is_dev_mode())
-            row.addWidget(test)
-
-            row.addStretch(1)
-            _hbody.addLayout(row)
+            grid.addWidget(test, line, 4)
 
             self._rem_boxes[kind] = cb
             self._rem_spins[kind] = sp
             self._rem_done_labs[kind] = done
+            self._rem_confirm_labs[kind] = confirmed
+            self._rem_reason_labs[kind] = reason
             self._rem_test_btns[kind] = test
 
         lay.addWidget(self._health_section)
 
         # ================= ② 待办与定时（标签页）=================
         self._todo_section = CollapsibleSection("待办与定时", expanded=True, state_key="sec_todo", app=self.app)
+        panel(self._todo_section)
         _tbody = self._todo_section.body_layout
 
-        self._rem_tabs = QTabWidget()
+        self._rem_tabs = ReminderTabs()
         self._rem_tabs.setDocumentMode(True)
 
         # ---- 标签「待办」----
@@ -1716,18 +1761,22 @@ class SettingsWindow(QDialog):
             self.app.is_enabled("remind_todo"))
         self._feature_boxes["remind_todo"].toggled.connect(
             lambda on: self._on_rem_feature_changed("remind_todo", on))
-        _tl.addWidget(self._feature_boxes["remind_todo"])
-        _tl.addWidget(self._sub_hint(
-            "灵动岛预览最近3项；完整列表、编辑和历史在待办管理中。最多 %d 条。"
-            "聊天里说「提醒我 10 分钟后 xxx」也能加。" % TODO_MAX))
         _trow = QHBoxLayout()
+        _trow.addWidget(self._feature_boxes["remind_todo"])
+        _trow.addStretch(1)
         self._open_todos_btn = QPushButton("打开待办管理")
         self._open_todos_btn.setToolTip("直接管理待办，不必启用灵动岛；不改变待办提醒开关")
         self._open_todos_btn.clicked.connect(lambda _=False: self.app._island.open_todo_manager())
         _trow.addWidget(self._open_todos_btn)
-        _trow.addStretch(1)
         _tl.addLayout(_trow)
-        _tl.addStretch(1)
+        self._todo_overview = QLabel()
+        self._todo_overview.setWordWrap(True)
+        self._todo_overview.setTextFormat(Qt.TextFormat.PlainText)
+        _tl.addWidget(self._todo_overview)
+        _todo_help = self._sub_hint("在待办管理中添加、编辑和查看历史；岛上显示最近3项。")
+        _todo_help.setObjectName("ReminderSecondary")
+        _todo_help.setToolTip("最多 %d 条；聊天里说「提醒我 10 分钟后 xxx」也能添加。" % TODO_MAX)
+        _tl.addWidget(_todo_help)
         self._rem_tabs.addTab(_todo_page, "待办")
 
         # ---- 标签「定时」----
@@ -1756,7 +1805,6 @@ class SettingsWindow(QDialog):
             _srow.addWidget(b)
         _srow.addStretch(1)
         _sl.addLayout(_srow)
-        _sl.addStretch(1)
         self._rem_tabs.addTab(_sch_page, "定时")
 
         _tbody.addWidget(self._rem_tabs)
@@ -1764,6 +1812,7 @@ class SettingsWindow(QDialog):
 
         # ================= ③ 提醒规则 =================
         self._rule_rem_section = CollapsibleSection("提醒规则", expanded=True, state_key="sec_rule_rem", app=self.app)
+        panel(self._rule_rem_section)
         _rbody = self._rule_rem_section.body_layout
 
         dnd = ex.get("dnd") or {}
@@ -1793,16 +1842,36 @@ class SettingsWindow(QDialog):
         _dnd_row.addWidget(self.dnd_end)
         _dnd_row.addStretch(1)
         _rbody.addLayout(_dnd_row)
-        _rbody.addWidget(self._sub_hint(
-            "期间灵动岛与宠物气泡都不显示提醒，健康提醒不堆积；待办仍按原队列保留。"
-            "检测到全屏 / 演示模式也会自动暂停。"))
+        self._dnd_overview = QLabel()
+        self._dnd_overview.setWordWrap(True)
+        self._dnd_overview.setTextFormat(Qt.TextFormat.PlainText)
+        self._dnd_overview.setToolTip("免打扰期间岛与气泡都不显示提醒；健康提醒不堆积，待办仍按原队列保留。全屏/演示模式也会自动暂停。")
+        _rbody.addWidget(self._dnd_overview)
 
         lay.addWidget(self._rule_rem_section)
         self._rem_save_hint = self._sub_hint("")
         lay.addWidget(self._rem_save_hint)
 
         self._refresh_remind_lists()
+        self._apply_reminder_qss()
         lay.addStretch(1)
+
+    def _apply_reminder_qss(self):
+        """提醒页专用语义样式，不改其他页面或原主题系统。"""
+        t = _CHAT_THEME or {}
+        fg, sub = t.get("fg", "#2c3040"), t.get("sub", "#8a8f9c")
+        card, border = t.get("card", "#ffffff"), t.get("border", "#e4e7ef")
+        accent = t.get("accent", "#5686fe")
+        style = (
+            f"QWidget#ReminderPanel {{ background: {card}; border: 1px solid {border}; border-radius: {RADIUS['xl']}px; }}"
+            f"QWidget#ReminderPanel QLabel {{ color: {fg}; }}"
+            f"QWidget#ReminderPanel QLabel#ReminderSecondary {{ color: {sub}; font-size: {FONT_SIZE['xs']}px; }}"
+            f"QWidget#ReminderPanel QSpinBox {{ background: {t.get('input_bg', card)}; color: {fg}; border: 1px solid {border}; border-radius: {RADIUS['sm']}px; padding: 4px; }}"
+            f"QWidget#ReminderPanel QSpinBox:focus {{ border-color: {accent}; }}"
+            f"QLabel#ReminderStatus {{ color: {fg}; font-size: {FONT_SIZE['sm']}px; }}"
+            f"QLabel#ReminderMetric {{ color: {fg}; font-size: {FONT_SIZE['lg']}px; font-weight: 600; }}"
+        )
+        self.setStyleSheet(self.styleSheet() + "\n" + style)
 
     # ---- 提醒页辅助 ----
     def _set_remind_extra(self, key, value):
@@ -1897,11 +1966,38 @@ class SettingsWindow(QDialog):
         self._refresh_health_counts()
 
     def _refresh_health_counts(self):
-        for kind, value in self.app.reminder_status()["health"].items():
+        from petcore.todo_manager import todo_rows
+        status = self.app.reminder_status()
+        island = getattr(self.app, "_island", None)
+        island_on = island is not None and island.state.data.get("enabled", True)
+        self._rem_delivery.setText(("提醒总开关已开启" if status["enabled"] else "提醒总开关已关闭 · 请到功能开关开启")
+                                  + "\n" + ("待办与健康提醒 → 灵动岛；定时 → 桌宠气泡" if island_on
+                                             else "灵动岛已关闭 · 所有提醒回到桌宠气泡"))
+        for kind, value in status["health"].items():
             lab = self._rem_done_labs[kind]
-            lab.setText("今日提醒 %d/%d\n已确认 %d" % (value["shown"], value["cap"], value["confirmed"]))
+            lab.setText("%d / %d" % (value["shown"], value["cap"]))
+            lab.setAccessibleName("%s今日实际显示%d次，上限%d次" % (REMINDERS[kind], value["shown"], value["cap"]))
+            self._rem_confirm_labs[kind].setText(str(value["confirmed"]))
+            reason = value["reason"] or "已开启 · 到时按原规则提醒"
+            if reason == "提醒间隔尚未到时":
+                reason = "已开启 · 等待下次提醒间隔"
+            if value["on"] and not status["enabled"]:
+                reason = "此项已开启 · 提醒总开关关闭"
+            elif not value["on"]:
+                reason = "此项已关闭" + (" · 提醒总开关也已关闭" if not status["enabled"] else "")
+            self._rem_reason_labs[kind].setText(reason)
             lab.setToolTip("正式提醒实际显示后才计数；测试不计正式次数。\n"
                            "已确认单独统计，不代表饮水毫升数。\n上限随提醒间隔和免打扰设置调整。")
+            self._rem_confirm_labs[kind].setToolTip("仅表示确认收到，不代表喝水量或休息完成。")
+        extras = self.app.cfg.get("remind_extras") or {}
+        items = extras.get("todos") or []
+        pending = len(todo_rows(items, "pending"))
+        self._todo_overview.setText("待处理 %d 项 · 全部 %d / %d 项%s" % (
+            pending, len(items), TODO_MAX, " · 待办提醒已关闭" if not status["todo_on"] else ""))
+        dnd = extras.get("dnd") or DND_DEFAULT
+        self._dnd_overview.setText(("每日 %s — %s 暂停显示提醒" % (dnd.get("start", "22:00"), dnd.get("end", "08:00"))
+                                   if status["dnd"] else "免打扰已关闭") + "；全屏 / 演示模式仍会暂停。")
+        self._rem_tabs.fit_content()
 
     def focus_reminder(self, kind):
         self._health_section.set_expanded(True, remember=False)
@@ -4332,6 +4428,8 @@ class SettingsWindow(QDialog):
         if not hasattr(self, "_island_enabled"):
             return
         enabled = self.app._island.state.data["enabled"]
+        if hasattr(self, "_rem_delivery"):
+            self._refresh_health_counts()
         self._island_enabled.blockSignals(True)
         self._island_enabled.setChecked(enabled)
         self._island_enabled.blockSignals(False)

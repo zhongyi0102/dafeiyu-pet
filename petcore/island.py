@@ -3,22 +3,27 @@
 只负责显示与用户操作；原提醒队列/冷却/静默/记账仍由 PetApp 管理。
 """
 import datetime
+import html
+import math
 import re
 import time
 
-from PySide6.QtCore import (Qt, QTimer, QRectF, QPoint, QVariantAnimation,
+from PySide6.QtCore import (Qt, QTimer, QRectF, QPoint, QSize, QVariantAnimation,
                             QEasingCurve, Signal, QObject, QEvent)
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QRegion, QCursor, QFont
+from PySide6.QtGui import (QColor, QPainter, QPainterPath, QRegion, QCursor, QFont,
+                           QTextDocument, QTextOption)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
                                QLabel, QTabWidget, QListWidget, QFrame,
-                               QSpinBox, QApplication, QScrollArea, QLayout, QSizePolicy)
+                               QSpinBox, QApplication, QScrollArea, QLayout, QSizePolicy,
+                               QStyledItemDelegate, QStyle)
 
 from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
                             TEST_MODE, APP_DIR, log, mask_secrets)
 from petcore.island_state import IslandState
 from petcore.island_layout import placement, select_screen, screen_identity, offset_for_delta
 from petcore.island_avoidance import WindowsAvoidance
-from petcore.todo_manager import TodoManagerWindow, todo_rows, todo_summary, fill_todo_list
+from petcore.todo_manager import (TodoManagerWindow, todo_rows, todo_summary,
+                                  todo_deadline, fill_todo_list)
 from petcore.weather_service import summary as weather_summary, FRESH_SECONDS
 
 
@@ -30,6 +35,85 @@ MUTED = "#b7b6b2"
 ACCENT = "#e8bc85"
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
 POSITION_HOLD_MS = 500
+TODO_DISPLAY_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+def todo_display_fields(row):
+    """只格式化真实日期/标记；不解析或改写用户内容。"""
+    _, _, tail = todo_summary(row).partition(" · ")
+    repeat, _, state = tail.partition(" · ")
+    try:
+        at = datetime.datetime.fromtimestamp(todo_deadline(row))
+        date = at.strftime("%Y年%m月%d日")
+        date += " 周" + "一二三四五六日"[at.weekday()]
+        clock = at.strftime("%H:%M")
+        if row.get("repeat") != "once" and row.get("notified_at") and not row.get("snoozed_until"):
+            date = "下次 " + date
+    except (ValueError, OverflowError, OSError, TypeError):
+        clock, date = "—", "未设有效时间"
+    return {"text": row.get("text") or "（无内容）", "clock": clock, "date": date,
+            "state": state, "repeat": repeat,
+            "notify": "仅文字" if row.get("notify") == "text" else "文字＋提示音"}
+
+
+class IslandTodoDelegate(QStyledItemDelegate):
+    """保持原列表的稳定ID/键盘行为，仅绘制分层事项预览。"""
+    def __init__(self, view):
+        super().__init__(view)
+        self.view = view
+        self.scale = 1.0
+
+    def _document(self, index, width):
+        fields = index.data(TODO_DISPLAY_ROLE) or {}
+        escaped = {key: html.escape(str(value)) for key, value in fields.items()}
+        escaped["text"] = escaped.get("text", "").replace("\n", "<br>")
+        scale = self.scale
+        doc = QTextDocument()
+        doc.setDocumentMargin(0)
+        font = QFont(CHAT_FONT_FAMILY)
+        font.setPixelSize(round(13 * scale))
+        doc.setDefaultFont(font)
+        option = doc.defaultTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        doc.setDefaultTextOption(option)
+        if width < 340 * scale:
+            schedule = (f'<div style="color:{TEXT};font-size:{round(20 * scale)}px;font-weight:600;">{escaped.get("clock", "")}</div>'
+                        f'<div style="color:{MUTED};font-size:{round(12 * scale)}px;">{escaped.get("date", "")}</div>')
+        else:
+            schedule = (f'<table cellspacing="0" cellpadding="0" style="margin-top:{round(8 * scale)}px;">'
+                        f'<tr><td style="color:{TEXT};font-size:{round(20 * scale)}px;font-weight:600;">'
+                        f'{escaped.get("clock", "")}&nbsp;&nbsp;</td>'
+                        f'<td style="color:{MUTED};font-size:{round(12 * scale)}px;">'
+                        f'{escaped.get("date", "")}</td></tr></table>')
+        doc.setHtml(
+            f'<div style="color:{TEXT};font-size:{round(16 * scale)}px;font-weight:600;">'
+            f'{escaped.get("text", "")}</div>'
+            + schedule +
+            f'<div style="color:{MUTED};font-size:{round(12 * scale)}px;margin-top:{round(6 * scale)}px;">'
+            f'{escaped.get("state", "")} · {escaped.get("repeat", "")} · {escaped.get("notify", "")}</div>')
+        doc.setTextWidth(max(1, width - round(24 * scale)))
+        return doc
+
+    def sizeHint(self, option, index):
+        width = getattr(self.view, "_preview_width", self.view.viewport().width())
+        height = math.ceil(self._document(index, width).size().height()) + round(32 * self.scale)
+        return QSize(1, height)  # 不让列表按上次窗口宽度制造横向滚动条。
+
+    def paint(self, painter, option, index):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(option.rect).adjusted(0, 0, 0, -round(8 * self.scale))
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        focused = bool(option.state & QStyle.StateFlag.State_HasFocus)
+        painter.setBrush(QColor(BORDER if hovered or selected else CONTROL))
+        painter.setPen(QColor(ACCENT if focused else BORDER))
+        painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 12 * self.scale, 12 * self.scale)
+        padding = round(12 * self.scale)
+        painter.setClipRect(rect.adjusted(padding, padding, -padding, -padding))
+        painter.translate(rect.left() + padding, rect.top() + padding)
+        self._document(index, rect.width()).drawContents(painter)
+        painter.restore()
 
 
 def snooze_stamp(deadline):
@@ -144,17 +228,28 @@ class IslandWindow(QWidget):
         self.todos.setAccessibleName("最近三项待处理待办")
         self.todos.setObjectName("IslandTodoPreview")
         self.todos.setWordWrap(True)
+        self.todos.setMouseTracking(True)
+        self.todos.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.todos.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.todos.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.todo_delegate = IslandTodoDelegate(self.todos)
+        self.todos.setItemDelegate(self.todo_delegate)
         self.todo_page, layout = self.page("待办")
-        self.todo_count = self.hint("最近待处理", layout)
+        self.todo_count = self.hint("待处理", layout)
+        self.todo_count.setStyleSheet(f"color: {TEXT}; font-weight: 600;")
         layout.addWidget(self.todos)
-        self.todo_empty = self.hint("暂无待办", layout)
+        self.todo_empty = self.hint("暂无待处理事项\n添加一条待办，提醒时间会显示在这里。", layout)
         self.todo_actions = QWidget()
         row = QHBoxLayout(self.todo_actions)
         row.setContentsMargins(0, 0, 0, 0)
-        self.todo_add = self.button("添加", owner.add_todo, row)
-        self.button("全部待办", owner.open_todo_manager, row)
+        self.todo_add = self.button("添加待办", owner.add_todo, row)
+        self.todo_add.setStyleSheet(f"QPushButton {{ background: {ACCENT}; color: {SURFACE}; border-color: {ACCENT}; font-weight: 600; }}"
+                                   f"QPushButton:hover, QPushButton:pressed {{ background: {TEXT}; border-color: {TEXT}; }}")
+        self.todo_all = self.button("全部待办", owner.open_todo_manager, row)
         layout.addWidget(self.todo_actions)
         self.todo_hint = self.hint("点击事项，在桌宠中编辑。", layout)
+        self.todo_hint.hide()
+        self.todos.setToolTip("单击事项或用方向键选择后按 Enter，在桌宠中编辑。")
         self.todos.itemClicked.connect(owner.edit_todo)
         self.todos.itemActivated.connect(owner.edit_todo)
         self.water_value = QLabel()
@@ -194,7 +289,7 @@ class IslandWindow(QWidget):
         self.hint("仅主动查询，不自动联网；Key 不传入岛界面。", layout)
         layout.addStretch()
         self.tabs.currentChanged.connect(self._on_tab_changed)
-        self.hint("桌宠控制 · Esc 收起 · 提醒按钮沿用原规则", content)
+        self.body.setToolTip("Esc 收起；灵动岛由桌宠控制，提醒沿用原规则。")
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setWidgetResizable(True)
@@ -284,7 +379,8 @@ class IslandWindow(QWidget):
                                          margin, 0 if minimal else round((4 if side else 16 if self.expanded else 0) * scale))
         self.header.setVisible(not minimal)
         self.header.setFixedHeight(round((120 if side else 44) * scale))
-        self._fit_todo_preview()
+        panel_width = placement((area.x(), area.y(), area.width(), area.height()), options, True)[2]
+        self._fit_todo_preview(panel_width - round(32 * scale))
         page_height = self.tabs.currentWidget().layout().sizeHint().height()
         self.tabs.setFixedHeight(self.tabs.tabBar().sizeHint().height() + page_height)
         compact = self.expanded and not self.reminder and self.tabs.currentIndex() == 0
@@ -463,12 +559,15 @@ class IslandWindow(QWidget):
         self.layout().setSpacing(round(8 * scale))
         self.alert_text.setMaximumHeight(round(100 * scale))
 
-    def _fit_todo_preview(self):
+    def _fit_todo_preview(self, width=None):
         if self.todos.isHidden():
             return
+        self.todo_delegate.scale = self._scale or 1
+        self.todos._preview_width = max(1, (width if width is not None else self.todos.viewport().width())
+                                       - round(12 * self.todo_delegate.scale))
         self.todos.doItemsLayout()
         height = sum(max(1, self.todos.sizeHintForRow(index)) for index in range(self.todos.count()))
-        self.todos.setFixedHeight(min(round(240 * (self._scale or 1)), height + 4))
+        self.todos.setFixedHeight(min(round(200 * (self._scale or 1)), height + 4))
 
     def set_header_summary(self, text):
         self._header_summary = text
@@ -911,15 +1010,17 @@ class IslandController:
         pending = todo_rows(self.app.cfg.get("remind_extras", {}).get("todos") or [], "pending")
         active_todos = len(pending)
         rows = pending[:3]
-        snapshot = tuple((row.get("id"), row.get("text"), todo_summary(row)) for row in rows)
+        snapshot = tuple((row.get("id"), tuple(todo_display_fields(row).items())) for row in rows)
         todo_changed = snapshot != self._todo_snapshot
         if todo_changed:
             self._todo_snapshot = snapshot
             fill_todo_list(self.window.todos, rows, "暂无待办")
+            for index, row in enumerate(rows):
+                self.window.todos.item(index).setData(TODO_DISPLAY_ROLE, todo_display_fields(row))
         self.window.todos.setVisible(bool(rows))
         self.window.todo_empty.setVisible(not rows)
         self.window.todo_count.setVisible(bool(rows))
-        self.window.todo_hint.setVisible(bool(rows))
+        self.window.todo_hint.hide()
         self.window.todo_count.setText("待处理 %d 项%s" % (
             active_todos, " · 显示最近3项" if active_todos > 3 else ""))
         water = self.state.water()
