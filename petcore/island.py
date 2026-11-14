@@ -18,6 +18,7 @@ from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
                             TEST_MODE, APP_DIR, log, mask_secrets)
 from petcore.island_state import IslandState
 from petcore.island_layout import placement, select_screen, screen_identity
+from petcore.island_avoidance import WindowsAvoidance
 from petcore.consts import TODO_MAX
 from petcore.weather_service import summary as weather_summary, FRESH_SECONDS
 
@@ -69,6 +70,7 @@ class IslandWindow(QWidget):
             QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
         """)
         self.expanded = False
+        self.avoiding = False
         self.remind_text = ""  # 与原队列的“实际显示结束”接口兼容
         self.reminder = None
         self._response_failed = False
@@ -240,21 +242,54 @@ class IslandWindow(QWidget):
         self.setWindowOpacity(1.0)
         options = self.owner.state.data["display"]
         self._apply_scale(options["size"] / 100)
+        minimal = self.minimal
         side = not self.expanded and options["dock"] != "top"
         scale = self._scale
-        margin = round((4 if side else 16) * scale)
-        self.layout().setContentsMargins(margin, round(4 * scale) if side else 0,
-                                         margin, round((4 if side else 16 if self.expanded else 0) * scale))
+        margin = 0 if minimal else round((4 if side else 16) * scale)
+        self.layout().setContentsMargins(margin, round(4 * scale) if side and not minimal else 0,
+                                         margin, 0 if minimal else round((4 if side else 16 if self.expanded else 0) * scale))
+        self.header.setVisible(not minimal)
         self.header.setFixedHeight(round((120 if side else 44) * scale))
         self.body.setMinimumHeight(round(((540 if self.reminder else 410) - 68) * scale))
         self.header.setText("大\n肥\n鱼" if side else self._header_summary)
         self.header.setToolTip(self._header_summary if side else "展开或收起灵动岛")
         x, y, width, height = placement((area.x(), area.y(), area.width(), area.height()), options,
-                                        self.expanded, bool(self.reminder))
+                                        self.expanded, bool(self.reminder), minimal)
         self.setFixedSize(width, height)
         self.move(x, y)
         self._open_position = self.pos()
         self._update_mask()
+        self.setAccessibleDescription("应用避让中，靠近或点击细线展开" if minimal else
+                                      "已展开" if self.expanded else "已收起")
+        self.setToolTip("应用避让中 · 靠近或点击展开" if minimal else "")
+        self.update()
+
+    @property
+    def minimal(self):
+        return self.avoiding and not self.expanded and not self.reminder
+
+    def set_avoiding(self, avoiding):
+        if self.avoiding == bool(avoiding):
+            return
+        self.avoiding = bool(avoiding)
+        if self.avoiding and self.expanded and not self.reminder and not self.owner._editing:
+            if not self.pointer_inside() and not self.isActiveWindow():
+                self.set_expanded(False)
+                return
+        self.place()
+
+    def pointer_inside(self):
+        cursor = QCursor.pos()
+        if self.rect().contains(self.mapFromGlobal(cursor)):
+            return True
+        # 顶部细线贴边，而展开面板有8px间距；停在原细线也算悬停，避免反复开合。
+        # 仅检测原细线安全区，不创建挡鼠标的大透明窗口。
+        if self.avoiding and self.expanded and self._screen is not None:
+            area = self._screen.availableGeometry()
+            x, y, w, h = placement((area.x(), area.y(), area.width(), area.height()),
+                                   self.owner.state.data["display"], minimal=True)
+            return x <= cursor.x() < x + w and y <= cursor.y() < y + h
+        return False
 
     def _apply_scale(self, scale):
         if self._scale == scale:
@@ -326,6 +361,13 @@ class IslandWindow(QWidget):
             self.set_expanded(True)
         super().enterEvent(event)
 
+    def mousePressEvent(self, event):
+        if self.minimal and event.button() == Qt.MouseButton.LeftButton:
+            self.set_expanded(True)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
             if self.reminder:
@@ -337,7 +379,7 @@ class IslandWindow(QWidget):
         super().keyPressEvent(event)
 
     def show_reminder(self, ctx):
-        if TEST_MODE or not self.isVisible() or self.reminder:
+        if TEST_MODE or not self.isVisible() or self.reminder or self.minimal:
             return False
         self.reminder = dict(ctx)
         self._response_failed = False
@@ -368,7 +410,7 @@ class IslandWindow(QWidget):
         now = time.monotonic()
         elapsed = max(0.0, now - self._last_tick)
         self._last_tick = now
-        hovered = self.rect().contains(self.mapFromGlobal(QCursor.pos()))
+        hovered = self.pointer_inside()
         if self.reminder and not self._response_failed and not hovered and not self.isActiveWindow():
             self._remaining -= elapsed
             if self._remaining <= 0:
@@ -396,7 +438,7 @@ class IslandWindow(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QColor(BORDER))
-        painter.setBrush(QColor(SURFACE))
+        painter.setBrush(QColor(MUTED if self.minimal else SURFACE))
         radius = min(round((24 if self.expanded else 22) * (self._scale or 1)),
                      self.width() / 2, self.height() / 2)
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), radius, radius)
@@ -416,6 +458,7 @@ class IslandController:
         self._weather_city = None
         self._editing = False
         self._responding = False
+        self.avoidance = WindowsAvoidance()
         self.timer = QTimer(app)
         self.timer.timeout.connect(self.tick)
         QApplication.instance().aboutToQuit.connect(self.stop)
@@ -484,6 +527,39 @@ class IslandController:
         self._display_geometry_changed()
         return True
 
+    def set_avoidance_options(self, changes):
+        try:
+            self.state.set_avoidance(changes)
+        except OSError:
+            log("[灵动岛] 避让设置保存失败，状态未改变")
+            return False
+        if not self.state.data["avoidance"]["enabled"]:
+            self.window.set_avoiding(False)
+        elif self.window.isVisible():
+            self._sync_avoidance()
+        self.signals.display_changed.emit()
+        return True
+
+    def _sync_avoidance(self):
+        options = self.state.data["avoidance"]
+        if not options["enabled"] or not options["apps"]:
+            self.window.set_avoiding(False)
+            return
+        if not self.window.isVisible():
+            return
+        screen = self.target_screen()
+        if screen is None:
+            self.window.set_avoiding(False)
+            return
+        area = screen.availableGeometry()
+        collapsed = placement((area.x(), area.y(), area.width(), area.height()), self.state.data["display"])
+        window = self.window
+        result = self.avoidance.check(int(window.winId()),
+                                      (window.x(), window.y(), window.width(), window.height()),
+                                      collapsed, window.devicePixelRatioF(), options["apps"])
+        if result is not None:  # 自身设置/岛/托盘取得焦点时保持原状态，避免收起展开抖动。
+            window.set_avoiding(result)
+
     def play_reminder_sound(self, kind):
         # 使用原宠物的音色数据，不改 remind_kind，也不启动第二套声音服务。
         if TEST_MODE:
@@ -515,12 +591,14 @@ class IslandController:
         self._placement_key = (screen, screen.availableGeometry()) if screen else None
         self.window.show()
         self.app.apply_capture_exclude(self.window)
+        self._sync_avoidance()
         self.timer.start(1000)
 
     def stop(self):
         self.timer.stop()
         self.window.clear_reminder()
         self.window.hide()
+        self.window.set_avoiding(False)
         self._temporary_hidden = False
 
     def toggle_enabled(self):
@@ -571,6 +649,7 @@ class IslandController:
         if placement_key != self._placement_key:
             self._placement_key = placement_key
             self.window.place()
+        self._sync_avoidance()
         if not self._editing:
             self.window.pulse()
         if self.window.expanded and time.monotonic() - self._last_refresh >= 10:
@@ -748,6 +827,7 @@ class IslandController:
             return None  # 没启用/未选种类：继续原气泡
         if self.app._capture_hidden or TEST_MODE:
             return False
+        self._sync_avoidance()  # 细线不算实际送达；原队列保留到期项，未耗用 on_shown。
         return self.window.show_reminder(ctx)
 
     def respond(self, action):

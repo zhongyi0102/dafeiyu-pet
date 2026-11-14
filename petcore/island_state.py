@@ -4,12 +4,14 @@ import json
 import os
 
 from petcore.island_layout import display_options
+from petcore.island_avoidance import avoidance_options
 
 
 class IslandState:
     def __init__(self, app_dir):
         self.path = os.path.join(app_dir, "island_state.json")
-        self.data = {"enabled": True, "water": {}, "display": display_options(None)}
+        self.data = {"enabled": True, "water": {}, "display": display_options(None),
+                     "avoidance": avoidance_options(None)}
         try:
             with open(self.path, encoding="utf-8") as stream:
                 loaded = json.load(stream)
@@ -18,6 +20,7 @@ class IslandState:
                 if isinstance(loaded.get("water"), dict):
                     self.data["water"] = loaded["water"]
                 self.data["display"] = display_options(loaded.get("display"))
+                self.data["avoidance"] = avoidance_options(loaded.get("avoidance"))
         except (OSError, ValueError):
             pass
 
@@ -46,6 +49,17 @@ class IslandState:
             self.save()
         except OSError:
             self.data["display"] = previous
+            raise
+
+    def set_avoidance(self, changes):
+        previous = self.data["avoidance"]
+        updated = dict(previous)
+        updated.update(changes)
+        self.data["avoidance"] = avoidance_options(updated)
+        try:
+            self.save()
+        except OSError:
+            self.data["avoidance"] = previous
             raise
 
     def water(self, today=None):

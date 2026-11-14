@@ -4256,6 +4256,25 @@ class SettingsWindow(QDialog):
         reset_row.addStretch(1)
         lay.addLayout(reset_row)
         lay.addWidget(self._sub_hint("侧边收起为竖胶囊，展开仍使用横向功能面板。大小只影响岛体，不改变设置窗口或宠物大小。"))
+        lay.addWidget(self._hsep())
+        self._island_avoid_enabled = QCheckBox("指定应用遮挡时，收成贴边细线")
+        self._island_avoid_enabled.setAccessibleName("灵动岛指定应用自动避让")
+        lay.addWidget(self._island_avoid_enabled)
+        self._island_avoid_list = QListWidget()
+        self._island_avoid_list.setAccessibleName("灵动岛避让应用列表，按完整 EXE 路径匹配")
+        self._island_avoid_list.setMinimumHeight(80)
+        self._island_avoid_list.setMaximumHeight(112)
+        lay.addWidget(self._island_avoid_list)
+        avoidance_row = QHBoxLayout()
+        self._island_avoid_running = QPushButton("选择运行中的应用")
+        self._island_avoid_file = QPushButton("选择 EXE")
+        self._island_avoid_remove = QPushButton("移除选中项")
+        for button in (self._island_avoid_running, self._island_avoid_file, self._island_avoid_remove):
+            button.setAccessibleName(button.text())
+            avoidance_row.addWidget(button)
+        avoidance_row.addStretch(1)
+        lay.addLayout(avoidance_row)
+        lay.addWidget(self._sub_hint("仅当前台应用遮住岛的收起位置时避让；切换或移开后恢复，靠近细线可临时展开。提醒已显示时先保留面板，细线不算提醒送达。"))
         self._island_status = self._sub_hint("")
         lay.addWidget(self._island_status)
         self._refresh_island_controls()
@@ -4270,6 +4289,11 @@ class SettingsWindow(QDialog):
         self._island_more.clicked.connect(lambda _=False: self._save_island_display(
             {"offset": min(100, self._island_offset.value() + 5)}))
         self.app._island.signals.display_changed.connect(self._refresh_island_controls)
+        self._island_avoid_enabled.toggled.connect(lambda value: self._save_island_avoidance({"enabled": value}))
+        self._island_avoid_running.clicked.connect(self._choose_island_running_app)
+        self._island_avoid_file.clicked.connect(self._choose_island_app_file)
+        self._island_avoid_remove.clicked.connect(self._remove_island_avoid_app)
+        self._island_avoid_list.itemSelectionChanged.connect(self._update_island_avoid_remove)
         lay.addStretch(1)
 
     def _refresh_island_controls(self, message=None):
@@ -4311,12 +4335,77 @@ class SettingsWindow(QDialog):
         self._update_island_position_text(options["offset"])
         self._island_display_hint.setText("所选显示器断开，暂时显示在主屏；重新连接后自动恢复。" if missing else
                                          "位置按可移动范围保存；换屏或调整大小后保持相对位置，展开面板不会越出工作区。")
+        avoidance = self.app._island.state.data["avoidance"]
+        self._island_avoid_enabled.blockSignals(True)
+        self._island_avoid_enabled.setChecked(avoidance["enabled"])
+        self._island_avoid_enabled.blockSignals(False)
+        import ntpath
+        selected = self._island_avoid_list.currentItem()
+        selected_path = selected.data(Qt.ItemDataRole.UserRole) if selected else None
+        self._island_avoid_list.clear()
+        for path in avoidance["apps"]:
+            item = QListWidgetItem(ntpath.basename(path))
+            item.setData(Qt.ItemDataRole.UserRole, path)
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, path)
+            item.setToolTip(path)
+            self._island_avoid_list.addItem(item)
+            if path == selected_path:
+                self._island_avoid_list.setCurrentItem(item)
+        self._update_island_avoid_remove()
         self._island_status.setText(message or ("已启用；全屏、锁屏或截图时可能暂时隐藏。" if enabled
                                                 else "已关闭；原提醒功能仍保留。"))
 
     def _save_island_display(self, changes):
         saved = self.app._island.set_display_options(changes)
         self._refresh_island_controls("显示设置已保存。" if saved else "显示设置保存失败，未改变；请重试。")
+
+    def _save_island_avoidance(self, changes):
+        saved = self.app._island.set_avoidance_options(changes)
+        self._refresh_island_controls("避让设置已保存。" if saved else "避让设置保存失败，未改变；请重试。")
+
+    def _add_island_avoid_app(self, path):
+        from petcore.island_avoidance import executable_path
+        path = executable_path(path)
+        paths = self.app._island.state.data["avoidance"]["apps"]
+        if not path:
+            self._island_status.setText("请选择有效的应用 EXE；未添加。")
+        elif path in paths:
+            self._island_status.setText("该应用已在列表中。")
+        elif len(paths) >= 128:
+            self._island_status.setText("最多128个应用，请先移除不需要的项。")
+        else:
+            self._save_island_avoidance({"apps": paths + [path]})
+
+    def _choose_island_running_app(self):
+        if TEST_MODE:
+            return
+        paths = self.app._island.avoidance.running_apps()
+        if not paths:
+            self._island_status.setText("未读取到可选应用；可以使用「选择 EXE」。")
+            return
+        import ntpath
+        labels = ["%s — %s" % (ntpath.basename(path), path) for path in paths]
+        selected, accepted = QInputDialog.getItem(self, "选择避让应用", "按完整 EXE 路径匹配：", labels, 0, False)
+        if accepted and selected in labels:
+            self._add_island_avoid_app(paths[labels.index(selected)])
+
+    def _choose_island_app_file(self):
+        if TEST_MODE:
+            return
+        from PySide6.QtWidgets import QFileDialog
+        path, _filter = QFileDialog.getOpenFileName(self, "选择避让应用", "", "应用程序 (*.exe)")
+        if path:
+            self._add_island_avoid_app(path)
+
+    def _update_island_avoid_remove(self):
+        self._island_avoid_remove.setEnabled(self._island_avoid_list.currentItem() is not None)
+
+    def _remove_island_avoid_app(self):
+        selected = self._island_avoid_list.currentItem()
+        if selected is not None:
+            path = selected.data(Qt.ItemDataRole.UserRole)
+            self._save_island_avoidance({"apps": [item for item in self.app._island.state.data["avoidance"]["apps"]
+                                                  if item != path]})
 
     def _save_island_screen(self, _index):
         value = self._island_screen.currentData()
