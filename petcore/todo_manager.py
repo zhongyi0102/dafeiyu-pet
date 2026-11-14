@@ -1,12 +1,13 @@
 """待办的只读展示与共用表单；调度和持久化仍由 PetApp 负责。"""
 import datetime
 import math
+import re
 import time
 
-from PySide6.QtCore import Qt, QTime, QDate, QLocale, Signal, QEvent
+from PySide6.QtCore import Qt, QDate, QLocale, Signal, QEvent
 from PySide6.QtGui import QFont, QKeySequence, QShortcut, QColor, QTextCharFormat
 from PySide6.QtWidgets import (QWidget, QDialog, QVBoxLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QSpinBox, QComboBox, QTimeEdit, QDateEdit,
+                               QLabel, QLineEdit, QSpinBox, QComboBox, QDateEdit,
                                QPushButton, QListWidget, QListWidgetItem,
                                QScrollArea, QSplitter, QMessageBox, QApplication, QCalendarWidget, QTabBar)
 
@@ -58,10 +59,18 @@ def absolute_due(day, clock, now=None):
     return timestamp
 
 
+def normalize_clock(text):
+    """接受完整24小时时刻，不补缺失分钟、不纠正超范围数字。"""
+    match = re.fullmatch(r"([0-9]{1,2})[:：]([0-9]{2})", text.strip())
+    if match is None or int(match[1]) > 23 or int(match[2]) > 59:
+        raise ValueError("请填写有效的24小时时刻，例如09:00或18:30；小时0–23，分钟00–59。")
+    return "%02d:%02d" % (int(match[1]), int(match[2]))
+
+
 def date_description(day, clock):
     value = datetime.datetime.strptime(day + " " + clock, "%Y-%m-%d %H:%M")
-    period = "上午" if value.hour < 12 else "下午"
-    hour = value.hour % 12 or 12
+    period = "凌晨" if value.hour == 0 else "上午" if value.hour < 12 else "中午" if value.hour == 12 else "下午"
+    hour = 0 if value.hour == 0 else value.hour % 12 or 12
     return "%s %s%d:%02d（%s）" % (value.strftime("%Y年%m月%d日"), period, hour, value.minute, clock)
 
 
@@ -206,8 +215,10 @@ class TodoForm(QWidget):
         self.field(layout, "提醒时间", self.minutes)
         self.date = TodoDateEdit(app)
         self.field(layout, "提醒日期", self.date)
-        self.clock = QTimeEdit()
-        self.clock.setDisplayFormat("HH:mm")
+        self.clock = QLineEdit()
+        self.clock.setObjectName("TodoClockInput")
+        self.clock.setPlaceholderText("例如09:00或18:30（24小时制）")
+        self.clock.setToolTip("可直接输入或粘贴时刻；Ctrl+A全选修改，Enter保存。")
         self.field(layout, "提醒时刻", self.clock)
         self.time_note = QLabel()
         self.time_note.setWordWrap(True)
@@ -226,7 +237,7 @@ class TodoForm(QWidget):
         layout.addLayout(row)
         self.mode.currentIndexChanged.connect(self._mode_changed)
         self.date.dateChanged.connect(self._date_preview)
-        self.clock.timeChanged.connect(self._date_preview)
+        self.clock.textChanged.connect(self._date_preview)
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self.save)
         for control in (self.text, self.mode, self.minutes, self.date, self.clock, self.submit):
             control.setMinimumWidth(0)
@@ -256,9 +267,8 @@ class TodoForm(QWidget):
     def draft(self):
         self.minutes.interpretText()
         self.date.interpretText()
-        self.clock.interpretText()
         return (self.text.text(), self.mode.currentData(), self.minutes.value(),
-                self.clock.time().toString("HH:mm"), self.date.date().toString("yyyy-MM-dd"))
+                self.clock.text(), self.date.date().toString("yyyy-MM-dd"))
 
     @property
     def dirty(self):
@@ -281,8 +291,11 @@ class TodoForm(QWidget):
         loaded_day = (QDate(original_day.year, original_day.month, original_day.day)
                       if original_day and original_day.year >= 1900 else QDate.currentDate())
         self.date.setDate(day if day is not None else loaded_day)
-        clock = QTime.fromString((item or {}).get("at", "12:00"), "HH:mm")
-        self.clock.setTime(clock if clock.isValid() else QTime(12, 0))
+        try:
+            clock = normalize_clock((item or {}).get("at", "12:00"))
+        except (ValueError, AttributeError):
+            clock = "12:00"
+        self.clock.setText(clock)
         self.mode.setCurrentIndex(0)
         if day is not None and not item:
             self.mode.setCurrentIndex(self.mode.findData("date"))
@@ -295,7 +308,7 @@ class TodoForm(QWidget):
             self.text.setText(draft[0])
             self.mode.setCurrentIndex(max(0, self.mode.findData(draft[1])))
             self.minutes.setValue(draft[2])
-            self.clock.setTime(QTime.fromString(draft[3], "HH:mm"))
+            self.clock.setText(draft[3])
             if len(draft) >= 5:
                 self.date.setDate(QDate.fromString(draft[4], "yyyy-MM-dd"))
 
@@ -323,7 +336,12 @@ class TodoForm(QWidget):
     def _date_preview(self, *_args):
         if self.mode.currentData() != "date":
             return
-        description = date_description(self.date.date().toString("yyyy-MM-dd"), self.clock.time().toString("HH:mm"))
+        try:
+            clock = normalize_clock(self.clock.text())
+        except ValueError:
+            self.time_note.setText("填写完整时刻后显示日期说明，例如09:00或18:30。")
+            return
+        description = date_description(self.date.date().toString("yyyy-MM-dd"), clock)
         self.time_note.setText("%s · 仅一次%s" % (
             description, "\n重排后清除原稍后与送达/完成标记。" if self.todo_id else ""))
         self.time_note.setToolTip("按电脑本地时间提醒，不自动顺延；原免打扰和提醒规则仍生效。")
@@ -337,6 +355,13 @@ class TodoForm(QWidget):
             self.feedback.setText("请输入1–100字的待办内容；其他输入已保留。")
             self.text.setFocus()
             return
+        if mode in ("date", "once", "daily", "workday"):
+            try:
+                clock = normalize_clock(clock)
+            except ValueError as error:
+                self.feedback.setText(str(error))
+                self.clock.setFocus()
+                return
         if self.todo_id and mode != "keep" and self.app.todo_is_presenting(self.todo_id):
             self.feedback.setText("这条待办的提醒正在处理。请先处理提醒，再修改时间；草稿已保留。")
             return
@@ -367,6 +392,8 @@ class TodoForm(QWidget):
             if not saved:
                 self.feedback.setText("未能保存：请检查条数限制、文件权限或待办是否已删除。草稿已保留，可重试。")
                 return
+            if mode in ("date", "once", "daily", "workday"):
+                self.clock.setText(clock)
             self._baseline = self.draft()
             self.feedback.setText("已保存。")
             self.saved.emit(tid)
@@ -500,9 +527,9 @@ class TodoManagerWindow(QDialog):
             QListWidget:focus { border: 1px solid %(accent)s; }
             QScrollArea, QScrollArea > QWidget > QWidget { background: %(bg)s; }
             QPushButton[primary="true"] { background: %(accent)s; color: %(accent_fg)s; }
-            QDateEdit, QTimeEdit { background: %(card)s; color: %(fg)s;
+            QDateEdit, QLineEdit#TodoClockInput { background: %(card)s; color: %(fg)s;
                 border: 1px solid %(border)s; border-radius: 4px; padding: 8px; }
-            QDateEdit:focus, QTimeEdit:focus { border: 1px solid %(accent)s; }
+            QDateEdit:focus, QLineEdit#TodoClockInput:focus { border: 1px solid %(accent)s; }
             QTabBar::tab { background: transparent; color: %(fg)s; padding: 8px 16px; }
             QTabBar::tab:selected { border-bottom: 2px solid %(accent)s; }
             QTabBar::tab:focus { border: 1px solid %(accent)s; }
