@@ -1366,12 +1366,32 @@ class PetApp(QObject):
                 "on": self._rem_on(kind), "minutes": mins,
                 "shown": int(used.get(kind) or 0),
                 "confirmed": int(counts.get(kind) or 0) if counts.get("date") == today else 0,
+                "snoozed_until": float(care.snoozed_until.get(kind) or 0) if care is not None else 0.0,
                 # 与 _care_candidates 的动态上限保持同一口径。
                 "cap": calc_daily_max(kind, mins, dnd, bool(dnd.get("enabled", True))),
             }
         return {"health": health, "enabled": self.is_enabled("reminders"),
                 "todo_on": self.is_enabled("remind_todo"),
                 "dnd": self.is_enabled("remind_dnd") and bool(dnd.get("enabled", True))}
+
+    def reminder_snooze_minutes(self):
+        """按钮文案和实际延后共用原配置校验，不维护第二份默认值。"""
+        try:
+            return max(1, min(120, int((self.cfg.get("remind_extras") or {}).get("snooze_min")
+                                     or REMIND_SNOOZE_MIN)))
+        except (TypeError, ValueError, OverflowError):
+            return REMIND_SNOOZE_MIN
+
+    def reminder_snoozed_until(self, kind, todo_id=None, schedule_id=None):
+        """只读实际保存的延后时间，供操作成功后的显示使用。"""
+        if kind in REMINDERS:
+            care = getattr(self, "_care", None)
+            return float(care.snoozed_until.get(kind) or 0) if care is not None else 0.0
+        entries = (self.cfg.get("remind_extras") or {}).get(
+            "todos" if kind == "todo" else "schedules") or []
+        entry_id = todo_id if kind == "todo" else schedule_id
+        item = next((item for item in entries if item.get("id") == entry_id), {})
+        return float(item.get("snoozed_until") or 0)
 
     # ---- 免打扰 ----
     def _in_dnd(self, now=None):
@@ -2507,11 +2527,7 @@ class PetApp(QObject):
             self._ack_inflight = True
         except Exception:
             pass
-        try:
-            mins = max(1, min(120, int(self._rem_extras().get("snooze_min")
-                                     or REMIND_SNOOZE_MIN)))
-        except (TypeError, ValueError, OverflowError):
-            mins = REMIND_SNOOZE_MIN
+        mins = self.reminder_snooze_minutes()
         now = time.time()
         deadline = now + mins * 60
         entries = (self._rem_extras().get("todos") or []) if kind == "todo" else (
@@ -2637,6 +2653,7 @@ class PetApp(QObject):
                 elif not was_snoozed or float(item.get("due") or 0) <= time.time():
                     item["due"] = self._next_due(item.get("at") or "12:00", item.get("repeat"))
                 self.save_cfg()
+                self.reminder_state_changed.emit()
 
             self._fire_reminder("todo", text=tmpl.replace("{content}", body),
                                 icon=REMIND_ICONS["todo"], todo_id=t.get("id"),

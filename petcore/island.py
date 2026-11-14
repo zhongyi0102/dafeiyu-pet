@@ -33,6 +33,12 @@ ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
 POSITION_HOLD_MS = 500
 
 
+def snooze_stamp(deadline):
+    """实际延后时间直接格式化；跨天时带日期，不让模型改写。"""
+    at = datetime.datetime.fromtimestamp(deadline)
+    return at.strftime("%H:%M" if at.date() == datetime.date.today() else "%m-%d %H:%M")
+
+
 class IslandSignals(QObject):
     display_changed = Signal()
 
@@ -74,6 +80,7 @@ class IslandWindow(QWidget):
         self.avoiding = False
         self.remind_text = ""  # 与原队列的“实际显示结束”接口兼容
         self.reminder = None
+        self._reminder_view = None
         self._response_failed = False
         self._remaining = 0.0
         self._last_tick = time.monotonic()
@@ -177,7 +184,7 @@ class IslandWindow(QWidget):
         self.balance_button = self.button("查询余额", owner.query_balance, layout)
         self.hint("仅主动查询，不自动联网；Key 不传入岛界面。", layout)
         layout.addStretch()
-        self.tabs.currentChanged.connect(lambda _index: owner.refresh())
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         self.hint("桌宠控制 · Esc 收起 · 提醒按钮沿用原规则", content)
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -192,6 +199,9 @@ class IslandWindow(QWidget):
         self.fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.fade.valueChanged.connect(self._animate_open)
         self.scroll.hide()
+        # 仅观察岛内原控件；提醒按钮不算转去操作其他功能，不劫持输入。
+        for widget in self.body.findChildren(QWidget):
+            widget.installEventFilter(self)
         # 从现有样式/布局取基准，反复缩放不累计误差；不改变主题。
         self._base_qss = self.styleSheet() + "\nQLabel#IslandWaterValue { font-size: 24px; }"
         self._base_styles = [(widget, widget.styleSheet()) for widget in self.findChildren(QWidget)
@@ -369,6 +379,10 @@ class IslandWindow(QWidget):
 
     def eventFilter(self, watched, event):
         kind = event.type()
+        if (self.reminder is not None and self._reminder_view is not None
+                and self.tabs.isAncestorOf(watched)
+                and kind in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress, QEvent.Type.Wheel)):
+            self._reminder_view["expanded"] = True
         if kind in (QEvent.Type.Hide, QEvent.Type.WindowDeactivate, QEvent.Type.UngrabMouse):
             self._cancel_position_gesture()
         if watched is self.header or watched is self:
@@ -460,6 +474,7 @@ class IslandWindow(QWidget):
             return  # 按住标题时暂停自动展开/收起，不改变抓取点。
         if self.reminder and not expanded:
             return  # 有未处理提醒时不把内容藏进胶囊却仍占用显示锁。
+        opening = bool(expanded) and not self.expanded
         self.expanded = bool(expanded)
         self.fade.stop()
         # 清除旧固定尺寸约束，几何由当前停靠/缩放统一计算。
@@ -468,10 +483,11 @@ class IslandWindow(QWidget):
         self.scroll.setVisible(self.expanded)
         self.place()
         if expanded:
-            self.scroll.verticalScrollBar().setValue(0)
-            self.scroll.horizontalScrollBar().setValue(0)
+            if opening:
+                self.scroll.verticalScrollBar().setValue(0)
+                self.scroll.horizontalScrollBar().setValue(0)
             self.owner.refresh()
-            if not TEST_MODE and self.owner.animations_on():
+            if opening and not TEST_MODE and self.owner.animations_on():
                 self.fade.setStartValue(0.0)
                 self.fade.setEndValue(1.0)
                 self.fade.start()
@@ -481,6 +497,21 @@ class IslandWindow(QWidget):
             self.setWindowOpacity(1.0)
         self.header.setAccessibleDescription("已展开" if expanded else "已收起")
         self.update()
+
+    def _on_tab_changed(self, _index):
+        if self.reminder is not None and self._reminder_view is not None:
+            self._reminder_view["expanded"] = True
+        self.owner.refresh()
+
+    def _scroll_position(self):
+        return (self.scroll.horizontalScrollBar().value(), self.scroll.verticalScrollBar().value())
+
+    def _restore_scroll(self, position):
+        # 同步当前几何后回填，避免插入/移除提醒卡把原页面拉到顶部。
+        self.layout().activate()
+        self.body.layout().activate()
+        self.scroll.horizontalScrollBar().setValue(position[0])
+        self.scroll.verticalScrollBar().setValue(position[1])
 
     def toggle(self):
         self.set_expanded(not self.expanded)
@@ -505,8 +536,15 @@ class IslandWindow(QWidget):
         super().keyPressEvent(event)
 
     def show_reminder(self, ctx):
-        if TEST_MODE or not self.isVisible() or self.reminder or self.minimal or self._position_gesture is not None:
+        if (TEST_MODE or not self.isVisible() or self.reminder or self.minimal
+                or self._position_gesture is not None or self.owner._editing):
             return False
+        was_expanded = self.expanded
+        self._reminder_view = {"expanded": was_expanded, "focus": QApplication.focusWidget()}
+        position = self._scroll_position()
+        if not was_expanded:
+            # 仅自动从收起展开时导航；不会覆盖用户已打开的页面。
+            self.tabs.setCurrentIndex({"todo": 0, "water": 1, "stand": 2, "eyes": 2}.get(ctx["kind"], 0))
         self.reminder = dict(ctx)
         self._response_failed = False
         self.remind_text = str(ctx["text"])
@@ -517,6 +555,8 @@ class IslandWindow(QWidget):
         self.alert_text.setToolTip(self.remind_text)
         self.alert.show()
         self.set_expanded(True)
+        if was_expanded:
+            self._restore_scroll(position)
         delivered = self.isVisible() and bool(self.remind_text)
         if not delivered:
             self.clear_reminder()
@@ -524,13 +564,19 @@ class IslandWindow(QWidget):
             self.owner.play_reminder_sound(ctx["kind"])
         return delivered
 
-    def clear_reminder(self):
+    def clear_reminder(self, refresh=True):
+        had_reminder = self.reminder is not None
+        position = self._scroll_position()
         self.reminder = None
+        self._reminder_view = None
         self._response_failed = False
         self.remind_text = ""
         self.alert.hide()
         if self.expanded:
             self.place()
+            self._restore_scroll(position)
+        if had_reminder and refresh and self.isVisible():
+            self.owner.refresh()
 
     def pulse(self):
         now = time.monotonic()
@@ -587,6 +633,8 @@ class IslandController:
         self._weather_city = None
         self._editing = False
         self._responding = False
+        self._reminder_feedback = ""
+        self._reminder_feedback_until = 0.0
         self.avoidance = WindowsAvoidance()
         self.timer = QTimer(app)
         self.timer.timeout.connect(self.tick)
@@ -728,8 +776,8 @@ class IslandController:
 
     def stop(self):
         self.timer.stop()
-        self.window.clear_reminder()
         self.window.hide()
+        self.window.clear_reminder(refresh=False)
         self.window.set_avoiding(False)
         self._temporary_hidden = False
 
@@ -766,16 +814,20 @@ class IslandController:
         blocked = self.app._capture_hidden or self.app._notification_paused() or screen_locked()
         if blocked and not self._temporary_hidden:
             self._temporary_hidden = True
-            self.window.clear_reminder()
             self.window.hide()
+            self.window.clear_reminder(refresh=False)
         elif not blocked and self._temporary_hidden:
             self._temporary_hidden = False
             self.window._last_tick = time.monotonic()
             if self.state.data["enabled"]:
                 self.window.set_expanded(False)
                 self.window.show()
+                self.refresh()
         if not self.window.isVisible():
             return  # 隐藏时不重建列表、不重绘内容、不发起网络请求
+        if self._reminder_feedback and time.monotonic() >= self._reminder_feedback_until:
+            self._reminder_feedback = ""
+            self.refresh()
         screen = self.target_screen()
         placement_key = (screen, screen.availableGeometry()) if screen else None
         if placement_key != self._placement_key:
@@ -938,6 +990,7 @@ class IslandController:
         self._refresh_health_status()
         self.window.set_header_summary("大肥鱼 · %s" % (
             REMIND_TITLES.get(self.window.reminder["kind"], "提醒") if self.window.reminder
+            else self._reminder_feedback if time.monotonic() < self._reminder_feedback_until
             else "待办 %d · 饮水 %d ml" % (active_todos, water["total"])))
 
     def _on_reminder_state_changed(self):
@@ -946,13 +999,20 @@ class IslandController:
 
     def _refresh_health_status(self):
         status = self.app.reminder_status()
+        minutes = self.app.reminder_snooze_minutes()
+        self.window.later.setText("稍后 %d 分钟" % minutes)
+        self.window.later.setAccessibleName("稍后 %d 分钟再提醒" % minutes)
+        self.window.later.setToolTip("延后本次提醒；到时仍遵守免打扰、每日上限和原队列规则。")
         def describe(kind, title):
             value = status["health"][kind]
             state = "开启" if value["on"] else "关闭"
             if value["on"] and not status["enabled"]:
                 state = "已开启，提醒总开关关闭"
-            return "%s：%s · 每 %d 分钟\n今日提醒 %d/%d · 已确认 %d" % (
+            text = "%s：%s · 每 %d 分钟\n今日提醒 %d/%d · 已确认 %d" % (
                 title, state, value["minutes"], value["shown"], value["cap"], value["confirmed"])
+            if value["snoozed_until"]:
+                text += "\n本次已延后至 %s；到时仍按原规则处理。" % snooze_stamp(value["snoozed_until"])
+            return text
         self.window.water_reminder_status.setText(describe("water", "喝水提醒"))
         self.window.health.setText("\n\n".join(describe(kind, title) for kind, title in (
             ("stand", "起身提醒"), ("eyes", "护眼提醒"))))
@@ -1009,8 +1069,27 @@ class IslandController:
             self.window._remaining = float(REMIND_BUBBLE_HOLD)
             self.window._last_tick = time.monotonic()
             return
+        view = self.window._reminder_view or {}
+        response_had_focus = self.window.know.hasFocus() or self.window.later.hasFocus()
+        keep_expanded = view.get("expanded", False)
+        if action == "snooze":
+            deadline = self.app.reminder_snoozed_until(ctx["kind"], ctx.get("todo_id"), ctx.get("schedule_id"))
+            message = "已延后至 %s" % snooze_stamp(deadline) if deadline else "本次提醒已延后"
+        else:
+            message = "本次提醒已确认"
+        self._reminder_feedback = message
+        self._reminder_feedback_until = time.monotonic() + 3.0
+        if ctx["kind"] == "todo":
+            self.window.todo_hint.setText(message + "；原时间与重复规则保留。")
         self.window.clear_reminder()
-        self.window.set_expanded(False)
+        if not keep_expanded:
+            self.window.set_expanded(False)
+        elif response_had_focus:
+            focus = view.get("focus")
+            if focus is not None and focus.isVisible() and self.window.isAncestorOf(focus):
+                focus.setFocus(Qt.FocusReason.OtherFocusReason)
+            else:
+                self.window.header.setFocus(Qt.FocusReason.OtherFocusReason)
         self.refresh()
 
     def query_weather(self):
