@@ -47,7 +47,10 @@ def theme_stylesheet(theme, font_family):
         QLabel#IslandHealthPrimary {{ font-size: 15px; }}
         QLabel#IslandWeatherCity {{ font-size: 17px; font-weight: 600; }}
         QLabel#IslandReading {{ font-size: 32px; font-weight: 600; }}
-        QLabel#IslandReading[islandEmpty="true"] {{ font-size: 17px; font-weight: 400; }}
+        QLabel#IslandBluetoothName {{ font-size: 15px; font-weight: 600; }}
+        QLabel#IslandBluetoothBattery {{ font-size: 24px; font-weight: 600; }}
+        QLabel#IslandBluetoothBattery[islandUnknown="true"] {{
+            color: {theme.muted}; font-size: 12px; font-weight: 400; }}
         QLabel#IslandForecastRange {{ font-size: 15px; font-weight: 600; }}
         QFrame#IslandDivider {{ background: {theme.border}; border: none;
             min-height: 1px; max-height: 1px; }}

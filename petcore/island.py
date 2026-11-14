@@ -9,9 +9,9 @@ import re
 import time
 
 from PySide6.QtCore import (Qt, QTimer, QRectF, QPoint, QSize, QVariantAnimation, QCoreApplication,
-                            QEasingCurve, Signal, QObject, QEvent)
+                            QEasingCurve, Signal, QObject, QEvent, QUrl)
 from PySide6.QtGui import (QColor, QPainter, QPainterPath, QRegion, QCursor, QFont,
-                           QTextDocument, QTextOption)
+                           QTextDocument, QTextOption, QDesktopServices)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
                                QLabel, QTabWidget, QListWidget, QFrame,
                                QApplication, QScrollArea, QLayout, QSizePolicy,
@@ -26,6 +26,7 @@ from petcore.island_avoidance import WindowsAvoidance
 from petcore.todo_manager import (TodoManagerWindow, todo_rows,
                                   todo_deadline, todo_state, fill_todo_list)
 from petcore.weather_service import FRESH_SECONDS
+from petcore.bluetooth_service import BluetoothService, MAX_DEVICES
 
 
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
@@ -140,6 +141,9 @@ class IslandWindow(QWidget):
         self.reminder = None
         self._reminder_view = None
         self._reminder_scroll_programmatic = False
+        self._page_scroll = {}
+        self._scroll_page = None
+        self._scroll_restoring = False
         self._response_failed = False
         self._remaining = 0.0
         self._last_tick = time.monotonic()
@@ -334,25 +338,43 @@ class IslandWindow(QWidget):
         self.weather_message.setProperty("islandSmall", True)
         self.weather_message.setProperty("islandTone", "accent")
         self.weather_message.hide()
-        self.balance_page, layout = self.page("余额")
-        self.balance_title = self.hint("上次查询合计", layout)
-        self.balance_title.setProperty("islandSmall", True)
-        self.balance_title.hide()
-        self.balance = self.hint("", layout)
-        self.balance.setObjectName("IslandReading")
-        self.balance.setProperty("islandTone", "primary")
-        self.balance_stamp = self.hint("", layout)
-        self.balance_stamp.setProperty("islandSmall", True)
-        self.balance_stamp.hide()
-        self.balance_details = self.hint("", layout)
-        self.balance_details.setProperty("islandSmall", True)
-        self.balance_details.hide()
-        self.balance_button = self.button("查询余额", owner.query_balance, layout)
-        self.balance_button.setToolTip("仅主动查询；在桌宠设置中配置服务商。查询失败保留上次结果。")
-        self.balance_status = self.hint("", layout)
-        self.balance_status.setProperty("islandSmall", True)
-        self.balance_status.setProperty("islandTone", "accent")
-        self.balance_status.hide()
+        self.bluetooth_page, layout = self.page("蓝牙")
+        self.bluetooth_count = self.hint("已连接设备", layout)
+        self.bluetooth_count.setProperty("islandTone", "primary")
+        self.bluetooth_count.setProperty("islandEmphasis", True)
+        self.bluetooth_empty = self.hint("打开此页后读取已连接设备。", layout)
+        self.bluetooth_rows = []
+        for _index in range(MAX_DEVICES):
+            row = QWidget()
+            body = QVBoxLayout(row)
+            body.setContentsMargins(0, 0, 0, 0)
+            self.divider(body)
+            line = QHBoxLayout()
+            line.setContentsMargins(0, 4, 0, 4)
+            description = QVBoxLayout()
+            description.setSpacing(4)
+            name = self.hint("", description)
+            name.setObjectName("IslandBluetoothName")
+            name.setProperty("islandTone", "primary")
+            connection = self.hint("已连接", description)
+            connection.setProperty("islandSmall", True)
+            line.addLayout(description, 1)
+            battery = self.hint("", line)
+            battery.setObjectName("IslandBluetoothBattery")
+            battery.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            battery.setProperty("islandTone", "primary")
+            body.addLayout(line)
+            layout.addWidget(row)
+            row.hide()
+            self.bluetooth_rows.append((row, name, connection, battery))
+        self.bluetooth_status = self.hint("尚未读取", layout)
+        self.bluetooth_status.setProperty("islandSmall", True)
+        actions = QHBoxLayout()
+        self.bluetooth_button = self.button("刷新", owner.query_bluetooth, actions)
+        self.bluetooth_button.setAccessibleName("刷新已连接蓝牙设备状态")
+        self.bluetooth_settings = self.button("蓝牙设置", owner.open_bluetooth_settings, actions)
+        self.bluetooth_settings.setToolTip("打开 Windows 蓝牙设置；配对和连接由系统负责。")
+        layout.addLayout(actions)
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -363,6 +385,8 @@ class IslandWindow(QWidget):
         for bar in (self.scroll.horizontalScrollBar(), self.scroll.verticalScrollBar()):
             bar.sliderMoved.connect(self._reminder_scroll_changed)
             bar.actionTriggered.connect(self._reminder_scroll_changed)
+            bar.valueChanged.connect(self._remember_page_scroll)
+        self._scroll_page = self.tabs.currentWidget()
         self.body.setAutoFillBackground(False)
         self.scroll.viewport().setAutoFillBackground(False)
         root.addWidget(self.scroll)
@@ -422,6 +446,16 @@ class IslandWindow(QWidget):
         return page, layout
 
     def place(self):
+        restoring = self._scroll_restoring
+        self._scroll_restoring = True
+        try:
+            self._place()
+            if hasattr(self, "scroll") and self.expanded and not self.reminder:
+                self._restore_scroll(self._page_scroll.get(self.tabs.currentWidget(), (0, 0)))
+        finally:
+            self._scroll_restoring = restoring
+
+    def _place(self):
         self._cancel_position_gesture(reposition=False)
         screen = self.owner.target_screen()
         if screen is None:
@@ -661,36 +695,41 @@ class IslandWindow(QWidget):
             self.place()
             self._restore_scroll(position)
 
-    def show_balance(self, data):
-        """显示原缓存合计，未知时间不补成1970年，不推算服务商金额。"""
-        try:
-            amount = float(data["last_value"])
-            if isinstance(data["last_value"], bool) or not math.isfinite(amount):
-                raise ValueError("invalid balance")
-        except (KeyError, ValueError, TypeError, OverflowError):
-            self.balance.setText("暂无余额记录")
-            self.balance.setProperty("islandEmpty", True)
-            self.balance_title.hide()
-            self.balance_stamp.hide()
-        else:
-            self.balance.setText("¥%.2f" % amount)
-            self.balance.setProperty("islandEmpty", False)
-            try:
-                timestamp = float(data.get("last_time") or 0)
-                if timestamp <= 0 or not math.isfinite(timestamp):
-                    raise ValueError("invalid time")
-                date = datetime.datetime.fromtimestamp(timestamp)
-                stamp = date.strftime("%m-%d %H:%M" if date.year == datetime.datetime.now().year
-                                      else "%Y-%m-%d %H:%M")
-            except (ValueError, TypeError, OverflowError, OSError):
-                stamp = "查询时间未知"
-            self.balance_title.show()
-            self.balance_stamp.setText(stamp + " · 非实时")
-            self.balance_stamp.show()
-        self.balance.style().unpolish(self.balance)
-        self.balance.style().polish(self.balance)
-        self.balance.setAccessibleName(self.balance.text())
-        self.fit_data_page(self.balance_page)
+    def show_bluetooth(self, service):
+        snapshot = service.snapshot
+        devices = snapshot["devices"] if snapshot else []
+        for row, name, connection, battery in self.bluetooth_rows:
+            row.hide()
+        for values, device in zip(self.bluetooth_rows, devices):
+            row, name, connection, battery = values
+            name.setText(device["name"])
+            connection.setText("上次读取时已连接" if service.pending or service.message else "已连接")
+            percent = device["battery"]
+            battery.setText("电量未知" if percent is None else "%d%%" % percent)
+            battery.setProperty("islandUnknown", percent is None)
+            battery.style().unpolish(battery)
+            battery.style().polish(battery)
+            row.setAccessibleName(device["name"] + " · " + connection.text() + " · " + battery.text())
+            row.show()
+        self.bluetooth_count.setText("%s %d 台" % (
+            "上次已连接" if snapshot and (service.pending or service.message) else "已连接", len(devices)))
+        self.bluetooth_empty.setVisible(not devices)
+        self.bluetooth_empty.setText("正在读取已连接设备…" if service.pending and not snapshot else
+                                     "尚未确认已连接设备，部分状态未取得。" if snapshot and (snapshot["partial"] or snapshot["unknown_count"]) else
+                                     "暂未发现已连接的蓝牙设备。" if snapshot else
+                                     "尚未取得蓝牙状态，请刷新。")
+        status = []
+        if snapshot:
+            stamp = datetime.datetime.fromtimestamp(snapshot["fetched_at"]).strftime("%m-%d %H:%M:%S")
+            status.append("上次读取 " + stamp + " · 系统电量，非实时")
+            if snapshot["partial"] or snapshot["unknown_count"]:
+                status.append("部分设备状态未读取到，可刷新或查看系统设置。")
+        if service.message:
+            status.append(service.message + ("，保留上次结果。" if snapshot and not service.pending else ""))
+        self.bluetooth_status.setText("\n".join(status))
+        self.bluetooth_button.setEnabled(not service.pending)
+        self.bluetooth_button.setText("读取中…" if service.pending else "刷新")
+        self.fit_data_page(self.bluetooth_page)
 
     def health_display_snapshot(self):
         return (self.health_reason.text(),
@@ -743,8 +782,8 @@ class IslandWindow(QWidget):
         self.place()
         if expanded:
             if opening:
-                self.scroll.verticalScrollBar().setValue(0)
-                self.scroll.horizontalScrollBar().setValue(0)
+                self._restore_scroll((0, 0) if self.reminder else
+                                     self._page_scroll.get(self.tabs.currentWidget(), (0, 0)))
             self.owner.refresh()
             if opening and not TEST_MODE and self.owner.animations_on():
                 self.fade.setStartValue(0.0)
@@ -755,29 +794,49 @@ class IslandWindow(QWidget):
         else:
             self.setWindowOpacity(1.0)
         self.header.setAccessibleDescription("已展开" if expanded else "已收起")
+        self.owner.sync_bluetooth()
         self.update()
 
     def _on_tab_changed(self, _index):
         if self.reminder is not None and self._reminder_view is not None:
             self._reminder_view["expanded"] = True
             self._reminder_view["scroll_changed"] = True
-        self.owner.refresh()
-        self.place()
+        self._scroll_page = self.tabs.currentWidget()
+        restoring = self._scroll_restoring
+        self._scroll_restoring = True
+        try:
+            self.owner.refresh()
+            self.place()
+            self._restore_scroll((0, 0) if self.reminder else self._page_scroll.get(self._scroll_page, (0, 0)))
+        finally:
+            self._scroll_restoring = restoring
+        self.owner.sync_bluetooth(entering=True)
 
     def _scroll_position(self):
         return (self.scroll.horizontalScrollBar().value(), self.scroll.verticalScrollBar().value())
 
     def _restore_scroll(self, position):
         # 同步当前几何后回填，避免插入/移除提醒卡把原页面拉到顶部。
-        self.layout().activate()
-        self.body.layout().activate()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
-        self.scroll.horizontalScrollBar().setValue(position[0])
-        self.scroll.verticalScrollBar().setValue(position[1])
+        restoring = self._scroll_restoring
+        self._scroll_restoring = True
+        try:
+            self.layout().activate()
+            self.body.layout().activate()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+            self.scroll.horizontalScrollBar().setValue(position[0])
+            self.scroll.verticalScrollBar().setValue(position[1])
+        finally:
+            self._scroll_restoring = restoring
+
+    def _remember_page_scroll(self, *_args):
+        if (not self._scroll_restoring and not self._reminder_scroll_programmatic and
+                not self.reminder and self.expanded and self._scroll_page is self.tabs.currentWidget()):
+            self._page_scroll[self._scroll_page] = self._scroll_position()
 
     def _reminder_scroll_changed(self, *_args):
         if self._reminder_view is not None and not self._reminder_scroll_programmatic:
             self._reminder_view["scroll_changed"] = True
+            self._reminder_view.setdefault("scrolled_pages", set()).add(self.tabs.currentWidget())
 
     def _reminder_controls_visible(self):
         """送达和倒计时以提醒内容/按钮进入视口为准，不只检查岛窗口。"""
@@ -823,7 +882,8 @@ class IslandWindow(QWidget):
             # 仅自动从收起展开时导航；不会覆盖用户已打开的页面。
             self.tabs.setCurrentWidget(self.health_page if ctx["kind"] in ("water", "stand", "eyes") else self.todo_page)
         self._reminder_view = {"expanded": was_expanded, "focus": QApplication.focusWidget(),
-                               "scroll": position, "page": self.tabs.currentWidget(), "scroll_changed": False}
+                               "scroll": position, "page": self.tabs.currentWidget(),
+                               "scroll_changed": False, "scrolled_pages": set()}
         self.reminder = dict(ctx)
         self._response_failed = False
         self.remind_text = str(ctx["text"])
@@ -861,6 +921,8 @@ class IslandWindow(QWidget):
         if (view.get("expanded") and not view.get("scroll_changed")
                 and view.get("page") is self.tabs.currentWidget()):
             position = view.get("scroll", position)
+        elif view and self.tabs.currentWidget() not in view.get("scrolled_pages", set()):
+            position = self._page_scroll.get(self.tabs.currentWidget(), position)
         self.reminder = None
         self._reminder_view = None
         self._response_failed = False
@@ -869,6 +931,7 @@ class IslandWindow(QWidget):
         if self.expanded:
             self.place()
             self._restore_scroll(position)
+            self._page_scroll[self.tabs.currentWidget()] = self._scroll_position()
         if had_reminder and refresh and self.isVisible():
             self.owner.refresh()
 
@@ -902,6 +965,7 @@ class IslandWindow(QWidget):
         self._cancel_position_gesture()
         self.fade.stop()
         self.setWindowOpacity(1.0)
+        self.owner.sync_bluetooth()
         super().hideEvent(event)
 
     def paintEvent(self, event):
@@ -919,7 +983,9 @@ class IslandController:
         self.app = app
         self.state = IslandState(APP_DIR)
         self.signals = IslandSignals(app)
+        self.bluetooth = BluetoothService(app, test_mode=TEST_MODE)
         self.window = IslandWindow(self)
+        self.bluetooth.changed.connect(self._on_bluetooth_changed)
         self._todo_snapshot = None
         self.todo_manager = None
         self._temporary_hidden = False
@@ -934,6 +1000,7 @@ class IslandController:
         self.timer = QTimer(app)
         self.timer.timeout.connect(self.tick)
         QApplication.instance().aboutToQuit.connect(self.stop)
+        QApplication.instance().aboutToQuit.connect(self.bluetooth.close)
         self._screens = []
         qt_app = QApplication.instance()
         qt_app.screenAdded.connect(self._screens_changed)
@@ -943,7 +1010,7 @@ class IslandController:
         self.refresh()
         app.reminder_state_changed.connect(self._on_reminder_state_changed)
         self.show_weather(app._weather_service.cached(app.cfg.get("city", "汕头")), "缓存")
-        self.window.show_balance(app._balance_cfg())
+        self.window.show_bluetooth(self.bluetooth)
         if self.state.data["enabled"] and not TEST_MODE:
             self.start()
 
@@ -1075,6 +1142,7 @@ class IslandController:
         self.timer.start(1000)
 
     def stop(self):
+        self.bluetooth.pause()
         self.timer.stop()
         self.window.hide()
         self.window.clear_reminder(refresh=False)
@@ -1135,6 +1203,7 @@ class IslandController:
             self.window.place()
         self._sync_avoidance()
         self.window.pulse()
+        self.sync_bluetooth()
         if self.window.expanded and time.monotonic() - self._last_refresh >= 10:
             self.refresh()
 
@@ -1392,27 +1461,30 @@ class IslandController:
         window.weather_status.setText(status)
         window.fit_data_page(window.weather_page)
 
-    def query_balance(self):
-        if TEST_MODE:
+    def _bluetooth_visible(self):
+        return (self.window.isVisible() and self.window.expanded and
+                self.window.tabs.currentWidget() is self.window.bluetooth_page)
+
+    def sync_bluetooth(self, entering=False):
+        if not hasattr(self, "window"):
             return
-        self.window.balance_button.setEnabled(False)
-        self.window.balance_status.setText("正在查询余额…")
-        self.window.balance_status.show()
-        self.window.fit_data_page(self.window.balance_page)
-        def done(parts, ok_count, total):
-            if ok_count:
-                # 原服务已保存合计及时间；不解析parts、也不另写配置。
-                self.window.show_balance(self.app._balance_cfg())
-                self.window.balance_details.setText(mask_secrets("\n".join(parts)))
-                self.window.balance_details.setVisible(bool(parts))
-                self.window.balance_status.hide()
-            else:
-                explanation = mask_secrets("；".join(parts)) if parts else "未配置可查询的服务，或已有查询正在进行。"
-                self.window.balance_status.setText(explanation + "\n未取得新余额，保留上次结果；可重试。")
-                self.window.balance_status.show()
-            self.window.balance_button.setEnabled(True)
-            self.window.fit_data_page(self.window.balance_page)
-        try:
-            self.app.query_balance(manual=False, on_done=done)
-        except Exception:
-            done([], 0, 0)
+        if not self._bluetooth_visible():
+            self.bluetooth.pause()
+            return
+        if entering:
+            self.window.show_bluetooth(self.bluetooth)
+        self.bluetooth.request()
+
+    def _on_bluetooth_changed(self):
+        if self._bluetooth_visible():
+            self.window.show_bluetooth(self.bluetooth)
+
+    def query_bluetooth(self):
+        if self._bluetooth_visible():
+            self.bluetooth.request(force=True)
+
+    def open_bluetooth_settings(self):
+        if not TEST_MODE:
+            if not QDesktopServices.openUrl(QUrl("ms-settings:bluetooth")):
+                self.bluetooth.message = "无法打开系统蓝牙设置，请在 Windows 设置中手动打开。"
+                self.window.show_bluetooth(self.bluetooth)
