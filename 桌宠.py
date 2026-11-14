@@ -2538,7 +2538,11 @@ class PetApp(QObject):
             elif item.get("repeat") == "once":
                 item["done"] = True
                 item.pop("snoozed_until", None)
-        if self.save_cfg():
+        try:
+            saved = self.save_cfg()
+        except Exception:
+            saved = False
+        if saved:
             return True
         if previous_counts is None:
             ex.pop("done_today", None)
@@ -2897,6 +2901,20 @@ class PetApp(QObject):
             return True
         pet = self.main_pet
         return bool(pet and pet.remind_text and pet.remind_todo_id == todo_id)
+
+    def complete_notified_todo(self, todo_id):
+        """补确认已送达的待办，不播放确认动作、不消耗重复待办下一周期。"""
+        if self.todo_is_presenting(todo_id):
+            return False  # 当前提醒由原确认按钮处理，避免两处重复确认。
+        item = next((row for row in self._rem_extras().get("todos") or []
+                     if row.get("id") == todo_id), None)
+        if item is None or not item.get("notified_at") or (
+                item.get("completed_at", 0) >= item["notified_at"]):
+            return False
+        if not self._persist_reminder_ack("todo", todo_id=todo_id):
+            return False
+        self.reminder_state_changed.emit()
+        return True
 
     def edit_todo(self, todo_id, text, *, due_ts=None, repeat=None, at=None, notify=None):
         """内容/通知选择不重排；显式时间才原子重排，不改完成/确认规则。"""

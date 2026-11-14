@@ -687,6 +687,10 @@ class TodoManagerWindow(QDialog):
         self.form.date.use_calendar = self._use_visible_calendar
         right_layout.addWidget(self.form)
         row = QHBoxLayout()
+        self.complete = QPushButton("确认完成")
+        self.complete.setAccessibleName("确认完成已提醒的待办")
+        self.complete.clicked.connect(self.complete_selected)
+        row.addWidget(self.complete)
         self.toggle = QPushButton("停用待办")
         self.toggle.clicked.connect(self.toggle_selected)
         self.remove = QPushButton("删除待办")
@@ -898,6 +902,13 @@ class TodoManagerWindow(QDialog):
         self.remove.setVisible(row is not None)
         self.toggle.setText(("停用" if (row or {}).get("enabled", True) else "启用") + noun)
         self.remove.setText("删除" + noun)
+        can_complete = bool(row and self._kind == "todo" and row.get("notified_at")
+                            and row.get("notified_at", 0) > row.get("completed_at", 0))
+        self.complete.setVisible(can_complete)
+        presenting = can_complete and self.app.todo_is_presenting(row["id"])
+        self.complete.setEnabled(can_complete and not presenting)
+        self.complete.setToolTip("请处理当前提醒中的确认按钮，避免重复确认。" if presenting else
+                                 "补确认已提醒的待办；重复待办保留下一次时间，不播放桌宠回应动作。")
         if row:
             text = todo_summary(row)
             if row.get("notified_at"):
@@ -1005,6 +1016,21 @@ class TodoManagerWindow(QDialog):
             operation = self.app.toggle_schedule if self._kind == "schedule" else self.app.toggle_todo
             saved = operation(self._loaded_id)
             self.notice.setText("状态已保存；未改提醒时间。" if saved else "状态保存失败，原状态保留。")
+
+    def complete_selected(self):
+        row = self.item()
+        if self._kind != "todo" or row is None:
+            return
+        if self.form.dirty:
+            self.notice.setText("请先保存当前修改，再确认完成；草稿仍保留。")
+            return
+        if not self.app.complete_notified_todo(row["id"]):
+            self.notice.setText("未能确认：可能已处理、正在提醒或保存失败；原记录保留。")
+            self.refresh()
+            return
+        self.refresh()
+        self.notice.setText("已确认完成；重复待办的下一次安排保留。" if row.get("repeat") != "once"
+                            else "已确认完成。")
 
     def remove_selected(self):
         row = self.item()

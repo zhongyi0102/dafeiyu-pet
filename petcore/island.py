@@ -8,7 +8,7 @@ import math
 import re
 import time
 
-from PySide6.QtCore import (Qt, QTimer, QRectF, QPoint, QSize, QVariantAnimation,
+from PySide6.QtCore import (Qt, QTimer, QRectF, QPoint, QSize, QVariantAnimation, QCoreApplication,
                             QEasingCurve, Signal, QObject, QEvent)
 from PySide6.QtGui import (QColor, QPainter, QPainterPath, QRegion, QCursor, QFont,
                            QTextDocument, QTextOption)
@@ -164,6 +164,7 @@ class IslandWindow(QWidget):
         self.remind_text = ""  # 与原队列的“实际显示结束”接口兼容
         self.reminder = None
         self._reminder_view = None
+        self._reminder_scroll_programmatic = False
         self._response_failed = False
         self._remaining = 0.0
         self._last_tick = time.monotonic()
@@ -234,6 +235,10 @@ class IslandWindow(QWidget):
         self.todo_page, layout = self.page("待办")
         self.todo_count = self.hint("待处理", layout)
         self.todo_count.setStyleSheet(f"color: {TEXT}; font-weight: 600;")
+        self.todo_status = self.hint("", layout)
+        self.todo_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.todo_status.setAccessibleName("待办提醒暂停原因")
+        self.todo_status.hide()
         layout.addWidget(self.todos)
         self.todo_empty = self.hint("暂无待处理事项\n添加一条待办，提醒时间会显示在这里。", layout)
         self.todo_actions = QWidget()
@@ -285,6 +290,10 @@ class IslandWindow(QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         self.scroll.setWidget(self.body)
+        self.scroll.viewport().installEventFilter(self)
+        for bar in (self.scroll.horizontalScrollBar(), self.scroll.verticalScrollBar()):
+            bar.sliderMoved.connect(self._reminder_scroll_changed)
+            bar.actionTriggered.connect(self._reminder_scroll_changed)
         self.body.setAutoFillBackground(False)
         self.scroll.viewport().setAutoFillBackground(False)
         root.addWidget(self.scroll)
@@ -466,10 +475,13 @@ class IslandWindow(QWidget):
 
     def eventFilter(self, watched, event):
         kind = event.type()
+        if self.reminder is not None and kind == QEvent.Type.Wheel:
+            self._reminder_scroll_changed()
         if (self.reminder is not None and self._reminder_view is not None
                 and self.tabs.isAncestorOf(watched)
                 and kind in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress, QEvent.Type.Wheel)):
             self._reminder_view["expanded"] = True
+            self._reminder_view["scroll_changed"] = True
         if kind in (QEvent.Type.Hide, QEvent.Type.WindowDeactivate, QEvent.Type.UngrabMouse):
             self._cancel_position_gesture()
         if watched is self.header or watched is self:
@@ -598,6 +610,7 @@ class IslandWindow(QWidget):
     def _on_tab_changed(self, _index):
         if self.reminder is not None and self._reminder_view is not None:
             self._reminder_view["expanded"] = True
+            self._reminder_view["scroll_changed"] = True
         self.owner.refresh()
         self.place()
 
@@ -608,8 +621,25 @@ class IslandWindow(QWidget):
         # 同步当前几何后回填，避免插入/移除提醒卡把原页面拉到顶部。
         self.layout().activate()
         self.body.layout().activate()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
         self.scroll.horizontalScrollBar().setValue(position[0])
         self.scroll.verticalScrollBar().setValue(position[1])
+
+    def _reminder_scroll_changed(self, *_args):
+        if self._reminder_view is not None and not self._reminder_scroll_programmatic:
+            self._reminder_view["scroll_changed"] = True
+
+    def _reminder_controls_visible(self):
+        """送达和倒计时以提醒内容/按钮进入视口为准，不只检查岛窗口。"""
+        if not self.isVisible() or not self.expanded or not self.alert.isVisible():
+            return False
+        viewport = self.scroll.viewport()
+        area = viewport.rect()
+        for control in (self.alert_title, self.alert_text, self.know, self.later):
+            rect = control.rect().translated(control.mapTo(viewport, QPoint(0, 0)))
+            if rect.isEmpty() or not area.contains(rect):
+                return False
+        return True
 
     def toggle(self):
         self.set_expanded(not self.expanded)
@@ -638,11 +668,12 @@ class IslandWindow(QWidget):
                 or self._position_gesture is not None or self.owner._editing):
             return False
         was_expanded = self.expanded
-        self._reminder_view = {"expanded": was_expanded, "focus": QApplication.focusWidget()}
         position = self._scroll_position()
         if not was_expanded:
             # 仅自动从收起展开时导航；不会覆盖用户已打开的页面。
             self.tabs.setCurrentWidget(self.health_page if ctx["kind"] in ("water", "stand", "eyes") else self.todo_page)
+        self._reminder_view = {"expanded": was_expanded, "focus": QApplication.focusWidget(),
+                               "scroll": position, "page": self.tabs.currentWidget(), "scroll_changed": False}
         self.reminder = dict(ctx)
         self._response_failed = False
         self.remind_text = str(ctx["text"])
@@ -661,9 +692,12 @@ class IslandWindow(QWidget):
         self.alert_text.setToolTip(self.remind_text)
         self.alert.show()
         self.set_expanded(True)
-        if was_expanded:
-            self._restore_scroll(position)
-        delivered = self.isVisible() and bool(self.remind_text)
+        self._reminder_scroll_programmatic = True
+        try:
+            self._restore_scroll((0, 0))  # 提醒位于内容顶部；不切换用户已打开的页面。
+        finally:
+            self._reminder_scroll_programmatic = False
+        delivered = self._reminder_controls_visible() and bool(self.remind_text)
         if not delivered:
             self.clear_reminder()
         elif not TEST_MODE and ctx.get("sound", True):
@@ -673,6 +707,10 @@ class IslandWindow(QWidget):
     def clear_reminder(self, refresh=True):
         had_reminder = self.reminder is not None
         position = self._scroll_position()
+        view = self._reminder_view or {}
+        if (view.get("expanded") and not view.get("scroll_changed")
+                and view.get("page") is self.tabs.currentWidget()):
+            position = view.get("scroll", position)
         self.reminder = None
         self._reminder_view = None
         self._response_failed = False
@@ -691,7 +729,8 @@ class IslandWindow(QWidget):
         if self._position_gesture is not None:
             return  # 长按/拖动时提醒计时暂停，松手重新起算，不清理失败提醒。
         hovered = self.pointer_inside()
-        if self.reminder and not self._response_failed and not hovered and not self.isActiveWindow():
+        if (self.reminder and self._reminder_controls_visible() and not self._response_failed
+                and not hovered and not self.isActiveWindow()):
             self._remaining -= elapsed
             if self._remaining <= 0:
                 self.clear_reminder()
@@ -996,7 +1035,9 @@ class IslandController:
         self.window.todo_count.setText("待处理 %d 项%s" % (
             active_todos, " · 显示最近3项" if active_todos > 3 else ""))
         health_before = tuple(label.text() for pair in self.window.health_labels.values() for label in pair)
+        todo_status_before = self.window.todo_status.text()
         self._refresh_health_status()
+        todo_changed = todo_changed or todo_status_before != self.window.todo_status.text()
         health_changed = health_before != tuple(label.text() for pair in self.window.health_labels.values() for label in pair)
         self.window.set_header_summary("大肥鱼 · %s" % (
             REMIND_TITLES.get(self.window.reminder["kind"], "提醒") if self.window.reminder
@@ -1050,7 +1091,10 @@ class IslandController:
             secondary.setToolTip("今日显示为实际送达次数/每日上限；确认只表示收到，不代表完成健康活动。")
         todo_reason = ("提醒总开关关闭" if not status["enabled"] else
                        "待办提醒关闭" if not status["todo_on"] else status["pause_reason"])
-        self.window.todos.setToolTip("暂缓提醒：" + todo_reason if todo_reason else "待办提醒已开启")
+        self.window.todo_status.setText("暂缓提醒：" + todo_reason if todo_reason else "")
+        self.window.todo_status.setVisible(bool(todo_reason))
+        self.window.todo_status.setAccessibleDescription(self.window.todo_status.text())
+        self.window.todos.setToolTip("单击事项或用方向键选择后按 Enter，在桌宠中编辑。")
 
     def deliver(self, ctx):
         if not self.state.data["enabled"] or ctx["kind"] not in ISLAND_KINDS:
