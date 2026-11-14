@@ -964,10 +964,10 @@ class IslandController:
         if item is not None:
             return self.open_todo_manager(item["id"])
 
-    def open_todo_manager(self, todo_id=None, *, new=False):
+    def open_todo_manager(self, todo_id=None, *, new=False, kind="todo"):
         if self.todo_manager is None:
             self.todo_manager = TodoManagerWindow(self.app)
-        return self.todo_manager.present(todo_id, new=new)
+        return self.todo_manager.present(todo_id, new=new, kind=kind)
 
     def sync_todo_capture(self, hidden):
         if self.todo_manager is not None:

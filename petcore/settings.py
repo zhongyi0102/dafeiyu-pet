@@ -657,8 +657,9 @@ class SettingsWindow(QDialog):
 
         if 0 <= row < len(self.PAGES) and self.PAGES[row][0] == "island":
             self._refresh_island_controls()
-        if 0 <= row < len(self.PAGES) and self.PAGES[row][0] == "reminder" and hasattr(self, "sch_list"):
+        if 0 <= row < len(self.PAGES) and self.PAGES[row][0] == "reminder" and hasattr(self, "_rem_tabs"):
             self._refresh_reminder_controls()
+            self._refresh_remind_lists()
 
     # ---------- 通用小组件 ----------
     def _title(self, lay, text, desc=None):
@@ -1731,7 +1732,7 @@ class SettingsWindow(QDialog):
         _trow = QHBoxLayout()
         _trow.addWidget(self._feature_boxes["remind_todo"])
         _trow.addStretch(1)
-        self._open_todos_btn = QPushButton("打开待办管理")
+        self._open_todos_btn = QPushButton("管理待办")
         self._open_todos_btn.setToolTip("直接管理待办，不必启用灵动岛；不改变待办提醒开关")
         self._open_todos_btn.clicked.connect(lambda _=False: self.app._island.open_todo_manager())
         _trow.addWidget(self._open_todos_btn)
@@ -1748,21 +1749,14 @@ class SettingsWindow(QDialog):
             self.app.is_enabled("remind_schedule"))
         self._feature_boxes["remind_schedule"].toggled.connect(
             lambda on: self._on_rem_feature_changed("remind_schedule", on))
-        _sl.addWidget(self._feature_boxes["remind_schedule"])
-        _sl.addWidget(self._sub_hint(
-            "固定时刻提醒（如 12:00 吃饭）；可设每天 / 工作日 / 仅一次，"
-            "台词留空用默认。"))
-        self.sch_list = QListWidget()
-        self.sch_list.setFixedHeight(100)
-        _sl.addWidget(self.sch_list)
         _srow = QHBoxLayout()
-        for text, fn in (("添加", self._add_schedule_dialog),
-                         ("删除", self._remove_schedule_dialog),
-                         ("启用/停用", self._toggle_schedule_dialog)):
-            b = QPushButton(text)
-            b.clicked.connect(lambda _=False, f=fn: f())
-            _srow.addWidget(b)
+        _srow.addWidget(self._feature_boxes["remind_schedule"])
         _srow.addStretch(1)
+        self._open_schedules_btn = QPushButton("管理定时")
+        self._open_schedules_btn.setToolTip("复用待办管理中的定时分类；不改变原定时开关与气泡提醒")
+        self._open_schedules_btn.clicked.connect(
+            lambda _=False: self.app._island.open_todo_manager(kind="schedule"))
+        _srow.addWidget(self._open_schedules_btn)
         _sl.addLayout(_srow)
         self._rem_tabs.addTab(_sch_page, "定时")
 
@@ -1937,17 +1931,10 @@ class SettingsWindow(QDialog):
             control.selectAll()
 
     def _refresh_remind_lists(self):
-        """刷新定时列表与设置说明；待办仍由桌宠统一管理窗口编辑。"""
+        """只刷新分类条数；所有记录在同一个管理窗口编辑。"""
         try:
             ex = self.app._rem_extras()
             schs = ex.get("schedules") or []
-
-            self.sch_list.clear()
-            for it in schs:
-                mark = "" if it.get("enabled", True) else "⏸ "
-                rep = dict((k, l) for l, k in TODO_REPEATS).get(it.get("repeat"), "")
-                self.sch_list.addItem("%s%s  [%s %s]" % (mark, it.get("at"),
-                                                        rep, it.get("name", "")))
 
             # 标签标题带条数
             try:
@@ -1958,45 +1945,6 @@ class SettingsWindow(QDialog):
             self._refresh_reminder_summary()
         except Exception as ex:
             log("刷新定时列表/提醒设置失败: %s" % ex, logging.WARNING)
-
-    def _sel_schedule(self):
-        ex = self.app._rem_extras()
-        sch = ex.get("schedules") or []
-        r = self.sch_list.currentRow()
-        return sch[r] if 0 <= r < len(sch) else None
-
-    def _add_schedule_dialog(self):
-        name, ok = QInputDialog.getText(self, "添加定时提醒", "名称（如：吃饭）：")
-        if not ok or not name.strip():
-            return
-        at, ok2 = QInputDialog.getText(self, "时刻", "每天几点（HH:MM）：", text="12:00")
-        if not ok2:
-            return
-        at = _valid_hhmm(at, "12:00")
-        rep, ok3 = QInputDialog.getItem(self, "重复", "重复方式：",
-                                        [l for l, _k in TODO_REPEATS], 0, False)
-        if not ok3:
-            return
-        rk = dict((l, k) for l, k in TODO_REPEATS).get(rep, "daily")
-        line, ok4 = QInputDialog.getText(self, "台词", "提醒台词（留空用默认）：")
-        if not ok4:
-            line = ""
-        self.app.add_schedule(name.strip(), at, rk, line.strip())
-        self._refresh_remind_lists()
-
-    def _remove_schedule_dialog(self):
-        it = self._sel_schedule()
-        if not it:
-            return
-        self.app.remove_schedule(it.get("id"))
-        self._refresh_remind_lists()
-
-    def _toggle_schedule_dialog(self):
-        it = self._sel_schedule()
-        if not it:
-            return
-        self.app.toggle_schedule(it.get("id"))
-        self._refresh_remind_lists()
 
     # ---------- 余额页 ----------
     def _set_balance_provider(self, value):

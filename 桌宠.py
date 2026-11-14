@@ -1570,7 +1570,7 @@ class PetApp(QObject):
         try:
             island = getattr(self, "_island", None)
             if island is not None and island._editing:
-                return True, "待办编辑中"
+                return True, "提醒编辑中"
             if island is not None and island.active:
                 return True, "已有提醒显示中"
             pet = self.main_pet
@@ -2995,31 +2995,119 @@ class PetApp(QObject):
                 self.save_cfg()
                 return
 
-    def add_schedule(self, name, at, repeat="daily", line=""):
+    def schedule_is_presenting(self, sid):
+        pending = getattr(self, "_remind_pending", None)
+        if pending and pending.get("schedule_id") == sid:
+            return True
+        pet = self.main_pet
+        return bool(pet and pet.remind_text and pet.remind_schedule_id == sid)
+
+    @staticmethod
+    def _valid_schedule_edit(name, at, repeat, line, due_ts=None):
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 40:
+            return False
+        if not isinstance(line, str) or len(line) > 120:
+            return False
+        if at is not None:
+            try:
+                if (repeat not in ("once", "daily", "workday")
+                        or not re.fullmatch(r"[0-9]{2}:[0-9]{2}", at)):
+                    return False
+                datetime.datetime.strptime(at, "%H:%M")
+                if due_ts is not None and (not math.isfinite(float(due_ts)) or float(due_ts) <= 0):
+                    return False
+            except (TypeError, ValueError, OverflowError):
+                return False
+        return True
+
+    def add_schedule(self, name, at, repeat="daily", line="", *, due_ts=None):
+        if at is None or not self._valid_schedule_edit(name, at, repeat, line, due_ts):
+            return None
         ex = self._rem_extras()
-        sch = ex.get("schedules") or []
+        previous = ex.get("schedules")
+        sch = list(previous or [])
         if len(sch) >= TODO_MAX:
             return None
-        sid = "s%d" % int(time.time() * 1000 % 1000000)
-        sch.append({"id": sid, "name": (name or "定时提醒")[:40], "enabled": True,
-                    "repeat": repeat, "at": _valid_hhmm(at, "12:00"),
-                    "line": (line or "")[:120], "done": False,
-                    "next_due": self._next_due(_valid_hhmm(at, "12:00"), repeat)})
+        import uuid
+        sid = "s" + uuid.uuid4().hex[:20]
+        sch.append({"id": sid, "name": name.strip(), "enabled": True,
+                    "repeat": repeat, "at": at, "line": line, "done": False,
+                    "next_due": float(due_ts) if due_ts is not None else self._next_due(at, repeat)})
         ex["schedules"] = sch
-        self.save_cfg()
+        try:
+            saved = self.save_cfg()
+        except Exception:
+            saved = False
+        if not saved:
+            if previous is None:
+                ex.pop("schedules", None)
+            else:
+                ex["schedules"] = previous
+            return None
+        self.reminder_state_changed.emit()
         return sid
+
+    def edit_schedule(self, sid, name, line, *, due_ts=None, at=None, repeat=None):
+        """共用编辑入口，不迁移日程；仅改名称/台词时保留原周期和稍后。"""
+        if (due_ts is None and (at is not None or repeat is not None)) or (
+                due_ts is not None and at is None):
+            return False
+        if not self._valid_schedule_edit(name, at, repeat, line, due_ts):
+            return False
+        if due_ts is not None and self.schedule_is_presenting(sid):
+            return False
+        for item in self._rem_extras().get("schedules") or []:
+            if item.get("id") != sid:
+                continue
+            previous = dict(item)
+            item.update(name=name.strip(), line=line)
+            if due_ts is not None:
+                item.update(next_due=float(due_ts), at=at, repeat=repeat, done=False)
+                item.pop("snoozed_until", None)
+            try:
+                saved = self.save_cfg()
+            except Exception:
+                saved = False
+            if not saved:
+                item.clear()
+                item.update(previous)
+                return False
+            self.reminder_state_changed.emit()
+            return True
+        return False
 
     def remove_schedule(self, sid):
         ex = self._rem_extras()
-        ex["schedules"] = [x for x in (ex.get("schedules") or []) if x.get("id") != sid]
-        self.save_cfg()
+        previous = ex.get("schedules") or []
+        if not any(x.get("id") == sid for x in previous):
+            return False
+        ex["schedules"] = [x for x in previous if x.get("id") != sid]
+        try:
+            saved = self.save_cfg()
+        except Exception:
+            saved = False
+        if not saved:
+            ex["schedules"] = previous
+            return False
+        self.reminder_state_changed.emit()
+        return True
 
     def toggle_schedule(self, sid, enabled=None):
         for it in (self._rem_extras().get("schedules") or []):
             if it.get("id") == sid:
+                previous = dict(it)
                 it["enabled"] = (not it.get("enabled", True)) if enabled is None else bool(enabled)
-                self.save_cfg()
-                return
+                try:
+                    saved = self.save_cfg()
+                except Exception:
+                    saved = False
+                if not saved:
+                    it.clear()
+                    it.update(previous)
+                    return False
+                self.reminder_state_changed.emit()
+                return True
+        return False
 
     # ---- 聊天里「提醒我 X 分钟后 xxx」 ----
     _REMIND_CHAT_RE = re.compile(
