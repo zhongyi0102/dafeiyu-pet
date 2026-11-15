@@ -5471,6 +5471,7 @@ class SettingsWindow(QDialog):
         lab.setAlignment(Qt.AlignmentFlag.AlignRight
                          | Qt.AlignmentFlag.AlignVCenter)
         lab.setStyleSheet("color:#5686fe;font-size:12px;")
+        self._pro_fire_prob_label = lab
         h.addWidget(s, 1)
         h.addWidget(lab, 0)
         sec.body_add(self._pro_form_row(label, wrap, desc))
@@ -5537,7 +5538,8 @@ class SettingsWindow(QDialog):
             w = it.widget()
             if w is not None:
                 w.deleteLater()
-        self._pro_sessions = [dict(s) for s in sessions]
+        self._pro_sessions = copy.deepcopy(sessions)
+        self._pro_session_controls = []
         for idx, s in enumerate(self._pro_sessions):
             row = QWidget()
             h = QHBoxLayout(row)
@@ -5578,6 +5580,7 @@ class SettingsWindow(QDialog):
 
             # ---- 星期：7 个紧凑切换按钮 ----
             days = set(s.get("days") or [])
+            day_buttons = []
             for di, dn in enumerate(("一", "二", "三", "四", "五", "六", "日")):
                 b = QPushButton(dn)
                 b.setCheckable(True)
@@ -5591,6 +5594,7 @@ class SettingsWindow(QDialog):
                     "border:1px solid #5686fe;}")
                 b.toggled.connect(
                     lambda on, i=idx, d=di: self._pro_toggle_day(i, d, on))
+                day_buttons.append(b)
                 h.addWidget(b)
 
             h.addStretch(1)
@@ -5604,6 +5608,7 @@ class SettingsWindow(QDialog):
             en.editingFinished.connect(
                 lambda i=idx, w=en: self._pro_set_session_time(i, "end", w.text()))
             self._pro_sessions_lay.addWidget(row)
+            self._pro_session_controls.append((st, en, day_buttons))
 
     @staticmethod
     def _pro_time_state(start, end):
@@ -5632,97 +5637,151 @@ class SettingsWindow(QDialog):
     def _pro_toggle_day(self, idx, day, on):
         if idx >= len(getattr(self, "_pro_sessions", [])):
             return
-        days = set(self._pro_sessions[idx].get("days") or [])
+        sessions = copy.deepcopy(self._pro_sessions)
+        days = set(sessions[idx].get("days") or [])
         if on:
             days.add(day)
         else:
             days.discard(day)
-        self._pro_sessions[idx]["days"] = sorted(days)
-        self._pro_save({"sessions": self._pro_sessions})
+        sessions[idx]["days"] = sorted(days)
+        if not self._pro_save({"sessions": sessions}):
+            return False
+        self._pro_sessions = copy.deepcopy(self.app.proactive_cfg()["sessions"])
+        return True
 
     def _pro_set_session_time(self, idx, key, text):
         if idx >= len(getattr(self, "_pro_sessions", [])):
             return
         t = (text or "").strip()
         if not re.match(r"^\d{1,2}:\d{2}$", t):
-            # 还原
-            self._pro_render_sessions(self._pro_sessions)
-            return
+            self._pro_save_error("时间格式应为 HH:MM，输入已保留。")
+            return False
         hh, mm = t.split(":")
+        if int(hh) > 23 or int(mm) > 59:
+            self._pro_save_error("时间应为 00:00–23:59，输入已保留。")
+            return False
         t = "%02d:%02d" % (int(hh), int(mm))
         # 结束时间 == 开始时间：禁止保存（检测逻辑会跳过该段）
         other_key = "end" if key == "start" else "start"
         other = str(self._pro_sessions[idx].get(other_key) or "")
         if t == other:
-            log("[设置] 时间段开始/结束相同，已还原")
-            self._pro_render_sessions(self._pro_sessions)
-            return
-        self._pro_sessions[idx][key] = t
-        self._pro_save({"sessions": self._pro_sessions})
+            self._pro_save_error("开始和结束时间不能相同，输入已保留。")
+            return False
+        sessions = copy.deepcopy(self._pro_sessions)
+        sessions[idx][key] = t
+        if not self._pro_save({"sessions": sessions}):
+            return False
+        self._pro_sessions = copy.deepcopy(self.app.proactive_cfg()["sessions"])
         self._pro_render_sessions(self._pro_sessions)
+        return True
 
     def _pro_add_session(self):
-        cur = list(getattr(self, "_pro_sessions", []) or [])
+        cur = copy.deepcopy(getattr(self, "_pro_sessions", []) or [])
         cur.append({"start": "09:00", "end": "18:00", "days": [0, 1, 2, 3, 4]})
-        self._pro_save({"sessions": cur})
-        self._pro_render_sessions(cur)
+        if not self._pro_save({"sessions": cur}):
+            return False
+        self._pro_render_sessions(self.app.proactive_cfg()["sessions"])
+        return True
 
     def _pro_del_session(self, idx):
-        cur = list(getattr(self, "_pro_sessions", []) or [])
+        cur = copy.deepcopy(getattr(self, "_pro_sessions", []) or [])
         if 0 <= idx < len(cur):
             cur.pop(idx)
         if not cur:
             cur = [{"start": "09:00", "end": "18:00", "days": [0, 1, 2, 3, 4]}]
-        self._pro_save({"sessions": cur})
-        self._pro_render_sessions(cur)
+        if not self._pro_save({"sessions": cur}):
+            return False
+        self._pro_render_sessions(self.app.proactive_cfg()["sessions"])
+        return True
 
     # ---- 保存 ----
     def _pro_save(self, patch):
         try:
-            self.app.save_proactive_cfg(patch)
+            saved = self.app.save_proactive_cfg(patch)
+            if saved is False:
+                self._pro_sync_values()
+                self._pro_save_error()
+                return False
+            self._setting_feedback(True)
             self._pro_refresh_status()
+            return True
         except Exception as ex:
-            log("[设置] 保存主动搭话配置失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
+            log("[设置] 保存主动搭话配置失败: %s" % type(ex).__name__, logging.WARNING)
+            self._pro_sync_values()
+            self._pro_save_error()
+            return False
+
+    def _pro_save_error(self, message="保存失败，原主动搭话设置仍生效；文本输入已保留，请重试。"):
+        self._setting_feedback(False, message)
+        self._pro_status.setText(message)
+        self._pro_status.setStyleSheet("color:#c0392b;font-size:11px;")
+        self._pro_status.setWordWrap(True)
+
+    def _pro_sync_values(self):
+        """失败只恢复开关/数值/星期，不重建时间行或覆盖文本草稿。"""
+        cfg = self.app.proactive_cfg()
+        controls = [(self._pro_enable_box, cfg["enabled"], "setChecked"),
+                    (self._pro_welcome, cfg["welcome_enabled"], "setChecked"),
+                    (self._pro_send_title, cfg["send_title"], "setChecked"),
+                    (self._pro_idle, cfg["idle_min"], "setValue"),
+                    (self._pro_away, cfg["away_min"], "setValue"),
+                    (self._pro_cool, cfg["cooldown_min"], "setValue"),
+                    (self._pro_daily, cfg["daily_max"], "setValue"),
+                    (self._pro_fire_prob, round(cfg["fire_prob"] * 100), "setValue"),
+                    (self._pro_test_real, self.app.cfg.get("proactive_test_real")
+                     if isinstance(self.app.cfg.get("proactive_test_real"), bool) else True, "setChecked")]
+        for session, (_start, _end, buttons) in zip(cfg["sessions"], self._pro_session_controls):
+            controls.extend((button, day in session["days"], "setChecked") for day, button in enumerate(buttons))
+        for widget, value, setter in controls:
+            blocked = widget.blockSignals(True)
+            getattr(widget, setter)(value)
+            widget.blockSignals(blocked)
+        self._pro_fire_prob_label.setText("%d%%" % self._pro_fire_prob.value())
 
     def _pro_set_private(self, words):
-        self._pro_save({"private_words": words})
+        return self._pro_save({"private_words": words})
 
     def _pro_set_skip(self, words):
-        self._pro_save({"skip_words": words})
+        return self._pro_save({"skip_words": words})
 
     def _pro_on_prompt_edited(self):
-        self._pro_save({"prompt": self._pro_prompt.toPlainText()})
+        return self._pro_save({"prompt": self._pro_prompt.toPlainText()})
 
     def _pro_reset_skip(self):
         import proactive as _P
-        self._pro_save({"skip_words": list(_P.DEFAULT_SKIP_WORDS)})
+        if not self._pro_save({"skip_words": list(_P.DEFAULT_SKIP_WORDS)}):
+            return False
         self._pro_skip.blockSignals(True)
         self._pro_skip.setPlainText("\n".join(_P.DEFAULT_SKIP_WORDS))
         self._pro_skip.blockSignals(False)
+        return True
 
     def _pro_reset_prompt(self):
         import proactive as _P
+        if not self._pro_save({"prompt": _P.DEFAULT_PROMPT}):
+            return False
         self._pro_prompt.blockSignals(True)
         self._pro_prompt.setPlainText(_P.DEFAULT_PROMPT)
         self._pro_prompt.blockSignals(False)
-        self._pro_save({"prompt": _P.DEFAULT_PROMPT})
+        return True
 
     def _pro_reset_welcome(self):
         import proactive as _P
+        if not self._pro_save({"welcome_prompt": _P.DEFAULT_WELCOME_PROMPT}):
+            return False
         self._pro_welcome_prompt.blockSignals(True)
         self._pro_welcome_prompt.setPlainText(_P.DEFAULT_WELCOME_PROMPT)
         self._pro_welcome_prompt.blockSignals(False)
-        self._pro_save({"welcome_prompt": _P.DEFAULT_WELCOME_PROMPT})
+        return True
 
     # ---- 测试按钮 ----
     def _pro_set_test_real(self, on):
-        try:
-            self.app.cfg["proactive_test_real"] = bool(on)
-            self.app.save_cfg()
-        except Exception as ex:
-            log("[设置] 保存测试弹气泡开关失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
+        if not self._save_settings({"proactive_test_real": bool(on)}):
+            self._pro_sync_values()
+            self._pro_save_error()
+            return False
+        self._pro_refresh_status()
+        return True
 
     def _pro_set_test_out(self, text, color="#2f3542"):
         try:

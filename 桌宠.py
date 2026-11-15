@@ -5,6 +5,7 @@
 聊天时只禁用移动，呼吸/摇摆/小动作正常
 """
 import base64
+import copy
 import ctypes
 import datetime
 import html
@@ -888,11 +889,11 @@ class PetApp(QObject):
 
     def save_proactive_cfg(self, patch=None):
         """写「主动搭话」配置（patch 为要合并的字段）。"""
-        cur = self.proactive_cfg()
+        cur = copy.deepcopy(self.proactive_cfg())
         if isinstance(patch, dict):
-            cur.update(patch)
-        self.cfg["proactive_ai"] = PRO.normalize_cfg(cur)
-        self.save_cfg()
+            cur.update(copy.deepcopy(patch))
+        if not self.save_settings_changes({"proactive_ai": PRO.normalize_cfg(cur)}):
+            return False
         return self.cfg["proactive_ai"]
 
     def _proactive_own_hwnds(self):
