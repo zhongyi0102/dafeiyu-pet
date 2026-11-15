@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QSystemTrayIcon,
                                QAbstractItemView, QFormLayout, QTabWidget, QGridLayout)
 
 from petcore.consts import *          # noqa: F401,F403
+from petcore.form_layout import form_sizing_qss
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
                             _FRAME_CACHE, _CHAT_THEME, _CHAT_CODE_RE,
@@ -306,14 +307,15 @@ class _FieldDialog(QDialog):
         row = QHBoxLayout()
         row.setSpacing(6)
         self.edit = QLineEdit(value or "")
-        self.edit.setFixedHeight(30)
+        self.edit.setMinimumHeight(30)
         if password:
             self.edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.edit.textChanged.connect(self._clear_error)
         row.addWidget(self.edit, 1)
         if password:
             self._eye = QPushButton("显示")
-            self._eye.setFixedSize(52, 30)
+            self._eye.setFixedWidth(52)
+            self._eye.setMinimumHeight(30)
             self._eye.setToolTip("显示 / 隐藏")
             self._eye.clicked.connect(self._toggle_echo)
             row.addWidget(self._eye)
@@ -509,6 +511,7 @@ class SettingsWindow(QDialog):
         if page:
             self._select_page(page)
         self.reload()
+        self.setStyleSheet(self.styleSheet() + form_sizing_qss())
         # 宠物显示状态变化 → 只刷新宠物页
         try:
             self.app.pet_state_changed.connect(self._on_pet_state_changed)
@@ -978,6 +981,14 @@ class SettingsWindow(QDialog):
         """创建一个可点击的说明图标：点开弹出 text。"""
         b = QPushButton("i")
         b.setObjectName("DialogInfoBtn")
+        # 图标会被移入人设等弹窗；局部零内边距不能依赖原父窗口的样式。
+        t = _CHAT_THEME or {}
+        b.setStyleSheet(
+            "QPushButton#DialogInfoBtn { padding: 0; font-size: 12px; font-weight: 700;"
+            "border: 1px solid %s; border-radius: %dpx; background: %s; color: %s; }"
+            "QPushButton#DialogInfoBtn:hover { background: %s; color: %s; }"
+            % (t.get("border", "#e4e7ef"), size // 2, t.get("focus_bg", "#eef0fd"),
+               t.get("sub", "#8a8f9c"), t.get("accent", "#5686fe"), t.get("accent_fg", "#ffffff")))
         b.setFixedSize(size, size)
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.setToolTip(text)
@@ -1767,6 +1778,7 @@ class SettingsWindow(QDialog):
         _hbody = self._health_section.body_layout
 
         _uni = QPushButton("统一间隔…")
+        _uni.setStyleSheet("QPushButton { padding: 2px 8px; }")
         _uni.setToolTip("把喝水 / 起身 / 护眼三个间隔一次改成同一个值")
         _uni.clicked.connect(self._unify_reminder_interval)
         self._health_section._header.layout().addWidget(_uni)
@@ -2124,7 +2136,7 @@ class SettingsWindow(QDialog):
         # 1) 聊天 Key（密码 + 显示/隐藏）
         self.chat_key = QLineEdit()
         self.chat_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.chat_key.setFixedHeight(_rowh)
+        self.chat_key.setMinimumHeight(_rowh)
         self.chat_key.textChanged.connect(self._on_chat_key_changed)
         _ckw = QWidget()
         _ckh = QHBoxLayout(_ckw)
@@ -2132,7 +2144,8 @@ class SettingsWindow(QDialog):
         _ckh.setSpacing(6)
         _ckh.addWidget(self.chat_key, 1)
         self._chat_eye_btn = QPushButton("显示")
-        self._chat_eye_btn.setFixedSize(52, _rowh)
+        self._chat_eye_btn.setFixedWidth(52)
+        self._chat_eye_btn.setMinimumHeight(_rowh)
         self._chat_eye_btn.setToolTip("显示 / 隐藏 Key")
         self._chat_eye_btn.clicked.connect(self._toggle_chat_key)
         _ckh.addWidget(self._chat_eye_btn, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -2142,7 +2155,7 @@ class SettingsWindow(QDialog):
         self.chat_base = QLineEdit()
         self.chat_base.setPlaceholderText(
             "留空自动识别，或用中转站/自定义地址（如 https://xxx.com/v1）")
-        self.chat_base.setFixedHeight(_rowh)
+        self.chat_base.setMinimumHeight(_rowh)
         self.chat_base.editingFinished.connect(self._on_chat_base_edited)
         _cf.addRow("接口地址", self.chat_base)
 
@@ -2150,12 +2163,11 @@ class SettingsWindow(QDialog):
         self.chat_model = QComboBox()
         self.chat_model.setEditable(True)
         self.chat_model.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.chat_model.setFixedHeight(_rowh)
-        # 模型名较长（如 gemini-3.8-flash-tiered），给足宽度避免显示不全
-        self.chat_model.setMinimumWidth(280)
+        self.chat_model.setMinimumHeight(_rowh)
+        self.chat_model.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.chat_model.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.chat_model.setMinimumContentsLength(24)
+        self.chat_model.setMinimumContentsLength(0)
         self.chat_model.currentIndexChanged.connect(self._on_chat_model_changed)
         self.chat_model.editTextChanged.connect(self._on_chat_model_changed)
         _cf.addRow("聊天模型", self.chat_model)
@@ -2225,7 +2237,7 @@ class SettingsWindow(QDialog):
         _brow.addWidget(QLabel("余额"))
         bc = self.app._balance_cfg()
         self._balance_provider_box = QComboBox()
-        self._balance_provider_box.setFixedHeight(26)
+        self._balance_provider_box.setMinimumHeight(26)
         for _txt, _val in (("两家同时查", "auto"),
                            ("只查 DeepSeek", "deepseek"),
                            ("只查智谱", "zhipu")):
@@ -2277,7 +2289,7 @@ class SettingsWindow(QDialog):
         # 1) 视觉 Key（占满整行，右侧只留「显示/隐藏」）
         self.vision_key = QLineEdit()
         self.vision_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.vision_key.setFixedHeight(_rowh)
+        self.vision_key.setMinimumHeight(_rowh)
         self.vision_key.textChanged.connect(self._on_vision_key_changed)
 
         _keywrap = QWidget()
@@ -2286,7 +2298,9 @@ class SettingsWindow(QDialog):
         _kh.setSpacing(6)
         _kh.addWidget(self.vision_key, 1)
         self._eye_btn = QPushButton("显示")
-        self._eye_btn.setFixedSize(52, _rowh)
+        self._eye_btn.setFixedWidth(52)
+        self._eye_btn.setMinimumHeight(_rowh)
+        self._eye_btn.resize(52, _rowh)  # 未布局时保持原初始尺寸，显示后仍允许字体驱动增高。
         self._eye_btn.setToolTip("显示 / 隐藏 Key")
         self._eye_btn.clicked.connect(self._toggle_vision_key)
         _kh.addWidget(self._eye_btn, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -2296,7 +2310,7 @@ class SettingsWindow(QDialog):
         self.vision_base = QLineEdit()
         self.vision_base.setPlaceholderText(
             "留空自动识别，或用中转站/自定义地址（如 https://xxx.com/v1）")
-        self.vision_base.setFixedHeight(_rowh)
+        self.vision_base.setMinimumHeight(_rowh)
         self.vision_base.editingFinished.connect(self._on_vision_base_edited)
         form.addRow("接口地址", self.vision_base)
 
@@ -2304,12 +2318,11 @@ class SettingsWindow(QDialog):
         self.vision_model = QComboBox()
         self.vision_model.setEditable(True)   # 允许手填模型名
         self.vision_model.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.vision_model.setFixedHeight(_rowh)
-        # 模型名较长，给足宽度避免显示不全
-        self.vision_model.setMinimumWidth(280)
+        self.vision_model.setMinimumHeight(_rowh)
+        self.vision_model.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.vision_model.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.vision_model.setMinimumContentsLength(24)
+        self.vision_model.setMinimumContentsLength(0)
         self.vision_model.currentIndexChanged.connect(self._on_vision_model_changed)
         # 可编辑：手输模型名时也要立即保存
         self.vision_model.editTextChanged.connect(self._on_vision_model_changed)
@@ -2317,7 +2330,7 @@ class SettingsWindow(QDialog):
 
         # 4) 描述风格
         self.vision_style = QComboBox()
-        self.vision_style.setFixedHeight(_rowh)
+        self.vision_style.setMinimumHeight(_rowh)
         for _txt, _val in VISION_STYLE_CHOICES:
             self.vision_style.addItem(_txt, _val)
         self.vision_style.currentIndexChanged.connect(self._on_vision_style_changed)
@@ -4240,7 +4253,7 @@ class SettingsWindow(QDialog):
         self._bd_month.setRange(1, 12)
         self._bd_month.setSuffix(" 月")
         self._bd_month.setFixedWidth(84)      # 保证「12 月」完整显示
-        self._bd_month.setFixedHeight(_BD_H)
+        self._bd_month.setMinimumHeight(_BD_H)
         self._bd_month.setAlignment(Qt.AlignmentFlag.AlignRight
                                     | Qt.AlignmentFlag.AlignVCenter)
         self._bd_month.valueChanged.connect(self._on_bd_month_changed)
@@ -4249,18 +4262,18 @@ class SettingsWindow(QDialog):
         self._bd_day.setRange(1, 31)
         self._bd_day.setSuffix(" 日")         # 与月对称
         self._bd_day.setFixedWidth(84)        # 保证「12 日」完整显示
-        self._bd_day.setFixedHeight(_BD_H)
+        self._bd_day.setMinimumHeight(_BD_H)
         self._bd_day.setAlignment(Qt.AlignmentFlag.AlignRight
                                   | Qt.AlignmentFlag.AlignVCenter)
         _be.addWidget(self._bd_day)
         _bd_save = QPushButton("保存")
         _bd_save.setFixedWidth(64)
-        _bd_save.setFixedHeight(_BD_H)        # 与数字框等高
+        _bd_save.setMinimumHeight(_BD_H)
         _bd_save.clicked.connect(self._save_birthday_inline)
         _be.addWidget(_bd_save)
         _bd_cancel = QPushButton("取消")
         _bd_cancel.setFixedWidth(64)
-        _bd_cancel.setFixedHeight(_BD_H)      # 与数字框等高
+        _bd_cancel.setMinimumHeight(_BD_H)
         _bd_cancel.clicked.connect(self._hide_birthday_editor)
         _be.addWidget(_bd_cancel)
         _be.addStretch(1)
@@ -4922,7 +4935,9 @@ class SettingsWindow(QDialog):
         self._voice_engine.currentIndexChanged.connect(
             lambda _i: self._set_voice({
                 "engine": self._voice_engine.currentData()}))
-        self._voice_engine.setFixedHeight(30)
+        self._voice_engine.setMinimumHeight(30)
+        self._voice_engine.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._voice_engine.setMinimumContentsLength(0)
         erow.addWidget(self._voice_engine, 1)
         lay.addLayout(erow)
         lay.addWidget(self._sub_hint(
@@ -4938,7 +4953,7 @@ class SettingsWindow(QDialog):
         lab.setFixedWidth(76)
         row.addWidget(lab)
         self._voice_url = QLineEdit(str(cfg.get("url") or ""))
-        self._voice_url.setFixedHeight(30)
+        self._voice_url.setMinimumHeight(30)
         self._voice_url.editingFinished.connect(
             lambda: self._set_voice({"url": self._voice_url.text().strip()}))
         row.addWidget(self._voice_url, 1)
@@ -4953,7 +4968,7 @@ class SettingsWindow(QDialog):
         glab.setFixedWidth(76)
         grow.addWidget(glab)
         self._voice_gpt_url = QLineEdit(str(cfg.get("gpt_url") or ""))
-        self._voice_gpt_url.setFixedHeight(30)
+        self._voice_gpt_url.setMinimumHeight(30)
         self._voice_gpt_url.editingFinished.connect(
             lambda: self._set_voice(
                 {"gpt_url": self._voice_gpt_url.text().strip()}))
@@ -5589,7 +5604,7 @@ class SettingsWindow(QDialog):
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
                 b.setStyleSheet(
                     "QPushButton{border:1px solid #dfe3ec;border-radius:4px;"
-                    "font-size:11px;background:#ffffff;color:#5a6070;}"
+                    "font-size:11px;background:#ffffff;color:#5a6070;padding:0;}"
                     "QPushButton:checked{background:#5686fe;color:#ffffff;"
                     "border:1px solid #5686fe;}")
                 b.toggled.connect(

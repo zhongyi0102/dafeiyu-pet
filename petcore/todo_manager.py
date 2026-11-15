@@ -984,7 +984,8 @@ class TodoManagerWindow(QDialog):
         values["bg"] = theme.get("window", "#f5f5f5")
         values["sub"] = todo_muted_color(theme)
         values["error"] = theme.get("error_fg", values["fg"])
-        self.setStyleSheet(consts.theme_qss(theme) + """
+        from petcore.form_layout import form_sizing_qss
+        self.setStyleSheet(consts.theme_qss(theme) + form_sizing_qss() + """
             QDialog { background: %(bg)s; color: %(fg)s; }
             QLabel { color: %(fg)s; background: transparent; }
             QLabel[todoTone="muted"] { color: %(sub)s; font-size: 12px; }
