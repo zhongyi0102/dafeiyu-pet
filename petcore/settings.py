@@ -5,6 +5,7 @@
 通过 `self.app`（PetApp）访问应用级功能。
 """
 import datetime
+import copy
 import json
 import logging
 import math
@@ -2615,11 +2616,12 @@ class SettingsWindow(QDialog):
             saved = text[:8000]
         ls = self._vision_cfg_dict()
         ls["vision_system"] = saved
-        self.app.cfg["look_screen"] = ls
-        self.app.save_cfg()
+        if not self._save_vision_changes(ls):
+            return False
         self._on_vision_rule_edited()
         self._set_vision_status(
             "✓ 已保存（跟随默认）" if not saved else "✓ 已保存自定义规则", "ok")
+        return True
 
 
     def _reset_vision_rule(self, ask=True):
@@ -2636,8 +2638,8 @@ class SettingsWindow(QDialog):
         # 清空副本
         ls = self._vision_cfg_dict()
         ls["vision_system"] = ""
-        self.app.cfg["look_screen"] = ls
-        self.app.save_cfg()
+        if not self._save_vision_changes(ls):
+            return False
         # 界面回填最新默认值
         self.vision_rule_edit.blockSignals(True)
         self.vision_rule_edit.setPlainText(VISION_SYSTEM_DEFAULT)
@@ -2646,6 +2648,7 @@ class SettingsWindow(QDialog):
         if ask:
             self._set_vision_status(
                 "✓ 已恢复默认（副本已清除，将跟随新版默认）", "ok")
+        return True
 
 
     def _chat_cfg_dict(self):
@@ -2757,13 +2760,12 @@ class SettingsWindow(QDialog):
         """手动改视觉接口地址：立即写配置。"""
         try:
             base = (self.vision_base.text() or "").strip()
-            ls = self.app.cfg.get("look_screen")
-            if not isinstance(ls, dict):
-                ls = {}
+            ls = self._vision_cfg_dict()
             ls["vision_base"] = base[:300]
-            self.app.cfg["look_screen"] = ls
-            self.app.save_cfg()
+            if not self._save_vision_changes(ls):
+                return False
             log("[视觉] 接口地址改为：%s" % (base or "(留空自动识别)"))
+            return True
         except Exception as ex:
             log("[视觉] 保存地址失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
@@ -3077,10 +3079,44 @@ class SettingsWindow(QDialog):
         ls = self.app.cfg.get("look_screen")
         if not isinstance(ls, dict):
             ls = {}
+        else:
+            ls = copy.deepcopy(ls)  # 待写副本：补字段/改值不能污染原对象。
         for k in ("vision_key", "vision_base", "vision_model"):
             if not isinstance(ls.get(k), str):
                 ls[k] = ""
         return ls
+
+    def _save_vision_changes(self, ls):
+        if not self._save_settings({"look_screen": ls}):
+            self._sync_vision_value_controls()
+            self._set_vision_status("保存失败，原视觉设置仍生效；文本输入已保留，请重试。", "err")
+            return False
+        return True
+
+    def _sync_vision_value_controls(self):
+        """只回填已确认的值控件，不覆盖Key/地址/模型/规则草稿。"""
+        filling = getattr(self, "_vision_filling", False)
+        self._vision_filling = True
+        try:
+            ls = self._vision_cfg_dict()
+            index = self.vision_style.findData(self._vision_style_value())
+            controls = [(self.vision_style, index, "setCurrentIndex")]
+            side, quality, timeout = self.app._vision_limits()
+            for slider, box, value in ((self.vision_tokens_slider, self.vision_tokens_spin, self._vision_tokens_value()),
+                                       (self.vision_side_slider, self.vision_side_spin, side),
+                                       (self.vision_quality_slider, self.vision_quality_spin, quality)):
+                controls.extend(((slider, value, "setValue"), (box, value, "setValue")))
+            controls.extend(((self.vision_timeout_spin, timeout, "setValue"),
+                             (self._vision_save_desc, bool(ls.get("save_desc", False)), "setChecked"),
+                             (self._vision_save_shot, bool(ls.get("save_shot", False)), "setChecked")))
+            for widget, value, setter in controls:
+                blocked = widget.blockSignals(True)
+                getattr(widget, setter)(value)
+                widget.blockSignals(blocked)
+            self._refresh_vision_style_hint()
+            self._refresh_advanced_summary()
+        finally:
+            self._vision_filling = filling
 
 
     def _style_from_widget(self):
@@ -3099,18 +3135,18 @@ class SettingsWindow(QDialog):
         """保存「是否把屏幕描述写进聊天记录」。"""
         ls = self._vision_cfg_dict()
         ls["save_desc"] = bool(on)
-        self.app.cfg["look_screen"] = ls
-        self.app.save_cfg()
+        return self._save_vision_changes(ls)
 
 
     def _set_vision_save_shot(self, on):
         """保存截图原图开关：写入 look_screen.save_shot。"""
         ls = self._vision_cfg_dict()
         ls["save_shot"] = bool(on)
-        self.app.cfg["look_screen"] = ls
-        self.app.save_cfg()
+        if not self._save_vision_changes(ls):
+            return False
         self._set_vision_status(
             "✓ 已%s把截图原图存进聊天记录" % ("开启" if on else "关闭"), "ok")
+        return True
 
     def _on_vision_limit_changed(self, key, value):
         """三项限制（最长边/质量/超时）改动后立即保存。"""
@@ -3118,9 +3154,10 @@ class SettingsWindow(QDialog):
             return
         ls = self._vision_cfg_dict()
         ls[key] = int(value)
-        self.app.cfg["look_screen"] = ls
-        self.app.save_cfg()
+        if not self._save_vision_changes(ls):
+            return False
         self._refresh_advanced_summary()
+        return True
 
     def _limits_from_widget(self):
         """从控件读三项限制（保存时用）。"""
@@ -3199,8 +3236,7 @@ class SettingsWindow(QDialog):
         ls["vision_key"] = (self.vision_key.text() or "").strip()[:300]
         ls["vision_base"] = (self.vision_base.text() or "").strip()[:300]
         ls["vision_model"] = (self.vision_model.currentText() or "").strip()[:200]
-        self.app.cfg["look_screen"] = ls
-        self.app.save_cfg()
+        return self._save_vision_changes(ls)
 
 
     def _vision_fill_from_cfg(self):
@@ -3294,15 +3330,23 @@ class SettingsWindow(QDialog):
         """切换描述风格：立即保存并刷新灰字。"""
         if getattr(self, "_vision_filling", False):
             return
-        self._save_vision_extra()
+        ls = self._vision_cfg_dict()
+        ls["style"] = self._style_from_widget()
+        if not self._save_vision_changes(ls):
+            return False
         self._refresh_vision_style_hint()
+        return True
 
     def _on_vision_tokens_changed(self, value):
         """改单次上限：立即保存。"""
         if getattr(self, "_vision_filling", False):
             return
-        self._save_vision_extra()
+        ls = self._vision_cfg_dict()
+        ls["max_tokens"] = self._tokens_from_widget()
+        if not self._save_vision_changes(ls):
+            return False
         self._refresh_advanced_summary()
+        return True
 
 
     def _on_vision_model_changed(self, *_a):
@@ -3322,10 +3366,11 @@ class SettingsWindow(QDialog):
                 ls["vision_key"] = key[:300]
             if base:
                 ls["vision_base"] = base[:300]
-            self.app.cfg["look_screen"] = ls
-            self.app.save_cfg()
+            if not self._save_vision_changes(ls):
+                return False
             self._set_vision_status("✓ 模型已保存：%s" % model, "ok")
         self._refresh_vision_model_hint()
+        return True
 
 
     def _restore_vision_status(self):
@@ -3373,8 +3418,8 @@ class SettingsWindow(QDialog):
         ls["max_side"] = _side
         ls["quality"] = _qual
         ls["timeout"] = _tout
-        self.app.cfg["look_screen"] = ls
-        self.app.save_cfg()
+        if not self._save_vision_changes(ls):
+            return False
         self._set_vision_status("✓ 已保存：%s @ %s" % (model, base), "ok")
         self.app.say_main("视觉配置已保存")
         self._refresh_vision_summary()
@@ -3405,15 +3450,9 @@ class SettingsWindow(QDialog):
 
     def _clear_vision_cfg(self):
         """清空 Key、地址、模型；**不重置**规则/风格/上限/三项限制。"""
-        if getattr(self, "_vision_testing", False):
-            self._reset_vision_test_ui()
-        self._vision_filling = True
-        self.vision_key.clear()
-        self.vision_base.clear()
-        self._fill_vision_models([])
-        self._vision_filling = False
         _side, _qual, _tout = self._limits_from_widget()
-        self.app.cfg["look_screen"] = {
+        ls = self._vision_cfg_dict()
+        ls.update({
             "vision_key": "", "vision_base": "", "vision_model": "",
             # 这些不重置（识别规则也不清）
             "vision_system": self._rule_from_widget(),
@@ -3422,10 +3461,19 @@ class SettingsWindow(QDialog):
             "max_side": _side,
             "quality": _qual,
             "timeout": _tout,
-        }
-        self.app.save_cfg()
+        })
+        if not self._save_vision_changes(ls):
+            return False
+        if getattr(self, "_vision_testing", False):
+            self._reset_vision_test_ui()
+        self._vision_filling = True
+        self.vision_key.clear()
+        self.vision_base.clear()
+        self._fill_vision_models([])
+        self._vision_filling = False
         self._set_vision_status("已清空 Key/地址/模型（规则与其余设置保留）", "info")
         self._refresh_vision_summary()
+        return True
 
 
     def _reset_vision_defaults(self):
@@ -3442,10 +3490,20 @@ class SettingsWindow(QDialog):
             QMessageBox.StandardButton.No)
         if ans != QMessageBox.StandardButton.Yes:
             return
-        self._reset_vision_advanced(ask=False)
-        self._reset_vision_rule(ask=False)
+        ls = self._vision_cfg_dict()
+        ls.update(max_tokens=VISION_TOKENS_DEFAULT, max_side=LOOK_SCREEN_SIDE_DEFAULT,
+                  quality=LOOK_SCREEN_QUALITY_DEFAULT, timeout=LOOK_SCREEN_TIMEOUT_DEFAULT,
+                  vision_system="")
+        if not self._save_vision_changes(ls):
+            return False
+        self._sync_vision_value_controls()
+        blocked = self.vision_rule_edit.blockSignals(True)
+        self.vision_rule_edit.setPlainText(VISION_SYSTEM_DEFAULT)
+        self.vision_rule_edit.blockSignals(blocked)
+        self._on_vision_rule_edited()
         self._set_vision_status(
             "✓ 高级设置与识别规则均已恢复默认（Key / 地址 / 模型保留）", "ok")
+        return True
 
     def _reset_vision_advanced(self, ask=True):
         """恢复默认：只把高级设置四项恢复为默认值，**不动 Key / 地址 / 模型**。"""
@@ -3456,6 +3514,9 @@ class SettingsWindow(QDialog):
             "quality": LOOK_SCREEN_QUALITY_DEFAULT,     # 85
             "timeout": LOOK_SCREEN_TIMEOUT_DEFAULT,     # 30
         }
+        ls.update(defaults)
+        if not self._save_vision_changes(ls):
+            return False
         # 1) 写回控件（阻止信号，避免逐项触发保存）
         self.vision_tokens_slider.blockSignals(True)
         self.vision_tokens_spin.blockSignals(True)
@@ -3480,15 +3541,13 @@ class SettingsWindow(QDialog):
         self.vision_timeout_spin.blockSignals(False)
 
         # 2) 写进配置（只改这四项，其余字段原样保留）
-        ls.update(defaults)
-        self.app.cfg["look_screen"] = ls
-        self.app.save_cfg()
         self._refresh_advanced_summary()
         if ask:
             self._set_vision_status(
                 "✓ 高级设置已恢复默认（上限 %d · 最长边 %d · 质量 %d · 超时 %d 秒）"
                 % (defaults["max_tokens"], defaults["max_side"],
                    defaults["quality"], defaults["timeout"]), "ok")
+        return True
 
 
     def _test_vision(self):
@@ -3680,7 +3739,8 @@ class SettingsWindow(QDialog):
         tip = "，可在上方选择" if n > 1 else ""
         self._set_vision_status("✓ 找到 %d 个可用视觉模型%s" % (n, tip), "ok")
         # 自动保存（不管几个）
-        self._save_vision_cfg()
+        if not self._save_vision_cfg():
+            return  # 保存失败保留已识别模型草稿，不用旧Key/新模型继续试拍。
         # 真实试拍：报告耗时 + 输入/输出 tokens
         _vb, _vk, _vm = self.app._vision_cfg()
         self._vision_real_test(base or _vb, _vk or "", chosen, stale)
