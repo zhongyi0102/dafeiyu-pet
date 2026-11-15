@@ -13,7 +13,7 @@ from PySide6.QtCore import (Qt, QTimer, QRectF, QPoint, QSize, QVariantAnimation
 from PySide6.QtGui import (QColor, QPainter, QPainterPath, QRegion, QCursor, QFont,
                            QTextDocument, QTextOption, QDesktopServices)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
-                               QLabel, QTabWidget, QListWidget, QFrame,
+                               QLabel, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QFrame,
                                QApplication, QScrollArea, QLayout, QSizePolicy,
                                QStyledItemDelegate, QStyle)
 
@@ -23,8 +23,8 @@ from petcore.island_state import IslandState
 from petcore.island_theme import THEMES, theme_key, theme_stylesheet
 from petcore.island_layout import placement, select_screen, screen_identity, offset_for_delta
 from petcore.island_avoidance import WindowsAvoidance
-from petcore.todo_manager import (TodoManagerWindow, todo_rows,
-                                  todo_deadline, todo_state, fill_todo_list)
+from petcore.todo_manager import TodoManagerWindow, todo_rows, todo_deadline, todo_state
+from petcore import todo_events
 from petcore.weather_service import FRESH_SECONDS
 from petcore.bluetooth_service import BluetoothService, MAX_DEVICES
 
@@ -35,25 +35,59 @@ TODO_DISPLAY_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 def todo_display_fields(row, now=None):
-    """只格式化真实日期/标记；不解析或改写用户内容。"""
+    """四列只投影保存的区间与实际提醒；不解析正文或生成重复周期。"""
     repeat = {"daily": "每天", "workday": "周一至周五"}.get(row.get("repeat"), "仅一次")
-    state = todo_state(row, now)
+    event_time, event_full = "未设置", "未设置事件区间（旧待办）"
+    alarms = []
     try:
-        at = datetime.datetime.fromtimestamp(todo_deadline(row))
-        date = at.strftime("%Y年%m月%d日")
-        date += " 周" + "一二三四五六日"[at.weekday()]
-        clock = at.strftime("%H:%M")
-        if row.get("repeat") != "once" and row.get("notified_at") and not row.get("snoozed_until"):
-            date = "下次 " + date
-    except (ValueError, OverflowError, OSError, TypeError):
-        clock, date = "—", "未设有效时间"
-    return {"text": row.get("text") or "（无内容）", "clock": clock, "date": date,
-            "state": state, "repeat": repeat,
+        state = todo_state(row, now)
+        if todo_events.is_event(row):
+            if (row.get("todo_version") != todo_events.VERSION or row.get("event_error")
+                    or not row.get("alarm_instances")):
+                raise ValueError("无效事件版本")
+            ranges = todo_events.calendar_ranges(row)
+            if ranges:
+                _cycle, start, end = ranges[0]
+                first, last = (datetime.datetime.fromtimestamp(value) for value in (start, end))
+                event_full = first.strftime("%Y-%m-%d %H:%M") + " → " + last.strftime("%Y-%m-%d %H:%M")
+                event_time = (first.strftime("%Y-%m-%d\n%H:%M") + "–" + last.strftime("%H:%M")
+                              if first.date() == last.date() else
+                              first.strftime("%Y-%m-%d\n%H:%M") + " →\n" + last.strftime("%Y-%m-%d\n%H:%M"))
+            else:
+                event_time = "暂无未完成周期"
+                event_full = event_time
+            completed = set(row.get("completed_cycles") or [])
+            for alarm in row["alarm_instances"]:
+                if alarm["cycle"] in completed or alarm["acknowledged_at"] or row.get("done"):
+                    continue
+                label = "已延后" if alarm["snoozed_until"] else "待确认" if alarm["notified_at"] else ""
+                alarms.append((todo_events.deadline(alarm), label))
+        else:
+            alarms.append((todo_deadline(row), "已延后" if row.get("snoozed_until") else
+                           "待确认" if row.get("notified_at", 0) > row.get("completed_at", 0) else ""))
+        # 送达待确认不冒充“下一次”；先展示真正待触发/已延后的提醒。
+        alarms.sort(key=lambda alarm: (alarm[1] == "待确认", alarm[0]))
+        stamps = [(datetime.datetime.fromtimestamp(at).strftime("%Y-%m-%d\n%H:%M")
+                   + (" · " + label if label else "")) for at, label in alarms]
+        reminder_full = "\n".join(stamps) or "提醒已处理 · 事件未完成"
+        reminder_time = ("\n".join(stamps) if len(stamps) <= 2 else
+                         ("下一次\n" if alarms[0][1] != "待确认" else "")
+                         + stamps[0] + "\n另有%d次" % (len(stamps) - 1))
+        if not stamps:
+            reminder_time = "提醒已处理" if not row.get("done") else "事件已完成"
+    except (ValueError, OverflowError, OSError, TypeError, KeyError):
+        state = row.get("event_error") or "未设有效时间"
+        reminder_time = reminder_full = "请在桌宠检查时间"
+        if todo_events.is_event(row):
+            event_time = event_full = "事件数据无效"
+    return {"text": str(row.get("text") or "（无内容）"), "event_time": event_time,
+            "reminder_time": reminder_time, "event_full": event_full,
+            "reminder_full": reminder_full, "state": state, "repeat": repeat,
             "notify": "仅文字" if row.get("notify") == "text" else "文字＋提示音"}
 
 
 class IslandTodoDelegate(QStyledItemDelegate):
-    """保持原列表的稳定ID/键盘行为，仅绘制分层事项预览。"""
+    """每个单元格全文测量/绘制共用文档，长词也换行，不省略或缩字。"""
     def __init__(self, view, theme):
         super().__init__(view)
         self.view = view
@@ -61,57 +95,137 @@ class IslandTodoDelegate(QStyledItemDelegate):
         self.theme = theme
 
     def _document(self, index, width):
-        fields = index.data(TODO_DISPLAY_ROLE) or {}
-        escaped = {key: html.escape(str(value)) for key, value in fields.items()}
-        escaped["text"] = escaped.get("text", "").replace("\n", "<br>")
-        scale = self.scale
-        theme = self.theme
         doc = QTextDocument()
         doc.setDocumentMargin(0)
         font = QFont(CHAT_FONT_FAMILY)
-        font.setPixelSize(round(13 * scale))
+        font.setPixelSize(round(13 * self.scale))
+        if index.column() == 1:
+            font.setWeight(QFont.Weight.DemiBold)
         doc.setDefaultFont(font)
         option = doc.defaultTextOption()
         option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         doc.setDefaultTextOption(option)
-        if width < 340 * scale:
-            schedule = (f'<div style="color:{theme.text};font-size:{round(20 * scale)}px;font-weight:600;">{escaped.get("clock", "")}</div>'
-                        f'<div style="color:{theme.muted};font-size:{round(12 * scale)}px;">{escaped.get("date", "")}</div>')
-        else:
-            schedule = (f'<table cellspacing="0" cellpadding="0" style="margin-top:{round(8 * scale)}px;">'
-                        f'<tr><td style="color:{theme.text};font-size:{round(20 * scale)}px;font-weight:600;">'
-                        f'{escaped.get("clock", "")}&nbsp;&nbsp;</td>'
-                        f'<td style="color:{theme.muted};font-size:{round(12 * scale)}px;">'
-                        f'{escaped.get("date", "")}</td></tr></table>')
-        doc.setHtml(
-            f'<div style="color:{theme.text};font-size:{round(16 * scale)}px;font-weight:600;">'
-            f'{index.row() + 1}. {escaped.get("text", "")}</div>'
-            + schedule +
-            f'<div style="color:{theme.muted};font-size:{round(12 * scale)}px;margin-top:{round(6 * scale)}px;">'
-            f'{escaped.get("state", "")} · {escaped.get("repeat", "")} · {escaped.get("notify", "")}</div>')
-        doc.setTextWidth(max(1, width - round(24 * scale)))
+        doc.setPlainText(str(index.data(Qt.ItemDataRole.DisplayRole) or ""))
+        doc.setTextWidth(max(1, width - round(16 * self.scale)))
         return doc
 
     def sizeHint(self, option, index):
-        width = getattr(self.view, "_preview_width", self.view.viewport().width())
-        height = math.ceil(self._document(index, width).size().height()) + round(32 * self.scale)
-        return QSize(1, height)  # 不让列表按上次窗口宽度制造横向滚动条。
+        width = self.view.columnWidth(index.column())
+        height = math.ceil(self._document(index, width).size().height()) + round(16 * self.scale) + 1
+        return QSize(1, max(round(48 * self.scale), height))
 
     def paint(self, painter, option, index):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(option.rect).adjusted(0, 0, 0, -round(8 * self.scale))
+        rect = QRectF(option.rect)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
         focused = bool(option.state & QStyle.StateFlag.State_HasFocus)
-        painter.setBrush(QColor(self.theme.hover if hovered or selected else self.theme.control))
-        painter.setPen(QColor(self.theme.accent if focused else self.theme.border))
-        painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 12 * self.scale, 12 * self.scale)
-        padding = round(12 * self.scale)
+        painter.fillRect(rect, QColor(self.theme.hover if hovered or selected else self.theme.control))
+        painter.setPen(QColor(self.theme.border))
+        painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+        if focused:
+            painter.setPen(QColor(self.theme.accent))
+            painter.drawRect(rect.adjusted(.5, .5, -.5, -.5))
+        padding = round(8 * self.scale)
         painter.setClipRect(rect.adjusted(padding, padding, -padding, -padding))
         painter.translate(rect.left() + padding, rect.top() + padding)
-        self._document(index, rect.width()).drawContents(painter)
+        doc = self._document(index, rect.width())
+        context = doc.documentLayout().PaintContext()
+        context.palette.setColor(context.palette.ColorRole.Text,
+                                 QColor(self.theme.text if index.column() <= 1 else self.theme.muted))
+        doc.documentLayout().draw(painter, context)
         painter.restore()
+
+
+class IslandTodoTable(QTableWidget):
+    """岛内只读四列表格；稳定ID存在每列，编辑仍交给原桌宠窗口。"""
+    def __init__(self, theme):
+        super().__init__(0, 4)
+        self.setHorizontalHeaderLabels(("序号", "内容", "事件时间", "提醒时间"))
+        self.setAccessibleName("最近三项待办：序号、内容、事件时间、提醒时间")
+        self.setObjectName("IslandTodoPreview")
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setShowGrid(False)
+        self.setSortingEnabled(False)
+        self.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.setWordWrap(True)
+        self.setMouseTracking(True)
+        self.setVerticalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.verticalHeader().hide()
+        header = self.horizontalHeader()
+        header.setSectionsClickable(False)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setMinimumSectionSize(1)
+        self.delegate = IslandTodoDelegate(self, theme)
+        self.setItemDelegate(self.delegate)
+        self._fitting = False
+
+    def fill(self, displays):
+        selected = self.currentItem()
+        selected_id = selected.data(Qt.ItemDataRole.UserRole) if selected else None
+        column = max(0, self.currentColumn())
+        vertical, horizontal = self.verticalScrollBar().value(), self.horizontalScrollBar().value()
+        blocked = self.blockSignals(True)
+        try:
+            self.clearContents()
+            self.setRowCount(len(displays))
+            for position, (todo_id, fields) in enumerate(displays):
+                tip = (fields["text"] + "\n事件：" + fields["event_full"] + "\n提醒："
+                       + fields["reminder_full"] + "\n" + fields["state"] + " · "
+                       + fields["repeat"] + " · " + fields["notify"] + "\n点击在桌宠编辑")
+                for col, value in enumerate((str(position + 1), fields["text"], fields["event_time"], fields["reminder_time"])):
+                    entry = QTableWidgetItem(value)
+                    entry.setData(Qt.ItemDataRole.UserRole, todo_id)
+                    entry.setData(TODO_DISPLAY_ROLE, fields)
+                    entry.setToolTip(tip)
+                    entry.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                    self.setItem(position, col, entry)
+                if todo_id == selected_id:
+                    self.setCurrentCell(position, column)
+            self.fit()
+            self.verticalScrollBar().setValue(vertical)
+            self.horizontalScrollBar().setValue(horizontal)
+        finally:
+            self.blockSignals(blocked)
+
+    def fit(self, width=None):
+        if self._fitting:
+            return
+        self._fitting = True
+        try:
+            scale = self.delegate.scale
+            # 极窄工作区允许横滚，不能压缩表头/日期或改变用户字号。
+            metrics = self.fontMetrics()
+            widths = [max(round(base * scale), metrics.horizontalAdvance(label) + round(16 * scale))
+                      for base, label in zip((42, 104, 108, 108), ("序号", "内容", "事件时间", "提醒时间"))]
+            available = self.viewport().width() if width is None else max(1, width - self.verticalScrollBar().sizeHint().width())
+            widths[1] += max(0, available - sum(widths))
+            for column, size in enumerate(widths):
+                self.setColumnWidth(column, size)
+            for row in range(self.rowCount()):
+                self.setRowHeight(row, max(self.sizeHintForIndex(self.model().index(row, col)).height()
+                                          for col in range(4)))
+            header = self.horizontalHeader()
+            header.setFixedHeight(max(header.sizeHint().height(), metrics.height() + round(16 * scale)))
+            horizontal = self.horizontalScrollBar().sizeHint().height() if sum(widths) > available else 0
+            total = header.height() + sum(self.rowHeight(row) for row in range(self.rowCount())) + horizontal + 2
+            self.setFixedHeight(max(header.height() + round(48 * scale) + horizontal,
+                                    min(round(200 * scale), total)))
+        finally:
+            self._fitting = False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
 
 
 def snooze_stamp(deadline):
@@ -212,16 +326,8 @@ class IslandWindow(QWidget):
         self.tabs.setMinimumWidth(0)
         self.tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         content.addWidget(self.tabs)
-        self.todos = QListWidget()
-        self.todos.setAccessibleName("最近三项待处理待办")
-        self.todos.setObjectName("IslandTodoPreview")
-        self.todos.setWordWrap(True)
-        self.todos.setMouseTracking(True)
-        self.todos.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
-        self.todos.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.todos.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.todo_delegate = IslandTodoDelegate(self.todos, self.theme)
-        self.todos.setItemDelegate(self.todo_delegate)
+        self.todos = IslandTodoTable(self.theme)
+        self.todo_delegate = self.todos.delegate
         self.todo_page, layout = self.page("待办")
         self.todo_count = self.hint("待处理", layout)
         self.todo_count.setProperty("islandTone", "primary")
@@ -778,11 +884,7 @@ class IslandWindow(QWidget):
         if self.todos.isHidden():
             return
         self.todo_delegate.scale = self._scale or 1
-        self.todos._preview_width = max(1, (width if width is not None else self.todos.viewport().width())
-                                       - round(12 * self.todo_delegate.scale))
-        self.todos.doItemsLayout()
-        height = sum(max(1, self.todos.sizeHintForRow(index)) for index in range(self.todos.count()))
-        self.todos.setFixedHeight(min(round(200 * (self._scale or 1)), height + 4))
+        self.todos.fit(width)
 
     def set_header_summary(self, text):
         self._header_summary = text
@@ -937,9 +1039,12 @@ class IslandWindow(QWidget):
         self._remaining = float(REMIND_BUBBLE_HOLD)
         self._last_tick = time.monotonic()
         self.alert_title.setText(REMIND_TITLES.get(ctx["kind"], "提醒"))
-        self.know.setText("关闭测试" if ctx.get("test") else "确认完成" if ctx["kind"] == "todo" else "知道了")
+        event_reminder = bool(ctx.get("todo_delivery"))
+        self.know.setText("关闭测试" if ctx.get("test") else "确认完成"
+                          if ctx["kind"] == "todo" and not event_reminder else "知道了")
         self.know.setAccessibleName(self.know.text())
         self.know.setToolTip("仅关闭预览，不记确认次数。" if ctx.get("test") else (
+            "只确认本次提醒，不完成事件，也不停止后续提醒。" if event_reminder else
             "将本次待办记为完成；保留原重复规则。" if ctx["kind"] == "todo"
             else "确认收到本次提醒，不记录饮水毫升。"))
         if ctx.get("test"):
@@ -1292,13 +1397,12 @@ class IslandController:
         active_todos = len(pending)
         rows = pending[:3]
         now = time.time()
-        snapshot = tuple((row.get("id"), tuple(todo_display_fields(row, now).items())) for row in rows)
+        displays = [(row.get("id"), todo_display_fields(row, now)) for row in rows]
+        snapshot = tuple((todo_id, tuple(fields.items())) for todo_id, fields in displays)
         todo_changed = snapshot != self._todo_snapshot
         if todo_changed:
             self._todo_snapshot = snapshot
-            fill_todo_list(self.window.todos, rows, "暂无待办")
-            for index, row in enumerate(rows):
-                self.window.todos.item(index).setData(TODO_DISPLAY_ROLE, todo_display_fields(row, now))
+            self.window.todos.fill(displays)
         self.window.todos.setVisible(bool(rows))
         self.window.todo_empty.setVisible(not rows)
         self.window.todo_count.setVisible(bool(rows))

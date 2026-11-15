@@ -70,11 +70,14 @@ def theme_stylesheet(theme, font_family):
         QTabBar::tab {{ background: transparent; color: {theme.muted}; padding: 10px 8px; }}
         QTabBar::tab:selected {{ color: {theme.text}; border-bottom: 2px solid {theme.accent}; }}
         QTabBar::tab:focus {{ border: 1px solid {theme.accent}; }}
-        QListWidget {{ background: transparent; border: none; }}
-        QListWidget::item {{ padding: 8px 0; }}
-        QListWidget::item:selected {{ background: {theme.hover}; color: {theme.text}; }}
-        QListWidget:focus {{ border: 1px solid {theme.accent}; }}
-        QListWidget#IslandTodoPreview::item {{ padding: 6px 0; }}
+        QTableWidget#IslandTodoPreview {{ background: transparent; border: none;
+            selection-background-color: {theme.hover}; selection-color: {theme.text}; }}
+        QTableWidget#IslandTodoPreview:focus {{ border: 1px solid {theme.accent}; }}
+        QTableWidget#IslandTodoPreview QHeaderView::section {{
+            background: {theme.surface}; color: {theme.muted}; border: none;
+            border-bottom: 1px solid {theme.border}; padding: 8px; font-weight: 600; }}
+        QTableWidget#IslandTodoPreview QTableCornerButton::section {{
+            background: {theme.surface}; border: none; }}
         QScrollBar:vertical {{ background: {theme.surface}; width: 10px; margin: 0; }}
         QScrollBar:horizontal {{ background: {theme.surface}; height: 10px; margin: 0; }}
         QScrollBar::handle {{ background: {theme.border}; border-radius: 4px; min-height: 24px; min-width: 24px; }}
