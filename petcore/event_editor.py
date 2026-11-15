@@ -4,8 +4,11 @@ import datetime
 import time
 import uuid
 
-from PySide6.QtCore import Qt, QDate, QEvent, Signal
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QLabel, QPushButton, QComboBox
+from PySide6.QtCore import Qt, QDate, QEvent, QLocale, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QTextCharFormat
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QLabel, QLineEdit,
+                               QPushButton, QComboBox,
+                               QCalendarWidget, QFrame, QSizePolicy, QApplication)
 
 
 def clock_choices():
@@ -69,6 +72,302 @@ class DateTimeRow(QWidget):
         from petcore.todo_manager import normalize_clock
         day, clock = self.draft()
         return datetime.datetime.fromisoformat(day + " " + normalize_clock(clock)).timestamp()
+
+
+class EventRangeCalendar(QCalendarWidget):
+    """事件区间专用月历；只绘制当前页附近的范围，不改变管理页月历。"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._formatted = []
+        self._range = (QDate(), QDate())
+        self.setLocale(QLocale(QLocale.Language.Chinese, QLocale.Country.China))
+        self.setFirstDayOfWeek(Qt.DayOfWeek.Monday)
+        self.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        self.setMinimumDate(QDate(1900, 1, 1))
+        self.setMaximumDate(QDate(9999, 12, 31))
+        self.setGridVisible(False)
+        self.setMinimumSize(280, 220)
+        self.currentPageChanged.connect(lambda *_args: self.refresh_range())
+
+    def set_range(self, start, end):
+        self._range = (QDate(start), QDate(end))
+        self.refresh_range()
+
+    def refresh_range(self):
+        for day in self._formatted:
+            self.setDateTextFormat(day, QTextCharFormat())
+        self._formatted = []
+        start, end = self._range
+        if not start.isValid() or not end.isValid():
+            self.updateCells()
+            return
+        if start.daysTo(end) < 0:
+            start, end = end, start
+        from petcore import consts
+        theme = consts._CHAT_THEME
+        first = QDate(self.yearShown(), self.monthShown(), 1).addDays(-7)
+        last = first.addDays(QDate(self.yearShown(), self.monthShown(), 1).daysInMonth() + 20)
+        day = first
+        while day <= last:
+            if start.daysTo(day) >= 0 and day.daysTo(end) >= 0:
+                fmt = QTextCharFormat()
+                endpoint = day == start or day == end
+                fmt.setBackground(QColor(theme.get("accent", "#5686fe") if endpoint
+                                         else theme.get("focus_bg", "#eef0fd")))
+                if endpoint:
+                    fmt.setForeground(QColor(theme.get("accent_fg", "#ffffff")))
+                    fmt.setFontWeight(QFont.Weight.DemiBold)
+                self.setDateTextFormat(day, fmt)
+                self._formatted.append(QDate(day))
+            day = day.addDays(1)
+        self.updateCells()
+
+
+class EventRangePanel(QFrame):
+    """双月日期范围和两个端点时刻；编辑草稿，不持久化。"""
+    changed = Signal()
+    closed = Signal()
+
+    def __init__(self, app, start, end, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.WindowType.Popup)
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setObjectName("EventRangePopup")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.start = start
+        self.end = end
+        self._anchor = None
+        self._endpoint = None
+        column = QVBoxLayout(self)
+        column.setContentsMargins(12, 12, 12, 12)
+        column.setSpacing(10)
+        self.hint = QLabel("先选开始日期，再选结束日期")
+        self.hint.setProperty("todoTone", "muted")
+        column.addWidget(self.hint)
+        self.calendar_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.left = EventRangeCalendar()
+        self.right = EventRangeCalendar()
+        for title, calendar in (("开始日期月历", self.left), ("结束日期月历", self.right)):
+            calendar.setAccessibleName(title + "，选择事件日期范围")
+            calendar.clicked.connect(self._picked)
+            calendar.activated.connect(self._picked)
+            self.calendar_row.addWidget(calendar, 1)
+        column.addLayout(self.calendar_row)
+        self.endpoint_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.endpoint_row.setSpacing(12)
+        self.endpoint_row.addWidget(self.start, 1)
+        self.endpoint_row.addWidget(self.end, 1)
+        column.addLayout(self.endpoint_row)
+        self.start.date.use_calendar = lambda: self._edit_endpoint("start")
+        self.end.date.use_calendar = lambda: self._edit_endpoint("end")
+        self.start.changed.connect(self._values_changed)
+        self.end.changed.connect(self._values_changed)
+        self.set_available_size(800, 800)
+
+    def set_available_size(self, width, height):
+        """双月始终并排；小工作区压缩日期格，避免上下堆叠反而越出屏幕。"""
+        compact = width < 760
+        target_width = 650 if not compact else max(320, min(650, width - 8))
+        calendar_height = 220 if not compact else max(145, min(205, height - 185))
+        self.calendar_row.setDirection(QBoxLayout.Direction.LeftToRight)
+        self.endpoint_row.setDirection(QBoxLayout.Direction.LeftToRight)
+        for calendar in (self.left, self.right):
+            calendar.setMinimumSize(0, 0)
+            calendar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            calendar.setFixedHeight(calendar_height)
+        self.setFixedWidth(target_width)
+
+    def prepare(self):
+        self._anchor = None
+        self._endpoint = None
+        self.hint.setText("先选开始日期，再选结束日期")
+        start, end = self.start.date.date(), self.end.date.date()
+        self.left.setSelectedDate(start)
+        self.left.setCurrentPage(start.year(), start.month())
+        right_page = end if (end.year(), end.month()) != (start.year(), start.month()) else start.addMonths(1)
+        self.right.setSelectedDate(end)
+        self.right.setCurrentPage(right_page.year(), right_page.month())
+        self._refresh_range()
+
+    def _edit_endpoint(self, endpoint):
+        self._anchor = None
+        self._endpoint = endpoint
+        row = self.start if endpoint == "start" else self.end
+        calendar = self.left if endpoint == "start" else self.right
+        day = row.date.date()
+        calendar.setCurrentPage(day.year(), day.month())
+        calendar.setSelectedDate(day)
+        calendar.setFocus()
+        self.hint.setText("请选择%s日期" % ("开始" if endpoint == "start" else "结束"))
+        return True
+
+    def _picked(self, day):
+        if self._endpoint:
+            row = self.start if self._endpoint == "start" else self.end
+            row.date.setDate(day)
+            self.hint.setText("已修改%s日期" % ("开始" if self._endpoint == "start" else "结束"))
+            self._endpoint = None
+            self._refresh_range()
+            return
+        if self._anchor is None:
+            self._anchor = QDate(day)
+            # 第一击先形成同日范围；第二击再扩展，关闭弹层也不会留下半个选择。
+            self.start.date.setDate(day)
+            self.end.date.setDate(day)
+            self.hint.setText("已选开始日期；再选结束日期")
+        else:
+            if self._anchor.daysTo(day) >= 0:
+                self.start.date.setDate(self._anchor)
+                self.end.date.setDate(day)
+            else:
+                self.start.date.setDate(day)
+                self.end.date.setDate(self._anchor)
+            self._anchor = None
+            self.hint.setText("日期区间已选择；可继续修改时刻")
+        self._refresh_range()
+
+    def _values_changed(self):
+        self._refresh_range()
+        self.changed.emit()
+
+    def _refresh_range(self):
+        start, end = self.start.date.date(), self.end.date.date()
+        self.left.set_range(start, end)
+        self.right.set_range(start, end)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.hide()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.closed.emit()
+
+
+class EventRangeTrigger(QLineEdit):
+    """可收缩的只读区间入口；保留完整值，点击打开编辑弹层。"""
+    activated = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(0)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.activated.emit()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Space:
+            self.activated.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class EventRangeEditor(QWidget):
+    """主表单只显示完整区间；详细编辑集中在一个弹层中。"""
+    changed = Signal()
+
+    def __init__(self, app, parent=None):
+        super().__init__(parent)
+        self.app = app
+        self.start = DateTimeRow(app, "开始")
+        self.end = DateTimeRow(app, "结束")
+        row = QVBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        self.button = EventRangeTrigger()
+        self.button.setAccessibleName("事件时间区间，点击打开双月日历")
+        self.button.activated.connect(self.open_popup)
+        row.addWidget(self.button)
+        self.error = QLabel()
+        self.error.setWordWrap(True)
+        self.error.setProperty("todoTone", "error")
+        self.error.hide()
+        row.addWidget(self.error)
+        self.button._todo_error = self.error
+        self.panel = EventRangePanel(app, self.start, self.end, self)
+        self.popup = self.panel
+        self.popup.installEventFilter(self)
+        self.panel.closed.connect(self._restore_focus)
+        self.panel.changed.connect(self._changed)
+        self._changed()
+
+    def _changed(self):
+        start_day, start_clock = self.start.draft()
+        end_day, end_clock = self.end.draft()
+        text = "%s %s  →  %s %s" % (start_day, start_clock, end_day, end_clock)
+        self.button.setText(text)
+        self.button.setCursorPosition(0)
+        self.button.setToolTip(text + "\n点击打开双月日历并编辑起止时刻")
+        self.button.setAccessibleDescription(text)
+        self.changed.emit()
+
+    def open_popup(self, focus=None):
+        screen = self.screen() or QApplication.primaryScreen()
+        available = screen.availableGeometry() if screen is not None else None
+        self.panel.set_available_size(available.width() if available is not None else 800,
+                                      available.height() if available is not None else 800)
+        self.panel.prepare()
+        self.panel.adjustSize()
+        point = self.button.mapToGlobal(self.button.rect().bottomLeft())
+        x, y = point.x(), point.y()
+        if available is not None:
+            # 顶层Popup的系统边框可能比内容多2px，预留4px避免贴边后越出工作区。
+            x = max(available.left() + 4, min(x, available.right() - self.panel.width() - 3))
+            if y + self.panel.height() + 4 > available.bottom() + 1:
+                above = self.button.mapToGlobal(self.button.rect().topLeft()).y() - self.panel.height()
+                y = max(available.top() + 4,
+                        min(above, available.bottom() - self.panel.height() - 3))
+        self.panel.move(x, y)
+        self.panel.show()
+        self.panel.raise_()
+        QTimer.singleShot(0, self._clamp_popup)
+        if focus is not None:
+            QTimer.singleShot(0, focus.setFocus)
+        else:
+            QTimer.singleShot(0, self.panel.left.setFocus)
+
+    def _clamp_popup(self):
+        if not self.panel.isVisible():
+            return
+        screen = self.panel.screen() or self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        available = screen.availableGeometry()
+        # 某些Qt缩放下Popup显示时会被平台插件再次挪动；事件循环后按真实外框复核。
+        frame = self.panel.frameGeometry()
+        dx = (available.left() - frame.left() if frame.left() < available.left() else
+              available.right() - frame.right() if frame.right() > available.right() else 0)
+        dy = (available.top() - frame.top() if frame.top() < available.top() else
+              available.bottom() - frame.bottom() if frame.bottom() > available.bottom() else 0)
+        if dx or dy:
+            self.panel.move(self.panel.x() + dx, self.panel.y() + dy)
+
+    def _restore_focus(self):
+        if self.isVisible() and self.window().isVisible():
+            self.button.setFocus(Qt.FocusReason.PopupFocusReason)
+
+    def close_popup(self):
+        self.panel.hide()
+        self.start.date.popup.hide()
+        self.end.date.popup.hide()
+        self.start.clock.hidePopup()
+        self.end.clock.hidePopup()
+
+    def eventFilter(self, watched, event):
+        if watched is self.panel and event.type() == QEvent.Type.Show:
+            from petcore import consts
+            if not consts.TEST_MODE:
+                self.app.apply_capture_exclude(self.panel)
+        return super().eventFilter(watched, event)
 
 
 class AlarmRow(QWidget):
@@ -196,10 +495,10 @@ class EventEditor(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(8)
         column.addWidget(QLabel("事件时间"))
-        self.start = DateTimeRow(app, "开始")
-        self.end = DateTimeRow(app, "结束")
-        column.addWidget(self.start)
-        column.addWidget(self.end)
+        self.range = EventRangeEditor(app)
+        self.start = self.range.start
+        self.end = self.range.end
+        column.addWidget(self.range)
         head = QHBoxLayout()
         head.addWidget(QLabel("提醒时间"))
         head.addStretch()
@@ -218,8 +517,7 @@ class EventEditor(QWidget):
         self.note.hide()
         self.add._todo_error = self.note
         column.addWidget(self.note)
-        self.start.changed.connect(self._changed)
-        self.end.changed.connect(self._changed)
+        self.range.changed.connect(self._changed)
         self.load()
 
     def _changed(self):
@@ -311,15 +609,15 @@ class EventEditor(QWidget):
         try:
             start = self.start.value()
         except (ValueError, OverflowError, OSError):
-            self.start.clock.setFocus()
+            self.range.open_popup(self.start.clock)
             raise
         try:
             end = self.end.value()
         except (ValueError, OverflowError, OSError):
-            self.end.clock.setFocus()
+            self.range.open_popup(self.end.clock)
             raise
         if end <= start:
-            self.end.clock.setFocus()
+            self.range.open_popup(self.end.clock)
             raise ValueError("事件结束必须晚于开始；跨日请同时修改结束日期。")
         if not self.alarm_rows:
             self.add.setFocus()
@@ -335,6 +633,7 @@ class EventEditor(QWidget):
         return {"start": start, "end": end}, values
 
     def close_popups(self):
+        self.range.close_popup()
         for date in self.findChildren(type(self.start.date)):
             date.popup.hide()
         for combo in self.findChildren(QComboBox):

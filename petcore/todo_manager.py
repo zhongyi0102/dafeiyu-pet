@@ -1126,8 +1126,6 @@ class TodoManagerWindow(QDialog):
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.form = TodoForm(app)
         self.form.date.use_calendar = self._use_visible_calendar
-        self.form.event_editor.start.date.use_calendar = lambda: self._use_visible_calendar(self.form.event_editor.start.date)
-        self.form.event_editor.end.date.use_calendar = lambda: self._use_visible_calendar(self.form.event_editor.end.date)
         right_layout.addWidget(self.form, 1)
         self.form.footer_layout.insertWidget(0, self.details)
         row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
@@ -1220,6 +1218,12 @@ class TodoManagerWindow(QDialog):
             QCalendarWidget QAbstractItemView { selection-background-color: %(accent)s;
                 selection-color: %(accent_fg)s; alternate-background-color: %(card)s; }
             QCalendarWidget QSpinBox { padding: 2px; }
+            QFrame#EventRangePopup { background: %(card)s; color: %(fg)s;
+                border: 1px solid %(border)s; border-radius: 8px; }
+            QFrame#EventRangePopup QCalendarWidget,
+            QFrame#EventRangePopup QLabel,
+            QFrame#EventRangePopup QPushButton,
+            QFrame#EventRangePopup QComboBox { border-radius: 4px; }
         """ % values)
 
     def items(self):
