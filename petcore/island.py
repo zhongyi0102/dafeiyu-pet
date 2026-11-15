@@ -47,9 +47,15 @@ def todo_display_fields(row, now=None):
                 raise ValueError("无效事件版本")
             ranges = todo_events.calendar_ranges(row)
             if ranges:
-                _cycle, start, end = ranges[0]
+                # 尚未确认的旧实例会与下一周期并存。区间必须对应优先展示的
+                # 实际待触发提醒；延后可跨日，不能由提醒日期反推事件日期。
+                pending = todo_events.pending(row)
+                selected_cycle = pending[0]["cycle"] if pending else ranges[0][0]
+                _cycle, start, end = next((value for value in ranges if value[0] == selected_cycle), ranges[0])
                 first, last = (datetime.datetime.fromtimestamp(value) for value in (start, end))
-                event_full = first.strftime("%Y-%m-%d %H:%M") + " → " + last.strftime("%Y-%m-%d %H:%M")
+                event_full = "\n".join(datetime.datetime.fromtimestamp(begin).strftime("%Y-%m-%d %H:%M")
+                                       + " → " + datetime.datetime.fromtimestamp(finish).strftime("%Y-%m-%d %H:%M")
+                                       for _cycle, begin, finish in ranges)
                 event_time = (first.strftime("%Y-%m-%d\n%H:%M") + "–" + last.strftime("%H:%M")
                               if first.date() == last.date() else
                               first.strftime("%Y-%m-%d\n%H:%M") + " →\n" + last.strftime("%Y-%m-%d\n%H:%M"))
@@ -63,8 +69,13 @@ def todo_display_fields(row, now=None):
                 label = "已延后" if alarm["snoozed_until"] else "待确认" if alarm["notified_at"] else ""
                 alarms.append((todo_events.deadline(alarm), label))
         else:
-            alarms.append((todo_deadline(row), "已延后" if row.get("snoozed_until") else
-                           "待确认" if row.get("notified_at", 0) > row.get("completed_at", 0) else ""))
+            deadline = todo_deadline(row)
+            notified = row.get("notified_at", 0)
+            # 旧重复待办的due已推进到下一次，notified_at仍属于上一次。
+            unconfirmed = (notified > row.get("completed_at", 0)
+                           and (row.get("repeat", "once") == "once" or notified >= deadline))
+            alarms.append((deadline, "已延后" if row.get("snoozed_until") else
+                           "待确认" if unconfirmed else ""))
         # 送达待确认不冒充“下一次”；先展示真正待触发/已延后的提醒。
         alarms.sort(key=lambda alarm: (alarm[1] == "待确认", alarm[0]))
         stamps = [(datetime.datetime.fromtimestamp(at).strftime("%Y-%m-%d\n%H:%M")
