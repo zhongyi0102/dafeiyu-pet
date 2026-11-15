@@ -205,6 +205,7 @@ class PetWindow(QWidget):
         self.remind_hover = False
         self._remind_last_tick = None    # 悬停暂停用：上一 tick 的时刻
         self.remind_todo_id = None
+        self.remind_todo_delivery = None
         self.remind_schedule_id = None
         self._remind_btn_rects = {}     # name -> QRectF（点击命中用）
         # 提醒走动状态（走到屏幕中间 / 走回原位）
@@ -2681,10 +2682,12 @@ class PetWindow(QWidget):
                 return
             if which == "know":
                 self.app.acknowledge_reminder(
-                    kind, self.remind_todo_id, self.remind_schedule_id)
+                    kind, self.remind_todo_id, self.remind_schedule_id,
+                    todo_delivery=self.remind_todo_delivery)
             else:
                 self.app.snooze_reminder(
-                    kind, self.remind_todo_id, self.remind_schedule_id)
+                    kind, self.remind_todo_id, self.remind_schedule_id,
+                    todo_delivery=self.remind_todo_delivery)
         except Exception as ex:
             log("[提醒] 键盘确认失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
@@ -2716,12 +2719,14 @@ class PetWindow(QWidget):
             if hit == "know":
                 self.app.acknowledge_reminder(self.remind_kind,
                                               self.remind_todo_id,
-                                              self.remind_schedule_id)
+                                              self.remind_schedule_id,
+                                              todo_delivery=self.remind_todo_delivery)
                 return
             if hit == "snooze":
                 self.app.snooze_reminder(self.remind_kind,
                                          self.remind_todo_id,
-                                         self.remind_schedule_id)
+                                         self.remind_schedule_id,
+                                         todo_delivery=self.remind_todo_delivery)
                 return
             if hit == "mute":
                 self.app.mute_care_kind(self.remind_kind)

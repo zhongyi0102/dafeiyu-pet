@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QWidget, QDialog, QVBoxLayout, QHBoxLayout,
                                QBoxLayout, QButtonGroup, QStyledItemDelegate, QStyleOptionViewItem, QStyle)
 
 from petcore import consts
+from petcore import todo_events
 
 
 def todo_muted_color(theme):
@@ -36,6 +37,8 @@ def todo_group(item):
 
 
 def todo_deadline(item):
+    if todo_events.is_event(item):
+        return todo_events.next_deadline(item)
     try:
         value = float(item.get("snoozed_until") or item.get("due") or 0)
         return value if math.isfinite(value) and value > 0 else float("inf")

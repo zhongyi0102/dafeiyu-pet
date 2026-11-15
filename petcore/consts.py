@@ -3209,7 +3209,9 @@ def _merge_remind_extras(cfg, raw, issues):
                 "repeat": it.get("repeat") if it.get("repeat") in
                           [k for _l, k in TODO_REPEATS] else "once",
                 "at": _valid_hhmm(it.get("at"), "12:00"),
-                "due": float(it.get("due") or 0),
+                "due": (float(it.get("due") or 0) if "todo_version" not in it else
+                        float(it["due"]) if _is_number(it.get("due"))
+                        and math.isfinite(it["due"]) and it["due"] > 0 else 0.0),
                 "notify": it.get("notify") if it.get("notify") in ("text", "sound") else "sound",
                 "snoozed_until": (float(it["snoozed_until"])
                                    if _is_number(it.get("snoozed_until"))
@@ -3225,6 +3227,11 @@ def _merge_remind_extras(cfg, raw, issues):
                                  and math.isfinite(it["completed_at"])
                                  and it["completed_at"] > 0 else 0.0),
             })
+            from petcore.todo_events import load_fields
+            event_fields = load_fields(it)
+            cleaned[-1].update(event_fields)
+            if event_fields.get("event_error"):
+                issues.append("remind_extras.todos[%d].event" % i)
         out["todos"] = cleaned
     elif todos is not None:
         issues.append("remind_extras.todos")

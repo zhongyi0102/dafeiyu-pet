@@ -1397,7 +1397,8 @@ class IslandController:
         self._responding = True
         try:
             operation = self.app.acknowledge_reminder if action == "know" else self.app.snooze_reminder
-            saved = operation(ctx["kind"], ctx.get("todo_id"), ctx.get("schedule_id"))
+            saved = operation(ctx["kind"], ctx.get("todo_id"), ctx.get("schedule_id"),
+                              todo_delivery=ctx.get("todo_delivery"))
         except Exception as error:
             saved = False
             log("[灵动岛] 提醒操作失败：%s" % mask_secrets(str(error)))
@@ -1415,10 +1416,12 @@ class IslandController:
         if ctx.get("test"):
             message = "测试已关闭，正式记录未改变"
         elif action == "snooze":
-            deadline = self.app.reminder_snoozed_until(ctx["kind"], ctx.get("todo_id"), ctx.get("schedule_id"))
+            deadline = self.app.reminder_snoozed_until(ctx["kind"], ctx.get("todo_id"), ctx.get("schedule_id"),
+                                                     todo_delivery=ctx.get("todo_delivery"))
             message = "已延后至 %s" % snooze_stamp(deadline) if deadline else "本次提醒已延后"
         else:
-            message = "本次待办已确认完成" if ctx["kind"] == "todo" else "本次提醒已确认"
+            message = "本次提醒已确认" if ctx.get("todo_delivery") else (
+                "本次待办已确认完成" if ctx["kind"] == "todo" else "本次提醒已确认")
         self._reminder_feedback = message
         self._reminder_feedback_until = time.monotonic() + 3.0
         self.window.clear_reminder()

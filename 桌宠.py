@@ -59,6 +59,7 @@ from petcore.source_launcher import desktop_launch_command, update_autostart  # 
 from petcore.ocr_service import OcrService  # noqa: E402  独立 Tkinter 取字
 from petcore.island import IslandController  # noqa: E402  同进程信息岛
 from petcore.weather_service import WeatherService, summary as weather_summary
+from petcore import todo_events as TE
 
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
@@ -795,10 +796,12 @@ class PetApp(QObject):
                 return
             if which == "know":
                 self.acknowledge_reminder(kind, pet.remind_todo_id,
-                                          pet.remind_schedule_id)
+                                          pet.remind_schedule_id,
+                                          todo_delivery=getattr(pet, "remind_todo_delivery", None))
             else:
                 self.snooze_reminder(kind, pet.remind_todo_id,
-                                     pet.remind_schedule_id)
+                                     pet.remind_schedule_id,
+                                     todo_delivery=getattr(pet, "remind_todo_delivery", None))
         except Exception as ex:
             log("[提醒] 全局键盘确认失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
@@ -1502,7 +1505,7 @@ class PetApp(QObject):
         except (TypeError, ValueError, OverflowError):
             return REMIND_SNOOZE_MIN
 
-    def reminder_snoozed_until(self, kind, todo_id=None, schedule_id=None):
+    def reminder_snoozed_until(self, kind, todo_id=None, schedule_id=None, *, todo_delivery=None):
         """只读实际保存的延后时间，供操作成功后的显示使用。"""
         if kind in REMINDERS:
             care = getattr(self, "_care", None)
@@ -1511,6 +1514,8 @@ class PetApp(QObject):
             "todos" if kind == "todo" else "schedules") or []
         entry_id = todo_id if kind == "todo" else schedule_id
         item = next((item for item in entries if item.get("id") == entry_id), {})
+        if TE.is_event(item):
+            return TE.snoozed_until(item, todo_delivery)
         return float(item.get("snoozed_until") or 0)
 
     # ---- 免打扰 ----
@@ -2142,7 +2147,8 @@ class PetApp(QObject):
         return True
 
     def _fire_reminder(self, kind, text=None, title=None, icon=None, todo_id=None,
-                       schedule_id=None, on_shown=None, test=False, on_result=None):
+                       schedule_id=None, on_shown=None, test=False, on_result=None,
+                       todo_delivery=None, todo_batch=None):
         """开始提醒流程；True 只表示已接收，记账由气泡成功后的 on_shown 完成。"""
         # ===== 诊断：记录调用栈（定位重复触发来源，稳定后移除）=====
         try:
@@ -2208,13 +2214,15 @@ class PetApp(QObject):
         if island is not None and not TEST_MODE and kind in ("todo", "water", "stand", "eyes"):
             ctx = {"text": text, "icon": icon, "kind": kind,
                    "todo_id": todo_id, "schedule_id": schedule_id,
+                   "todo_delivery": todo_delivery,
+                   "todo_batch": todo_batch,
                    "sound": self.reminder_sound_enabled(kind, todo_id),
                    "on_shown": on_shown, "test": test, "on_result": on_result}
             self._remind_pending = ctx
             delivered = False
             try:
                 blocked, _reason = self._remind_blocked()
-                result = False if blocked else island.deliver(ctx)
+                result = False if blocked or not self._event_delivery_valid(todo_batch) else island.deliver(ctx)
                 if result is not None:
                     delivered = bool(result)
                     if delivered and not test:
@@ -2255,6 +2263,8 @@ class PetApp(QObject):
 
         ctx = {"text": text, "icon": icon, "kind": kind,
                "todo_id": todo_id, "schedule_id": schedule_id,
+               "todo_delivery": todo_delivery,
+               "todo_batch": todo_batch,
                "on_shown": on_shown, "test": test, "on_result": on_result}
         self._remind_pending = ctx
         try:
@@ -2364,10 +2374,11 @@ class PetApp(QObject):
             try:
                 # 延迟期间环境可能变化，显示前仍走原来的静默/总开关。
                 blocked, _reason = self._remind_blocked()
-                if blocked or pet is not self.main_pet:
+                if blocked or pet is not self.main_pet or not self._event_delivery_valid(ctx.get("todo_batch")):
                     return
                 if ctx.get("test") and (self._capture_hidden or self.reminder_status()["health"][kind]["reason"]):
                     return
+                pet.remind_todo_delivery = ctx.get("todo_delivery")
                 if self._show_remind_bubble(pet, text, icon, kind,
                                             ctx.get("todo_id"), ctx.get("schedule_id")):
                     delivered = True
@@ -2536,7 +2547,7 @@ class PetApp(QObject):
             return True
         return False
 
-    def acknowledge_reminder(self, kind, todo_id=None, schedule_id=None):
+    def acknowledge_reminder(self, kind, todo_id=None, schedule_id=None, *, todo_delivery=None):
         """点「知道了」：计入今日完成数 + 清零忽略计数 + 播回应动作 + 回位。
 
         节奏：短回话 → 回应动作（没有素材则轻微蹦跳）→ 动作结束再回位。
@@ -2555,12 +2566,12 @@ class PetApp(QObject):
         except Exception:
             pass
         try:
-            return self._do_acknowledge(kind, todo_id, schedule_id)
+            return self._do_acknowledge(kind, todo_id, schedule_id, todo_delivery=todo_delivery)
         except Exception:
             self._ack_inflight = False
             raise
 
-    def _persist_reminder_ack(self, kind, todo_id=None, schedule_id=None):
+    def _persist_reminder_ack(self, kind, todo_id=None, schedule_id=None, *, todo_delivery=None):
         """条目确认和今日次数一次保存；失败原对象回滚，允许用户重试。"""
         ex = self._rem_extras()
         previous_counts = ex.get("done_today")
@@ -2576,9 +2587,24 @@ class PetApp(QObject):
         entry_id = todo_id or schedule_id
         if entry_id:
             item = next((it for it in entries if it.get("id") == entry_id), None)
-        previous_item = dict(item) if item is not None else None
+        if todo_delivery and item is None:
+            if previous_counts is None:
+                ex.pop("done_today", None)
+            else:
+                ex["done_today"] = previous_counts
+            self._ack_inflight = False
+            return False
+        previous_item = copy.deepcopy(item) if item is not None else None
         if item is not None:
-            if todo_id:
+            if todo_id and TE.is_event(item):
+                if not TE.acknowledge(item, todo_delivery, time.time()):
+                    if previous_counts is None:
+                        ex.pop("done_today", None)
+                    else:
+                        ex["done_today"] = previous_counts
+                    self._ack_inflight = False
+                    return False
+            elif todo_id:
                 item["done"] = item.get("repeat") == "once"
                 item["completed_at"] = time.time()
                 item.pop("snoozed_until", None)
@@ -2601,9 +2627,9 @@ class PetApp(QObject):
         self._ack_inflight = False
         return False
 
-    def _do_acknowledge(self, kind, todo_id=None, schedule_id=None):
+    def _do_acknowledge(self, kind, todo_id=None, schedule_id=None, *, todo_delivery=None):
         """acknowledge_reminder 的实际执行体。"""
-        if not self._persist_reminder_ack(kind, todo_id, schedule_id):
+        if not self._persist_reminder_ack(kind, todo_id, schedule_id, todo_delivery=todo_delivery):
             return False
         self._care_last_acked = True     # 已处理，不算忽略
         # 关心类：清零连续忽略计数 + 好感 +2（待办/日程不参与）
@@ -2706,7 +2732,7 @@ class PetApp(QObject):
         except Exception:
             pass
 
-    def snooze_reminder(self, kind, todo_id=None, schedule_id=None):
+    def snooze_reminder(self, kind, todo_id=None, schedule_id=None, *, todo_delivery=None):
         """点「稍后再提醒」：按条目保存本次到期时间，不改原有重复时刻。
 
         防重入：同一次提醒只处理一次（防 Enter 重复 / 按钮与键盘同时触发）。
@@ -2726,14 +2752,26 @@ class PetApp(QObject):
         entries = (self._rem_extras().get("todos") or []) if kind == "todo" else (
             (self._rem_extras().get("schedules") or []) if kind == "schedule" else [])
         entry_id = todo_id if kind == "todo" else schedule_id
+        if kind == "todo" and todo_delivery and not any(item.get("id") == entry_id for item in entries):
+            self._ack_inflight = False
+            return False
         for item in entries:
             if item.get("id") == entry_id:
-                previous = dict(item)
-                item["snoozed_until"] = deadline
-                item["done"] = False
-                if kind == "todo":
-                    item["completed_at"] = 0.0
-                if not self.save_cfg():
+                previous = copy.deepcopy(item)
+                if kind == "todo" and TE.is_event(item):
+                    if not TE.snooze(item, todo_delivery, deadline):
+                        self._ack_inflight = False
+                        return False
+                else:
+                    item["snoozed_until"] = deadline
+                    item["done"] = False
+                    if kind == "todo":
+                        item["completed_at"] = 0.0
+                try:
+                    saved = self.save_cfg()
+                except Exception:
+                    saved = False
+                if not saved:
                     item.clear()
                     item.update(previous)
                     self._ack_inflight = False
@@ -2792,7 +2830,8 @@ class PetApp(QObject):
                 if not item.get("enabled", True) or item.get("done"):
                     continue
                 field = "due" if kind == "todo" else "next_due"
-                due = item.get("snoozed_until") or item.get(field) or 0
+                due = TE.next_deadline(item) if kind == "todo" and TE.is_event(item) else (
+                    item.get("snoozed_until") or item.get(field) or 0)
                 if not _is_number(due) or not math.isfinite(due) or due <= 0 or now < due:
                     continue
                 entries.append((float(due), priority, index, kind, item))
@@ -2820,8 +2859,43 @@ class PetApp(QObject):
         self._care_tick(now, blocked)
 
     # ---- 待办 ----
+    def _event_delivery_valid(self, batch):
+        if batch is None:
+            return True
+        item = next((row for row in self._rem_extras().get("todos") or []
+                     if row.get("id") == batch["todo_id"]), None)
+        return item is not None and TE.valid_batch(item, batch)
+
     def _check_todos(self, blocked, now):
         for due, _priority, _index, _kind, t in self._due_reminder_entries(now, ("todo",)):
+            if TE.is_event(t):
+                if blocked:
+                    return True
+                batch = TE.prepare(t, now)
+                if batch is None:
+                    return False
+
+                def event_shown(item=t, expected=batch):
+                    if not any(row is item for row in self._rem_extras().get("todos") or []):
+                        return
+                    previous = copy.deepcopy(item)
+                    if not TE.mark_shown(item, expected, time.time()):
+                        return
+                    try:
+                        saved = self.save_cfg()
+                    except Exception:
+                        saved = False
+                    if not saved:
+                        item.clear()
+                        item.update(previous)
+                        log("[提醒] 事件送达记录保存失败，原计划保留", logging.WARNING)
+                    self.reminder_state_changed.emit()
+
+                self._fire_reminder("todo", text=TE.reminder_text(t, batch),
+                                    icon=REMIND_ICONS["todo"], todo_id=t["id"],
+                                    todo_delivery=batch["delivery"], todo_batch=batch,
+                                    on_shown=event_shown)
+                return True
             snoozed = float(t.get("snoozed_until") or 0)
             if blocked:
                 return True
@@ -2875,6 +2949,8 @@ class PetApp(QObject):
     def _todo_mark_done(self, todo_id):
         for t in (self._rem_extras().get("todos") or []):
             if t.get("id") == todo_id:
+                if TE.is_event(t):
+                    return  # 旧确认入口不能完成整件多提醒事件。
                 # 重复待办已在显示成功时推进 due，确认不能终止整个规则。
                 t["done"] = t.get("repeat") == "once"
                 t["completed_at"] = time.time()
@@ -2908,6 +2984,96 @@ class PetApp(QObject):
         self.reminder_state_changed.emit()
         return tid
 
+    def add_event_todo(self, text, event, alarms, repeat="once", *, notify="sound"):
+        """桌宠编辑器的数据入口；无独立定时器，保存成功后加入原队列。"""
+        text = (text or "").strip()
+        if not text or len(text) > 100 or notify not in ("text", "sound"):
+            return None
+        fields = TE.build(event, alarms, repeat)
+        ex = self._rem_extras()
+        previous = ex.get("todos")
+        todos = list(previous or [])
+        if len(todos) >= TODO_MAX:
+            return None
+        import uuid
+        tid = "t" + uuid.uuid4().hex[:20]
+        item = dict(fields, id=tid, text=text, enabled=True, done=False,
+                    repeat=repeat, notify=notify, notified_at=0.0, completed_at=0.0,
+                    at=datetime.datetime.fromtimestamp(event["start"]).strftime("%H:%M"))
+        item["due"] = TE.next_deadline(item)
+        todos.append(item)
+        ex["todos"] = todos
+        try:
+            saved = self.save_cfg()
+        except Exception:
+            saved = False
+        if not saved:
+            if previous is None:
+                ex.pop("todos", None)
+            else:
+                ex["todos"] = previous
+            return None
+        self.reminder_state_changed.emit()
+        return tid
+
+    def edit_event_todo(self, todo_id, text, *, event=None, alarms=None, repeat=None, notify=None):
+        """只改内容不重排；事件移动时相对提醒跟随、独立日期不变。"""
+        item = next((row for row in self._rem_extras().get("todos") or []
+                     if row.get("id") == todo_id), None)
+        text = (text or "").strip()
+        if (item is None or not TE.is_event(item) or not text or len(text) > 100
+                or notify is not None and notify not in ("text", "sound")):
+            return False
+        previous = copy.deepcopy(item)
+        changes = {}
+        if event is not None or alarms is not None or repeat is not None:
+            if self.todo_is_presenting(todo_id):
+                return False
+            new_repeat = repeat if repeat is not None else item.get("repeat", "once")
+            changes = TE.reschedule(item, event if event is not None else item["event"],
+                                    alarms if alarms is not None else item["alarms"],
+                                    new_repeat, time.time())
+            changes.update(repeat=new_repeat)
+            if changes["event_revision"] != item["event_revision"]:
+                changes["done"] = False
+        item.update(changes, text=text)
+        if changes:
+            item.pop("event_error", None)
+            due = TE.next_deadline(item)
+            item["due"] = due if math.isfinite(due) else 0.0
+        if notify is not None:
+            item["notify"] = notify
+        try:
+            saved = self.save_cfg()
+        except Exception:
+            saved = False
+        if not saved:
+            item.clear()
+            item.update(previous)
+            return False
+        self.reminder_state_changed.emit()
+        return True
+
+    def complete_event_todo(self, todo_id, *, cycle=None):
+        """完成事件独立于知道了；重复事件仅结束明确指定的本次。"""
+        item = next((row for row in self._rem_extras().get("todos") or []
+                     if row.get("id") == todo_id), None)
+        if item is None or not TE.is_event(item) or self.todo_is_presenting(todo_id):
+            return False
+        previous = copy.deepcopy(item)
+        try:
+            if not TE.complete(item, cycle, time.time()):
+                return False
+            saved = self.save_cfg()
+        except Exception:
+            saved = False
+        if not saved:
+            item.clear()
+            item.update(previous)
+            return False
+        self.reminder_state_changed.emit()
+        return True
+
     def remove_todo(self, todo_id):
         ex = self._rem_extras()
         previous = ex.get("todos") or []
@@ -2925,6 +3091,8 @@ class PetApp(QObject):
     def toggle_todo(self, todo_id, enabled=None):
         for t in (self._rem_extras().get("todos") or []):
             if t.get("id") == todo_id:
+                if TE.is_event(t) and t.get("event_error"):
+                    return False  # 坏/未知版本只能修复保存，不能直接重新启用。
                 previous = t.get("enabled", True)
                 t["enabled"] = (not t.get("enabled", True)) if enabled is None else bool(enabled)
                 try:
@@ -2955,6 +3123,8 @@ class PetApp(QObject):
             return False  # 当前提醒由原确认按钮处理，避免两处重复确认。
         item = next((row for row in self._rem_extras().get("todos") or []
                      if row.get("id") == todo_id), None)
+        if item is not None and TE.is_event(item):
+            return False  # 新编辑器使用明确的确认实例或完成事件入口。
         if item is None or not item.get("notified_at") or (
                 item.get("completed_at", 0) >= item["notified_at"]):
             return False
@@ -2984,6 +3154,8 @@ class PetApp(QObject):
                 return False
         for item in self._rem_extras().get("todos") or []:
             if item.get("id") == todo_id:
+                if TE.is_event(item) and due_ts is not None:
+                    return False  # 原单due表单不能意外覆盖多提醒计划。
                 previous = dict(item)
                 item["text"] = text
                 if notify is not None:
