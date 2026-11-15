@@ -144,10 +144,14 @@ def load_fields(raw):
             raise ValueError("事件版本无效")
         fields.update(alarm_instances=occurrences, completed_cycles=completed,
                       event_revision=revision)
+        if isinstance(raw.get("legacy_todo"), dict):
+            fields["legacy_todo"] = copy.deepcopy(raw["legacy_todo"])
         return fields
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError, OSError):
         fields = {key: copy.deepcopy(raw.get(key)) for key in (
             "todo_version", "event", "alarms", "alarm_instances", "completed_cycles", "event_revision")}
+        if isinstance(raw.get("legacy_todo"), dict):
+            fields["legacy_todo"] = copy.deepcopy(raw["legacy_todo"])
         fields.update(enabled=False,
                       event_error="事件或提醒数据无效，已停用；请检查后重新保存")
         return fields
@@ -361,3 +365,36 @@ def reschedule(item, event, alarms, repeat, now):
             _advance(result, row, now)
     fields["alarm_instances"] = result["alarm_instances"]
     return fields
+
+
+def calendar_ranges(item):
+    """只投影保存过的事件实例；不猜正文、不无限展开重复规则。"""
+    if not is_event(item) or not item.get("event") or item.get("event_error"):
+        return []
+    completed = set(item.get("completed_cycles") or [])
+    if item.get("done"):
+        cycles = [dt.datetime.fromtimestamp(item["event"]["start"]).date().isoformat()]
+    else:
+        cycles = sorted({row["cycle"] for row in item["alarm_instances"]
+                         if row["cycle"] not in completed
+                         and not row["acknowledged_at"]})
+        if not cycles and item.get("repeat", "once") == "once":
+            cycles = [dt.datetime.fromtimestamp(item["event"]["start"]).date().isoformat()]
+    return [(cycle, *_cycle_event(item["event"], cycle)) for cycle in cycles]
+
+
+def cycle_on_day(item, day):
+    selected = dt.date.fromisoformat(day)
+    for cycle, start, end in calendar_ranges(item):
+        if dt.datetime.fromtimestamp(start).date() <= selected <= dt.datetime.fromtimestamp(end - .001).date():
+            return cycle
+    return None
+
+
+def event_range_text(item):
+    ranges = calendar_ranges(item)
+    if not ranges:
+        return "事件时间未设置" if not item.get("event_error") else item["event_error"]
+    _cycle, start, end = ranges[0]
+    return (dt.datetime.fromtimestamp(start).strftime("%Y-%m-%d %H:%M") + " → "
+            + dt.datetime.fromtimestamp(end).strftime("%Y-%m-%d %H:%M"))

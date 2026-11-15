@@ -3021,8 +3021,11 @@ class PetApp(QObject):
         item = next((row for row in self._rem_extras().get("todos") or []
                      if row.get("id") == todo_id), None)
         text = (text or "").strip()
-        if (item is None or not TE.is_event(item) or not text or len(text) > 100
+        if (item is None or not text or len(text) > 100
                 or notify is not None and notify not in ("text", "sound")):
+            return False
+        upgrading = not TE.is_event(item)
+        if upgrading and (event is None or alarms is None):
             return False
         previous = copy.deepcopy(item)
         changes = {}
@@ -3030,15 +3033,20 @@ class PetApp(QObject):
             if self.todo_is_presenting(todo_id):
                 return False
             new_repeat = repeat if repeat is not None else item.get("repeat", "once")
-            changes = TE.reschedule(item, event if event is not None else item["event"],
-                                    alarms if alarms is not None else item["alarms"],
-                                    new_repeat, time.time())
+            if upgrading:
+                changes = TE.build(event, alarms, new_repeat)
+                changes["legacy_todo"] = copy.deepcopy(item)
+            else:
+                changes = TE.reschedule(item, event if event is not None else item["event"],
+                                        alarms if alarms is not None else item["alarms"],
+                                        new_repeat, time.time())
             changes.update(repeat=new_repeat)
-            if changes["event_revision"] != item["event_revision"]:
+            if changes["event_revision"] != item.get("event_revision"):
                 changes["done"] = False
         item.update(changes, text=text)
         if changes:
             item.pop("event_error", None)
+            item.pop("snoozed_until", None)
             due = TE.next_deadline(item)
             item["due"] = due if math.isfinite(due) else 0.0
         if notify is not None:
