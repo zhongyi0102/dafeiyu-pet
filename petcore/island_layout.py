@@ -22,7 +22,8 @@ def display_options(value):
     return result
 
 
-def placement(area, options, expanded=False, reminder=False, minimal=False, content_height=None):
+def placement(area, options, expanded=False, reminder=False, minimal=False, content_height=None,
+              content_width=None):
     """返回逻辑坐标 (x, y, width, height)；用最大提醒面板预留移动范围。"""
     x, y, width, height = area
     options = display_options(options)
@@ -30,6 +31,8 @@ def placement(area, options, expanded=False, reminder=False, minimal=False, cont
     gap = min(8, max(0, (min(width, height) - 1) // 2))
     free_w, free_h = max(1, width - 2 * gap), max(1, height - 2 * gap)
     panel_w, panel_h = min(round(460 * scale), free_w), min(round(540 * scale), free_h)
+    if expanded and not reminder and content_width is not None:
+        panel_w = min(round(max(460, content_width) * scale), free_w)
     if expanded:
         normal_height = 540 if reminder else 410
         if not reminder and content_height is not None:
@@ -57,12 +60,12 @@ def placement(area, options, expanded=False, reminder=False, minimal=False, cont
             max(y, min(y + max(0, height - h), top)), w, h)
 
 
-def offset_for_delta(area, options, delta):
+def offset_for_delta(area, options, delta, *, expanded=False, content_width=None):
     """沿停靠边的逻辑位移转为相对位置；与展开预留范围共用同一几何。"""
     options = display_options(options)
     axis = 0 if options["dock"] == "top" else 1
-    low = placement(area, dict(options, offset=-100))[axis]
-    high = placement(area, dict(options, offset=100))[axis]
+    low = placement(area, dict(options, offset=-100), expanded=expanded, content_width=content_width)[axis]
+    high = placement(area, dict(options, offset=100), expanded=expanded, content_width=content_width)[axis]
     span = high - low
     if span <= 0:
         return options["offset"]

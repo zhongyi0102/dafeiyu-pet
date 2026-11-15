@@ -32,6 +32,7 @@ from petcore.bluetooth_service import BluetoothService, MAX_DEVICES
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
 POSITION_HOLD_MS = 500
 TODO_DISPLAY_ROLE = Qt.ItemDataRole.UserRole + 1
+TODO_PANEL_WIDTH = 720  # 仅待办展开页；Qt逻辑像素，沿用岛自身显示比例。
 
 
 def todo_display_fields(row, now=None):
@@ -58,7 +59,7 @@ def todo_display_fields(row, now=None):
                                        for _cycle, begin, finish in ranges)
                 event_time = (first.strftime("%Y-%m-%d\n%H:%M") + "–" + last.strftime("%H:%M")
                               if first.date() == last.date() else
-                              first.strftime("%Y-%m-%d\n%H:%M") + " →\n" + last.strftime("%Y-%m-%d\n%H:%M"))
+                              first.strftime("%Y-%m-%d %H:%M") + "\n→ " + last.strftime("%Y-%m-%d %H:%M"))
             else:
                 event_time = "暂无未完成周期"
                 event_full = event_time
@@ -78,12 +79,10 @@ def todo_display_fields(row, now=None):
                            "待确认" if unconfirmed else ""))
         # 送达待确认不冒充“下一次”；先展示真正待触发/已延后的提醒。
         alarms.sort(key=lambda alarm: (alarm[1] == "待确认", alarm[0]))
-        stamps = [(datetime.datetime.fromtimestamp(at).strftime("%Y-%m-%d\n%H:%M")
+        stamps = [(datetime.datetime.fromtimestamp(at).strftime("%Y-%m-%d %H:%M")
                    + (" · " + label if label else "")) for at, label in alarms]
         reminder_full = "\n".join(stamps) or "提醒已处理 · 事件未完成"
-        reminder_time = ("\n".join(stamps) if len(stamps) <= 2 else
-                         ("下一次\n" if alarms[0][1] != "待确认" else "")
-                         + stamps[0] + "\n另有%d次" % (len(stamps) - 1))
+        reminder_time = "\n".join(stamps)
         if not stamps:
             reminder_time = "提醒已处理" if not row.get("done") else "事件已完成"
     except (ValueError, OverflowError, OSError, TypeError, KeyError):
@@ -217,7 +216,7 @@ class IslandTodoTable(QTableWidget):
             # 极窄工作区允许横滚，不能压缩表头/日期或改变用户字号。
             metrics = self.fontMetrics()
             widths = [max(round(base * scale), metrics.horizontalAdvance(label) + round(16 * scale))
-                      for base, label in zip((42, 104, 108, 108), ("序号", "内容", "事件时间", "提醒时间"))]
+                      for base, label in zip((42, 168, 204, 180), ("序号", "内容", "事件时间", "提醒时间"))]
             available = self.viewport().width() if width is None else max(1, width - self.verticalScrollBar().sizeHint().width())
             widths[1] += max(0, available - sum(widths))
             for column, size in enumerate(widths):
@@ -605,7 +604,9 @@ class IslandWindow(QWidget):
                                          margin, 0 if minimal else round((4 if side else 16 if self.expanded else 0) * scale))
         self.header.setVisible(not minimal)
         self.header.setFixedHeight(round((120 if side else 44) * scale))
-        panel_width = placement((area.x(), area.y(), area.width(), area.height()), options, True)[2]
+        content_width = self._todo_panel_width()
+        panel_width = placement((area.x(), area.y(), area.width(), area.height()), options, True,
+                                bool(self.reminder), content_width=content_width)[2]
         self._fit_todo_preview(panel_width - round(32 * scale))
         page_layout = self.tabs.currentWidget().layout()
         page_layout.invalidate()
@@ -621,7 +622,8 @@ class IslandWindow(QWidget):
         self.header.setText("大\n肥\n鱼" if side else self._header_summary)
         self.header.setToolTip((self._header_summary + "\n" if side else "") + "短按展开/收起 · 长按半秒后沿边拖动")
         x, y, width, height = placement((area.x(), area.y(), area.width(), area.height()), options,
-                                        self.expanded, bool(self.reminder), minimal, content_height)
+                                        self.expanded, bool(self.reminder), minimal, content_height,
+                                        content_width=content_width)
         self.setFixedSize(width, height)
         if self.reminder:
             self._fit_alert_text(width, height)
@@ -632,6 +634,9 @@ class IslandWindow(QWidget):
                                       "已展开" if self.expanded else "已收起")
         self.setToolTip("应用避让中 · 靠近/短按展开 · 长按半秒后沿边拖动" if minimal else "")
         self.update()
+
+    def _todo_panel_width(self):
+        return TODO_PANEL_WIDTH if self.expanded and not self.reminder and self.tabs.currentWidget() is self.todo_page else None
 
     def _begin_position_gesture(self, point):
         if self.owner._editing or not self.isVisible():
@@ -681,12 +686,15 @@ class IslandWindow(QWidget):
         options = dict(gesture["options"])
         delta = point - gesture["anchor"]
         offset = offset_for_delta((area.x(), area.y(), area.width(), area.height()), options,
-                                  delta.x() if options["dock"] == "top" else delta.y())
+                                  delta.x() if options["dock"] == "top" else delta.y(),
+                                  expanded=self._todo_panel_width() is not None,
+                                  content_width=self._todo_panel_width())
         if offset == gesture["offset"]:
             return
         gesture["offset"] = options["offset"] = offset
         x, y, _w, _h = placement((area.x(), area.y(), area.width(), area.height()), options,
-                                 self.expanded, bool(self.reminder), self.minimal, self._content_height)
+                                 self.expanded, bool(self.reminder), self.minimal, self._content_height,
+                                 content_width=self._todo_panel_width())
         # 只移动现有窗口，不逐帧重建控件或写配置；松手才原子保存一次。
         self.move(x, y)
         self._open_position = self.pos()
