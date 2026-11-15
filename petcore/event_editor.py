@@ -17,6 +17,7 @@ def clock_choices():
     for clock in ("08:00", "09:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00"):
         control.addItem(clock)
     control.lineEdit().setPlaceholderText("例如09:50")
+    control.setToolTip("冒号固定；可分别修改两位小时/分钟，或全选后输入、粘贴0950。")
     control.setMinimumWidth(0)
     return control
 
@@ -58,7 +59,7 @@ class DateTimeRow(QWidget):
                               else QBoxLayout.Direction.LeftToRight)
 
     def draft(self):
-        return (self.date.date().toString("yyyy-MM-dd"), self.clock.currentText())
+        return (self.date.date().toString("yyyy-MM-dd"), self.clock.clock_text())
 
     def load(self, draft):
         self.date.setDate(QDate.fromString(draft[0], "yyyy-MM-dd"))

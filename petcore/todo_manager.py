@@ -261,10 +261,21 @@ class TodoMessage(QLabel):
 
 class TodoClockChoices(QComboBox):
     """打开候选时定位当前时刻附近，不改变输入草稿。"""
+    def setEditable(self, editable):
+        super().setEditable(editable)
+        if editable:
+            # 原生掩码的冒号为固定分隔符；删除只清数字，不补零或改时间。
+            self.lineEdit().setInputMask("00:00;_")
+            self.lineEdit().setAccessibleDescription("小时和分钟各两位，中间冒号固定；可全选或粘贴四位数字。")
+
+    def clock_text(self):
+        # text()/currentText()会移除掩码空位，可能把未填完整的_9:50误当9:50。
+        return self.lineEdit().displayText()
+
     def showPopup(self):
         super().showPopup()
         try:
-            clock = normalize_clock(self.currentText())
+            clock = normalize_clock(self.clock_text())
         except ValueError:
             return
         minutes = int(clock[:2]) * 60 + int(clock[3:])
@@ -603,7 +614,7 @@ class TodoForm(QWidget):
         self.clock = self.clock_choices.lineEdit()
         self.clock.setObjectName("TodoClockInput")
         self.clock.setPlaceholderText("例如09:00或18:30（24小时制）")
-        self.clock_choices.setToolTip("可输入任意合法分钟，如09:50；下拉候选仅用于快捷选择。Ctrl+A修改，Enter保存。")
+        self.clock_choices.setToolTip("冒号固定，只需填写两位小时和两位分钟，如09:50；可粘贴0950。Ctrl+A修改，Enter保存。")
         self.field(self.datetime_row, "时刻 · 24小时制", self.clock_choices)
         self.datetime_row.setStretch(0, 5)
         self.datetime_row.setStretch(1, 4)
@@ -777,7 +788,7 @@ class TodoForm(QWidget):
     def draft(self):
         self.minutes.interpretText()
         values = (self.text.text(), "date" if self.kind == "schedule" else self.mode.currentData(), self.minutes.value(),
-                self.clock.text(), self.date.date().toString("yyyy-MM-dd"),
+                self.clock_choices.clock_text(), self.date.date().toString("yyyy-MM-dd"),
                 self.repeat.currentData(), self.notify.currentData())
         return values + (self.line.text(),) if self.kind == "schedule" else values + (self.event_editor.draft(),)
 
@@ -922,7 +933,7 @@ class TodoForm(QWidget):
             description = ""
         else:
             try:
-                clock = normalize_clock(self.clock.text())
+                clock = normalize_clock(self.clock_choices.clock_text())
             except ValueError:
                 self.time_note.setText("填写完整时刻后显示日期说明，例如09:00或18:30。")
                 return
