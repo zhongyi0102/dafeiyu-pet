@@ -3340,6 +3340,22 @@ class PetApp(QObject):
         self.open_settings("reminder")
         self.settings_window.focus_reminder(kind)
 
+    def open_weather_settings(self):
+        """岛的快捷入口只打开桌宠已有城市对话框，不重复实现城市编辑。"""
+        if getattr(self, "_weather_settings_open", False):
+            return False
+        self._weather_settings_open = True
+        try:
+            self.open_settings("general")
+            self.settings_window._open_city_dialog()
+            return True
+        except Exception as ex:
+            log("[天气] 打开城市设置失败: %s" % type(ex).__name__, logging.WARNING)
+            self.say_main("无法打开城市设置，请从桌宠设置 → 通用 → 设置城市进入。")
+            return False
+        finally:
+            self._weather_settings_open = False
+
     def add_pet(self):
         """添加一只新宠物（自动分配 id，错开位置）。"""
         used = {p.get("id") for p in (self.cfg.get("pets") or [])}
@@ -5463,7 +5479,21 @@ class PetApp(QObject):
         """兼容原文字接口；与岛共享天气服务、缓存和并发请求。"""
         self._weather_req_id = getattr(self, "_weather_req_id", 0) + 1
         rid = self._weather_req_id
+        city = str(self.cfg.get("city") or "").strip()
+        if not city:
+            if callable(on_done):
+                on_done("尚未设置城市，请在桌宠设置 → 通用中设置。")
+            else:
+                self.open_weather_settings()
+            return
         def done(snapshot, message):
+            if city != str(self.cfg.get("city") or "").strip():
+                text = "城市已改变，请重新查询天气。"
+                if callable(on_done):
+                    on_done(text)
+                elif rid == self._weather_req_id:
+                    self.say_main(text)
+                return
             text = weather_summary(snapshot) if snapshot else message or "暂时查不到天气"
             if snapshot and message:
                 text += "（%s）" % message
@@ -5471,7 +5501,7 @@ class PetApp(QObject):
                 on_done(text)
             elif rid == self._weather_req_id:
                 self.say_main(text)
-        self._weather_service.request(self.cfg.get("city", "汕头"), done)
+        self._weather_service.request(city, done)
 
     def _on_weather_done(self, text, rid):
         """主线程：显示天气结果（丢弃过期的旧请求）。"""

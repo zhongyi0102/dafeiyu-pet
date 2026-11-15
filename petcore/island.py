@@ -331,8 +331,11 @@ class IslandWindow(QWidget):
         self.weather_status = self.hint("尚未查询 · wttr.in", query)
         self.weather_status.setProperty("islandSmall", True)
         query.setStretch(0, 1)
-        self.weather_button = self.button("刷新", owner.query_weather, query)
+        self.weather_button = self.button("刷新", owner.weather_action, query)
         self.weather_button.setAccessibleName("刷新天气")
+        self.weather_settings = self.button("城市设置", owner.open_weather_settings, query)
+        self.weather_settings.setAccessibleName("在桌宠中设置天气城市")
+        self.weather_settings.setToolTip("进入桌宠设置 → 通用 → 设置城市。")
         layout.addLayout(query)
         self.weather_message = self.hint("", layout)
         self.weather_message.setProperty("islandSmall", True)
@@ -993,6 +996,7 @@ class IslandController:
         self._last_refresh = 0.0
         self._weather_view_id = 0
         self._weather_city = None
+        self._weather_busy_city = None
         self._responding = False
         self._reminder_feedback = ""
         self._reminder_feedback_until = 0.0
@@ -1009,7 +1013,7 @@ class IslandController:
         self._screens_changed()
         self.refresh()
         app.reminder_state_changed.connect(self._on_reminder_state_changed)
-        self.show_weather(app._weather_service.cached(app.cfg.get("city", "汕头")), "缓存")
+        self.show_weather(app._weather_service.cached(self.weather_city()), "缓存")
         self.window.show_bluetooth(self.bluetooth)
         if self.state.data["enabled"] and not TEST_MODE:
             self.start()
@@ -1236,7 +1240,7 @@ class IslandController:
 
     def refresh(self):
         self._last_refresh = time.monotonic()
-        city = self.app.cfg.get("city", "汕头")
+        city = self.weather_city()
         if city != self._weather_city:
             self.show_weather(self.app._weather_service.cached(city), "缓存")
         pending = todo_rows(self.app.cfg.get("remind_extras", {}).get("todos") or [], "pending")
@@ -1383,44 +1387,82 @@ class IslandController:
                 self.window.header.setFocus(Qt.FocusReason.OtherFocusReason)
         self.refresh()
 
+    def weather_city(self):
+        return str(self.app.cfg.get("city") or "").strip()
+
+    def weather_action(self):
+        if not self.weather_city():
+            return self.open_weather_settings()
+        self.query_weather()
+
+    def open_weather_settings(self):
+        result = self.app.open_weather_settings()
+        self.refresh()  # 原城市对话框保存/取消后立即同步，不额外查询天气。
+        return result
+
     def query_weather(self):
+        city = self.weather_city()
+        if not city:
+            return self.weather_action()
+        if self._weather_busy_city == city:
+            return
         if TEST_MODE:
             return
+        if city != self._weather_city:
+            self.show_weather(self.app._weather_service.cached(city), "缓存")
+        self._weather_busy_city = city
         self.window.weather_button.setEnabled(False)
+        self.window.weather_button.setText("查询中…")
         self.window.weather_message.setText("正在查询天气…")
         self.window.weather_message.show()
         self.window.fit_data_page(self.window.weather_page)
         self._weather_view_id += 1
         request_id = self._weather_view_id
-        city = self.app.cfg.get("city", "汕头")
         def done(snapshot, message):
             if request_id != self._weather_view_id:
                 return
-            if city != self.app.cfg.get("city", "汕头"):
-                snapshot, message = self.app._weather_service.cached(self.app.cfg.get("city", "汕头")), "城市已改变，请刷新"
+            self._weather_busy_city = None
+            if city != self.weather_city():
+                snapshot, message = self.app._weather_service.cached(self.weather_city()), "城市已改变，请刷新"
             self.show_weather(snapshot, message)
-            self.window.weather_button.setEnabled(True)
         try:
             self.app._weather_service.request(city, done, force=True)
         except Exception:
             done(self.app._weather_service.cached(city), "查询未能启动，请重试。")
 
     def show_weather(self, snapshot, message=""):
-        self._weather_city = self.app.cfg.get("city", "汕头")
+        city = self.weather_city()
+        if city != self._weather_city:
+            self._weather_view_id += 1
+            self._weather_busy_city = None
+        self._weather_city = city
+        # 换城市后只使用对应缓存，不能把上一个城市温度当作新城市展示。
+        if snapshot is not None and snapshot.get("city") != city:
+            snapshot = self.app._weather_service.cached(city)
+        if not city:
+            snapshot, message = None, ""
         window = self.window
+        window.weather_button.setText("设置城市" if not city else "查询中…" if self._weather_busy_city else "刷新")
+        window.weather_button.setAccessibleName("在桌宠中设置天气城市" if not city else "刷新天气")
+        window.weather_button.setEnabled(not self._weather_busy_city)
+        window.weather_settings.setVisible(bool(city))
         for row, *_labels in window.forecast_rows:
             row.hide()
-        window.weather_city.setText(snapshot["city"] if snapshot else self._weather_city)
+        window.weather_city.setText(snapshot["city"] if snapshot else city or "未设置城市")
         window.weather_temperature.setVisible(snapshot is not None)
         window.forecast_empty.hide()
         window.weather_message.setText(message if message and message != "缓存" else "")
         window.weather_message.setVisible(bool(window.weather_message.text()))
         if snapshot is None:
-            window.weather.setText("暂无天气数据，点击刷新查询。")
+            window.weather.setText("在桌宠中设置城市后即可查询。" if not city else
+                                   "暂无天气数据，请稍后刷新。" if message and message != "缓存" else
+                                   "暂无天气数据，点击刷新查询。")
             window.weather_extra.hide()
             window.forecast.hide()
-            window.set_weather_warning(False)
-            window.weather_status.setText("尚未查询 · wttr.in")
+            window.set_weather_warning(bool(message and message != "缓存"))
+            window.weather_status.setText("城市由桌宠设置" if not city else
+                                          "暂无可用数据 · wttr.in" if message and message != "缓存" else
+                                          "尚未查询 · wttr.in")
             window.fit_data_page(window.weather_page)
             return
         window.weather.setText(snapshot.get("description") or "天气现象未知")
@@ -1456,7 +1498,9 @@ class IslandController:
         stamp = date.strftime("%m-%d %H:%M" if date.year == datetime.date.today().year else "%Y-%m-%d %H:%M")
         stale = time.time()-snapshot["fetched_at"] >= FRESH_SECONDS
         warning = bool(message and message != "缓存") or stale
-        status = "上次更新 %s · %s" % (stamp, "过期缓存，非实时" if stale else "缓存" if message == "缓存" else "wttr.in")
+        status = "上次更新 %s · %s" % (stamp, "过期缓存，非实时" if stale else
+                                      "保留缓存，非实时" if message and message != "缓存" else
+                                      "缓存" if message == "缓存" else "wttr.in")
         window.set_weather_warning(warning)
         window.weather_status.setText(status)
         window.fit_data_page(window.weather_page)

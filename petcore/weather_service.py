@@ -99,6 +99,27 @@ def summary(snapshot):
     return "%s %g°，%s" % (snapshot["city"], snapshot["temperature"], snapshot["description"])
 
 
+def weather_error_message(problem):
+    """只展示固定错误类别，不把地址、响应正文或异常详情放进岛。"""
+    if isinstance(problem, (requests.Timeout, TimeoutError)):
+        return "天气查询超时，请稍后重试。"
+    if isinstance(problem, requests.ConnectionError):
+        return "无法连接天气服务，请检查网络后重试。"
+    if isinstance(problem, requests.HTTPError):
+        response = getattr(problem, "response", None)
+        status = getattr(response, "status_code", None)
+        if status == 404:
+            return "未找到该城市的天气，请检查城市名称。"
+        if status == 429:
+            return "天气服务请求过多，请稍后重试。"
+        if isinstance(status, int) and status >= 500:
+            return "天气服务暂时不可用，请稍后重试。"
+        return "天气服务未接受请求，请稍后重试。"
+    if isinstance(problem, (ValueError, TypeError, KeyError, IndexError, AttributeError)):
+        return "天气服务返回的数据异常，请稍后重试。"
+    return "天气查询失败，请稍后重试。"
+
+
 class WeatherService(QObject):
     result = Signal(str, object, str)
 
@@ -179,7 +200,7 @@ class WeatherService(QObject):
                     value = parse_weather(city, json.loads(b"".join(chunks)))
             except Exception as problem:
                 log("[天气] 查询失败：%s" % mask_secrets(str(problem)))
-                error = "天气查询失败，稍后再试"
+                error = weather_error_message(problem)
             if not self._closed:
                 try:
                     self.result.emit(city, value, error)
