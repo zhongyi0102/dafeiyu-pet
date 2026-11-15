@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QSystemTrayIcon,
                                QLabel, QScrollArea, QTextEdit, QListWidget,
                                QListWidgetItem, QSizePolicy, QComboBox, QCheckBox,
                                QSlider, QSpinBox, QDoubleSpinBox, QStackedWidget,
-                               QAbstractItemView, QFormLayout, QTabWidget, QGridLayout)
+                               QAbstractItemView, QFormLayout, QTabWidget, QGridLayout, QLayout)
 
 from petcore.consts import *          # noqa: F401,F403
 from petcore.form_layout import form_sizing_qss
@@ -589,6 +589,8 @@ class SettingsWindow(QDialog):
     # ---------- 骨架 ----------
     def _build_ui(self):
         root = QHBoxLayout(self)
+        # 小逻辑屏由页面原滚动区承接，不能让布局重新抬高已夹取的整窗下限。
+        root.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         root.setContentsMargins(10, 10, 10, 10)
         root.setSpacing(10)
 

@@ -176,7 +176,9 @@ class IslandWindow(QWidget):
         content.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(8)
+        content.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.alert = QFrame()
+        self.alert.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         alert_layout = QVBoxLayout(self.alert)
         alert_layout.setContentsMargins(0, 0, 0, 8)
         self.alert_title = QLabel()
@@ -186,9 +188,18 @@ class IslandWindow(QWidget):
         self.alert_text = QLabel()
         self.alert_text.setTextFormat(Qt.TextFormat.PlainText)
         self.alert_text.setWordWrap(True)
-        self.alert_text.setMaximumHeight(100)
+        self.alert_text.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.alert_scroll = QScrollArea()
+        self.alert_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.alert_scroll.setWidgetResizable(False)
+        self.alert_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.alert_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.alert_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.alert_scroll.setAccessibleName("提醒正文，可滚动阅读完整内容")
+        self.alert_scroll.setWidget(self.alert_text)
+        self.alert_scroll.viewport().setAutoFillBackground(False)
         alert_layout.addWidget(self.alert_title)
-        alert_layout.addWidget(self.alert_text)
+        alert_layout.addWidget(self.alert_scroll)
         buttons = QHBoxLayout()
         self.know = self.button("知道了", lambda: owner.respond("know"), buttons)
         self.later = self.button("稍后再提醒", lambda: owner.respond("snooze"), buttons)
@@ -486,7 +497,7 @@ class IslandWindow(QWidget):
                        else page_layout.sizeHint().height())
         self.tabs.setFixedHeight(self.tabs.tabBar().sizeHint().height() + page_height)
         compact = self.expanded and not self.reminder
-        self.body.setMinimumHeight(0 if compact else round(((540 if self.reminder else 410) - 68) * scale))
+        self.body.setMinimumHeight(0 if self.expanded else round((410 - 68) * scale))
         self.body.layout().invalidate()
         content_height = (self.body.layout().sizeHint().height() / scale + 68) if compact else None
         self._content_height = content_height
@@ -495,6 +506,8 @@ class IslandWindow(QWidget):
         x, y, width, height = placement((area.x(), area.y(), area.width(), area.height()), options,
                                         self.expanded, bool(self.reminder), minimal, content_height)
         self.setFixedSize(width, height)
+        if self.reminder:
+            self._fit_alert_text(width, height)
         self.move(x, y)
         self._open_position = self.pos()
         self._update_mask()
@@ -659,7 +672,29 @@ class IslandWindow(QWidget):
             if spacing >= 0:
                 layout.setSpacing(round(spacing * scale))
         self.layout().setSpacing(round(8 * scale))
-        self.alert_text.setMaximumHeight(round(100 * scale))
+
+    def _fit_alert_text(self, width, height):
+        """正文独立滚动，标题与操作不随长正文滑走；短正文不留大空白。"""
+        scale = self._scale or 1
+        margins = self.layout().contentsMargins()
+        alert_layout = self.alert.layout()
+        alert_margins = alert_layout.contentsMargins()
+        available_w = max(1, width - margins.left() - margins.right()
+                          - alert_margins.left() - alert_margins.right()
+                          - self.scroll.verticalScrollBar().sizeHint().width() - 2)
+        bar_width = self.alert_scroll.verticalScrollBar().sizeHint().width()
+        text_width = max(1, available_w - bar_width)
+        text_height = max(self.alert_text.fontMetrics().height(),
+                          self.alert_text.heightForWidth(text_width))
+        # 为标题、两按钮及岛标题保留真实字号/样式所需空间。
+        reserved = (self.header.height() + margins.top() + margins.bottom()
+                    + self.layout().spacing() + self.alert_title.sizeHint().height()
+                    + max(self.know.sizeHint().height(), self.later.sizeHint().height())
+                    + alert_margins.top() + alert_margins.bottom()
+                    + 2 * alert_layout.spacing())
+        body_height = max(1, min(round(240 * scale), height - reserved))
+        self.alert_scroll.setFixedHeight(min(text_height, body_height))
+        self.alert_text.setFixedSize(text_width, text_height)
 
     def _apply_style_scale(self, scale):
         def scaled_qss(style):
@@ -825,6 +860,8 @@ class IslandWindow(QWidget):
         try:
             self.layout().activate()
             self.body.layout().activate()
+            if self.reminder:
+                self.alert.layout().activate()
             QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
             self.scroll.horizontalScrollBar().setValue(position[0])
             self.scroll.verticalScrollBar().setValue(position[1])
@@ -847,10 +884,17 @@ class IslandWindow(QWidget):
             return False
         viewport = self.scroll.viewport()
         area = viewport.rect()
-        for control in (self.alert_title, self.alert_text, self.know, self.later):
+        for control in (self.alert_title, self.alert_scroll, self.know, self.later):
             rect = control.rect().translated(control.mapTo(viewport, QPoint(0, 0)))
             if rect.isEmpty() or not area.contains(rect):
                 return False
+        # 标签不再裁正文：全文装入独立滚动区，滚动可达不等于要求用户读到底。
+        if self.alert_text.height() < self.alert_text.heightForWidth(self.alert_text.width()):
+            return False
+        if self.alert_scroll.viewport().height() < self.alert_text.fontMetrics().height():
+            return False
+        if self.alert_scroll.viewport().width() < self.alert_text.width():
+            return False
         return True
 
     def toggle(self):
@@ -903,6 +947,7 @@ class IslandWindow(QWidget):
         self.owner._refresh_health_status()
         self.alert_text.setText(self.remind_text)
         self.alert_text.setToolTip(self.remind_text)
+        self.alert_scroll.verticalScrollBar().setValue(0)
         self.alert.show()
         self.set_expanded(True)
         self._reminder_scroll_programmatic = True

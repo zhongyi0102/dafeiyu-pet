@@ -158,38 +158,9 @@ def save_window_geometry(cfg, key, widget):
 
 def restore_window_geometry(cfg, key, widget, default_w, default_h,
                             min_w=200, min_h=150):
-    """从 cfg[key] 恢复窗口位置/尺寸；不合法则用默认尺寸居中。
-
-    多屏安全：只要该矩形与任一屏幕有交集就恢复，否则居中到主屏。
-    """
-    try:
-        from PySide6.QtWidgets import QApplication
-        from PySide6.QtCore import QRect
-        g = (cfg or {}).get(key)
-        if isinstance(g, dict):
-            x, y = int(g.get("x", 0)), int(g.get("y", 0))
-            w, h = int(g.get("w", 0)), int(g.get("h", 0))
-            if w >= min_w and h >= min_h:
-                rect = QRect(x, y, w, h)
-                # 与任一屏幕有交集才恢复（副屏/拔掉副屏都安全）
-                for s in QApplication.screens():
-                    if s.availableGeometry().intersects(rect):
-                        widget.setGeometry(x, y, w, h)
-                        return True
-    except Exception:
-        pass
-    # 回落到默认：居中到主屏
-    try:
-        from PySide6.QtWidgets import QApplication
-        scr = QApplication.primaryScreen().availableGeometry()
-        w = max(min_w, int(default_w))
-        h = max(min_h, int(default_h))
-        widget.setGeometry(scr.x() + (scr.width() - w) // 2,
-                           scr.y() + (scr.height() - h) // 2,
-                           w, h)
-    except Exception:
-        pass
-    return False
+    """恢复并夹取到当前工作区；再次打开/屏幕变化时也复查，不写配置。"""
+    from petcore.window_geometry import restore_geometry
+    return restore_geometry(cfg, key, widget, default_w, default_h, min_w, min_h)
 
 
 # 兼容旧引用：空人设下的完整 system

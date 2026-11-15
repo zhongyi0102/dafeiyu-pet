@@ -4012,28 +4012,16 @@ class ChatWindow(QWidget):
                 # 左栏收起状态
                 self._set_sidebar_collapsed_quiet(bool(g.get("sidebar_collapsed",
                                                              self.pet.cfg.get("chat_sidebar_collapsed", False))))
-                x = int(g.get("x", 0))
-                y = int(g.get("y", 0))
-                w = int(g.get("w", 0))
-                h = int(g.get("h", 0))
-                if w >= CHAT_MIN_WIDTH and h >= self.minimumHeight():
-                    # 与任一屏幕有交集就恢复（副屏也支持）
-                    try:
-                        from PySide6.QtCore import QRect
-                        rect = QRect(x, y, w, h)
-                        ok = any(s.availableGeometry().intersects(rect)
-                                 for s in QApplication.screens())
-                    except Exception:
-                        ok = False
-                    if ok:
-                        self.setGeometry(x, y, w, h)
-                        return
             else:
                 self._set_sidebar_collapsed_quiet(
                     bool(self.pet.cfg.get("chat_sidebar_collapsed", False)))
-            self.resize(760, 620)
         except Exception:
-            self.resize(760, 620)
+            pass
+        # 保留原chat_window和侧栏字段，只统一窗口边界规则。
+        from PySide6.QtWidgets import QLayout
+        self.layout().setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        restore_window_geometry(self.pet.cfg, "chat_window", self, 760, 620,
+                                min_w=CHAT_MIN_WIDTH, min_h=460)
 
     def _save_geometry(self):
         try:
