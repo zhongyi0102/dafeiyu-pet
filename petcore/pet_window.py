@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QSystemTrayIcon,
                                QAbstractItemView)
 
 from petcore.consts import *          # noqa: F401,F403
+from petcore.text_layout import wrap_plain_text
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
                             _FRAME_CACHE, _CHAT_THEME, _CHAT_CODE_RE,
@@ -783,26 +784,9 @@ class PetWindow(QWidget):
             max_w = max(60, self.width() - 16)
             # 高度上限：不超出气泡区（防止画到宠物身上）
             max_h = max(20, self._bubble_area_h() - 8)
-            words = self.bubble_text
-            lines = []
-            cur = ""
-            # 避头尾：这些标点不能出现在行首（否则出现「句号掉行」）
-            NO_LINE_START = "。，、；：？！）】》」』…—·.,;:?!)]}>"
-            for ch in words:
-                if fm.horizontalAdvance(cur + ch) > max_w - 20:
-                    # 若当前字符是标点、且上一行还有字，把上一行末字挪下来
-                    if ch in NO_LINE_START and len(cur) > 1:
-                        lines.append(cur[:-1])
-                        cur = cur[-1] + ch
-                    else:
-                        lines.append(cur)
-                        cur = ch
-                else:
-                    cur += ch
-            if cur:
-                lines.append(cur)
+            lines = wrap_plain_text(self.bubble_text, fm, max_w - 20)
             # 行数上限：超出气泡区就截断（末尾加省略号）
-            max_lines = max(1, (max_h - 14) // max(1, fm.height()))
+            max_lines = max(1, (max_h - 22) // max(1, fm.height()))
             if len(lines) > max_lines:
                 lines = lines[:max_lines]
                 if lines:
@@ -811,6 +795,7 @@ class PetWindow(QWidget):
             bh = len(lines) * fm.height() + 14
             bx = (self.width() - bw) / 2
             by = 6.0
+            self._speech_rect = QRectF(bx, by, bw, bh)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(bg)
             p.drawRoundedRect(QRectF(bx, by, bw, bh), 10, 10)
@@ -2299,6 +2284,7 @@ class PetWindow(QWidget):
         # 供绘制用（字号/字体统一）
         self._remind_title_font = title_font
         self._remind_body_font = body_font
+        self._remind_button_labels = (label1, label2, label3)
         return bubble, b1, b2, lines, line_h, title_h, b3
 
     def _remind_count_text(self):
@@ -2324,51 +2310,9 @@ class PetWindow(QWidget):
 
     def _wrap_remind_text(self, text, fm, max_w):
         """按宽度折行，保护词（站起来/看远处/20 秒…）作为整体不拆开。"""
-        if not text:
-            return [""]
-        NB = "\u00a0"
-
-        # 1) 数字+单位 合并成整体（用不换行空格）
-        buf = re.sub(r"(\d+)\s+(秒|分钟|小时|次|个)",
-                     lambda m: m.group(1) + NB + m.group(2), text)
-        # 2) 把保护词整体替换为不可分割的 token（占位符），折行后再还原
-        guards = []
-        for w in sorted(self.REMIND_NOBREAK_WORDS, key=len, reverse=True):
-            ww = w.replace(" ", NB)
-            while ww in buf:
-                idx = buf.index(ww)
-                ph = "\x01%d\x02" % len(guards)
-                guards.append(w)
-                buf = buf[:idx] + ph + buf[idx + len(ww):]
-
-        # 3) 逐字符折行（占位符整体不拆）
-        lines, cur = [], ""
-        i = 0
-        while i < len(buf):
-            ch = buf[i]
-            if ch == "\x01":
-                j = buf.find("\x02", i)
-                token = buf[i:j + 1]
-                step = j + 1 - i
-            else:
-                token = ch
-                step = 1
-            if fm.horizontalAdvance(cur + token) > max_w and cur:
-                lines.append(cur)
-                cur = token
-            else:
-                cur += token
-            i += step
-        if cur or not lines:
-            lines.append(cur)
-
-        # 4) 还原占位符 + 不换行空格
-        out = []
-        for l in lines:
-            for k, w in enumerate(guards):
-                l = l.replace("\x01%d\x02" % k, w)
-            out.append(l.replace(NB, " "))
-        return out
+        protected = list(self.REMIND_NOBREAK_WORDS)
+        protected.extend(re.findall(r"\d+[ \t]+(?:秒|分钟|小时|次|个)", text or ""))
+        return wrap_plain_text(text, fm, max_w, protected)
 
     def _hit_remind_button(self, pos):
         """判断点到了哪个按钮：'know' / 'snooze' / 'mute' / None。"""
@@ -2569,11 +2513,10 @@ class PetWindow(QWidget):
         # ---- 按钮（等宽等高；主实心 / 次描边；内边距 ≥8px）----
         btn_font = QFont(self.remind_font)
         btn_font.setPixelSize(12)
-        testing = getattr(self, "remind_test", False)
-        btns = [(r1, "关闭测试" if testing else "确认完成" if self.remind_kind == "todo" else "知道了", True),
-                (r2, "关闭测试" if testing else "稍后再提醒", False)]
+        label1, label2, label3 = self._remind_button_labels
+        btns = [(r1, label1, True), (r2, label2, False)]
         if r3 is not None:
-            btns.append((r3, "别提这个", False))
+            btns.append((r3, label3, False))
         for rect, label, primary in btns:
             if primary:
                 bg, bd, tf2 = pri_bg, pri_bd, pri_fg
@@ -2620,6 +2563,7 @@ class PetWindow(QWidget):
         self.last_line = text
         self.bubble_inner = inner
         self.bubble_text = f"（{text}）" if inner else text
+        self._speech_rect = QRectF()
         self.bubble_until = self.t * TICK / 1000.0 + 2.8
         self.update()
 
@@ -2706,10 +2650,10 @@ class PetWindow(QWidget):
 
     # ---------- 鼠标事件 ----------
     def _in_bubble_area(self, pt):
-        """点是否落在气泡区域（顶部 BUBBLE_H 高度内）。"""
+        """只命中实际绘制的气泡，不把顶部空白或缩放后的下半部算错。"""
         try:
-            return 0 <= pt.y() <= BUBBLE_H and self.bubble_text and \
-                self.t * TICK / 1000.0 < self.bubble_until
+            return bool(self.bubble_text and self.t * TICK / 1000.0 < self.bubble_until
+                        and getattr(self, "_speech_rect", QRectF()).contains(QPointF(pt)))
         except Exception:
             return False
 
@@ -2810,7 +2754,7 @@ class PetWindow(QWidget):
             try:
                 hover = self._hit_remind_button(e.position().toPoint()) is not None
                 if not hover:
-                    bubble, _r1, _r2, _l, _h = self._remind_rects()
+                    bubble = self._remind_rects()[0]
                     hover = bubble.contains(QPointF(e.position().toPoint()))
                 self.remind_hover = bool(hover)
             except Exception:

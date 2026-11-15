@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QSystemTrayIcon,
                                QAbstractItemView)
 
 from petcore.consts import *          # noqa: F401,F403
+from petcore.wrapped_text import WrappedPlainLabel, WrappedListDelegate
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
                             _FRAME_CACHE, _CHAT_THEME, _CHAT_CODE_RE,
@@ -1656,7 +1657,8 @@ class ChatBubble(QFrame):
         # 附件缩略条（图片 2×2 / 文本文件名卡片），在文字上方
         if self.attachments:
             try:
-                lay.addWidget(self._build_attachments())
+                self._attachment_box = self._build_attachments()
+                lay.addWidget(self._attachment_box)
                 lay.addSpacing(6)
             except Exception as ex:
                 log("[聊天] 附件渲染失败: %s: %s"
@@ -1957,10 +1959,15 @@ class ChatBubble(QFrame):
         for a in files:
             name = a.get("name") or "文件"
             size = int(a.get("size") or 0)
-            card = QLabel("📄 %s　%s" % (name, _fmt_size(size)))
+            card = WrappedPlainLabel("📄 %s　%s" % (name, _fmt_size(size)))
+            card.setTextFormat(Qt.TextFormat.PlainText)
+            card.setWordWrap(True)
+            card.setMinimumWidth(0)
+            card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
             card.setStyleSheet(
                 "color:#5a6070;font-size:11px;background:#f5f7fb;"
-                "border-radius:6px;padding:6px 8px;")
+                "border-radius:6px;")
+            card.setContentsMargins(8, 6, 8, 6)
             card.setToolTip(name)
             v.addWidget(card)
         return box
@@ -2006,6 +2013,12 @@ class ChatBubble(QFrame):
             else:
                 self.label.setText(chat_render_html(self._plain))
                 w = chat_text_width(self._plain, self.label.font())
+                attachment_box = getattr(self, "_attachment_box", None)
+                if attachment_box is not None:
+                    # 短正文不能把双列图片或文件卡片锁进80px文字宽度。
+                    limit = chat_text_width("W" * 100, self.label.font())
+                    attachment_width = min(limit, attachment_box.sizeHint().width())
+                    w = max(w, attachment_width)
                 self.label.setFixedWidth(w)
                 self.setMaximumWidth(w + 26)
         except Exception:
@@ -6408,6 +6421,11 @@ class MemoryDialog(QDialog):
         tip.setStyleSheet("color:#777;font-size:11px;")
         lay.addWidget(tip)
         self.list = QListWidget(self)
+        self.list.setWordWrap(True)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.list.setUniformItemSizes(False)
+        self.list.setItemDelegate(WrappedListDelegate(self.list))
         lay.addWidget(self.list, 1)
         row = QHBoxLayout()
         for label, fn in (("添加记忆", self.add_item), ("编辑", self.edit_item),
@@ -6463,6 +6481,7 @@ class MemoryDialog(QDialog):
                     pass
             item = QListWidgetItem("#%s  %s  %s%s"
                                    % (m["id"], src, text, tag))
+            item.setToolTip(text)
             if is_pinned:
                 item.setForeground(QColor("#b8860b"))     # 核心：金色
             elif m.get("source") == "auto" and tag:
