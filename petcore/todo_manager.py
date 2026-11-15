@@ -1322,9 +1322,13 @@ class TodoManagerWindow(QDialog):
 
     def select_id(self, tid):
         if tid == self._loaded_id:
-            if self.item(tid) is not None:
-                self._locate_calendar(self.item(tid))
+            row = self.item(tid)
+            if row is None:
+                self.notice.setText("这条记录已被删除；当前草稿仍保留。")
                 self.refresh()
+                return False
+            self._locate_calendar(row)
+            self.refresh()
             return True
         if not self.can_leave():
             return False
@@ -1386,6 +1390,15 @@ class TodoManagerWindow(QDialog):
             saved = operation(self._loaded_id)
             self.notice.setText("状态已保存；未改提醒时间。" if saved else "状态保存失败，原状态保留。")
 
+    def _completion_cycle(self, row):
+        # 列表展示首个区间，不能使用上次浏览后隐藏的日历日期。
+        if self.views.currentIndex() == 1:
+            cycle = todo_events.cycle_on_day(row, self._calendar_day.toString("yyyy-MM-dd"))
+            if cycle is not None:
+                return cycle
+        ranges = todo_events.calendar_ranges(row)
+        return ranges[0][0] if ranges else None
+
     def complete_selected(self):
         row = self.item()
         if self._kind != "todo" or row is None:
@@ -1394,14 +1407,25 @@ class TodoManagerWindow(QDialog):
             self.notice.setText("请先保存当前修改，再确认完成；草稿仍保留。")
             return
         if todo_events.is_event(row):
-            cycle = todo_events.cycle_on_day(row, self._calendar_day.toString("yyyy-MM-dd"))
-            ranges = todo_events.calendar_ranges(row)
-            if cycle is None and ranges:
-                cycle = ranges[0][0]
+            cycle = self._completion_cycle(row)
+            if row.get("done") or row.get("event_error") or cycle is None:
+                self.notice.setText("当前没有可完成的事件周期；请检查记录。")
+                self.refresh()
+                return
+            tid, revision = row["id"], row["event_revision"]
             label = "本次事件（%s）" % cycle if row.get("repeat") != "once" else "这件事件"
             if not self._ask("完成事件", "完成%s并停止它的剩余提醒？其他周期继续。" % label):
                 return
-            saved = self.app.complete_event_todo(row["id"], cycle=cycle)
+            # 确认框运行嵌套事件循环；删除/修改/切换后不能使用旧确认。
+            current = self.item(tid)
+            if (self._kind != "todo" or self._loaded_id != tid or self.form.dirty
+                    or current is None or current.get("event_revision") != revision
+                    or current.get("done") or current.get("event_error")
+                    or cycle not in {value[0] for value in todo_events.calendar_ranges(current)}):
+                self.notice.setText("记录或编辑状态已变化，本次未完成；请检查后重试，草稿仍保留。")
+                self.refresh()
+                return
+            saved = self.app.complete_event_todo(tid, cycle=cycle)
             self.refresh()
             self.notice.setText("已完成%s。" % label if saved else "未能完成事件，原记录保留。")
             return
