@@ -319,26 +319,28 @@ def reschedule(item, event, alarms, repeat, now):
         return {key: copy.deepcopy(item[key]) for key in fields}
     old = {} if item.get("event_error") else {
         row["id"]: row for row in item.get("alarm_instances") or []}
-    completed = (item.get("completed_cycles") or []) if not item.get("event_error") else []
+    preserved, preserved_ids = [], set()
+    same_schedule = (not item.get("event_error") and fields["event"] == item["event"]
+                     and repeat == item.get("repeat", "once"))
     for index, row in enumerate(fields["alarm_instances"]):
+        rule = next(rule for rule in fields["alarms"] if rule["id"] == row["alarm_id"])
+        old_rule = next((rule for rule in item.get("alarms") or []
+                         if isinstance(rule, dict) and rule.get("id") == row["alarm_id"]), None)
+        if same_schedule and rule == old_rule:
+            # 编辑另一规则不能从第一实例重建本规则，再按现在推进周期。
+            # 逾期但尚未显示的下一实例仍由原队列处理，确认/延后亦原样保留。
+            saved = [value for value in old.values() if value["alarm_id"] == row["alarm_id"]]
+            if saved:
+                fields["alarm_instances"][index] = copy.deepcopy(saved[0])
+                preserved.extend(copy.deepcopy(saved[1:]))
+                preserved_ids.update(value["id"] for value in saved)
+                continue
         previous = old.get(row["id"])
         if previous and previous["due"] == row["due"] and previous["notified_at"]:
             fields["alarm_instances"][index] = copy.deepcopy(previous)
         elif row["due"] <= now:
-            rule = next(rule for rule in fields["alarms"] if rule["id"] == row["alarm_id"])
-            old_rule = next((rule for rule in item.get("alarms") or []
-                             if isinstance(rule, dict) and rule.get("id") == row["alarm_id"]), None)
-            # 已运行的重复规则以保存过的下一实例为准，不从第一天重新安排。
-            if (not item.get("event_error") and repeat != "once"
-                    and repeat == item.get("repeat") and fields["event"] == item["event"]
-                    and rule == old_rule and rule["kind"] != "absolute"):
-                active = [previous for previous in old.values()
-                          if previous["alarm_id"] == row["alarm_id"]
-                          and not previous["acknowledged_at"] and previous["cycle"] not in completed]
-                if active:
-                    fields["alarm_instances"][index] = copy.deepcopy(min(active, key=deadline))
-                    continue
             raise ValueError("新提醒的时间已经过去，请修改；不会自动顺延")
+    fields["alarm_instances"].extend(preserved)
     # 保留同一规则、同一事件日期的已处理历史，不能让原确认指向新实例。
     rules = {rule["id"]: rule for rule in fields["alarms"]}
     ids = {row["id"] for row in fields["alarm_instances"]}
@@ -361,7 +363,7 @@ def reschedule(item, event, alarms, repeat, now):
     result = dict(item, **fields, repeat=repeat)
     # 已展示的相对规则仍应有下一周期；不复制独立日期提醒。
     for row in list(result["alarm_instances"]):
-        if row["notified_at"]:
+        if row["notified_at"] and row["id"] not in preserved_ids:
             _advance(result, row, now)
     fields["alarm_instances"] = result["alarm_instances"]
     return fields
