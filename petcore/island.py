@@ -85,7 +85,7 @@ class IslandTodoDelegate(QStyledItemDelegate):
                         f'{escaped.get("date", "")}</td></tr></table>')
         doc.setHtml(
             f'<div style="color:{theme.text};font-size:{round(16 * scale)}px;font-weight:600;">'
-            f'{escaped.get("text", "")}</div>'
+            f'{index.row() + 1}. {escaped.get("text", "")}</div>'
             + schedule +
             f'<div style="color:{theme.muted};font-size:{round(12 * scale)}px;margin-top:{round(6 * scale)}px;">'
             f'{escaped.get("state", "")} · {escaped.get("repeat", "")} · {escaped.get("notify", "")}</div>')
