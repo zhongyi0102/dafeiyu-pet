@@ -1,6 +1,7 @@
 """待办管理中的事件区间/多提醒编辑区；不持有配置、不建立调度器。"""
 import copy
 import datetime
+import time
 import uuid
 
 from PySide6.QtCore import Qt, QDate, QEvent, Signal
@@ -42,6 +43,14 @@ class DateTimeRow(QWidget):
         self.row.addWidget(self.date, 5)
         self.row.addWidget(self.clock, 3)
         self.column.addLayout(self.row)
+        self.error = QLabel()
+        self.error.setWordWrap(True)
+        self.error.setProperty("todoTone", "error")
+        self.error.hide()
+        self.column.addWidget(self.error)
+        self.clock._todo_error = self.error
+        self.clock.lineEdit()._todo_error = self.error
+        self.date._todo_error = self.error
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -73,7 +82,8 @@ class AlarmRow(QWidget):
         column.setSpacing(4)
         self.row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.kind = QComboBox()
-        for label, kind in (("开始前", "start"), ("结束前", "end"), ("指定日期与时刻", "absolute")):
+        for label, kind in (("开始前", "start"), ("结束前", "end"), ("指定日期与时刻", "absolute"),
+                            ("几分钟后", "minutes")):
             self.kind.addItem(label, kind)
         self.offset = QComboBox()
         self.offset.setEditable(True)
@@ -96,11 +106,23 @@ class AlarmRow(QWidget):
         self.row.addWidget(self.delete)
         column.addLayout(self.row)
         self.absolute = DateTimeRow(app, "独立提醒时间")
+        # 该行上方的“指定日期与时刻”已经说明用途，保留可访问名称即可。
+        self.absolute.column.itemAt(0).widget().hide()
         column.addWidget(self.absolute)
         self.kind.setAccessibleName("提醒相对事件开始、结束或指定日期")
         self.offset.setAccessibleName("提前分钟数，0为当时，负数为延后")
-        self.offset.setToolTip("0为当时；正数为提前，负数为延后。可直接输入任意整数分钟。")
         self.delete.setAccessibleName("移除这一次提醒计划")
+        self.preview = QLabel()
+        self.preview.setWordWrap(True)
+        self.preview.setProperty("todoTone", "muted")
+        column.addWidget(self.preview)
+        self.error = QLabel()
+        self.error.setWordWrap(True)
+        self.error.setProperty("todoTone", "error")
+        self.error.hide()
+        column.addWidget(self.error)
+        self.offset._todo_error = self.error
+        self.offset.lineEdit()._todo_error = self.error
         for control in (self.kind, self.offset, self.delete):
             control.setMinimumWidth(0)
         self.kind.currentIndexChanged.connect(self._changed)
@@ -112,6 +134,11 @@ class AlarmRow(QWidget):
         absolute = self.kind.currentData() == "absolute"
         self.absolute.setVisible(absolute)
         self.relative.setVisible(not absolute)
+        self.unit.setText("分钟后" if self.kind.currentData() == "minutes" else "分钟")
+        self.offset.setAccessibleName("保存后多少分钟提醒" if self.kind.currentData() == "minutes"
+                                      else "提前分钟数，0为当时，负数为延后")
+        self.offset.setToolTip("保存时起算，1–600分钟，仅提醒一次。" if self.kind.currentData() == "minutes"
+                               else "0为当时；正数为提前，负数为延后。可直接输入任意整数分钟。")
         self.changed.emit()
 
     def resizeEvent(self, event):
@@ -133,7 +160,7 @@ class AlarmRow(QWidget):
             self.absolute.load(draft["absolute"])
         self._changed()
 
-    def value(self):
+    def value(self, *, focus_error=True):
         import re
         result = {"id": self.alarm_id, "kind": self.kind.currentData()}
         if result["kind"] == "absolute":
@@ -141,9 +168,18 @@ class AlarmRow(QWidget):
         else:
             text = self.offset.currentText().strip()
             if not re.fullmatch(r"[+-]?[0-9]+", text):
-                self.offset.setFocus()
+                if focus_error:
+                    self.offset.setFocus()
                 raise ValueError("提前分钟数请填写整数；0为当时，负数为延后。")
-            result["offset_min"] = -int(text)
+            minutes = int(text)
+            if result["kind"] == "minutes":
+                if not 1 <= minutes <= 600:
+                    if focus_error:
+                        self.offset.setFocus()
+                    raise ValueError("几分钟后请填写1–600分钟，保存时起算，仅提醒一次。")
+                result.update(kind="absolute", at=time.time() + minutes * 60)
+            else:
+                result["offset_min"] = -minutes
         return result
 
 
@@ -158,12 +194,13 @@ class EventEditor(QWidget):
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(8)
-        self.start = DateTimeRow(app, "事件开始")
-        self.end = DateTimeRow(app, "事件结束")
+        column.addWidget(QLabel("事件时间"))
+        self.start = DateTimeRow(app, "开始")
+        self.end = DateTimeRow(app, "结束")
         column.addWidget(self.start)
         column.addWidget(self.end)
         head = QHBoxLayout()
-        head.addWidget(QLabel("提醒计划 · 可设置多次"))
+        head.addWidget(QLabel("提醒时间"))
         head.addStretch()
         self.add = QPushButton("添加提醒")
         self.add.setProperty("quiet", True)
@@ -174,9 +211,11 @@ class EventEditor(QWidget):
         self.plans = QVBoxLayout()
         self.plans.setSpacing(8)
         column.addLayout(self.plans)
-        self.note = QLabel("相对提醒随事件时间变化；指定日期提醒保持不动。")
+        self.note = QLabel()
         self.note.setWordWrap(True)
-        self.note.setProperty("todoTone", "muted")
+        self.note.setProperty("todoTone", "error")
+        self.note.hide()
+        self.add._todo_error = self.note
         column.addWidget(self.note)
         self.start.changed.connect(self._changed)
         self.end.changed.connect(self._changed)
@@ -184,7 +223,25 @@ class EventEditor(QWidget):
 
     def _changed(self):
         if not self._loading:
+            self.refresh_preview()
             self.changed.emit()
+
+    def refresh_preview(self):
+        """仅投影编辑中的时间，不排期、不改规则或补正输入。"""
+        for row in self.alarm_rows:
+            try:
+                rule = row.value(focus_error=False)
+                if rule["kind"] == "absolute":
+                    at = rule["at"]
+                else:
+                    anchor = self.start if rule["kind"] == "start" else self.end
+                    at = anchor.value() + rule["offset_min"] * 60
+                row.preview.setText("保存后 %s 分钟提醒，仅一次" % row.offset.currentText()
+                                    if row.kind.currentData() == "minutes" else
+                                    "提醒于 " + datetime.datetime.fromtimestamp(at).strftime("%Y-%m-%d %H:%M"))
+            except (ValueError, OverflowError, OSError):
+                # 预览不能抢走正在输入其他字段的焦点。
+                row.preview.setText("填写完整时间后显示实际提醒时刻")
 
     def add_alarm(self, draft=None):
         row = AlarmRow(self.app, draft)
@@ -247,6 +304,7 @@ class EventEditor(QWidget):
                 self.add_alarm(plan)
         finally:
             self._loading = False
+        self.refresh_preview()
 
     def values(self):
         try:

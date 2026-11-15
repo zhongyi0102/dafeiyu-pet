@@ -499,9 +499,23 @@ class TodoForm(QWidget):
         self.todo_id = None
         self.kind = "todo"
         self._saving = False
-        layout = QVBoxLayout(self)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(8)
+        self.body = QWidget()
+        layout = QVBoxLayout(self.body)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
+        self.body_scroll = QScrollArea()
+        self.body_scroll.setWidgetResizable(True)
+        self.body_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.body_scroll.setWidget(self.body)
+        root.addWidget(self.body_scroll, 1)
+        self.footer = QWidget()
+        self.footer_layout = QVBoxLayout(self.footer)
+        self.footer_layout.setContentsMargins(0, 8, 0, 0)
+        self.footer_layout.setSpacing(8)
+        root.addWidget(self.footer)
         self.title = QLabel("新建待办")
         self.title.setObjectName("TodoFormTitle")
         layout.addWidget(self.title)
@@ -523,12 +537,37 @@ class TodoForm(QWidget):
         self.mode.addItem("日期与时刻", "date")
         self.mode.addItem("几分钟后", "minutes")
         self.mode.addItem("事件区间", "event")
-        self.field(layout, "安排时间", self.mode)
+        # 内部模式仍用于原保存/草稿比较，不再作为三个同级选择展示。
+        self.mode.hide()
+        self.legacy_event = QWidget()
+        legacy = QVBoxLayout(self.legacy_event)
+        legacy.setContentsMargins(0, 8, 0, 0)
+        legacy.addWidget(QLabel("事件时间"))
+        self.legacy_event_note = QLabel("未设置")
+        self.legacy_event_note.setProperty("todoTone", "muted")
+        legacy.addWidget(self.legacy_event_note)
+        self.set_event = QPushButton("设置事件时间")
+        self.set_event.setProperty("quiet", True)
+        self.set_event.clicked.connect(lambda: self.mode.setCurrentIndex(self.mode.findData("event")))
+        legacy.addWidget(self.set_event, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self.legacy_event)
+        self.legacy_reminders = QWidget()
+        reminders = QVBoxLayout(self.legacy_reminders)
+        reminders.setContentsMargins(0, 8, 0, 0)
+        reminders.setSpacing(8)
+        reminders.addWidget(QLabel("提醒时间"))
+        self.reminder_choice = QComboBox()
+        self.reminder_choice.addItem("指定日期与时刻", "date")
+        self.reminder_choice.addItem("几分钟后", "minutes")
+        self.reminder_choice.setAccessibleName("提醒时间的快捷选择")
+        self.reminder_choice.view().window().installEventFilter(self)
+        self.reminder_choice.currentIndexChanged.connect(self._reminder_choice_changed)
+        reminders.addWidget(self.reminder_choice)
         self.minutes = QSpinBox()
         self.minutes.setRange(1, 600)
         self.minutes.setSuffix(" 分钟后")
         self.minutes.setKeyboardTracking(False)
-        self.field(layout, "多久后提醒", self.minutes)
+        self.field(reminders, "多久后提醒", self.minutes)
         self.date = TodoDateEdit(app)
         self.date_row = QWidget()
         dates = QVBoxLayout(self.date_row)
@@ -547,7 +586,7 @@ class TodoForm(QWidget):
             quick_dates.addWidget(button)
         quick_dates.addStretch()
         dates.addLayout(quick_dates)
-        layout.addWidget(self.date_row)
+        reminders.addWidget(self.date_row)
         self.date.setAccessibleName("提醒日期，点击选择")
         self.clock_choices = TodoClockChoices()
         self.clock_choices.setEditable(True)
@@ -570,6 +609,7 @@ class TodoForm(QWidget):
         self.datetime_row.setStretch(1, 4)
         self.clock_choices._todo_label.setBuddy(self.clock)
         self.clock.setAccessibleName("提醒时刻，可直接输入或粘贴")
+        layout.addWidget(self.legacy_reminders)
         from petcore.event_editor import EventEditor
         self.event_editor = EventEditor(app)
         self.event_editor.changed.connect(self._date_preview)
@@ -580,7 +620,22 @@ class TodoForm(QWidget):
         self.notify = QComboBox()
         self.notify.addItem("仅文字", "text")
         self.notify.addItem("文字＋提示音", "sound")
-        options = QHBoxLayout()
+        self.options_toggle = QPushButton("更多设置 · 展开")
+        self.options_toggle.setProperty("quiet", True)
+        self.options_toggle.setCheckable(True)
+        self.options_toggle.setAccessibleName("展开或收起重复与提醒方式")
+        self.options_toggle.toggled.connect(self._toggle_options)
+        self.options_summary = QLabel()
+        self.options_summary.setWordWrap(True)
+        self.options_summary.setProperty("todoTone", "muted")
+        self.options_header = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.options_header.addWidget(self.options_toggle)
+        self.options_header.addWidget(self.options_summary, 1)
+        layout.addLayout(self.options_header)
+        self.options_panel = QWidget()
+        options = QBoxLayout(QBoxLayout.Direction.LeftToRight, self.options_panel)
+        options.setContentsMargins(0, 0, 0, 0)
+        self.options_row = options
         for label, control in (("重复", self.repeat), ("提醒方式", self.notify)):
             group = QWidget()
             column = QVBoxLayout(group)
@@ -589,11 +644,12 @@ class TodoForm(QWidget):
             options.addWidget(group, 1)
             if control is self.notify:
                 self.notify_column = group
-        layout.addLayout(options)
+        layout.addWidget(self.options_panel)
+        self.options_panel.hide()
         self.notify.setToolTip("灵动岛开启时在岛显示，关闭时由桌宠气泡承接；不同时显示两份。")
         for combo in (self.clock_choices, self.repeat, self.notify):
             combo.view().window().installEventFilter(self)
-        self.time_note = QLabel()
+        self.time_note = TodoMessage()
         self.time_note.setWordWrap(True)
         self.time_note.setTextFormat(Qt.TextFormat.PlainText)
         self.time_note.setProperty("todoTone", "muted")
@@ -604,26 +660,40 @@ class TodoForm(QWidget):
         self.feedback.setAccessibleName("待办保存结果")
         self.feedback.setProperty("todoFeedback", True)
         self.feedback.hide()
-        layout.addWidget(self.feedback)
+        self.footer_layout.addWidget(self.feedback)
         row = QHBoxLayout()
         self.submit = QPushButton("添加待办")
         self.submit.setProperty("primary", True)
         self.submit.clicked.connect(self.save)
         row.addWidget(self.submit)
-        layout.addLayout(row)
+        self.footer_layout.addLayout(row)
+        layout.addStretch()
         self.mode.currentIndexChanged.connect(self._mode_changed)
         self.date.dateChanged.connect(self._date_preview)
         self.clock.textChanged.connect(self._date_preview)
         self.minutes.valueChanged.connect(self._date_preview)
         self.repeat.currentIndexChanged.connect(self._date_preview)
+        self.notify.currentIndexChanged.connect(self._options_summary)
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self.save)
         for control in (self.text, self.line, self.mode, self.minutes, self.date, self.clock, self.clock_choices,
-                        self.repeat, self.notify, self.submit):
+                        self.repeat, self.notify, self.submit, self.reminder_choice):
             control.setMinimumWidth(0)
             control.installEventFilter(self)
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
         self.load()
+
+    def _reminder_choice_changed(self, *_args):
+        if self.kind != "schedule" and self.mode.currentData() != "event":
+            self.mode.setCurrentIndex(self.mode.findData(self.reminder_choice.currentData()))
+
+    def _toggle_options(self, expanded):
+        self.options_panel.setVisible(expanded)
+        self.options_toggle.setText("更多设置 · 收起" if expanded else "更多设置 · 展开")
+
+    def _options_summary(self, *_args):
+        repeat = "仅一次" if self.mode.currentData() == "minutes" and self.kind != "schedule" else self.repeat.currentText()
+        self.options_summary.setText(repeat + (" · " + self.notify.currentText() if self.kind != "schedule" else ""))
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -636,15 +706,16 @@ class TodoForm(QWidget):
                     self.save()
                     return True
         if (event.type() == QEvent.Type.Show and any(watched is combo.view().window()
-                for combo in (self.clock_choices, self.repeat, self.notify))):
+                for combo in (self.clock_choices, self.repeat, self.notify, self.reminder_choice))):
             if not consts.TEST_MODE:
                 self.app.apply_capture_exclude(watched)
         if (event.type() == QEvent.Type.KeyPress
                 and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
                 and watched in (self.text, self.line, self.mode, self.minutes, self.clock, self.clock_choices,
-                                self.repeat, self.notify)):
+                                self.repeat, self.notify, self.reminder_choice)):
             if (self.clock_choices.view().isVisible()
-                    or self.repeat.view().isVisible() or self.notify.view().isVisible()):
+                    or self.repeat.view().isVisible() or self.notify.view().isVisible()
+                    or self.reminder_choice.view().isVisible()):
                 return super().eventFilter(watched, event)
             if not event.isAutoRepeat():
                 self.save()
@@ -662,8 +733,30 @@ class TodoForm(QWidget):
         group.setSpacing(4)
         group.addWidget(label)
         group.addWidget(control)
+        error = TodoMessage()
+        error.setWordWrap(True)
+        error.setProperty("todoTone", "error")
+        error.hide()
+        control._todo_error = error
+        if isinstance(control, QComboBox) and control.isEditable():
+            control.lineEdit()._todo_error = error
+        group.addWidget(error)
         layout.addLayout(group)
         return group
+
+    def _clear_errors(self):
+        for label in self.body.findChildren(QLabel):
+            if label.property("todoTone") == "error":
+                label.clear()
+                label.hide()
+
+    def _field_error(self, control, text):
+        error = getattr(control, "_todo_error", None)
+        if error is not None:
+            error.setText(text)
+            error.show()
+        control.setFocus()
+        self.body_scroll.ensureWidgetVisible(control, 0, 24)
 
     def _update_length(self, *_args):
         limit = 40 if self.kind == "schedule" else 100
@@ -675,6 +768,11 @@ class TodoForm(QWidget):
         if hasattr(self, "datetime_row"):
             self.datetime_row.setDirection(QBoxLayout.Direction.TopToBottom if self.width() < 340
                                            else QBoxLayout.Direction.LeftToRight)
+        if hasattr(self, "options_row"):
+            self.options_row.setDirection(QBoxLayout.Direction.TopToBottom if self.width() < 340
+                                          else QBoxLayout.Direction.LeftToRight)
+            self.options_header.setDirection(QBoxLayout.Direction.TopToBottom if self.width() < 340
+                                             else QBoxLayout.Direction.LeftToRight)
 
     def draft(self):
         self.minutes.interpretText()
@@ -718,8 +816,9 @@ class TodoForm(QWidget):
         self.line.setText((item or {}).get("line") or "")
         self.line.setVisible(schedule)
         self.line._todo_label.setVisible(schedule)
-        self.mode.setVisible(not schedule)
-        self.mode._todo_label.setVisible(not schedule)
+        self.mode.hide()
+        self.options_toggle.setChecked(False)
+        self._clear_errors()
         self.notify.setVisible(not schedule)
         self.notify._todo_label.setVisible(not schedule)
         self.notify_column.setVisible(not schedule)
@@ -779,6 +878,7 @@ class TodoForm(QWidget):
         for combo in self.event_editor.findChildren(QComboBox):
             combo.view().window().installEventFilter(self.event_editor)
         self._date_preview()
+        self.body_scroll.verticalScrollBar().setValue(0)
 
     def follow_calendar(self, day):
         """只联动未修改的空新增；程序带日期本身不制造未保存草稿。"""
@@ -793,6 +893,12 @@ class TodoForm(QWidget):
 
     def _mode_changed(self, *_args):
         mode = "date" if self.kind == "schedule" else self.mode.currentData()
+        self.legacy_event.setVisible(self.kind != "schedule" and mode != "event")
+        self.legacy_reminders.setVisible(mode != "event")
+        self.reminder_choice.setVisible(self.kind != "schedule")
+        self.reminder_choice.blockSignals(True)
+        self.reminder_choice.setCurrentIndex(max(0, self.reminder_choice.findData(mode)))
+        self.reminder_choice.blockSignals(False)
         self.minutes.setVisible(mode == "minutes")
         self.minutes._todo_label.setVisible(mode == "minutes")
         self.date_row.setVisible(mode == "date")
@@ -806,23 +912,24 @@ class TodoForm(QWidget):
     def _date_preview(self, *_args):
         if not hasattr(self, "event_editor"):
             return
+        self._options_summary()
         if self.kind != "schedule" and self.mode.currentData() == "event":
-            self.time_note.setText("事件时间与提醒时间独立；原免打扰和提醒规则仍生效。" +
-                ("\n旧待办只在保存后升级，原记录保留。" if self.todo_id and not self._event_item else ""))
+            self.event_editor.refresh_preview()
+            self.time_note.setText("保存后设置事件时间；原提醒时间保留在独立提醒中。"
+                                   if self.todo_id and not self._event_item else "")
             return
         if self.kind != "schedule" and self.mode.currentData() == "minutes":
-            description = "%d分钟后 · 仅一次" % self.minutes.value()
+            description = ""
         else:
             try:
                 clock = normalize_clock(self.clock.text())
             except ValueError:
                 self.time_note.setText("填写完整时刻后显示日期说明，例如09:00或18:30。")
                 return
-            value = datetime.datetime.strptime(self.date.date().toString("yyyy-MM-dd"), "%Y-%m-%d")
-            description = "%d年%d月%d日 %s · %s" % (value.year, value.month, value.day, clock, self.repeat.currentText())
+            description = ""
         if self.todo_id and hasattr(self, "_baseline"):
             if self.schedule_changed(self.draft()):
-                description += "\n时间已修改，保存后重新安排。"
+                description = "时间已修改，保存后重新安排。"
         self.time_note.setText(description)
         self.time_note.setToolTip("按电脑本地时间提醒，不自动顺延；原免打扰和提醒规则仍生效。\n"
                                   "只改内容保留原到期、稍后与完成状态；改时间才清除原标记。")
@@ -830,6 +937,7 @@ class TodoForm(QWidget):
     def save(self):
         if self._saving:
             return
+        self._clear_errors()
         draft = self.draft()
         text, mode, minutes, clock, day, repeat, notify = draft[:7]
         schedule = self.kind == "schedule"
@@ -839,18 +947,18 @@ class TodoForm(QWidget):
         if not text or len(text) > (40 if schedule else 100):
             self.feedback.setText("请输入1–40字的定时名称；其他输入已保留。" if schedule
                                   else "请输入1–100字的待办内容；其他输入已保留。")
-            self.text.setFocus()
+            self._field_error(self.text, "请填写1–%d字。" % (40 if schedule else 100))
             return
         if schedule and len(line) > 120:
             self.feedback.setText("提醒台词最多120字；其他输入已保留。")
-            self.line.setFocus()
+            self._field_error(self.line, "提醒台词最多120字。")
             return
         if mode == "date":
             try:
                 clock = normalize_clock(clock)
             except ValueError as error:
                 self.feedback.setText(str(error))
-                self.clock.setFocus()
+                self._field_error(self.clock, str(error))
                 return
         presenting = self.app.schedule_is_presenting if schedule else self.app.todo_is_presenting
         if self.todo_id and reschedule and presenting(self.todo_id):
@@ -863,7 +971,7 @@ class TodoForm(QWidget):
                     raise ValueError("周一至周五重复请选择工作日起始日期；不会自动改日期。")
             except (ValueError, OverflowError, OSError) as error:
                 self.feedback.setText(str(error))
-                self.date.setFocus()
+                self._field_error(self.date, str(error))
                 return
         self._saving = True
         self.submit.setEnabled(False)
@@ -913,6 +1021,9 @@ class TodoForm(QWidget):
             self.saved.emit(tid)
         except (ValueError, OverflowError, OSError) as error:
             self.feedback.setText(str(error) + " 草稿已保留。")
+            focused = QApplication.focusWidget()
+            if focused is not None and self.body.isAncestorOf(focused):
+                self._field_error(focused, str(error))
         except Exception:
             self.feedback.setText("保存失败，草稿已保留；请重试。")
         finally:
@@ -1006,29 +1117,25 @@ class TodoManagerWindow(QDialog):
         self.form.date.use_calendar = self._use_visible_calendar
         self.form.event_editor.start.date.use_calendar = lambda: self._use_visible_calendar(self.form.event_editor.start.date)
         self.form.event_editor.end.date.use_calendar = lambda: self._use_visible_calendar(self.form.event_editor.end.date)
-        right_layout.addWidget(self.form)
-        right_layout.addWidget(self.details)
-        row = QHBoxLayout()
+        right_layout.addWidget(self.form, 1)
+        self.form.footer_layout.insertWidget(0, self.details)
+        row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.actions_row = row
         self.complete = QPushButton("确认完成")
         self.complete.setAccessibleName("确认完成已提醒的待办")
         self.complete.clicked.connect(self.complete_selected)
         row.addWidget(self.complete)
-        self.toggle = QPushButton("停用待办")
-        self.toggle.clicked.connect(self.toggle_selected)
-        self.remove = QPushButton("删除待办")
-        self.remove.clicked.connect(self.remove_selected)
-        self.toggle.setProperty("quiet", True)
-        self.remove.setProperty("quiet", True)
-        row.addWidget(self.toggle)
         row.addStretch()
-        row.addWidget(self.remove)
-        right_layout.addLayout(row)
-        right_layout.addStretch()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setWidget(right)
-        self.splitter.addWidget(scroll)
+        self.more = QPushButton("更多操作")
+        self.more.setProperty("quiet", True)
+        self.more_menu = QMenu(self.more)
+        self.toggle = self.more_menu.addAction("停用待办", self.toggle_selected)
+        self.remove = self.more_menu.addAction("删除待办", self.remove_selected)
+        self.more.setMenu(self.more_menu)
+        self.more_menu.installEventFilter(self)
+        row.addWidget(self.more)
+        self.form.footer_layout.addLayout(row)
+        self.splitter.addWidget(right)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setSizes([360, 420])
         root.addWidget(self.splitter, 1)
@@ -1255,6 +1362,7 @@ class TodoManagerWindow(QDialog):
         self.remove.setEnabled(row is not None)
         self.toggle.setVisible(row is not None)
         self.remove.setVisible(row is not None)
+        self.more.setVisible(row is not None)
         self.toggle.setText(("停用" if (row or {}).get("enabled", True) else "启用") + noun)
         self.remove.setText("删除" + noun)
         if row and row.get("event_error"):
@@ -1485,7 +1593,8 @@ class TodoManagerWindow(QDialog):
             self._date_pick_active = False
             self.form.date.popup.hide()
             self.form.event_editor.close_popups()
-            for combo in (self.form.clock_choices, self.form.repeat, self.form.notify):
+            self.more_menu.hide()
+            for combo in (self.form.clock_choices, self.form.repeat, self.form.notify, self.form.reminder_choice):
                 combo.hidePopup()
             self._capture_hidden = True
             self._capture_focus = self.focusWidget() if self.isActiveWindow() else None
@@ -1511,6 +1620,13 @@ class TodoManagerWindow(QDialog):
             self.splitter.setSizes([170, 320] if orientation == Qt.Orientation.Vertical else [360, 420])
         self.form.mode.row.setDirection(QBoxLayout.Direction.TopToBottom if self.form.width() < 310
                                        else QBoxLayout.Direction.LeftToRight)
+        self.actions_row.setDirection(QBoxLayout.Direction.TopToBottom if self.form.width() < 260
+                                      else QBoxLayout.Direction.LeftToRight)
+
+    def eventFilter(self, watched, event):
+        if watched is self.more_menu and event.type() == QEvent.Type.Show and not consts.TEST_MODE:
+            self.app.apply_capture_exclude(self.more_menu)
+        return super().eventFilter(watched, event)
 
     def reject(self):
         self.close()
@@ -1521,7 +1637,8 @@ class TodoManagerWindow(QDialog):
             return
         self.form.date.popup.hide()
         self.form.event_editor.close_popups()
-        for combo in (self.form.clock_choices, self.form.repeat, self.form.notify):
+        self.more_menu.hide()
+        for combo in (self.form.clock_choices, self.form.repeat, self.form.notify, self.form.reminder_choice):
             combo.hidePopup()
         self._date_pick_active = False
         self.form.load()
@@ -1536,7 +1653,8 @@ class TodoManagerWindow(QDialog):
     def _quit(self):
         self.form.date.popup.hide()
         self.form.event_editor.close_popups()
-        for combo in (self.form.clock_choices, self.form.repeat, self.form.notify):
+        self.more_menu.hide()
+        for combo in (self.form.clock_choices, self.form.repeat, self.form.notify, self.form.reminder_choice):
             combo.hidePopup()
         self._date_pick_active = False
         self._capture_hidden = False
