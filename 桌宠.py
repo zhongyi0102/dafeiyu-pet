@@ -66,6 +66,7 @@ from petcore.reminder_status import ReminderStatusReader
 from petcore.chat_history import ChatHistoryFiles
 from petcore.config_transactions import ConfigTransactions
 from petcore.balance_coordinator import BalanceCoordinator
+from petcore.voice_coordinator import VoiceCoordinator
 
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
@@ -400,6 +401,7 @@ class PetApp(QObject):
         self._config_transactions = ConfigTransactions(self, CONFIG_PATH)
         self._balance_coordinator = BalanceCoordinator(
             self, lambda *args, **kwargs: BalanceWorker(*args, **kwargs))
+        self._voice_coordinator = VoiceCoordinator(self, lambda: VOICE, APP_DIR)
         # 旧信号暂留给未迁移代码；统一在这里转成分领域只读快照。
         self.reminder_state_changed.connect(self._publish_reminder_domains)
         self.pet_state_changed.connect(self._publish_pet_state)
@@ -3236,99 +3238,16 @@ class PetApp(QObject):
 
     # ---------- 语音 ----------
     def voice_cfg(self):
-        """读语音配置（补齐/夹紧）。"""
-        try:
-            return VOICE.normalize_voice_cfg(self.cfg.get("voice"))
-        except Exception:
-            return dict(VOICE.DEFAULT_VOICE_CFG)
+        return self._voice_coordinator.voice_cfg()
 
     def save_voice_cfg(self, patch=None):
-        """写语音配置。"""
-        cur = self.voice_cfg()
-        if isinstance(patch, dict):
-            cur.update(patch)
-        if not self.save_settings_changes({"voice": VOICE.normalize_voice_cfg(cur)}):
-            return False
-        return self.cfg["voice"]
+        return self._voice_coordinator.save_voice_cfg(patch)
 
     def make_voice_file(self, text):
-        """生成语音文件供聊天里的语音条播放。返回 (path, 秒数, err)。
-
-        与 speak_voice 的区别：不自动播放，只落盘，由用户点语音条播放。
-        """
-        try:
-            cfg = self.voice_cfg()
-            if not cfg.get("enabled"):
-                return "", 0.0, "语音未启用"
-            t = VOICE.strip_actions(text)
-            if not t:
-                return "", 0.0, "没有可念的内容"
-
-            if len(t) > 2000:
-                t = t[:2000]
-            # 按引擎合成（voxcpm 很慢，synthesize 内部已放宽超时）
-            wav, err = VOICE.synthesize(cfg, t)
-            if err or not wav:
-                # 服务没启动时自动拉起一次再重试（QQ 式无感体验）
-                if ("refused" in (err or "") or "ConnectionError" in (err or "")
-                        or "Max retries" in (err or "")):
-                    log("[语音] 服务未启动，尝试自动启动…")
-                    _eng = cfg.get("engine") or "edge"
-                    if _eng == "voxcpm":
-                        ok, smsg = VOICE.start_vox_server(
-                            cfg.get("vox_url") or "http://127.0.0.1:9881",
-                            wait=180)
-                    elif _eng == "yin1":
-                        ok, smsg = VOICE.start_gpt_server(
-                            cfg.get("gpt_url") or "http://127.0.0.1:9882",
-                            wait=60)
-                    else:
-                        ok, smsg = VOICE.start_server(
-                            cfg.get("url") or "http://127.0.0.1:9880",
-                            wait=45)
-                    if ok:
-                        wav, err = VOICE.synthesize(cfg, t)
-                if err or not wav:
-                    return "", 0.0, err or "空音频"
-            import os as _os
-            d = _os.path.join(APP_DIR, "voice_cache")
-            _os.makedirs(d, exist_ok=True)
-            fn = time.strftime("%Y%m%d_%H%M%S") + ".wav"
-            path = _os.path.join(d, fn)
-            with open(path, "wb") as f:
-                f.write(wav)
-            # 40k / 16bit / 单声道 = 80000 字节每秒（去掉 44 字节头）
-            sec = max(1.0, (len(wav) - 44) / 80000.0)
-            # 只留最近 40 个
-            try:
-                files = sorted(
-                    (_os.path.join(d, x) for x in _os.listdir(d)
-                     if x.lower().endswith(".wav")),
-                    key=lambda x: _os.path.getmtime(x))
-                for old in files[:-40]:
-                    try:
-                        _os.remove(old)
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-            return path, sec, ""
-        except Exception as ex:
-            log("[语音] 生成文件失败: %s: %s" % (type(ex).__name__, ex),
-                logging.WARNING)
-            return "", 0.0, str(ex)
+        return self._voice_coordinator.make_voice_file(text)
 
     def speak_voice(self, text):
-        """让宠物把这句话说出来（语音服务不可用时静默）。"""
-        try:
-            p = getattr(self, "_voice_player", None)
-            if p is None:
-                return False
-            return p.speak(text)
-        except Exception as ex:
-            log("[语音] 说话失败: %s: %s" % (type(ex).__name__, ex),
-                logging.WARNING)
-            return False
+        return self._voice_coordinator.speak_voice(text)
 
     def set_work_state(self, state):
         """切换工作状态（thinking/working/waiting/success/error/idle）。
