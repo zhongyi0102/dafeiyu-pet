@@ -3,14 +3,12 @@
 不扫描、不配对、不打开 GATT；WinRT 只读取系统已有设备的连接状态。
 无额外依赖，无磁盘缓存；子进程隐藏、限时，离页可取消。
 """
-import base64
-import json
 import os
-import subprocess
 import threading
 import time
 
 from PySide6.QtCore import QObject, Signal
+from petcore.bluetooth_provider import WindowsBluetoothProvider
 
 
 REFRESH_SECONDS = 30
@@ -126,7 +124,7 @@ class BluetoothService(QObject):
     changed = Signal()
     _finished = Signal(int, object, str)
 
-    def __init__(self, parent=None, test_mode=False):
+    def __init__(self, parent=None, test_mode=False, *, provider=None):
         super().__init__(parent)
         self.test_mode = test_mode
         self.snapshot = None
@@ -135,8 +133,8 @@ class BluetoothService(QObject):
         self._closed = False
         self._generation = 0
         self._last_start = -float("inf")
-        self._process = None
-        self._lock = threading.Lock()
+        self._provider = provider if provider is not None else WindowsBluetoothProvider(
+            WINDOWS_SNAPSHOT_SCRIPT, parse_snapshot, TIMEOUT_SECONDS)
         self._finished.connect(self._on_finished)
 
     def state(self):
@@ -156,52 +154,36 @@ class BluetoothService(QObject):
         self._last_start = time.monotonic()
         self._generation += 1
         generation = self._generation
+        token_factory = getattr(self._provider, "request_token", None)
+        provider_token = token_factory() if callable(token_factory) else None
         self.pending = True
         self.message = "正在读取…"
         self.changed.emit()
 
         def work():
-            process = None
             snapshot, message = None, "读取失败，请重试"
             try:
-                encoded = base64.b64encode(WINDOWS_SNAPSHOT_SCRIPT.encode("utf-16-le")).decode("ascii")
-                executable = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
-                                          "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-                with self._lock:
-                    if self._closed or generation != self._generation:
-                        return
-                    process = subprocess.Popen(
-                        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        creationflags=subprocess.CREATE_NO_WINDOW)
-                    self._process = process
-                stdout, _stderr = process.communicate(timeout=TIMEOUT_SECONDS)
-                if process.returncode == 0 and len(stdout) <= 256 * 1024:
-                    snapshot = parse_snapshot(json.loads(stdout.decode("utf-8-sig")))
-                    message = ""
-            except subprocess.TimeoutExpired:
-                message = "读取超时，请重试"
+                if self._closed or generation != self._generation:
+                    return
+                snapshot, message = (self._provider.read(token=provider_token)
+                                     if provider_token is not None else self._provider.read())
             except Exception:
                 pass  # 不输出设备标识或系统错误详情。
             finally:
-                if process is not None:
-                    try:
-                        if process.poll() is None:
-                            process.kill()
-                        process.communicate(timeout=2)
-                    except (OSError, subprocess.TimeoutExpired):
-                        pass
-                with self._lock:
-                    if self._process is process:
-                        self._process = None
-                    current = not self._closed and generation == self._generation
+                current = not self._closed and generation == self._generation
                 if current:
                     try:
                         self._finished.emit(generation, snapshot, message)
                     except RuntimeError:
                         pass  # Qt 退出后父对象可能已销毁。
 
-        threading.Thread(target=work, name="dfy-bluetooth-snapshot", daemon=True).start()
+        try:
+            threading.Thread(target=work, name="dfy-bluetooth-snapshot", daemon=True).start()
+        except Exception:
+            self.pending = False
+            self.message = "读取失败，请重试"
+            self.changed.emit()
+            return False
         return True
 
     def _on_finished(self, generation, snapshot, message):
@@ -215,13 +197,8 @@ class BluetoothService(QObject):
 
     def pause(self):
         """取消本服务在途子进程，旧结果不回填；缓存仅在内存保留。"""
-        with self._lock:
-            self._generation += 1
-            if self._process is not None and self._process.poll() is None:
-                try:
-                    self._process.kill()
-                except OSError:
-                    pass  # 完成与取消竞争时，进程可能已退出。
+        self._generation += 1
+        self._provider.pause()
         if self.pending:
             self.message = "已暂停读取"
             self._last_start = -float("inf")
@@ -230,3 +207,4 @@ class BluetoothService(QObject):
     def close(self):
         self._closed = True
         self.pause()
+        self._provider.close()
