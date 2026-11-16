@@ -1165,7 +1165,7 @@ class TodoManagerWindow(QDialog):
         self.calendar.activated.connect(self._calendar_selected)
         self.list.currentItemChanged.connect(self._select_changed)
         self.form.saved.connect(self._saved)
-        app.reminder_state_changed.connect(self._state_changed)
+        app.state.todo_changed.connect(self._state_changed)
         QApplication.instance().aboutToQuit.connect(self._quit)
         QApplication.instance().focusChanged.connect(self._calendar_focus_changed)
         QShortcut(QKeySequence("Escape"), self.calendar,
@@ -1227,7 +1227,7 @@ class TodoManagerWindow(QDialog):
         """ % values)
 
     def items(self):
-        extras = self.app.cfg.get("remind_extras", {})
+        extras = self.app.state.data("todo")
         if self._kind == "schedule":
             # 只读投影：复用列表/日历，不向真实日程写入待办字段。
             return [dict(row, text=row.get("name"), due=row.get("next_due"), _record_kind="schedule")
@@ -1410,7 +1410,7 @@ class TodoManagerWindow(QDialog):
             self.details.setText("原记录已删除；草稿仍保留，不能再写回。" if self._loaded_id else "")
         self.details.setVisible(bool(self.details.text()))
 
-    def _state_changed(self):
+    def _state_changed(self, _snapshot=None):
         if self.isVisible():
             self.refresh()  # 仅更新列表和只读详情，不覆盖表单草稿。
 

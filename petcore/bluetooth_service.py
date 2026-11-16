@@ -139,6 +139,11 @@ class BluetoothService(QObject):
         self._lock = threading.Lock()
         self._finished.connect(self._on_finished)
 
+    def state(self):
+        """供全局状态层读取；返回副本，服务内部对象不交给界面修改。"""
+        return {"snapshot": self.snapshot, "message": self.message,
+                "pending": self.pending}
+
     def request(self, force=False):
         if self._closed or self.test_mode or self.pending:
             return False

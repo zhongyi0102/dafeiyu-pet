@@ -59,6 +59,7 @@ from petcore.source_launcher import desktop_launch_command, update_autostart  # 
 from petcore.ocr_service import OcrService  # noqa: E402  独立 Tkinter 取字
 from petcore.island import IslandController  # noqa: E402  同进程信息岛
 from petcore.weather_service import WeatherService, summary as weather_summary
+from petcore.app_state import AppState
 from petcore import todo_events as TE
 
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
@@ -525,6 +526,10 @@ class PetApp(QObject):
     def __init__(self):
         self.cfg, migrated = load_config_safe()
         super().__init__()
+        self.state = AppState(self)
+        # 旧信号暂留给未迁移代码；统一在这里转成分领域只读快照。
+        self.reminder_state_changed.connect(self._publish_reminder_domains)
+        self.pet_state_changed.connect(self._publish_pet_state)
         self.pets = []
         # 看屏记忆（放用户数据目录，不放项目目录）
         try:
@@ -654,6 +659,7 @@ class PetApp(QObject):
         self._reset_reminder_clock()
         self._rem_timer = QTimer()
         self._rem_timer.timeout.connect(self._check_reminders)
+        self._rem_timer.timeout.connect(self._publish_reminder_domains)
         if self.is_enabled("reminders"):
             self._rem_timer.start(1000)
 
@@ -699,6 +705,10 @@ class PetApp(QObject):
 
         self._weather_service = WeatherService(APP_DIR, self, TEST_MODE)
         QApplication.instance().aboutToQuit.connect(self._weather_service.stop)
+        self._weather_service.changed.connect(self._publish_weather_state)
+        self._publish_pet_state()
+        self._publish_reminder_domains()
+        self._publish_weather_state()
         self._island = IslandController(self)
 
     def open_local_ocr(self):
@@ -729,6 +739,47 @@ class PetApp(QObject):
                 pass
 
     # ---------- 配置 ----------
+    def _publish_reminder_domains(self):
+        """原提醒信号的唯一投影点；不保存、不推进调度。"""
+        status = dict(self.reminder_status())
+        # 当前时刻本身不是界面状态，避免每秒制造无意义版本。
+        status.pop("now", None)
+        status["snooze_minutes"] = self.reminder_snooze_minutes()
+        dnd = (self.cfg.get("remind_extras") or {}).get("dnd") or DND_DEFAULT
+        status["dnd_window"] = {"start": dnd.get("start", DND_DEFAULT["start"]),
+                                "end": dnd.get("end", DND_DEFAULT["end"])}
+        status["schedule_on"] = self.is_enabled("remind_schedule")
+        self.state.publish("reminder", status)
+        extras = self.cfg.get("remind_extras") or {}
+        self.state.publish("todo", {
+            "todos": extras.get("todos") or (),
+            "schedules": extras.get("schedules") or (),
+            "max": TODO_MAX,
+        })
+
+    def _publish_weather_state(self):
+        service = getattr(self, "_weather_service", None)
+        if service is None:
+            return
+        city = str(self.cfg.get("city") or "").strip()
+        self.state.publish("weather", service.state(city))
+
+    def _publish_pet_state(self, pet_id="", pet_state="", reason=""):
+        rows = []
+        for config in self.cfg.get("pets") or ():
+            pid = config.get("id")
+            window = self.get_pet(pid)
+            rows.append({
+                "id": pid,
+                "state": self.get_pet_state(pid) if window is not None else "missing",
+                "mode": getattr(window, "mode", config.get("mode", "idle")),
+                "configured_visible": bool(config.get("display", True)),
+            })
+        self.state.publish("pet", {
+            "pets": rows,
+            "last_changed": {"id": pet_id, "state": pet_state, "reason": reason},
+        })
+
     # ---------- 提醒气泡的全局键盘拦截 ----------
     def _install_remind_key_filter(self):
         """装应用级事件过滤器：提醒气泡出现时 Enter/Esc 优先给提醒。
@@ -1356,6 +1407,8 @@ class PetApp(QObject):
                     self.cfg.pop(key, None)
                 else:
                     self.cfg[key] = value
+        elif "city" in changes:
+            self._publish_weather_state()
         return bool(saved)
 
     def _pets_config_snapshot(self):
@@ -1374,6 +1427,7 @@ class PetApp(QObject):
         for window in self.pets:
             if window.pet_id in by_id:
                 window.pet = by_id[window.pet_id]
+        self._publish_pet_state()
         return True
 
     def save_pet_changes(self, pet_id, changes):
@@ -3574,6 +3628,7 @@ class PetApp(QObject):
         self.pets.append(w)
         if not TEST_MODE:
             w.show()
+        self._publish_pet_state(pid, self.get_pet_state(pid), "add")
         self.say_main("新伙伴 %s 来啦" % pid)
         log("[宠物] 添加 %s" % pid)
         if self.settings_window is not None and self.settings_window.isVisible():
@@ -3602,6 +3657,7 @@ class PetApp(QObject):
             except Exception:
                 pass
             self.pets = [p for p in self.pets if p is not w]
+        self._publish_pet_state(pet_id, "removed", "remove")
         log("[宠物] 删除 %s" % pet_id)
         if self.settings_window is not None and self.settings_window.isVisible():
             self.settings_window.reload()

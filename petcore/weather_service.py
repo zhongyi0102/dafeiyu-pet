@@ -122,6 +122,7 @@ def weather_error_message(problem):
 
 class WeatherService(QObject):
     result = Signal(str, object, str)
+    changed = Signal()
 
     def __init__(self, app_dir, parent=None, test_mode=False):
         super().__init__(parent)
@@ -149,6 +150,12 @@ class WeatherService(QObject):
 
     def cached(self, city):
         return self.cache.get(str(city).strip())
+
+    def state(self, city):
+        """返回指定城市的只读状态源数据；冻结由 AppState 统一完成。"""
+        city = str(city or "").strip()
+        return {"city": city, "snapshot": self.cached(city),
+                "pending": city in self._pending}
 
     def _reply(self, callback, snapshot, message):
         if callable(callback) and not self._closed:
@@ -181,6 +188,7 @@ class WeatherService(QObject):
             return False
         self._last_start[city] = time.monotonic()
         self._pending[city] = [callback]
+        self.changed.emit()
         def work():
             value, error = None, ""
             deadline = time.monotonic() + 25
@@ -230,6 +238,7 @@ class WeatherService(QObject):
         else:
             self._failed.add(city)
             snapshot = self.cached(city)
+        self.changed.emit()
         for callback in callbacks:
             self._reply(callback, snapshot, error)
 

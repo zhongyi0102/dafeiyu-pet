@@ -512,12 +512,12 @@ class SettingsWindow(QDialog):
             self._select_page(page)
         self.reload()
         self.setStyleSheet(self.styleSheet() + form_sizing_qss())
-        # 宠物显示状态变化 → 只刷新宠物页
+        # 分领域只读快照：无关功能变化不刷新当前设置页。
         try:
-            self.app.pet_state_changed.connect(self._on_pet_state_changed)
+            self.app.state.pet_changed.connect(self._on_pet_state_snapshot)
         except Exception:
             pass
-        self.app.reminder_state_changed.connect(self._on_reminder_state_changed)
+        self.app.state.reminder_changed.connect(self._on_reminder_state_changed)
 
     def _remember_geometry(self):
         """记住窗口位置/尺寸（closeEvent / hideEvent 共用）。"""
@@ -1364,10 +1364,17 @@ class SettingsWindow(QDialog):
     def _on_pet_state_changed(self, pet_id, state, reason):
         """收到显示状态信号 → 刷新宠物页（只刷这一页）。"""
         try:
-            if self.isVisible():
+            row = self.list.currentRow()
+            if (self.isVisible() and 0 <= row < len(self.PAGES)
+                    and self.PAGES[row][0] == "pet"):
                 self.refresh_pet_page()
         except Exception:
             pass
+
+    def _on_pet_state_snapshot(self, snapshot):
+        changed = snapshot.data.get("last_changed") or {}
+        self._on_pet_state_changed(changed.get("id", ""), changed.get("state", ""),
+                                   changed.get("reason", ""))
 
     # ---------- 物理·动画页 ----------
     def _build_motion_page(self, lay):
@@ -2006,26 +2013,35 @@ class SettingsWindow(QDialog):
         sp.lineEdit().setModified(False)
         sp.blockSignals(False)
 
-    def _on_reminder_state_changed(self):
-        if self.isVisible():
+    def _on_reminder_state_changed(self, _snapshot=None):
+        row = self.list.currentRow()
+        if (self.isVisible() and 0 <= row < len(self.PAGES)
+                and self.PAGES[row][0] == "reminder"):
             self._refresh_reminder_controls()
 
     def _refresh_reminder_controls(self):
         """只同步提醒控件，不重建列表、不打断其他页面输入。"""
+        status = self.app.state.data("reminder")
+        health = status.get("health") or {}
         for kind, cb in getattr(self, "_rem_boxes", {}).items():
             cb.blockSignals(True)
-            cb.setChecked(self.app._rem_on(kind))
+            cb.setChecked(bool((health.get(kind) or {}).get("on")))
             cb.blockSignals(False)
         for kind, sp in getattr(self, "_rem_spins", {}).items():
             # 状态事件只能同步已提交值，不能覆盖正在输入的数字。
             if not sp.hasFocus() and not sp.lineEdit().hasFocus() and not sp.lineEdit().isModified():
-                self._sync_reminder_interval(kind)
+                value = int((health.get(kind) or {}).get("minutes") or self.app._rem_minutes(kind))
+                sp.blockSignals(True)
+                sp.setValue(value)
+                sp.lineEdit().setModified(False)
+                sp.blockSignals(False)
         for key in ("remind_todo", "remind_schedule", "remind_dnd"):
             cb = self._feature_boxes[key]
             cb.blockSignals(True)
-            cb.setChecked(self.app.is_enabled(key) if key != "remind_dnd" else self.app.reminder_status()["dnd"])
+            cb.setChecked(bool(status["todo_on"] if key == "remind_todo" else
+                               status["schedule_on"] if key == "remind_schedule" else status["dnd"]))
             cb.blockSignals(False)
-        dnd = (self.app.cfg.get("remind_extras") or {}).get("dnd") or DND_DEFAULT
+        dnd = status.get("dnd_window") or DND_DEFAULT
         for key, field in (("start", self.dnd_start), ("end", self.dnd_end)):
             if not field.hasFocus():
                 field.setText(dnd.get(key, DND_DEFAULT[key]))
@@ -2033,7 +2049,7 @@ class SettingsWindow(QDialog):
 
     def _refresh_reminder_summary(self):
         """只更新设置所需的总开关和免打扰说明，不重复岛上的统计。"""
-        status = self.app.reminder_status()
+        status = self.app.state.data("reminder")
         self._rem_delivery.setText("提醒总开关已开启" if status["enabled"] else "提醒总开关已关闭 · 请到功能开关开启")
         self._dnd_overview.setText("时段内暂停显示提醒；全屏 / 演示模式也会暂停。" if status["dnd"]
                                    else "免打扰已关闭；全屏 / 演示模式仍会暂停。")

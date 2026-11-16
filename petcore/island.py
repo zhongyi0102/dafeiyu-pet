@@ -858,15 +858,17 @@ class IslandWindow(QWidget):
             self.place()
             self._restore_scroll(position)
 
-    def show_bluetooth(self, service):
-        snapshot = service.snapshot
+    def show_bluetooth(self, service_state):
+        snapshot = service_state.get("snapshot")
+        pending = bool(service_state.get("pending"))
+        message = str(service_state.get("message") or "")
         devices = snapshot["devices"] if snapshot else []
         for row, name, connection, battery in self.bluetooth_rows:
             row.hide()
         for values, device in zip(self.bluetooth_rows, devices):
             row, name, connection, battery = values
             name.setText(device["name"])
-            connection.setText("上次读取时已连接" if service.pending or service.message else "已连接")
+            connection.setText("上次读取时已连接" if pending or message else "已连接")
             percent = device["battery"]
             battery.setText("电量未知" if percent is None else "%d%%" % percent)
             battery.setProperty("islandUnknown", percent is None)
@@ -875,9 +877,9 @@ class IslandWindow(QWidget):
             row.setAccessibleName(device["name"] + " · " + connection.text() + " · " + battery.text())
             row.show()
         self.bluetooth_count.setText("%s %d 台" % (
-            "上次已连接" if snapshot and (service.pending or service.message) else "已连接", len(devices)))
+            "上次已连接" if snapshot and (pending or message) else "已连接", len(devices)))
         self.bluetooth_empty.setVisible(not devices)
-        self.bluetooth_empty.setText("正在读取已连接设备…" if service.pending and not snapshot else
+        self.bluetooth_empty.setText("正在读取已连接设备…" if pending and not snapshot else
                                      "尚未确认已连接设备，部分状态未取得。" if snapshot and (snapshot["partial"] or snapshot["unknown_count"]) else
                                      "暂未发现已连接的蓝牙设备。" if snapshot else
                                      "尚未取得蓝牙状态，请刷新。")
@@ -887,11 +889,11 @@ class IslandWindow(QWidget):
             status.append("上次读取 " + stamp + " · 系统电量，非实时")
             if snapshot["partial"] or snapshot["unknown_count"]:
                 status.append("部分设备状态未读取到，可刷新或查看系统设置。")
-        if service.message:
-            status.append(service.message + ("，保留上次结果。" if snapshot and not service.pending else ""))
+        if message:
+            status.append(message + ("，保留上次结果。" if snapshot and not pending else ""))
         self.bluetooth_status.setText("\n".join(status))
-        self.bluetooth_button.setEnabled(not service.pending)
-        self.bluetooth_button.setText("读取中…" if service.pending else "刷新")
+        self.bluetooth_button.setEnabled(not pending)
+        self.bluetooth_button.setText("读取中…" if pending else "刷新")
         self.fit_data_page(self.bluetooth_page)
 
     def health_display_snapshot(self):
@@ -1157,7 +1159,7 @@ class IslandController:
         self.signals = IslandSignals(app)
         self.bluetooth = BluetoothService(app, test_mode=TEST_MODE)
         self.window = IslandWindow(self)
-        self.bluetooth.changed.connect(self._on_bluetooth_changed)
+        self.bluetooth.changed.connect(self._publish_bluetooth_state)
         self._todo_snapshot = None
         self.todo_manager = None
         self._temporary_hidden = False
@@ -1180,10 +1182,14 @@ class IslandController:
         qt_app.screenRemoved.connect(self._screens_changed)
         qt_app.primaryScreenChanged.connect(self._screens_changed)
         self._screens_changed()
+        app.state.reminder_changed.connect(self._on_reminder_state_changed)
+        app.state.todo_changed.connect(self._on_todo_state_changed)
+        app.state.weather_changed.connect(self._on_weather_state_changed)
+        app.state.bluetooth_changed.connect(self._on_bluetooth_state_changed)
+        self._publish_bluetooth_state()
         self.refresh()
-        app.reminder_state_changed.connect(self._on_reminder_state_changed)
-        self.show_weather(app._weather_service.cached(self.weather_city()), "缓存")
-        self.window.show_bluetooth(self.bluetooth)
+        self._on_weather_state_changed(app.state.snapshot("weather"))
+        self.window.show_bluetooth(app.state.data("bluetooth"))
         if self.state.data["enabled"] and not TEST_MODE:
             self.start()
 
@@ -1385,7 +1391,7 @@ class IslandController:
         if selected is None:
             return None
         todo_id = selected.data(Qt.ItemDataRole.UserRole)
-        return next((item for item in self.app._rem_extras().get("todos") or []
+        return next((item for item in self.app.state.data("todo").get("todos") or ()
                      if item.get("id") == todo_id), None)
 
     def add_todo(self):
@@ -1394,7 +1400,8 @@ class IslandController:
     def edit_todo(self, entry=None):
         todo_id = entry.data(Qt.ItemDataRole.UserRole) if entry is not None else None
         item = self.selected_todo() if todo_id is None else next(
-            (item for item in self.app._rem_extras().get("todos") or [] if item.get("id") == todo_id), None)
+            (item for item in self.app.state.data("todo").get("todos") or ()
+             if item.get("id") == todo_id), None)
         if item is not None:
             return self.open_todo_manager(item["id"])
 
@@ -1411,8 +1418,8 @@ class IslandController:
         self._last_refresh = time.monotonic()
         city = self.weather_city()
         if city != self._weather_city:
-            self.show_weather(self.app._weather_service.cached(city), "缓存")
-        pending = todo_rows(self.app.cfg.get("remind_extras", {}).get("todos") or [], "pending")
+            self.show_weather(self.app.state.data("weather").get("snapshot"), "缓存")
+        pending = todo_rows(self.app.state.data("todo").get("todos") or (), "pending")
         active_todos = len(pending)
         rows = pending[:3]
         now = time.time()
@@ -1443,12 +1450,16 @@ class IslandController:
         if page_changed and self.window.expanded and self.window._position_gesture is None:
             self.window.place()
 
-    def _on_reminder_state_changed(self):
+    def _on_reminder_state_changed(self, _snapshot):
         if self.window.isVisible():
-            self.refresh()  # 只更新显示，不触发网络查询或新轮询。
+            self.refresh()  # 只更新提醒领域，不触发网络查询或新轮询。
+
+    def _on_todo_state_changed(self, _snapshot):
+        if self.window.isVisible():
+            self.refresh()  # 只更新待办投影，不覆盖桌宠中的编辑草稿。
 
     def _refresh_health_status(self):
-        status = self.app.reminder_status()
+        status = self.app.state.data("reminder")
         reasons = [status["health"][kind]["reason"] for kind in ("water", "stand", "eyes")]
         common_reasons = {"提醒总开关关闭", "免打扰时段中", "截图期间暂停显示", "锁屏",
                           "空闲/离开", "全屏/演示模式", "提醒编辑中", "已有提醒显示中",
@@ -1458,7 +1469,7 @@ class IslandController:
         shared = reasons[0] if len(set(reasons)) == 1 and reasons[0] in common_reasons and not health_reminder else ""
         self.window.health_reason.setText(shared + " · 健康提醒暂停" if shared else "")
         self.window.health_reason.setVisible(bool(shared))
-        minutes = self.app.reminder_snooze_minutes()
+        minutes = int(status.get("snooze_minutes") or self.app.reminder_snooze_minutes())
         self.window.later.setText("稍后 %d 分钟" % minutes)
         self.window.later.setAccessibleName("稍后 %d 分钟再提醒" % minutes)
         self.window.later.setToolTip("延后本次提醒；到时仍遵守免打扰、每日上限和原队列规则。")
@@ -1483,7 +1494,7 @@ class IslandController:
                 value["shown"], value["cap"], value["confirmed"])
             detail = ""
             if value["snoozed_until"]:
-                if value["snoozed_until"] <= status["now"]:
+                if value["snoozed_until"] <= time.time():
                     detail = "延后已到时间，等待规则允许"
                     if not value["reason"]:
                         state = "延后已到时间，等待提醒"
@@ -1559,7 +1570,10 @@ class IslandController:
         self.refresh()
 
     def weather_city(self):
-        return str(self.app.cfg.get("city") or "").strip()
+        return str(self.app.state.data("weather").get("city") or "").strip()
+
+    def _on_weather_state_changed(self, snapshot):
+        self.show_weather(snapshot.data.get("snapshot"), "缓存")
 
     def weather_action(self):
         if not self.weather_city():
@@ -1580,7 +1594,7 @@ class IslandController:
         if TEST_MODE:
             return
         if city != self._weather_city:
-            self.show_weather(self.app._weather_service.cached(city), "缓存")
+            self.show_weather(self.app.state.data("weather").get("snapshot"), "缓存")
         self._weather_busy_city = city
         self.window.weather_button.setEnabled(False)
         self.window.weather_button.setText("查询中…")
@@ -1594,12 +1608,13 @@ class IslandController:
                 return
             self._weather_busy_city = None
             if city != self.weather_city():
-                snapshot, message = self.app._weather_service.cached(self.weather_city()), "城市已改变，请刷新"
+                snapshot = self.app.state.data("weather").get("snapshot")
+                message = "城市已改变，请刷新"
             self.show_weather(snapshot, message)
         try:
             self.app._weather_service.request(city, done, force=True)
         except Exception:
-            done(self.app._weather_service.cached(city), "查询未能启动，请重试。")
+            done(self.app.state.data("weather").get("snapshot"), "查询未能启动，请重试。")
 
     def show_weather(self, snapshot, message=""):
         city = self.weather_city()
@@ -1609,7 +1624,7 @@ class IslandController:
         self._weather_city = city
         # 换城市后只使用对应缓存，不能把上一个城市温度当作新城市展示。
         if snapshot is not None and snapshot.get("city") != city:
-            snapshot = self.app._weather_service.cached(city)
+            snapshot = self.app.state.data("weather").get("snapshot")
         if not city:
             snapshot, message = None, ""
         window = self.window
@@ -1685,14 +1700,18 @@ class IslandController:
             return
         if not self._bluetooth_visible():
             self.bluetooth.pause()
+            self._publish_bluetooth_state()
             return
         if entering:
-            self.window.show_bluetooth(self.bluetooth)
+            self.window.show_bluetooth(self.app.state.data("bluetooth"))
         self.bluetooth.request()
 
-    def _on_bluetooth_changed(self):
+    def _publish_bluetooth_state(self):
+        self.app.state.publish("bluetooth", self.bluetooth.state())
+
+    def _on_bluetooth_state_changed(self, snapshot):
         if self._bluetooth_visible():
-            self.window.show_bluetooth(self.bluetooth)
+            self.window.show_bluetooth(snapshot.data)
 
     def query_bluetooth(self):
         if self._bluetooth_visible():
@@ -1702,4 +1721,4 @@ class IslandController:
         if not TEST_MODE:
             if not QDesktopServices.openUrl(QUrl("ms-settings:bluetooth")):
                 self.bluetooth.message = "无法打开系统蓝牙设置，请在 Windows 设置中手动打开。"
-                self.window.show_bluetooth(self.bluetooth)
+                self.bluetooth.changed.emit()
