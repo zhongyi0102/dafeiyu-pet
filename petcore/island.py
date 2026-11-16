@@ -23,8 +23,9 @@ from petcore.island_state import IslandState
 from petcore.island_theme import THEMES, theme_key, theme_stylesheet
 from petcore.island_layout import placement, select_screen, screen_identity, offset_for_delta
 from petcore.island_avoidance import WindowsAvoidance
-from petcore.todo_manager import TodoManagerWindow, todo_rows, todo_deadline, todo_state
+from petcore.todo_manager import TodoManagerWindow, todo_rows, todo_state
 from petcore import todo_events
+from petcore.todo_model import reminder_entries
 from petcore.weather_service import FRESH_SECONDS
 from petcore.bluetooth_service import BluetoothService, MAX_DEVICES
 
@@ -63,22 +64,8 @@ def todo_display_fields(row, now=None):
             else:
                 event_time = "暂无未完成周期"
                 event_full = event_time
-            completed = set(row.get("completed_cycles") or [])
-            for alarm in row["alarm_instances"]:
-                if alarm["cycle"] in completed or alarm["acknowledged_at"] or row.get("done"):
-                    continue
-                label = "已延后" if alarm["snoozed_until"] else "待确认" if alarm["notified_at"] else ""
-                alarms.append((todo_events.deadline(alarm), label))
-        else:
-            deadline = todo_deadline(row)
-            notified = row.get("notified_at", 0)
-            # 旧重复待办的due已推进到下一次，notified_at仍属于上一次。
-            unconfirmed = (notified > row.get("completed_at", 0)
-                           and (row.get("repeat", "once") == "once" or notified >= deadline))
-            alarms.append((deadline, "已延后" if row.get("snoozed_until") else
-                           "待确认" if unconfirmed else ""))
         # 送达待确认不冒充“下一次”；先展示真正待触发/已延后的提醒。
-        alarms.sort(key=lambda alarm: (alarm[1] == "待确认", alarm[0]))
+        alarms = reminder_entries(row)
         stamps = [(datetime.datetime.fromtimestamp(at).strftime("%Y-%m-%d %H:%M")
                    + (" · " + label if label else "")) for at, label in alarms]
         reminder_full = "\n".join(stamps) or "提醒已处理 · 事件未完成"

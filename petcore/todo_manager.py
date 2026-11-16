@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QWidget, QDialog, QVBoxLayout, QHBoxLayout,
 
 from petcore import consts
 from petcore import todo_events
+from petcore.todo_model import group as todo_group, state as todo_state, legacy_deadline
 
 
 def todo_muted_color(theme):
@@ -23,27 +24,10 @@ def todo_muted_color(theme):
     return QColor(*[round((a + b) / 2) for a, b in zip(foreground.getRgb()[:3], secondary.getRgb()[:3])]).name()
 
 
-def todo_group(item):
-    """不将送达标记 done 误当成完成，也不猜测迁移旧记录。"""
-    if not item.get("enabled", True):
-        return "paused"
-    if item.get("done"):
-        if item.get("_record_kind") == "schedule":
-            return "history"
-        if item.get("notified_at") and not item.get("completed_at"):
-            return "pending"
-        return "history"
-    return "pending"
-
-
 def todo_deadline(item):
     if todo_events.is_event(item):
         return todo_events.next_deadline(item)
-    try:
-        value = float(item.get("snoozed_until") or item.get("due") or 0)
-        return value if math.isfinite(value) and value > 0 else float("inf")
-    except (TypeError, ValueError, OverflowError):
-        return float("inf")
+    return legacy_deadline(item)
 
 
 def todo_stamp(value):
@@ -286,42 +270,6 @@ class TodoClockChoices(QComboBox):
         index = self.model().index(min(candidates)[1], 0)
         self.view().setCurrentIndex(index)
         self.view().scrollTo(index, self.view().ScrollHint.PositionAtCenter)
-
-
-def todo_state(item, now=None):
-    """只根据真实截止和送达标记解释状态，不重排、不迁移旧记录。"""
-    current = time.time() if now is None else float(now)
-    if todo_events.is_event(item):
-        if item.get("event_error"):
-            return item["event_error"]
-        if item.get("done"):
-            return "事件已完成"
-        pending = todo_events.pending(item)
-        unack = sum(bool(row["notified_at"] and not row["acknowledged_at"] and not row["snoozed_until"]
-                         and row["cycle"] not in item["completed_cycles"])
-                    for row in item["alarm_instances"])
-        state = ("%d次提醒待确认" % unack if unack else
-                 "已到提醒时间" if pending and todo_events.deadline(pending[0]) <= current else
-                 "还有%d次提醒" % len(pending) if pending else "提醒已处理 · 事件未完成")
-        return state if item.get("enabled", True) else "已停用 · " + state
-    deadline = todo_deadline(item)
-    due = math.isfinite(deadline) and deadline <= current
-    if item.get("done"):
-        state = ("已完成" if item.get("completed_at") else "已提醒 · 未确认完成"
-                 if item.get("notified_at") else "旧记录：已提醒/完成")
-    elif item.get("snoozed_until"):
-        state = "延后已到时间，等待提醒" if due else "已延后，未到时间"
-    elif item.get("repeat", "once") == "once" and item.get("notified_at", 0) > item.get("completed_at", 0):
-        state = "已提醒 · 未确认完成"
-    elif due:
-        state = "已到时间，等待提醒"
-    elif item.get("notified_at", 0) > item.get("completed_at", 0):
-        state = "本次已提醒 · 未确认完成"
-    else:
-        state = "未到时间" if math.isfinite(deadline) else "未设有效时间"
-    if not item.get("enabled", True):
-        state = "已停用 · " + state
-    return state
 
 
 def todo_summary(item, now=None):
