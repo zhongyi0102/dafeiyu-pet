@@ -449,7 +449,7 @@ class ChatSessionDomain:
         try:
             import os as _os
             base = _os.path.join(_os.path.dirname(
-                _os.path.abspath(__file__)), _os.pardir, "cover_cache")
+                _os.path.abspath(self._chat_runtime['__file__'])), _os.pardir, "cover_cache")
             base = _os.path.normpath(base)
             if not _os.path.isdir(base):
                 return 0
@@ -538,7 +538,7 @@ class ChatSessionDomain:
         try:
             import glob
             cache_dir = self._chat_runtime['os'].path.join(self._chat_runtime['os'].path.dirname(self._chat_runtime['os'].path.dirname(
-                self._chat_runtime['os'].path.abspath(__file__))), "voice_cache")
+                self._chat_runtime['os'].path.abspath(self._chat_runtime['__file__']))), "voice_cache")
             if not self._chat_runtime['os'].path.isdir(cache_dir):
                 return
             files = sorted(glob.glob(self._chat_runtime['os'].path.join(cache_dir, "*.wav")))
