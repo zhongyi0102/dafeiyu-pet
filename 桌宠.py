@@ -79,118 +79,9 @@ from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa:
 from petcore.pet_window import PetWindow, FoodPanel   # noqa: F401
 
 
-def _safe_float(v, default=0.0):
-    try:
-        return float(v)
-    except Exception:
-        return default
-
-
-class BalanceWorker(QThread):
-    """后台查询余额：DeepSeek（GET /user/balance）或 智谱（GET /api/biz/account/...）"""
-    done = Signal(float, dict)
-    failed = Signal(str)
-
-    def __init__(self, api_key, provider="deepseek"):
-        super().__init__()
-        self.api_key = api_key
-        self.provider = (provider or "deepseek").lower()
-
-    # ---------- DeepSeek ----------
-    def _query_deepseek(self):
-        headers = {"Authorization": "Bearer " + self.api_key,
-                   "Accept": "application/json"}
-        r = requests.get(BALANCE_URL, headers=headers, timeout=15)
-        if r.status_code != 200:
-            self.failed.emit(_http_error_message(r.status_code, r.text))
-            return
-        try:
-            data = r.json()
-        except Exception:
-            self.failed.emit("余额接口返回的不是 JSON，可能是被劫持或代理异常")
-            return
-        total = None
-        infos = data.get("balance_infos")
-        if isinstance(infos, list) and infos:
-            cur = None
-            for info in infos:
-                if not isinstance(info, dict):
-                    continue
-                try:
-                    amount = float(info.get("total_balance") or 0)
-                except Exception:
-                    continue
-                sym = str(info.get("currency") or "").upper()
-                sign = "¥" if sym in ("CNY", "RMB", "¥", "") else (sym + " ")
-                if cur is None or amount > cur[0]:
-                    cur = (amount, sign)
-            if cur is not None:
-                total = cur
-        if total is None:
-            try:
-                total = (float(data.get("total_balance") or 0), "¥")
-            except Exception:
-                self.failed.emit("余额接口没有返回可用金额")
-                return
-        self.done.emit(total[0], {"sign": total[1], "provider": "deepseek",
-                                  "raw": data})
-
-    # ---------- 智谱 ----------
-    def _query_zhipu(self):
-        headers = {"Authorization": "Bearer " + self.api_key,
-                   "Accept": "application/json"}
-        r = requests.get(BALANCE_URL_ZHIPU, headers=headers, timeout=15)
-        if r.status_code != 200:
-            self.failed.emit(_http_error_message(r.status_code, r.text))
-            return
-        try:
-            data = r.json()
-        except Exception:
-            self.failed.emit("智谱余额接口返回的不是 JSON")
-            return
-        # 业务错误：{"code":404,"msg":"...","success":false}
-        if isinstance(data, dict) and data.get("success") is False:
-            self.failed.emit("智谱余额查询失败：%s" % (data.get("msg") or "未知错误"))
-            return
-        d = data.get("data") if isinstance(data, dict) else None
-        if not isinstance(d, dict):
-            self.failed.emit("智谱余额接口没有返回数据")
-            return
-        # 优先 availableBalance，退回 balance
-        amount = None
-        for k in ("availableBalance", "balance"):
-            try:
-                v = d.get(k)
-                if v is not None:
-                    amount = float(v)
-                    break
-            except Exception:
-                continue
-        if amount is None:
-            self.failed.emit("智谱余额接口没有返回可用金额")
-            return
-        meta = {
-            "sign": "¥",
-            "provider": "zhipu",
-            "raw": data,
-            "recharge": _safe_float(d.get("rechargeAmount")),
-            "give": _safe_float(d.get("giveAmount")),
-            "spent": _safe_float(d.get("totalSpendAmount")),
-        }
-        self.done.emit(amount, meta)
-
-    def run(self):
-        try:
-            if self.provider == "zhipu":
-                self._query_zhipu()
-            else:
-                self._query_deepseek()
-        except requests.exceptions.Timeout:
-            self.failed.emit("余额查询超时（网络或接口缓慢），稍后再试")
-        except requests.exceptions.RequestException as ex:
-            self.failed.emit("余额查询失败（网络不通 / 代理问题）：%s" % str(ex)[:80])
-        except Exception as ex:
-            self.failed.emit("余额查询出错：%s" % str(ex)[:80])
+# 保留原入口，网络线程与错误解释独立于主控制器。
+from petcore.balance_worker import BalanceWorker, _safe_float  # noqa: F401
+from petcore.api_errors import http_error_message as _http_error_message
 
 
 class SeasonalEffect:
@@ -467,35 +358,6 @@ class SeasonalEffect:
         p.restore()
 
 
-def _http_error_message(status, body, kind="chat"):
-    """把 HTTP 错误转成用户可读文案。**所有输出都经过 mask_secrets 脱敏。**
-
-    kind="chat"  → 提示去「设置 → 聊天」（聊天 Key）
-    kind="vision"→ 提示去「设置 → 视觉」（视觉 Key）
-    """
-    msg = ""
-    try:
-        data = json.loads(body)
-        err = data.get("error") or {}
-        msg = err.get("message") or data.get("message") or ""
-    except Exception:
-        msg = (body or "")[:200]
-    low = (msg or "").lower()
-
-    def _key_hint():
-        if kind == "vision":
-            return "请到 设置 →「聊天」→「看屏幕 / 视觉」重新填写视觉 Key。"
-        return "请到 设置 →「聊天」→「聊天模型」重新填写聊天 Key。"
-
-    if status == 401 or "authentication" in low or "invalid api key" in low or "api key" in low:
-        return "API Key 无效或已失效。" + _key_hint()
-    if status == 402 or "insufficient" in low or "balance" in low:
-        return "账户余额不足（HTTP 402）。请先充值。"
-    if status == 429:
-        return "请求太频繁或额度用尽（HTTP 429），稍等一会儿再试。"
-    if status and status >= 500:
-        return mask_secrets("服务器出错了（HTTP %s）：%s" % (status, msg or "稍后再试"))
-    return mask_secrets("请求失败（HTTP %s）：%s" % (status, msg or "未知错误"))
 
 
 # ===== 聊天（已拆分到 petcore.chat）=====
