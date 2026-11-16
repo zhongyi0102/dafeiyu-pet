@@ -64,6 +64,7 @@ from petcore import todo_events as TE
 from petcore.todo_commands import TodoCommands
 from petcore.reminder_status import ReminderStatusReader
 from petcore.chat_history import ChatHistoryFiles
+from petcore.config_transactions import ConfigTransactions
 
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
@@ -395,6 +396,7 @@ class PetApp(QObject):
         self._todo_commands = TodoCommands(self)
         self._reminder_status_reader = ReminderStatusReader(self)
         self._chat_history_files = ChatHistoryFiles(CHAT_PATH)
+        self._config_transactions = ConfigTransactions(self, CONFIG_PATH)
         # 旧信号暂留给未迁移代码；统一在这里转成分领域只读快照。
         self.reminder_state_changed.connect(self._publish_reminder_domains)
         self.pet_state_changed.connect(self._publish_pet_state)
@@ -726,27 +728,7 @@ class PetApp(QObject):
                 % (type(ex).__name__, ex), logging.WARNING)
 
     def save_cfg(self, *, capture_positions=True):
-        try:
-            data = dict(self.cfg)
-            # 只改待写副本，失败不能把未保存的坐标混进原配置。
-            data["pets"] = [dict(p) for p in self.cfg.get("pets", [])]
-            if capture_positions:
-                positions = {w.pet_id: (w.x(), w.y()) for w in self.pets if w.isVisible()}
-                for pet in data["pets"]:
-                    if pet.get("id") in positions:
-                        pet["x"], pet["y"] = positions[pet["id"]]
-            tmp = CONFIG_PATH + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=4)
-            os.replace(tmp, CONFIG_PATH)
-            for original, saved in zip(self.cfg.get("pets", []), data["pets"]):
-                for key in ("x", "y"):
-                    if key in saved:
-                        original[key] = saved[key]
-            return True
-        except Exception as ex:
-            log("保存配置失败: %s" % mask_secrets(str(ex)), logging.ERROR)
-            return False
+        return self._config_transactions.save_cfg(capture_positions=capture_positions)
 
     def add_usage(self, usage):
         """把本次 usage 累加进 config.json（缓存命中/未命中/回复/合计/次数）"""
@@ -1259,52 +1241,16 @@ class PetApp(QObject):
         return self.save_settings_changes(changes)
 
     def save_settings_changes(self, changes, *, capture_positions=True):
-        """保存替换后的配置字段；调用方须先复制嵌套对象，成功后再应用副作用。"""
-        missing = object()
-        previous = {key: self.cfg.get(key, missing) for key in changes}
-        self.cfg.update(changes)
-        try:
-            saved = (self.save_cfg() if capture_positions else
-                     self.save_cfg(capture_positions=False))
-        except Exception as ex:
-            log("[设置] 保存失败: %s" % mask_secrets(str(ex)), logging.WARNING)
-            saved = False
-        if not saved:
-            for key, value in previous.items():
-                if value is missing:
-                    self.cfg.pop(key, None)
-                else:
-                    self.cfg[key] = value
-        elif "city" in changes:
-            self._publish_weather_state()
-        return bool(saved)
+        return self._config_transactions.save_settings_changes(changes, capture_positions=capture_positions)
 
     def _pets_config_snapshot(self):
-        pets = [dict(p) for p in self.cfg.get("pets", [])]
-        positions = {w.pet_id: (w.x(), w.y()) for w in self.pets if w.isVisible()}
-        for pet in pets:
-            if pet.get("id") in positions:
-                pet["x"], pet["y"] = positions[pet["id"]]
-        return pets
+        return self._config_transactions._pets_config_snapshot()
 
     def _save_pets_config(self, pets):
-        """宠物列表与窗口引用一起提交，预先计算的坐标不被旧窗口覆盖。"""
-        if not self.save_settings_changes({"pets": pets}, capture_positions=False):
-            return False
-        by_id = {p["id"]: p for p in pets}
-        for window in self.pets:
-            if window.pet_id in by_id:
-                window.pet = by_id[window.pet_id]
-        self._publish_pet_state()
-        return True
+        return self._config_transactions._save_pets_config(pets)
 
     def save_pet_changes(self, pet_id, changes):
-        pets = self._pets_config_snapshot()
-        for pet in pets:
-            if pet.get("id") == pet_id:
-                pet.update(changes)
-                return self._save_pets_config(pets)
-        return False
+        return self._config_transactions.save_pet_changes(pet_id, changes)
 
     def set_reminder_dnd(self, key, value):
         if key not in ("enabled", "start", "end"):
