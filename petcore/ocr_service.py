@@ -23,9 +23,12 @@ class OcrService(QObject):
         self.bundle_dir = os.path.abspath(bundle_dir)
         self.data_dir = os.path.join(self.app_dir, "ocr_data")
         self.config_path = os.path.join(self.data_dir, "config.json")
+        # 独立保存，原 Tkinter 结果窗口不会覆盖启用状态。
+        self.enabled_path = os.path.join(self.data_dir, "service.json")
+        self.enabled = self._load_enabled()
         self.test_mode = test_mode or os.environ.get("DFY_TEST_MODE") == "1"
         self.process = None
-        self.status = "未启动"
+        self.status = "未启动" if self.enabled else "本地取字已关闭；快捷键未注册。"
         self.ready = False
         self.phase = "idle"
         self.busy = False
@@ -46,7 +49,7 @@ class OcrService(QObject):
         self._capture_timer.timeout.connect(self._capture_timeout)
 
     def config(self):
-        cfg = {"auto_copy": True, "hotkey": DEFAULT_HOTKEY}
+        cfg = {"auto_copy": True, "hotkey": DEFAULT_HOTKEY, "enabled": self.enabled}
         try:
             with open(self.config_path, encoding="utf-8") as f:
                 raw = json.load(f)
@@ -57,6 +60,41 @@ class OcrService(QObject):
         except (OSError, ValueError, TypeError):
             pass
         return cfg
+
+    def _load_enabled(self):
+        try:
+            with open(self.enabled_path, encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict) and isinstance(raw.get("enabled"), bool):
+                return raw["enabled"]
+        except (OSError, ValueError, TypeError):
+            pass
+        return True  # 兼容原桌宠启动时自动启动取字的行为。
+
+    def _save_enabled(self, enabled):
+        os.makedirs(self.data_dir, exist_ok=True)
+        tmp = self.enabled_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"enabled": enabled}, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.enabled_path)
+
+    def set_enabled(self, enabled):
+        enabled = bool(enabled)
+        try:
+            self._save_enabled(enabled)
+        except (OSError, ValueError, TypeError):
+            self._set_status("启用状态保存失败；原开关状态保持，请重试。")
+            return False
+        self.enabled = enabled
+        if enabled:
+            self.start()
+        else:
+            pending = self._pending_hotkey is not None
+            self.stop()
+            self._set_phase("idle", "本地取字已关闭；快捷键已释放。")
+            if pending:
+                self.hotkey_result.emit(False, self.config()["hotkey"], "已关闭取字；快捷键更换已取消。")
+        return True
 
     def _set_status(self, text):
         self.status = text
@@ -123,6 +161,9 @@ class OcrService(QObject):
         return False
 
     def start(self, capture=False):
+        if not self.enabled:
+            self._set_phase("idle", "本地取字已关闭；请先开启“启用本地取字”。")
+            return False
         if self.test_mode:
             self._set_phase("idle", "测试模式：不启动取字服务")
             return False
@@ -203,6 +244,24 @@ class OcrService(QObject):
         except ValueError as ex:
             self.hotkey_result.emit(False, self.config()["hotkey"], str(ex))
             return False
+        if not self.enabled:
+            # 关闭时只保存，下次开启再注册；不能隐式启动服务。
+            try:
+                self.prepare_config()
+                with open(self.config_path, encoding="utf-8") as f:
+                    cfg = json.load(f)
+                if not isinstance(cfg, dict):
+                    raise ValueError("invalid config")
+                cfg["hotkey"] = key
+                tmp = self.config_path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(cfg, f, ensure_ascii=False, indent=2)
+                os.replace(tmp, self.config_path)
+            except (OSError, ValueError, TypeError):
+                self.hotkey_result.emit(False, self.config()["hotkey"], "快捷键保存失败；原快捷键保持。")
+                return False
+            self.hotkey_result.emit(True, key, "已保存：%s；开启本地取字后生效。" % key.upper())
+            return True
         if self.test_mode or self._pending_hotkey is not None:
             self.hotkey_result.emit(False, self.config()["hotkey"], "服务不可用或正在更换快捷键")
             return False
@@ -308,6 +367,10 @@ class OcrService(QObject):
                 proc.stdin.close()
             except OSError:
                 pass
+        if proc.returncode == 0 and not previous:
+            # Ctrl+F2 仍退出服务，并同步开关；不显示“开启”却没有热键。
+            if self.set_enabled(False):
+                return
         self._set_phase("error" if previous or proc.returncode else "idle",
                         previous or ("取字服务意外退出；可重新启动取字。" if proc.returncode else
                                      "取字服务已退出；可重新启动取字。"), retryable=True)

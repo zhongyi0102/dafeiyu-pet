@@ -325,6 +325,13 @@ class ServiceSettingsPages:
 
     def _build_local_ocr_page(self, lay):
         self._title(lay, "本地取字", "原 F2 截图取字工具，与看看屏幕独立；保留 Tkinter 框选与结果窗口。")
+        service = self.app._ocr_service
+        self._ocr_enabled = self._settings_runtime['QCheckBox']("启用本地取字")
+        self._ocr_enabled.setAccessibleName("启用本地取字")
+        self._ocr_enabled.setToolTip("开启后取字快捷键可用；关闭后停止取字服务并释放热键。")
+        self._ocr_enabled.setChecked(service.enabled)
+        self._ocr_enabled.toggled.connect(self._set_ocr_enabled)
+        lay.addWidget(self._ocr_enabled)
         self._ocr_capture_btn = self._settings_runtime['QPushButton']("开始取字")
         self._ocr_capture_btn.setAccessibleName("开始本地截图取字")
         self._ocr_capture_btn.clicked.connect(lambda _=False: self.app.open_local_ocr())
@@ -332,7 +339,6 @@ class ServiceSettingsPages:
         row.addWidget(self._ocr_capture_btn)
         row.addStretch(1)
         lay.addLayout(row)
-        service = self.app._ocr_service
         row = self._settings_runtime['QHBoxLayout']()
         label = self._settings_runtime['QLabel']("取字快捷键")
         self._ocr_hotkey_edit = self._settings_runtime['QLineEdit'](service.config()["hotkey"].upper())
@@ -348,7 +354,7 @@ class ServiceSettingsPages:
         row.addWidget(self._ocr_hotkey_save)
         row.addStretch(1)
         lay.addLayout(row)
-        lay.addWidget(self._sub_hint("默认 F2 取字；Ctrl+F2 仍退出取字服务。修改快捷键不改变原复制方式。"))
+        lay.addWidget(self._sub_hint("开启后按 F2 取字（或已保存的快捷键）；Ctrl+F2 退出并关闭取字开关。修改快捷键不改变原复制方式。"))
         self._ocr_hotkey_status = self._sub_hint(service.status)
         lay.addWidget(self._ocr_hotkey_status)
         service.hotkey_result.connect(self._ocr_hotkey_done)
@@ -356,13 +362,21 @@ class ServiceSettingsPages:
         self._refresh_ocr_status(service.status)
         lay.addStretch(1)
 
+    def _set_ocr_enabled(self, enabled):
+        service = self.app._ocr_service
+        service.set_enabled(enabled)
+        self._refresh_ocr_status(service.status)
+
     def _refresh_ocr_status(self, text):
         service = self.app._ocr_service
+        self._ocr_enabled.blockSignals(True)
+        self._ocr_enabled.setChecked(service.enabled)
+        self._ocr_enabled.blockSignals(False)
         self._ocr_hotkey_status.setText(text)
         label = "重新取字" if service.retryable else "开始取字"
         self._ocr_capture_btn.setText(label)
-        self._ocr_capture_btn.setEnabled(not service.busy)
-        self._ocr_capture_btn.setToolTip(text if service.busy else "重新框选，不重复使用上次截图")
+        self._ocr_capture_btn.setEnabled(service.enabled and not service.busy)
+        self._ocr_capture_btn.setToolTip(text if service.busy or not service.enabled else "重新框选，不重复使用上次截图")
         self._ocr_capture_btn.setAccessibleName(label + "：本地截图取字")
 
     def _build_island_page(self, lay):
