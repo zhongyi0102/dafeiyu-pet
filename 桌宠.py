@@ -61,6 +61,7 @@ from petcore.island import IslandController  # noqa: E402  同进程信息岛
 from petcore.weather_service import WeatherService, summary as weather_summary
 from petcore.app_state import AppState
 from petcore import todo_events as TE
+from petcore.todo_commands import TodoCommands
 
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
@@ -389,6 +390,7 @@ class PetApp(QObject):
         self.cfg, migrated = load_config_safe()
         super().__init__()
         self.state = AppState(self)
+        self._todo_commands = TodoCommands(self)
         # 旧信号暂留给未迁移代码；统一在这里转成分领域只读快照。
         self.reminder_state_changed.connect(self._publish_reminder_domains)
         self.pet_state_changed.connect(self._publish_pet_state)
@@ -2845,22 +2847,7 @@ class PetApp(QObject):
         return False
 
     def _next_due(self, hhmm, repeat, now=None):
-        """算下一次到期时间戳（每天/工作日）。"""
-        try:
-            h, m = [int(x) for x in hhmm.split(":")]
-        except Exception:
-            h, m = 12, 0
-        now = datetime.datetime.fromtimestamp(time.time() if now is None else now)
-        cand = now.replace(hour=h, minute=m, second=0, microsecond=0)
-        while True:
-            if cand <= now:
-                cand += datetime.timedelta(days=1)
-                continue
-            if repeat == "workday" and cand.weekday() >= 5:
-                cand += datetime.timedelta(days=1)
-                continue
-            break
-        return cand.timestamp()
+        return self._todo_commands._next_due(hhmm, repeat, now)
 
     def _todo_mark_done(self, todo_id):
         for t in (self._rem_extras().get("todos") or []):
@@ -2875,160 +2862,22 @@ class PetApp(QObject):
                 return
 
     def add_todo(self, text, due_ts, repeat="once", at="12:00", *, notify="sound"):
-        """添加待办（最多 TODO_MAX 条）。"""
-        if notify not in ("text", "sound"):
-            return None
-        ex = self._rem_extras()
-        todos = ex.get("todos") or []
-        if len(todos) >= TODO_MAX:
-            return None
-        import uuid
-        tid = "t" + uuid.uuid4().hex[:20]
-        todos.append({"id": tid, "text": (text or "")[:100], "enabled": True,
-                      "repeat": repeat, "at": at, "due": float(due_ts),
-                      "notify": notify,
-                      "done": False, "notified_at": 0.0, "completed_at": 0.0})
-        ex["todos"] = todos
-        try:
-            saved = self.save_cfg()
-        except Exception:
-            saved = False
-        if not saved:
-            todos.pop()
-            return None
-        log("[提醒] 添加待办 %s @ %s" % (tid, at))
-        self.reminder_state_changed.emit()
-        return tid
+        return self._todo_commands.add_todo(text, due_ts, repeat, at, notify=notify)
 
     def add_event_todo(self, text, event, alarms, repeat="once", *, notify="sound"):
-        """桌宠编辑器的数据入口；无独立定时器，保存成功后加入原队列。"""
-        text = (text or "").strip()
-        if not text or len(text) > 100 or notify not in ("text", "sound"):
-            return None
-        fields = TE.build(event, alarms, repeat)
-        ex = self._rem_extras()
-        previous = ex.get("todos")
-        todos = list(previous or [])
-        if len(todos) >= TODO_MAX:
-            return None
-        import uuid
-        tid = "t" + uuid.uuid4().hex[:20]
-        item = dict(fields, id=tid, text=text, enabled=True, done=False,
-                    repeat=repeat, notify=notify, notified_at=0.0, completed_at=0.0,
-                    at=datetime.datetime.fromtimestamp(event["start"]).strftime("%H:%M"))
-        item["due"] = TE.next_deadline(item)
-        todos.append(item)
-        ex["todos"] = todos
-        try:
-            saved = self.save_cfg()
-        except Exception:
-            saved = False
-        if not saved:
-            if previous is None:
-                ex.pop("todos", None)
-            else:
-                ex["todos"] = previous
-            return None
-        self.reminder_state_changed.emit()
-        return tid
+        return self._todo_commands.add_event_todo(text, event, alarms, repeat, notify=notify)
 
     def edit_event_todo(self, todo_id, text, *, event=None, alarms=None, repeat=None, notify=None):
-        """只改内容不重排；事件移动时相对提醒跟随、独立日期不变。"""
-        item = next((row for row in self._rem_extras().get("todos") or []
-                     if row.get("id") == todo_id), None)
-        text = (text or "").strip()
-        if (item is None or not text or len(text) > 100
-                or notify is not None and notify not in ("text", "sound")):
-            return False
-        upgrading = not TE.is_event(item)
-        if upgrading and (event is None or alarms is None):
-            return False
-        previous = copy.deepcopy(item)
-        changes = {}
-        if event is not None or alarms is not None or repeat is not None:
-            if self.todo_is_presenting(todo_id):
-                return False
-            new_repeat = repeat if repeat is not None else item.get("repeat", "once")
-            if upgrading:
-                changes = TE.build(event, alarms, new_repeat)
-                changes["legacy_todo"] = copy.deepcopy(item)
-            else:
-                changes = TE.reschedule(item, event if event is not None else item["event"],
-                                        alarms if alarms is not None else item["alarms"],
-                                        new_repeat, time.time())
-            changes.update(repeat=new_repeat)
-            if changes["event_revision"] != item.get("event_revision"):
-                changes["done"] = False
-        item.update(changes, text=text)
-        if changes:
-            item.pop("event_error", None)
-            item.pop("snoozed_until", None)
-            due = TE.next_deadline(item)
-            item["due"] = due if math.isfinite(due) else 0.0
-        if notify is not None:
-            item["notify"] = notify
-        try:
-            saved = self.save_cfg()
-        except Exception:
-            saved = False
-        if not saved:
-            item.clear()
-            item.update(previous)
-            return False
-        self.reminder_state_changed.emit()
-        return True
+        return self._todo_commands.edit_event_todo(todo_id, text, event=event, alarms=alarms, repeat=repeat, notify=notify)
 
     def complete_event_todo(self, todo_id, *, cycle=None):
-        """完成事件独立于知道了；重复事件仅结束明确指定的本次。"""
-        item = next((row for row in self._rem_extras().get("todos") or []
-                     if row.get("id") == todo_id), None)
-        if item is None or not TE.is_event(item) or self.todo_is_presenting(todo_id):
-            return False
-        previous = copy.deepcopy(item)
-        try:
-            if not TE.complete(item, cycle, time.time()):
-                return False
-            saved = self.save_cfg()
-        except Exception:
-            saved = False
-        if not saved:
-            item.clear()
-            item.update(previous)
-            return False
-        self.reminder_state_changed.emit()
-        return True
+        return self._todo_commands.complete_event_todo(todo_id, cycle=cycle)
 
     def remove_todo(self, todo_id):
-        ex = self._rem_extras()
-        previous = ex.get("todos") or []
-        ex["todos"] = [t for t in previous if t.get("id") != todo_id]
-        try:
-            saved = self.save_cfg()
-        except Exception:
-            saved = False
-        if not saved:
-            ex["todos"] = previous
-            return False
-        self.reminder_state_changed.emit()
-        return True
+        return self._todo_commands.remove_todo(todo_id)
 
     def toggle_todo(self, todo_id, enabled=None):
-        for t in (self._rem_extras().get("todos") or []):
-            if t.get("id") == todo_id:
-                if TE.is_event(t) and t.get("event_error"):
-                    return False  # 坏/未知版本只能修复保存，不能直接重新启用。
-                previous = t.get("enabled", True)
-                t["enabled"] = (not t.get("enabled", True)) if enabled is None else bool(enabled)
-                try:
-                    saved = self.save_cfg()
-                except Exception:
-                    saved = False
-                if not saved:
-                    t["enabled"] = previous
-                    return False
-                self.reminder_state_changed.emit()
-                return True
-        return False
+        return self._todo_commands.toggle_todo(todo_id, enabled)
 
     def todo_is_presenting(self, todo_id):
         """正在送达/显示的待办不能被重新安排，避免旧提醒确认写入新周期。"""
@@ -3058,47 +2907,7 @@ class PetApp(QObject):
         return True
 
     def edit_todo(self, todo_id, text, *, due_ts=None, repeat=None, at=None, notify=None):
-        """内容/通知选择不重排；显式时间才原子重排，不改完成/确认规则。"""
-        if notify is not None and notify not in ("text", "sound"):
-            return False
-        text = (text or "").strip()
-        if not text or len(text) > 100:
-            return False
-        if due_ts is not None:
-            try:
-                due_ts = float(due_ts)
-                if not math.isfinite(due_ts) or due_ts <= 0 or repeat not in ("once", "daily", "workday"):
-                    return False
-                if not isinstance(at, str) or len(at) != 5:
-                    return False
-                datetime.datetime.strptime(at, "%H:%M")
-            except (TypeError, ValueError, OverflowError):
-                return False
-            if self.todo_is_presenting(todo_id):
-                return False
-        for item in self._rem_extras().get("todos") or []:
-            if item.get("id") == todo_id:
-                if TE.is_event(item) and due_ts is not None:
-                    return False  # 原单due表单不能意外覆盖多提醒计划。
-                previous = dict(item)
-                item["text"] = text
-                if notify is not None:
-                    item["notify"] = notify
-                if due_ts is not None:
-                    item.update(due=due_ts, repeat=repeat, at=at, done=False,
-                                notified_at=0.0, completed_at=0.0)
-                    item.pop("snoozed_until", None)
-                try:
-                    saved = self.save_cfg()
-                except Exception:
-                    saved = False
-                if not saved:
-                    item.clear()
-                    item.update(previous)
-                    return False
-                self.reminder_state_changed.emit()
-                return True
-        return False
+        return self._todo_commands.edit_todo(todo_id, text, due_ts=due_ts, repeat=repeat, at=at, notify=notify)
 
     # ---- 自定义定时提醒 ----
     def _prepare_schedule_due(self, now):
@@ -3165,110 +2974,19 @@ class PetApp(QObject):
 
     @staticmethod
     def _valid_schedule_edit(name, at, repeat, line, due_ts=None):
-        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 40:
-            return False
-        if not isinstance(line, str) or len(line) > 120:
-            return False
-        if at is not None:
-            try:
-                if (repeat not in ("once", "daily", "workday")
-                        or not re.fullmatch(r"[0-9]{2}:[0-9]{2}", at)):
-                    return False
-                datetime.datetime.strptime(at, "%H:%M")
-                if due_ts is not None and (not math.isfinite(float(due_ts)) or float(due_ts) <= 0):
-                    return False
-            except (TypeError, ValueError, OverflowError):
-                return False
-        return True
+        return TodoCommands._valid_schedule_edit(name, at, repeat, line, due_ts)
 
     def add_schedule(self, name, at, repeat="daily", line="", *, due_ts=None):
-        if at is None or not self._valid_schedule_edit(name, at, repeat, line, due_ts):
-            return None
-        ex = self._rem_extras()
-        previous = ex.get("schedules")
-        sch = list(previous or [])
-        if len(sch) >= TODO_MAX:
-            return None
-        import uuid
-        sid = "s" + uuid.uuid4().hex[:20]
-        sch.append({"id": sid, "name": name.strip(), "enabled": True,
-                    "repeat": repeat, "at": at, "line": line, "done": False,
-                    "next_due": float(due_ts) if due_ts is not None else self._next_due(at, repeat)})
-        ex["schedules"] = sch
-        try:
-            saved = self.save_cfg()
-        except Exception:
-            saved = False
-        if not saved:
-            if previous is None:
-                ex.pop("schedules", None)
-            else:
-                ex["schedules"] = previous
-            return None
-        self.reminder_state_changed.emit()
-        return sid
+        return self._todo_commands.add_schedule(name, at, repeat, line, due_ts=due_ts)
 
     def edit_schedule(self, sid, name, line, *, due_ts=None, at=None, repeat=None):
-        """共用编辑入口，不迁移日程；仅改名称/台词时保留原周期和稍后。"""
-        if (due_ts is None and (at is not None or repeat is not None)) or (
-                due_ts is not None and at is None):
-            return False
-        if not self._valid_schedule_edit(name, at, repeat, line, due_ts):
-            return False
-        if due_ts is not None and self.schedule_is_presenting(sid):
-            return False
-        for item in self._rem_extras().get("schedules") or []:
-            if item.get("id") != sid:
-                continue
-            previous = dict(item)
-            item.update(name=name.strip(), line=line)
-            if due_ts is not None:
-                item.update(next_due=float(due_ts), at=at, repeat=repeat, done=False)
-                item.pop("snoozed_until", None)
-            try:
-                saved = self.save_cfg()
-            except Exception:
-                saved = False
-            if not saved:
-                item.clear()
-                item.update(previous)
-                return False
-            self.reminder_state_changed.emit()
-            return True
-        return False
+        return self._todo_commands.edit_schedule(sid, name, line, due_ts=due_ts, at=at, repeat=repeat)
 
     def remove_schedule(self, sid):
-        ex = self._rem_extras()
-        previous = ex.get("schedules") or []
-        if not any(x.get("id") == sid for x in previous):
-            return False
-        ex["schedules"] = [x for x in previous if x.get("id") != sid]
-        try:
-            saved = self.save_cfg()
-        except Exception:
-            saved = False
-        if not saved:
-            ex["schedules"] = previous
-            return False
-        self.reminder_state_changed.emit()
-        return True
+        return self._todo_commands.remove_schedule(sid)
 
     def toggle_schedule(self, sid, enabled=None):
-        for it in (self._rem_extras().get("schedules") or []):
-            if it.get("id") == sid:
-                previous = dict(it)
-                it["enabled"] = (not it.get("enabled", True)) if enabled is None else bool(enabled)
-                try:
-                    saved = self.save_cfg()
-                except Exception:
-                    saved = False
-                if not saved:
-                    it.clear()
-                    it.update(previous)
-                    return False
-                self.reminder_state_changed.emit()
-                return True
-        return False
+        return self._todo_commands.toggle_schedule(sid, enabled)
 
     # ---- 聊天里「提醒我 X 分钟后 xxx」 ----
     _REMIND_CHAT_RE = re.compile(
