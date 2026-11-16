@@ -65,6 +65,7 @@ from petcore.todo_commands import TodoCommands
 from petcore.reminder_status import ReminderStatusReader
 from petcore.chat_history import ChatHistoryFiles
 from petcore.config_transactions import ConfigTransactions
+from petcore.balance_coordinator import BalanceCoordinator
 
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
@@ -397,6 +398,8 @@ class PetApp(QObject):
         self._reminder_status_reader = ReminderStatusReader(self)
         self._chat_history_files = ChatHistoryFiles(CHAT_PATH)
         self._config_transactions = ConfigTransactions(self, CONFIG_PATH)
+        self._balance_coordinator = BalanceCoordinator(
+            self, lambda *args, **kwargs: BalanceWorker(*args, **kwargs))
         # 旧信号暂留给未迁移代码；统一在这里转成分领域只读快照。
         self.reminder_state_changed.connect(self._publish_reminder_domains)
         self.pet_state_changed.connect(self._publish_pet_state)
@@ -3363,171 +3366,26 @@ class PetApp(QObject):
 
     # ---------- 余额 ----------
     def _balance_cfg(self):
-        """余额配置：只保留查询范围与上次结果（auto / interval_min 已废弃）。"""
-        b = self.cfg.get("balance")
-        if not isinstance(b, dict):
-            b = {}
-        prov = str(b.get("provider") or "auto").lower()
-        if prov not in ("auto", "deepseek", "zhipu"):
-            prov = "auto"
-        return {
-            "last_value": b.get("last_value"),
-            "last_time": b.get("last_time"),
-            "provider": prov,
-        }
+        return self._balance_coordinator._balance_cfg()
 
     def _balance_provider(self):
-        """决定这次查哪家：显式配置优先，auto 时看哪个 Key 有值。"""
-        cfg = self._balance_cfg()
-        p = cfg.get("provider") or "auto"
-        if p in ("deepseek", "zhipu"):
-            return p
-        # auto：优先智谱（若配了视觉 Key），否则 DeepSeek
-        ls = self.cfg.get("look_screen") or {}
-        if (ls.get("vision_key") or "").strip():
-            return "zhipu"
-        return "deepseek"
+        return self._balance_coordinator._balance_provider()
 
     def _balance_key(self, provider):
-        """取对应服务商的 Key。"""
-        if provider == "zhipu":
-            ls = self.cfg.get("look_screen") or {}
-            return (ls.get("vision_key") or "").strip()
-        return (self.cfg.get("ds_api_key") or "").strip()
+        return self._balance_coordinator._balance_key(provider)
 
 
     def _save_balance_cfg(self, patch):
-        b = self.cfg.get("balance")
-        if not isinstance(b, dict):
-            b = {}
-        b.update(patch)
-        self.cfg["balance"] = b
-        self.save_cfg()
+        return self._balance_coordinator._save_balance_cfg(patch)
 
     def query_balance(self, manual=True, on_done=None):
-        """查询余额：按配置范围查 DeepSeek / 智谱，结果通过 on_done 回调。
-
-        只在用户主动触发时调用（托盘菜单 / 设置页「立即查询」），
-        启动时不查、不做后台轮询。
-
-        on_done(parts, ok_count, total) 在主线程回调：
-          parts     —— 形如 ["DeepSeek ¥18.40", "智谱 未配置"]
-          ok_count  —— 成功拿到金额的家数
-          total     —— 成功金额合计
-        """
-        running = [w for w in self.balance_workers if w is not None and w.isRunning()]
-        if running:
-            if manual:
-                self.say_main("正在查余额，稍等一下…")
-            if callable(on_done):
-                on_done([], 0, 0.0)
-            return
-        # 收集要查的服务商（有 Key 的才查）
-        targets = []
-        scope = (self._balance_cfg().get("provider") or "auto")
-        if scope == "deepseek":
-            order = ("deepseek",)
-        elif scope == "zhipu":
-            order = ("zhipu",)
-        else:
-            order = ("deepseek", "zhipu")   # 两家同时查
-        # DeepSeek 余额接口只对 api.deepseek.com 有效
-        _cb = (self.cfg.get("chat_base") or "").strip().lower()
-        _deepseek_ok = ("deepseek" in _cb) if _cb else True
-        for prov in order:
-            if prov == "deepseek" and not _deepseek_ok:
-                continue
-            key = self._balance_key(prov)
-            if key:
-                targets.append((prov, key))
-
-        if not targets:
-            if manual:
-                if not _deepseek_ok and scope == "deepseek":
-                    self.say_main("当前聊天服务商不支持查询余额哦~"
-                                  "（只有 DeepSeek 和智谱能查）")
-                else:
-                    self.say_main("还没设置 API Key：右键桌宠 →「设置…」→"
-                                  "「聊天」页的「聊天模型」分组"
-                                  "（智谱 Key 在「看屏幕 / 视觉」分组）")
-            if callable(on_done):
-                on_done([], 0, 0.0)
-            return
-
-        self.balance_workers = []
-        self._balance_results = {}
-        self._balance_pending = len(targets)
-        self._balance_on_done = on_done if callable(on_done) else None
-        self._balance_scope = scope
-        self._balance_deepseek_ok = _deepseek_ok
-        for prov, key in targets:
-            w = BalanceWorker(key, provider=prov)
-            w.done.connect(lambda amt, meta, pv=prov: self._on_one_balance(pv, True, amt, meta))
-            w.failed.connect(lambda msg, pv=prov: self._on_one_balance(pv, False, None, msg))
-            self.balance_workers.append(w)
-            w.start()
+        return self._balance_coordinator.query_balance(manual, on_done)
 
     def _on_one_balance(self, provider, ok, amount, payload):
-        """单家结果回来：先存着，等全部回来再统一播报。"""
-        self._balance_results[provider] = (ok, amount, payload)
-        self._balance_pending = max(0, self._balance_pending - 1)
-        if self._balance_pending > 0:
-            return
-        self._report_balances()
+        return self._balance_coordinator._on_one_balance(provider, ok, amount, payload)
 
     def _report_balances(self):
-        """把各家的余额合并成一条播报：只显示「模型 + 金额」。
-
-        档位判断与档位专属动作已移除，这里只做文字播报 + 回调。
-        """
-        results = self._balance_results or {}
-        if not results:
-            return
-        parts = []
-        total = 0.0
-        got_any = False
-        scope = getattr(self, "_balance_scope", "auto")
-        deepseek_ok = getattr(self, "_balance_deepseek_ok", True)
-        for prov in ("deepseek", "zhipu"):
-            label = "智谱" if prov == "zhipu" else "DeepSeek"
-            if prov not in results:
-                # 该查没查（没 Key 或范围外）→ 未配置
-                if prov == "deepseek" and not deepseek_ok:
-                    continue
-                if scope in ("auto", prov):
-                    parts.append("%s 未配置" % label)
-                continue
-            ok, amount, payload = results[prov]
-            if not ok:
-                parts.append("%s 查询失败" % label)
-                continue
-            got_any = True
-            try:
-                total += float(amount)
-            except Exception as ex:
-                log("[%s] %s 失败: %s: %s"
-                    % (__name__, "_report_balances", type(ex).__name__, ex),
-                    logging.WARNING)
-            parts.append("%s ¥%.2f" % (label, amount))
-
-        if got_any:
-            self._save_balance_cfg({"last_value": float(total),
-                                    "last_time": time.time()})
-
-        cb = getattr(self, "_balance_on_done", None)
-        self._balance_on_done = None
-        if callable(cb):
-            try:
-                cb(parts, 1 if got_any else 0, total)
-            except Exception as ex:
-                log("[余额] 回调失败: %s: %s"
-                    % (type(ex).__name__, ex), logging.WARNING)
-            return
-        # 无回调（托盘菜单触发）→ 走原来的气泡播报
-        if not got_any:
-            self.say_main("余额查询失败：" + ("；".join(parts) if parts else "未配置 Key"))
-            return
-        self.say_main(" / ".join(parts))
+        return self._balance_coordinator._report_balances()
 
     # ---------- 时节特效 ----------
     def _fx_cfg(self):
