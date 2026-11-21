@@ -617,9 +617,9 @@ class IslandWindow(QWidget):
         self.move(x, y)
         self._open_position = self.pos()
         self._update_mask()
-        self.setAccessibleDescription("应用避让中，靠近或点击细线展开" if minimal else
+        self.setAccessibleDescription("应用避让中，点击细线展开" if minimal else
                                       "已展开" if self.expanded else "已收起")
-        self.setToolTip("应用避让中 · 靠近/短按展开 · 长按半秒后沿边拖动" if minimal else "")
+        self.setToolTip("应用避让中 · 短按展开 · 长按半秒后沿边拖动" if minimal else "")
         self.update()
 
     def _todo_panel_width(self):
@@ -1009,11 +1009,6 @@ class IslandWindow(QWidget):
 
     def toggle(self):
         self.set_expanded(not self.expanded)
-
-    def enterEvent(self, event):
-        if not self.expanded:
-            self.set_expanded(True)
-        super().enterEvent(event)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
