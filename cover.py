@@ -34,7 +34,7 @@ def _cover_dir():
 
 def _python():
     """RVC 环境的 Python。"""
-    return r"E:\AI\dafeiyu-voice\engines\rvc311\Scripts\python.exe"
+    return r"E:\dafeiyu-pet\voice-server\engines\rvc311\Scripts\python.exe"
 
 
 def _tools(name):

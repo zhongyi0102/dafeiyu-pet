@@ -12,8 +12,8 @@ import shutil
 import sys
 import zipfile
 
-SRC_ROOT = r"E:\AI\dafeiyu-voice"
-PET_ROOT = r"D:\Software\Portable\应用程序\dafeiyu-pet"
+SRC_ROOT = r"E:\dafeiyu-pet\voice-server"
+PET_ROOT = r"E:\dafeiyu-pet"
 DEFAULT_OUT = r"E:\AI\gpu-server-package.zip"
 
 

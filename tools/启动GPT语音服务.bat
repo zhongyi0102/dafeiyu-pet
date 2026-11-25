@@ -12,7 +12,7 @@ REM  首次启动要加载模型（约 10-30 秒），之后常驻。
 REM ============================================================
 
 REM 模型根目录（含 models\ 与 GPT-SoVITS\）
-set GPT_ROOT=E:\AI\voice-models\yin1
+set GPT_ROOT=E:\dafeiyu-pet\voice-server\refs\voice-models-yin1\yin1
 REM 监听地址（只本机用就保持 127.0.0.1）
 set GPT_HOST=127.0.0.1
 set GPT_PORT=9882

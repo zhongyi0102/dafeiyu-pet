@@ -9,8 +9,8 @@ r"""gptsovits_server.py — 桌宠语音服务（GPT-SoVITS / yin1 音色直出�
 和 RVC 的区别：RVC 是「先有基准语音再换音色」，GPT-SoVITS 是
 「文本直接合成音色」，少了 Edge-TTS 这一环，也不需要联网。
 
-运行环境：E:\AI\voice-models\yin1\env311（Python 3.11 + torch 2.6 CPU）
-模型目录：E:\AI\voice-models\yin1\models
+运行环境：E:\dafeiyu-pet\voice-server\refs\voice-models-yin1\yin1\env311（Python 3.11 + torch 2.6 CPU）
+模型目录：E:\dafeiyu-pet\voice-server\refs\voice-models-yin1\yin1\models
   yin1.ckpt   GPT 语义模型（决定语调、断句）
   yin1.pth    SoVITS 声学模型（决定音色）
   ref9s.wav   参考音频（推理必填，须与参考文本原样配对）
@@ -20,7 +20,7 @@ r"""gptsovits_server.py — 桌宠语音服务（GPT-SoVITS / yin1 音色直出�
   POST /tts  {"text": "..."} -> audio/wav
 
 环境变量（都有默认值，不改也能跑）：
-  GPT_ROOT    模型根目录，默认 E:\AI\voice-models\yin1
+  GPT_ROOT    模型根目录，默认 E:\dafeiyu-pet\voice-server\refs\voice-models-yin1\yin1
   GPT_HOST    监听地址，默认 127.0.0.1
   GPT_PORT    监听端口，默认 9882
   GPT_MAXLEN  单次最长文本，默认 800 字
@@ -33,7 +33,7 @@ import threading
 import time
 import wave
 
-ROOT = os.environ.get("GPT_ROOT", r"E:\AI\voice-models\yin1")
+ROOT = os.environ.get("GPT_ROOT", r"E:\dafeiyu-pet\voice-server\refs\voice-models-yin1\yin1")
 REPO = os.path.join(ROOT, "GPT-SoVITS")
 MODELS = os.path.join(ROOT, "models")
 HOST = os.environ.get("GPT_HOST", "127.0.0.1")

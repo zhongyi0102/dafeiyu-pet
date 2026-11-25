@@ -18,7 +18,7 @@ def main():
         return 1
     os.makedirs(out_dir, exist_ok=True)
 
-    model_dir = r"E:\AI\dafeiyu-voice\models\uvr"
+    model_dir = r"E:\dafeiyu-pet\voice-server\models\uvr"
     model = "UVR-MDX-NET-Inst_HQ_3.onnx"
 
     try:

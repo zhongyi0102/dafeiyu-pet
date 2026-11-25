@@ -10,7 +10,7 @@
 
 | 项 | 值 |
 |---|---|
-| 项目路径 | `D:\Software\Portable\应用程序\dafeiyu-pet` |
+| 项目路径 | `E:\dafeiyu-pet` |
 | 技术栈 | Python 3.13 + PySide6 6.12（`.venv`） |
 | GitHub | https://github.com/zhongyi0102/dafeiyu-pet （public，main） |
 | 入口 | `桌宠.py`（5060 行，`PetApp`） |
@@ -163,7 +163,7 @@ exe 已重打（`ae1e968`，2026-10-26 22:29:06），等用户手测确认。
 
 **重打命令**：
 ```powershell
-$dir = 'D:\Software\Portable\应用程序\dafeiyu-pet'
+$dir = 'E:\dafeiyu-pet'
 Set-Location $dir
 Get-Process pythonw,python,'大肥鱼桌宠' -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 2
@@ -295,7 +295,7 @@ CFG = {"config_version": 2, "topmost": True, "passthrough": False,
 ## 七、常用命令速查
 
 ```powershell
-$dir = 'D:\Software\Portable\应用程序\dafeiyu-pet'
+$dir = 'E:\dafeiyu-pet'
 $py  = Join-Path $dir '.venv\Scripts\python.exe'
 
 # 语法检查

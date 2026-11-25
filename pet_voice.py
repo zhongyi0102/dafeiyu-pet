@@ -307,10 +307,10 @@ def _server_script():
                         "tools", "rvc_server.py")
 
 
-SERVER_PY = r"E:\AI\dafeiyu-voice\engines\rvc311\Scripts\python.exe"
-VOX_PY = r"E:\AI\dafeiyu-voice\engines\voxcpm-env\Scripts\python.exe"
+SERVER_PY = r"E:\dafeiyu-pet\voice-server\engines\rvc311\Scripts\python.exe"
+VOX_PY = r"E:\dafeiyu-pet\voice-server\engines\voxcpm-env\Scripts\python.exe"
 # GPT-SoVITS（yin1 音色）用独立环境，与上面两个互不影响
-GPT_PY = r"E:\AI\voice-models\yin1\env311\Scripts\python.exe"
+GPT_PY = r"E:\dafeiyu-pet\voice-server\refs\voice-models-yin1\yin1\env311\Scripts\python.exe"
 SERVER_PORT_DEFAULT = 9880
 VOX_PORT_DEFAULT = 9881
 GPT_PORT_DEFAULT = 9882

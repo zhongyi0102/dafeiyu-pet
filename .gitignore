@@ -92,5 +92,14 @@ cover_cache/
 
 # Node 残留（本项目无 package.json，node_modules 不该入库）
 node_modules/
+
+# ============================================================
+#  语音服务端（原 E:\AI\dafeiyu-voice，2026-11-25 迁入）
+#  9GB / 10 万文件：两个 Python venv + VoxCPM2 模型 4.4GB
+#  全部由 GPU服务端部署.bat 现场重建，绝不入库
+# ============================================================
+# 整个语音栈不入库：13.7GB / 14.6 万文件
+# （引擎 venv、模型权重、RVC 官方源码、yin1 音色模型全部可重建或已有 Release）
+voice-server/
 package-lock.json
 look_shots/
