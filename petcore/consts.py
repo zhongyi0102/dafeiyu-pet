@@ -3115,6 +3115,13 @@ def default_config():
                         "max_side": LOOK_SCREEN_SIDE_DEFAULT,
                         "quality": LOOK_SCREEN_QUALITY_DEFAULT,
                         "timeout": LOOK_SCREEN_TIMEOUT_DEFAULT},
+        # 多服务多 Key（由 petcore.llm_services 校验；这里给空列表做默认）
+        "chat_services": [],
+        "chat_active_service": "",
+        "chat_active_model": "",
+        "vision_services": [],
+        "vision_active_service": "",
+        "vision_active_model": "",
         # reply_style 已移除：回复长度由人设控制
         "max_tokens": MAX_TOKENS_DEFAULT,
         "persona": "",          # 空 = 无风格（台词用中性池）
@@ -3604,6 +3611,30 @@ def migrate_and_validate(raw):
     _ss = ls.get("save_shot") if isinstance(ls, dict) else None
     if isinstance(_ss, bool):
         cfg["look_screen"]["save_shot"] = _ss
+
+    # ── 多服务多 Key（聊天 / 视觉）────────────────────────────
+    # 这两组结构由 petcore.llm_services 负责校验，这里只做「保留」。
+    # 不保留的话每次启动 migrate_and_validate 从 default_config() 重建，
+    # 服务列表会被整块丢弃（配置里写了也留不住）。
+    for _svk, _actk, _modk in (
+            ("chat_services", "chat_active_service", "chat_active_model"),
+            ("vision_services", "vision_active_service", "vision_active_model")):
+        _sv = raw.get(_svk)
+        if isinstance(_sv, list):
+            cfg[_svk] = _sv          # 原样保留，交给 llm_services.normalize_services
+        elif _sv is not None:
+            issues.append(_svk)
+        for _k in (_actk, _modk):
+            _v = raw.get(_k)
+            if isinstance(_v, str):
+                cfg[_k] = _v[:300]
+            elif _v is not None:
+                issues.append(_k)
+    # look_screen 里的 vision_active_model 也要留
+    if isinstance(ls, dict):
+        _vam = ls.get("vision_active_model")
+        if isinstance(_vam, str):
+            cfg["look_screen"]["vision_active_model"] = _vam[:200]
 
 
     # look_screen.vision_system（识别规则，字符串，空则回落默认）

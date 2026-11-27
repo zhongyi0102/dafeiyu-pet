@@ -607,16 +607,57 @@ class ChatSettingsPage:
                 % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
 
     def _save_chat_cfg(self):
-        """三项一起写入配置。"""
+        """三项一起写入配置。
+
+        多服务支持：如果当前有选中的服务，把 Key/地址/模型**同步写进该服务**，
+        否则下次切换服务或重开设置时，界面显示的是服务里的旧值，
+        和这里写的平铺字段打架。
+        """
         key = (self.chat_key.text() or "").strip()
         base = (self.chat_base.text() or "").strip()
         model = (self.chat_model.currentText() or "").strip()
         self.app.cfg["ds_api_key"] = key[:300]
         self.app.cfg["chat_base"] = base[:300]
         self.app.cfg["chat_model"] = model[:300]
+
+        # 同步进当前服务（有服务时才做）
+        try:
+            sid = self._chat_svc_combo.currentData() if hasattr(self, "_chat_svc_combo") else None
+            if sid:
+                services, _ = self._chat_services()
+                svc = self._settings_runtime['LS'].get_service(services, sid)
+                if svc:
+                    if not svc.get("keys"):
+                        svc["keys"] = [{"key": "", "label": "默认", "primary": True}]
+                    svc["keys"][0]["key"] = key
+                    svc["keys"][0]["primary"] = True
+                    if base:
+                        svc["base"] = base.rstrip("/")
+                    if model:
+                        ms = list(svc.get("models") or [])
+                        if model not in ms:
+                            ms.insert(0, model)
+                        svc["models"] = ms[:20]
+                    self.app.cfg["chat_services"] = \
+                        self._settings_runtime['LS'].normalize_services(services)
+                    self.app.cfg["chat_active_service"] = sid
+                    self.app.cfg["chat_active_model"] = model
+        except Exception as ex:
+            try:
+                self._settings_runtime['log']("[聊天] 同步服务失败: %s: %s"
+                    % (type(ex).__name__, ex))
+            except Exception:
+                pass
+
         self.app.save_cfg()
         self._set_chat_status("✓ 已保存", "ok")
         self._settings_runtime['log']("[聊天] 已保存 Key/地址/模型")
+        # 保存后刷新服务摘要，让用户看到 Key 数/模型数变化
+        try:
+            if hasattr(self, "_chat_services_refresh"):
+                self._chat_services_refresh()
+        except Exception:
+            pass
 
     def _clear_chat_cfg(self):
         """清空三项。"""

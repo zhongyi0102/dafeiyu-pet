@@ -687,7 +687,50 @@ class VisionSettingsPage:
             self._sync_vision_value_controls()
             self._set_vision_status("保存失败，原视觉设置仍生效；文本输入已保留，请重试。", "err")
             return False
+        # 多服务支持：把当前字段同步进选中的服务，否则切换服务后界面会回旧值
+        self._vision_sync_to_service(ls)
         return True
+
+    def _vision_sync_to_service(self, ls):
+        """把 look_screen 的 Key/地址/模型同步到当前选中的视觉服务。"""
+        try:
+            combo = getattr(self, "_vs_combo", None)
+            sid = combo.currentData() if combo is not None else None
+            if not sid:
+                return
+            services, _ = self._vs_services()
+            svc = self._settings_runtime['VS'].get_service(services, sid)
+            if not svc:
+                return
+            key = (ls.get("vision_key") or "").strip()
+            base = (ls.get("vision_base") or "").strip()
+            model = (ls.get("vision_model") or "").strip()
+            if not svc.get("keys"):
+                svc["keys"] = [{"key": "", "label": "默认", "primary": True}]
+            if key:
+                svc["keys"][0]["key"] = key
+                svc["keys"][0]["primary"] = True
+            if base:
+                svc["base"] = base.rstrip("/")
+            if model:
+                ms = list(svc.get("models") or [])
+                if model not in ms:
+                    ms.insert(0, model)
+                svc["models"] = ms[:20]
+            self.app.cfg["vision_services"] = \
+                self._settings_runtime['VS'].normalize_services(services)
+            self.app.cfg["vision_active_service"] = sid
+            if model:
+                self.app.cfg["vision_active_model"] = model
+            self.app.save_cfg()
+            if hasattr(self, "_vs_refresh"):
+                self._vs_refresh()
+        except Exception as ex:
+            try:
+                self._settings_runtime['log']("[视觉] 同步服务失败: %s: %s"
+                    % (type(ex).__name__, ex))
+            except Exception:
+                pass
 
     def _sync_vision_value_controls(self):
         """只回填已确认的值控件，不覆盖Key/地址/模型/规则草稿。"""
