@@ -142,7 +142,12 @@ class ChatRequestDomain:
         if not self.busy:
             return
         self._hide_typing()
-        text = (self.current_text or "").strip()
+        # 打字节奏：等待窗口内被中断时，攒下的流式文本也要保留
+        text = self.current_text or ""
+        if not self._pace_open and self._pace_pending:
+            text += self._pace_pending
+        text = text.strip()
+        self._pace_reset()
         if self.current_bubble is None and text:
             self.current_bubble = self._add_bubble("assistant", text)
         if text:
@@ -256,9 +261,146 @@ class ChatRequestDomain:
         self._add_notice("⚠️ 摘要失败，将发送完整历史")
         self._start_chat_stream()
 
+    # ---------- 打字节奏：按字数算等待，避免回复瞬间蹦出来 ----------
+    #
+    # 流程（方案一：在首个 chunk 之前插入等待，只发生一次）：
+    #   请求发出 → _show_typing()（现有点动画继续）
+    #   首 chunk 到达 → 不渲染，累计到 _pace_pending，按当前字数重算展示截止时刻
+    #   截止时刻到 → 一次性把攒下的文本放进气泡
+    #   之后的 chunk 正常逐字追加（流式体验不受影响）
+    #
+    # 截止时刻 = max(now + extra_wait_ms(已累计文本, 已耗时))：
+    # 文本越长目标时长越长，截止时刻随之顺延；短回复（模型本来就慢）不会被额外拖住。
+    # 配置键 typing_pace.enabled（consts.py 不在本模块写作用域，用 .get 兜底，缺失即开启）。
+
+    def _pace_enabled(self):
+        """读 typing_pace.enabled；配置缺失或键不存在时默认开启。"""
+        try:
+            cfg = self.pet.cfg.get("typing_pace") or {}
+            if not isinstance(cfg, dict):
+                return True
+            return cfg.get("enabled", True) is not False
+        except Exception:
+            return True
+
+    def _pace_reset(self):
+        """清掉本轮打字节奏状态，并放行渲染（下一轮由 _pace_begin 重新关闭）。"""
+        try:
+            if self._pace_timer is not None:
+                self._pace_timer.stop()
+        except Exception as ex:
+            self._chat_runtime['log']("停止打字节奏计时器失败: %s" % ex,
+                                      self._chat_runtime['logging'].WARNING)
+        self._pace_t0 = None
+        self._pace_open = True
+        self._pace_deadline = 0.0
+        self._pace_pending = ""
+        self._pace_deferred = None
+
+    def _pace_begin(self):
+        """新一轮开始：关闭渲染闸门并记下请求发出时刻（生成耗时的基准）。"""
+        self._pace_pending = ""
+        self._pace_deferred = None
+        self._pace_deadline = 0.0
+        self._pace_t0 = self._chat_runtime['time'].monotonic() * 1000.0
+        self._pace_open = not self._pace_enabled()
+
+    def _pace_hold(self, text, replace=False):
+        """攒住待显示文本，顺延展示截止时刻并（重）上计时器；闸门已开则不动。
+
+        每次调用都重上计时器：截止时刻没变时用同样的剩余毫秒重起，成本可忽略，
+        但能保证「首 chunk 之前就完成、一个 chunk 都没来」的收尾也一定有计时器。
+
+        返回 None → 仍在等待，调用方直接 return。
+        返回字符串 → 立即渲染这个字符串（可能为空串）：typing_pace 缺失时是
+        攒下的文本（不丢字）；零等待就地放行时是空串（_pace_open_gate 已经渲染过）。
+        """
+        if self._pace_open:
+            return None
+        try:
+            from petcore import typing_pace as _TP
+        except Exception as ex:
+            self._chat_runtime['log']("加载 typing_pace 失败，跳过等待: %s" % ex,
+                                      self._chat_runtime['logging'].WARNING)
+            self._pace_open = True
+            out = (text or "") if replace else (self._pace_pending + (text or ""))
+            self._pace_pending = ""
+            return out
+        text = text or ""
+        self._pace_pending = text if replace else (self._pace_pending + text)
+        now = self._chat_runtime['time'].monotonic() * 1000.0
+        if self._pace_t0 is None:
+            self._pace_t0 = now
+        elapsed = max(0.0, now - self._pace_t0)
+        deadline = now + float(_TP.extra_wait_ms(self._pace_pending, elapsed))
+        if deadline < self._pace_deadline:
+            deadline = self._pace_deadline      # 截止时刻只向前，不回退
+        self._pace_deadline = deadline
+        self._pace_arm(deadline - now)
+        if self._pace_open:
+            # 零等待时就地放行了：攒下的文本已由 _pace_open_gate 渲染
+            return ""
+        return None
+
+    def _pace_arm(self, ms):
+        """（重新）启动一次性计时器；Qt 不可用时直接放行，不影响聊天。
+
+        ms <= 0（模型已超出目标时长）时就地放行，不再等一个事件循环——
+        否则短回复会白闪一帧「正在想…」。收尾挂号期间例外：_on_done 正在
+        栈上，同步放行会重入 _on_done，改用 0 毫秒计时器延到下一拍。
+        """
+        ms = int(max(0, min(60000, ms)))
+        if ms <= 0 and self._pace_deferred is None:
+            self._pace_open_gate()
+            return
+        try:
+            from PySide6.QtCore import QTimer
+        except Exception:
+            self._pace_open = True
+            return
+        try:
+            t = self._pace_timer
+            if t is None:
+                t = QTimer(self)
+                t.setSingleShot(True)
+                t.timeout.connect(self._pace_open_gate)
+                self._pace_timer = t
+            t.stop()
+            t.start(ms)
+        except Exception as ex:
+            self._chat_runtime['log']("启动打字节奏计时器失败，直接显示: %s" % ex,
+                                      self._chat_runtime['logging'].WARNING)
+            self._pace_open = True
+
+    def _pace_open_gate(self):
+        """等待到点：把攒下的文本一次性放进气泡，之后 chunk 正常追加。"""
+        self._pace_open = True
+        self._pace_deadline = 0.0
+        pending, self._pace_pending = self._pace_pending, ""
+        if pending and self.busy:
+            try:
+                self._hide_typing()
+                if self.current_bubble is None:
+                    self.current_bubble = self._add_bubble("assistant", "")
+                self.current_text += pending
+                self.current_bubble.set_text(self.current_text)
+                self._scroll_bottom_if_follow()
+            except Exception as ex:
+                self._chat_runtime['log']("打字节奏放行渲染失败: %s" % ex,
+                                          self._chat_runtime['logging'].WARNING)
+        # 流式已完成但被等待窗口挡住的收尾：现在补上（闸门已开，_on_done 走正常路径）
+        d, self._pace_deferred = self._pace_deferred, None
+        if d is not None:
+            try:
+                self._on_done(d[0], d[1])
+            except Exception as ex:
+                self._chat_runtime['log']("打字节奏补收尾失败: %s" % ex,
+                                          self._chat_runtime['logging'].WARNING)
+
     def _start_chat_stream(self):
         key = (self.pet.cfg.get("ds_api_key") or "").strip()
         messages = self._build_request_messages()
+        self._pace_begin()
         # 搜到真实歌词：跳过模型，直接用歌词当回复
         if getattr(self, "_sing_lyrics", None):
             _lyr = self._sing_lyrics
@@ -291,6 +433,13 @@ class ChatRequestDomain:
             self.pet.set_work_state("working")
         if not self.busy:
             return
+        # 打字节奏：等待窗口内只攒不渲染（「正在想…」继续转）。
+        # _pace_hold 返回 None = 继续等；返回字符串 = 立即渲染这段（可能为空）。
+        if not self._pace_open:
+            _r = self._pace_hold(text)
+            if _r is None:
+                return
+            text = _r
         if self.current_bubble is None:
             self._hide_typing()
             self.current_bubble = self._add_bubble("assistant", "")
@@ -302,6 +451,12 @@ class ChatRequestDomain:
         _turn_user = self._turn_user_text or ""
         self.pet.set_work_state("success")
         if not self.busy:
+            return
+        # 打字节奏：还在等待窗口内就把收尾挂起，等 _pace_open_gate 放行后再走。
+        # 用 full 覆盖攒下的流式文本（full 是最终权威全文），避免重复累计。
+        if not self._pace_open:
+            self._pace_deferred = (full, usage)
+            self._pace_hold(full or "", replace=True)
             return
         self._hide_typing()
         full = (full or "").strip()
@@ -390,6 +545,7 @@ class ChatRequestDomain:
 
     def _on_failed(self, msg):
         self.pet.set_work_state("error")
+        self._pace_reset()
         if not self.busy:
             return
         self._hide_typing()
@@ -406,6 +562,7 @@ class ChatRequestDomain:
     def _finish_busy(self):
         self.busy = False
         self._stop_seen = False
+        self._pace_reset()
         self._hide_typing()
         self._update_busy_ui()
         self.pet.chat_paused = False
