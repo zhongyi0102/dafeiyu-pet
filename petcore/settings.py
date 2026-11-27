@@ -272,13 +272,15 @@ class _MemoryGroup(ChatGroupBox):
 
 
 class _VisionGroup(ChatGroupBox):
-    """④ 看屏幕 / 视觉：原「视觉」页全部控件原样搬入。默认折叠。
+    """④ 看屏幕 / 视觉：原「视觉」页全部控件原样搬入。
 
+    独立成页后默认展开——折叠状态下整页是空的，用户会以为坏了。
     标题右侧显示「模型名 已配置」或「未配置」。
     """
 
-    def __init__(self, parent=None, app=None):
-        super().__init__("看屏幕 / 视觉", expanded=False, parent=parent, state_key="sec_vision", app=app)
+    def __init__(self, parent=None, app=None, expanded=True):
+        super().__init__("看屏幕 / 视觉", expanded=expanded,
+                         parent=parent, state_key="sec_vision", app=app)
 
 
 class _FieldDialog(QDialog):

@@ -24,7 +24,8 @@ from PySide6.QtCore import (Qt, QTimer, QPoint, QRectF, QThread, Signal,
                             QEvent, QObject, QBuffer, QIODevice)
 from PySide6.QtGui import (QPainter, QPixmap, QFont, QColor, QIcon, QFontMetrics,
                            QPolygonF, QPalette, QPainterPath, QImage,
-                           QRadialGradient, QCursor, QLinearGradient, QBrush)
+                           QRadialGradient, QCursor, QLinearGradient, QBrush,
+                           QTextDocument)
 from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QSystemTrayIcon,
                                QMessageBox, QInputDialog, QLineEdit, QVBoxLayout,
                                QHBoxLayout, QPushButton, QFrame, QDialog, QToolButton,
@@ -967,8 +968,138 @@ class ChatTopBar(QWidget):
             self._edit = None
 
 
+# ---------- Markdown 渲染（Qt 原生 QTextDocument.setMarkdown，零依赖） ----------
+# 两个必须处理的坑：
+#   1) Qt 的 Markdown 解析器把「像 HTML 标签的东西」当标记处理，认不出来就整段
+#      丢掉 —— `vector<int>` 只剩 `vector`，`<script>x</script>` 里正文直接消失。
+#      所以先转义不认识的标签，只放行常见行内标签。
+#   2) setMarkdown 对 ``` 代码块只给等宽字体，没有背景色也没有高亮。代码段因此
+#      仍走原来 chat_render_html 的 <pre> 拼接（保住现有观感），只有普通段落
+#      交给 setMarkdown。
+_MD_BODY_RE = re.compile(r"<body[^>]*>(.*?)</body>", re.S | re.I)
+_MD_SAFE_TAGS = frozenset((
+    "a", "b", "i", "u", "s", "em", "strong", "code", "br", "p",
+    "sub", "sup", "del", "ins", "kbd", "mark",
+))
+_MD_TAG_RE = re.compile(r"</?\s*([a-zA-Z][a-zA-Z0-9]*)\b[^<>]*>")
+# 渲染结果缓存：同样文本 + 同样字体/主题不重复建 QTextDocument。
+# 纯 dict（3.7+ 保序），超上限丢最早的一条，不用 lru_cache 以免锁在
+# 长文本 key 上反复 hash。
+_MD_CACHE = {}
+_MD_CACHE_MAX = 256
+
+
+def _md_escape_unsafe_tags(text):
+    """把 Markdown 里不认识的 HTML 标签转成字面量，避免正文被解析器吃掉。"""
+    def _repl(m):
+        if m.group(1).lower() in _MD_SAFE_TAGS:
+            return m.group(0)
+        return html.escape(m.group(0), quote=False)
+    try:
+        return _MD_TAG_RE.sub(_repl, text)
+    except Exception:
+        return html.escape(text or "", quote=False)
+
+
+def _md_split_segments(text):
+    """按 ``` 切成 [("text", "", 正文)] / [("code", 语言, 代码)] 两种段。"""
+    out = []
+    pos = 0
+    for m in _CHAT_CODE_RE.finditer(text):
+        if m.start() > pos:
+            out.append(("text", "", text[pos:m.start()]))
+        out.append(("code", (m.group(1) or "").strip(), m.group(2)))
+        pos = m.end()
+    if pos < len(text) or not out:
+        out.append(("text", "", text[pos:]))
+    return out
+
+
+def _md_doc_body(text, font=None):
+    """一段 Markdown → (body 内联 HTML, idealWidth)。
+
+    只取 <body> 里面的部分：外面那层 Qt 生成的样式表会覆盖 QLabel 的
+    QSS 字体，导致气泡文字字号/字族跟主题不一致。
+    """
+    doc = QTextDocument()
+    try:
+        doc.setDocumentMargin(0)
+    except Exception:
+        pass
+    if font is not None:
+        try:
+            doc.setDefaultFont(font)
+        except Exception:
+            pass
+    doc.setMarkdown(text)
+    h = doc.toHtml()
+    m = _MD_BODY_RE.search(h)
+    body = m.group(1) if m else h
+    try:
+        ideal = float(doc.idealWidth())
+    except Exception:
+        ideal = 0.0
+    return body, ideal
+
+
+def chat_render_markdown(text, font=None, theme=None):
+    """Markdown → 气泡 HTML，返回 (html, idealWidth)。
+
+    代码段沿用 <pre> 原样式，普通段走 setMarkdown；任何一步失败都退回
+    chat_render_html 的纯文本形态，宁可少渲染也不能白屏。
+    """
+    text = text or ""
+    t = theme if theme is not None else _CHAT_THEME
+    try:
+        code_bg = t.get("code_bg") or "#f1f3f9"
+    except Exception:
+        code_bg = "#f1f3f9"
+    try:
+        fk = (font.family(), font.pixelSize(), font.weight())
+    except Exception:
+        fk = None
+    key = (text, fk, code_bg)
+    hit = _MD_CACHE.get(key)
+    if hit is not None:
+        return hit
+    try:
+        parts = []
+        width = 0.0
+        for kind, _lang, body in _md_split_segments(text):
+            if kind == "code":
+                parts.append(
+                    "<pre style=\"font-family:%s;background:%s;margin:6px 0;"
+                    "padding:8px;border-radius:6px;white-space:pre-wrap;\">%s</pre>"
+                    % (CHAT_CODE_FONT, code_bg, html.escape(body, quote=False)))
+                continue
+            if not body.strip():
+                continue
+            inner, ideal = _md_doc_body(_md_escape_unsafe_tags(body), font)
+            parts.append(inner)
+            if ideal > width:
+                width = ideal
+        if not parts:
+            return chat_render_html(text), 0.0
+        out = "".join(parts)
+        if len(_MD_CACHE) >= _MD_CACHE_MAX:
+            try:
+                _MD_CACHE.pop(next(iter(_MD_CACHE)))
+            except Exception:
+                _MD_CACHE.clear()
+        _MD_CACHE[key] = (out, width)
+        return out, width
+    except Exception as ex:
+        log("[聊天] Markdown 渲染失败，退回纯文本: %s: %s"
+            % (type(ex).__name__, ex), logging.WARNING)
+        return chat_render_html(text), 0.0
+
+
 class ChatBubble(VoiceCardMixin, QFrame):
-    """聊天气泡：用户靠右、宠物靠左（头像在 ChatWindow 里加），支持 ``` 代码块"""
+    """聊天气泡：用户靠右、宠物靠左（头像在 ChatWindow 里加），支持 ``` 代码块
+
+    宠物/提示气泡的正文按 Markdown 渲染（粗体、列表、表格、行内代码）；
+    用户气泡保持字面量——用户打 `**粗体**` 就是想发这串字符。
+    """
 
     def __init__(self, role, text="", image_path=None, voice_path=None,
                  voice_sec=0.0, ts=None, voice_text="", attachments=None):
@@ -1291,6 +1422,18 @@ class ChatBubble(VoiceCardMixin, QFrame):
         except Exception:
             pass
 
+    def _md_enabled(self):
+        """是否对这个气泡做 Markdown 渲染。
+
+        用户气泡不渲染（他打的 `**粗体**` 就是字面量）；语音卡片的正文是
+        歌名/短句，也没有 Markdown 语义。其余角色都渲染。
+        """
+        if self.role == "user":
+            return False
+        if getattr(self, "voice_ctrl", None) is not None:
+            return False
+        return True
+
     def set_text(self, text):
         self._plain = text or ""
         try:
@@ -1307,19 +1450,49 @@ class ChatBubble(VoiceCardMixin, QFrame):
                 else:
                     self.label.setText(chat_render_html(self._plain))
                     self.label.show()
+            elif self._md_enabled():
+                self.label.setTextFormat(Qt.TextFormat.RichText)
+                out, ideal = chat_render_markdown(
+                    self._plain, self.label.font(), _CHAT_THEME)
+                if not out:
+                    # Markdown 产出为空（极端输入）→ 退回纯文本，不能白屏
+                    out = chat_render_html(self._plain)
+                self.label.setText(out)
+                w = chat_text_width(self._plain, self.label.font())
+                # 气泡宽度上限（与 chat_text_width 内部同一条规则）。
+                # 用超长串喂进去必然饱和到上限，等于直接取到那个 cap。
+                cap = chat_text_width("W" * 100, self.label.font())
+                if ideal > 0:
+                    # 表格/列表的真实排版宽度比按字符估算的更准，
+                    # 取较大值免得把表格挤成竖条；但绝不能突破气泡上限。
+                    w = min(cap, max(w, int(ideal) + 12))
+                attachment_box = getattr(self, "_attachment_box", None)
+                if attachment_box is not None:
+                    # 短正文不能把双列图片或文件卡片锁进80px文字宽度。
+                    attachment_width = min(cap, attachment_box.sizeHint().width())
+                    w = min(cap, max(w, attachment_width))
+                self.label.setFixedWidth(w)
+                self.setMaximumWidth(w + 26)
             else:
+                # 用户气泡 / 语音卡片以外的纯文本：保留原字面量显示
                 self.label.setText(chat_render_html(self._plain))
                 w = chat_text_width(self._plain, self.label.font())
                 attachment_box = getattr(self, "_attachment_box", None)
                 if attachment_box is not None:
-                    # 短正文不能把双列图片或文件卡片锁进80px文字宽度。
                     limit = chat_text_width("W" * 100, self.label.font())
                     attachment_width = min(limit, attachment_box.sizeHint().width())
                     w = max(w, attachment_width)
                 self.label.setFixedWidth(w)
                 self.setMaximumWidth(w + 26)
-        except Exception:
-            pass
+        except Exception as ex:
+            # 渲染链任何一环炸了都要保证文字还在
+            try:
+                self.label.setTextFormat(Qt.TextFormat.PlainText)
+                self.label.setText(self._plain)
+            except Exception:
+                pass
+            log("[聊天] 气泡渲染失败，退回纯文本: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
         # 语音气泡：从正文提取「🎵 歌名」修正歌名行（避免显示路径）
         self._refresh_song_label()
 
@@ -1561,6 +1734,15 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self._render_limit = 50
         self._render_from = 0
         self._sidebar_collapsed = False
+        # 流式渲染节流：chunk 先攒进 _stream_buf，由 _flush_timer 每 60ms
+        # 批量刷一次；done/失败/停止时立即 flush，保证不丢字。
+        self._stream_buf = ""
+        self._flush_timer = None
+        # 滚动跟随：显式布尔，不靠 _is_at_bottom 每次现算。
+        # 内容变高会让 maximum() 立刻变大，_is_at_bottom() 瞬间变 False，
+        # 用它做判断会在流式输出时把读者反复拽回底部。
+        self._follow_tail = True
+        self._last_scroll_value = 0
 
         _CHAT_THEME = chat_detect_theme()
         self.setStyleSheet(chat_qss(_CHAT_THEME))
@@ -1709,11 +1891,11 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         rlay.addWidget(_body, 1)
 
         # 右下角浮动「回到底部」按钮（父级是消息区容器，绝对定位）
-        self._follow_bottom = True
+        self._follow_bottom = True       # 兼容旧字段，语义同 _follow_tail
         self._msg_body = _body          # resizeEvent 里定位按钮用
         self._build_scroll_bottom_btn(_body)
         _sb = self.scroll.verticalScrollBar()
-        _sb.valueChanged.connect(lambda _v: self._update_scroll_btn())
+        _sb.valueChanged.connect(self._on_scroll_changed)
         _sb.rangeChanged.connect(lambda _a, _b: self._update_scroll_btn())
 
         self._build_empty_state()
@@ -2493,10 +2675,49 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         sb = self.scroll.verticalScrollBar()
         sb.setValue(sb.maximum())
 
+    def _on_scroll_changed(self, value):
+        """滚动条动一下：更新跟随状态，再刷新浮动按钮。
+
+        状态机（读者永远赢）：
+          · 贴底            → _follow_tail = True（恢复跟随）
+          · 往上滚且离开底部 → _follow_tail = False（停止跟随）
+          · 往下滚但还没到底 → 保持原状态（避免滚到底途中的抖动误判）
+        """
+        try:
+            v = int(value)
+        except Exception:
+            v = 0
+        try:
+            if self._is_at_bottom():
+                self._follow_tail = True
+            elif v < self._last_scroll_value:
+                # 向上翻：读者主动离开底部，别再拽他回去
+                self._follow_tail = False
+        except Exception:
+            pass
+        self._last_scroll_value = v
+        self._update_scroll_btn()
+
     def _scroll_bottom_if_follow(self):
-        """只有原本就在底部时才跟随到底；用户翻看历史时不打扰。"""
-        if getattr(self, "_follow_bottom", True):
+        """只有跟随状态为真时才滚到底；用户翻看历史时不打扰。"""
+        if getattr(self, "_follow_tail", True):
             self._scroll_bottom()
+            try:
+                sb = self.scroll.verticalScrollBar()
+                self._last_scroll_value = sb.value()
+            except Exception:
+                pass
+
+    def _scroll_bottom_force(self):
+        """强制滚到底并恢复跟随（发送自己的消息 / 点「回到底部」按钮）。"""
+        self._follow_tail = True
+        self._follow_bottom = True
+        self._scroll_bottom()
+        try:
+            self._last_scroll_value = self.scroll.verticalScrollBar().value()
+        except Exception:
+            pass
+        self._update_scroll_btn()
 
     def _update_scroll_btn(self):
         """按当前滚动位置显示/隐藏「回到底部」按钮。"""
@@ -2505,8 +2726,8 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             if btn is None:
                 return
             at_bottom = self._is_at_bottom()
-            # 在底部时记住「跟随」状态，离开底部则取消跟随
-            self._follow_bottom = at_bottom
+            # 兼容旧字段：老代码读 _follow_bottom，跟着 _follow_tail 走
+            self._follow_bottom = self._follow_tail
             if at_bottom:
                 btn.hide()
             else:
@@ -2543,9 +2764,8 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         return btn
 
     def _on_scroll_bottom_clicked(self):
-        self._follow_bottom = True
-        self._scroll_bottom()
-        self._update_scroll_btn()
+        # 点按钮 = 明确的「我要回到最新」，恢复跟随
+        self._scroll_bottom_force()
 
     def _place_scroll_bottom_btn(self):
         """把浮动按钮放到消息滚动区右下角。
@@ -2571,6 +2791,89 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             btn.move(int(x), int(y))
         except Exception:
             pass
+
+    # ---------- 流式渲染节流 ----------
+    # 每个 chunk 都 set_text 会反复重排长文本，长回复时肉眼可见地卡。
+    # 这里把 chunk 先攒进 _stream_buf，60ms 批量刷一次；done/失败/停止
+    # 立刻 flush，保证不丢字。
+    #
+    # 与 typing_pace 的关系：节流只作用在「已经通过节奏闸门、要落到屏幕」
+    # 的那一段文本上。节奏闸门没开时 chat_requests._on_chunk 会直接 return，
+    # 根本不会进到这里的缓冲区，所以节奏的等待时长/截止时刻完全不受影响；
+    # 闸门打开后（_pace_open_gate）它自己也直接 set_text 渲染，同样绕过缓冲。
+    _STREAM_FLUSH_MS = 60
+
+    def _ensure_flush_timer(self):
+        t = self._flush_timer
+        if t is None:
+            t = QTimer(self)
+            t.setSingleShot(True)
+            t.setInterval(self._STREAM_FLUSH_MS)
+            t.timeout.connect(self._flush_stream)
+            self._flush_timer = t
+        return t
+
+    def _on_chunk(self, text):
+        """节流入口：先攒着，定时器到点再交给原来的渲染逻辑。"""
+        try:
+            if not self.busy:
+                return
+            self._stream_buf += (text or "")
+            t = self._ensure_flush_timer()
+            if not t.isActive():
+                t.start()
+        except Exception as ex:
+            # 节流出问题就退回逐 chunk 直渲染，绝不能把字丢掉
+            log("[聊天] 流式节流失败，退回直渲染: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+            self._stream_buf = ""
+            try:
+                ChatRequestDomain._on_chunk(self, text)
+            except Exception:
+                pass
+
+    def _flush_stream(self):
+        """把缓冲的 chunk 一次性交给原渲染逻辑（含打字节奏与滚动跟随）。"""
+        try:
+            t = self._flush_timer
+            if t is not None:
+                t.stop()
+        except Exception:
+            pass
+        buf, self._stream_buf = self._stream_buf, ""
+        if not buf:
+            return
+        try:
+            ChatRequestDomain._on_chunk(self, buf)
+        except Exception as ex:
+            log("[聊天] 流式批量渲染失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+
+    def _stream_throttle_reset(self):
+        """停表并清空缓冲（新一轮开始 / 收尾后调用）。"""
+        try:
+            if self._flush_timer is not None:
+                self._flush_timer.stop()
+        except Exception:
+            pass
+        self._stream_buf = ""
+
+    def _on_done(self, full, usage):
+        # 收尾必须立即 flush：不能等 60ms，也不能把残留缓冲留给下一轮
+        self._flush_stream()
+        self._stream_throttle_reset()
+        return ChatRequestDomain._on_done(self, full, usage)
+
+    def _on_failed(self, msg):
+        self._flush_stream()
+        self._stream_throttle_reset()
+        return ChatRequestDomain._on_failed(self, msg)
+
+    def _finalize_stop(self):
+        # 中断时也要先把攒下的字放出来，否则用户看到的内容比实际少
+        self._flush_stream()
+        self._stream_throttle_reset()
+        return ChatRequestDomain._finalize_stop(self)
 
     def _add_bubble(self, role, text, image_path=None, voice_path=None,
                     voice_sec=0.0, ts=None, voice_text="", attachments=None):
@@ -2607,7 +2910,11 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             self._last_msg_ts = ts
         self.msg_layout.insertWidget(self.msg_layout.count() - 1, wrap)
         self._update_empty_state()
-        self._scroll_bottom_if_follow()
+        if role == "user":
+            # 自己发消息 = 主动行为，强制回到底部并恢复跟随
+            self._scroll_bottom_force()
+        else:
+            self._scroll_bottom_if_follow()
         return b
 
     def _remove_bubble(self, b):
