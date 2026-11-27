@@ -5,7 +5,22 @@
 """
 
 
-class VisionDomain:
+from petcore.vision_capture_mixin import VisionCaptureMixin
+from petcore.vision_config_mixin import VisionConfigMixin
+
+
+class VisionDomain(VisionConfigMixin, VisionCaptureMixin):
+    """视觉领域：工具调度 / 看屏流程 / 聊天降级。
+
+    已抽出的部分（方法名与行为完全不变，PetApp 的 MRO 与调用点零改动）：
+      - VisionConfigMixin   ：_vision_cfg / _vision_style_cfg /
+                              _vision_system_cfg / _vision_limits /
+                              _vision_ready_check
+      - VisionCaptureMixin  ：_screen_under_cursor / _grab_screen_pixmap
+
+    本类剩：_vision_tool_shot / _vision_tool_call / run_vision_tool
+    （工具调度）+ 看屏主流程 + 聊天降级。
+    """
 
 
     def _purge_default_vision_system(self):
@@ -234,110 +249,6 @@ class VisionDomain:
                 % (intent, type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
             return False, "出错了：%s" % str(ex)[:60], ""
         return False, "不认识的视觉任务。", ""
-
-    def _vision_cfg(self):
-        """视觉配置（独立于聊天 Key）：返回 (base_url, api_key, model_name)。
-
-        模型名为空时**不做任何回落**，按「未配置」处理
-        （由 _vision_ready_check 提示用户去点「测试」）。
-        """
-        ls = self.cfg.get("look_screen") or {}
-        base = (ls.get("vision_base") or "").strip()
-        key = (ls.get("vision_key") or "").strip()
-        model = (ls.get("vision_model") or "").strip()
-        return base, key, model
-
-    def _vision_style_cfg(self):
-        """描述风格与单次上限（独立于聊天页）。返回 (后缀句, max_tokens)。"""
-        ls = self.cfg.get("look_screen") or {}
-        style = ls.get("style") or self._app_runtime['VISION_STYLE_DEFAULT']
-        suffix = self._app_runtime['vision_style_suffix'](style)
-        try:
-            mt = int(ls.get("max_tokens") or self._app_runtime['VISION_TOKENS_DEFAULT'])
-        except Exception:
-            mt = self._app_runtime['VISION_TOKENS_DEFAULT']
-        mt = max(self._app_runtime['VISION_TOKENS_MIN'], min(self._app_runtime['VISION_TOKENS_MAX'], mt))
-        return suffix, mt
-
-    def _vision_system_cfg(self):
-        """视觉请求的 system 文本。
-
-        结构：识别规则（可编辑）+ 空行 + 描述风格长度句（自动追加）。
-        配置里只在用户自定义时才存副本；副本等于历史默认值时视为默认。
-        """
-        ls = self.cfg.get("look_screen") or {}
-        body = (ls.get("vision_system") or "").strip()
-        if not body or self._app_runtime['is_default_vision_system'](body):
-            body = self._app_runtime['VISION_SYSTEM_DEFAULT']
-        suffix = self._app_runtime['vision_style_suffix'](ls.get("style") or self._app_runtime['VISION_STYLE_DEFAULT'])
-        if suffix:
-            return body + chr(10) + chr(10) + suffix
-        return body
-
-    def _vision_limits(self):
-        """视觉请求限制：返回 (max_side, quality, timeout)。"""
-        ls = self.cfg.get("look_screen") or {}
-
-        def _int(key, lo, hi, dv):
-            try:
-                v = int(ls.get(key) or dv)
-            except Exception:
-                v = dv
-            return max(lo, min(hi, v))
-
-        side = _int("max_side", self._app_runtime['LOOK_SCREEN_SIDE_MIN'], self._app_runtime['LOOK_SCREEN_SIDE_MAX'],
-                    self._app_runtime['LOOK_SCREEN_SIDE_DEFAULT'])
-        qual = _int("quality", self._app_runtime['LOOK_SCREEN_QUALITY_MIN'], self._app_runtime['LOOK_SCREEN_QUALITY_MAX'],
-                    self._app_runtime['LOOK_SCREEN_QUALITY_DEFAULT'])
-        tout = _int("timeout", self._app_runtime['LOOK_SCREEN_TIMEOUT_MIN'], self._app_runtime['LOOK_SCREEN_TIMEOUT_MAX'],
-                    self._app_runtime['LOOK_SCREEN_TIMEOUT_DEFAULT'])
-        return side, qual, tout
-
-    def _vision_ready_check(self):
-        """进入框选前的检查：三项任一为空就不进入。
-
-        返回 (ok, 提示文字)。
-        """
-        base, key, model = self._vision_cfg()
-        if not key:
-            return False, ("还没填视觉 Key 呢，笨蛋主人——去"
-                           "「设置 → 聊天 → 看屏幕 / 视觉」填一个吧。")
-        if not base or not model:
-            return False, ("只有 Key 还不行哦，得在"
-                           "「设置 → 聊天 → 看屏幕 / 视觉」里"
-                           "点一下「测试」，让我认出服务商和模型。")
-        return True, ""
-
-    def _screen_under_cursor(self):
-        """返回鼠标所在屏幕（没有则用主屏）。"""
-        try:
-            pos = self._app_runtime['QCursor'].pos()
-            sc = self._app_runtime['QApplication'].screenAt(pos)
-            if sc is not None:
-                return sc
-        except Exception as ex:
-            self._app_runtime['log']("[%s] %s 失败: %s: %s"
-                % (__name__, "_screen_under_cursor", type(ex).__name__, ex),
-                self._app_runtime['logging'].WARNING)
-        return self._app_runtime['QApplication'].primaryScreen()
-
-    def _grab_screen_pixmap(self, screen):
-        """截指定屏幕，返回 (QPixmap, 设备像素比)。只在内存里。"""
-        try:
-            if screen is None:
-                return None, 1.0
-            geo = screen.geometry()          # 逻辑像素
-            dpr = float(screen.devicePixelRatio() or 1.0)
-            # 按物理尺寸截，避免高 DPI 模糊
-            pw = int(round(geo.width() * dpr))
-            ph = int(round(geo.height() * dpr))
-            shot = screen.grabWindow(0, 0, 0, pw, ph)
-            if shot is None or shot.isNull():
-                return None, dpr
-            return shot, dpr
-        except Exception as ex:
-            self._app_runtime['log']("[看看屏幕] 截图失败: %s" % ex, self._app_runtime['logging'].WARNING)
-            return None, 1.0
 
     def _new_look_request(self):
         if self._look_request is not None:
