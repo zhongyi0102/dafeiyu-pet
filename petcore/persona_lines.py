@@ -467,7 +467,7 @@ def generate_all(persona, chat_cfg, app_dir, on_progress=None,
                 "reason": "未配置聊天模型 Key，请先到「聊天模型」填写",
                 "total": 0, "done": 0, "failed_pools": [], "pools": {}}
 
-    import requests
+    from petcore import http_client
     names = list(only_pools) if only_pools else list(POOL_SPECS.keys())
     names = [n for n in names if n in POOL_SPECS]
     total = len(names)
@@ -502,14 +502,12 @@ def generate_all(persona, chat_cfg, app_dir, on_progress=None,
         last_code, last_detail = "timeout", {}
         for attempt in range(REQUEST_RETRY + 1):
             try:
-                r = requests.post(
+                r = http_client.post_json(
                     (base or "").rstrip("/") + "/chat/completions",
-                    headers={"Authorization": "Bearer " + key,
-                             "Content-Type": "application/json"},
-                    json={"model": model,
-                          "messages": [{"role": "user", "content": prompt}],
-                          "temperature": 0.8, "max_tokens": 2000},
-                    timeout=REQUEST_TIMEOUT)
+                    {"model": model,
+                     "messages": [{"role": "user", "content": prompt}],
+                     "temperature": 0.8, "max_tokens": 2000},
+                    key=key, timeout=REQUEST_TIMEOUT)
                 if r.status_code != 200:
                     if r.status_code in (401, 402, 403):
                         return "", "auth_rejected", {}
@@ -823,17 +821,15 @@ def live_generate_one(kind, persona, chat_cfg, app_dir,
         placeholder_hint=(
             "【占位符】句子里必须出现 %s\n" % placeholder) if placeholder else "")
 
-    import requests
+    from petcore import http_client
     t0 = _t.time()
     try:
-        r = requests.post(
+        r = http_client.post_json(
             (base or "").rstrip("/") + "/chat/completions",
-            headers={"Authorization": "Bearer " + key,
-                     "Content-Type": "application/json"},
-            json={"model": model,
-                  "messages": [{"role": "user", "content": prompt}],
-                  "temperature": 0.9, "max_tokens": 120},
-            timeout=to)
+            {"model": model,
+             "messages": [{"role": "user", "content": prompt}],
+             "temperature": 0.9, "max_tokens": 120},
+            key=key, timeout=to)
     except Exception as ex:
         return False, "", "请求失败: %s" % type(ex).__name__
     if _t.time() - t0 > to:

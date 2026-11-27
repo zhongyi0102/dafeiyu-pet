@@ -18,6 +18,8 @@ import threading
 
 import requests
 
+from petcore import http_client
+
 # 32×32 纯色 PNG（代码生成，不读磁盘）
 _TEST_PNG_CACHE = {}
 
@@ -41,7 +43,12 @@ def make_test_png(size=32):
 
 
 def _headers(key):
-    return {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+    """请求头（保留为对外约定，实现委托给 http_client.build_headers）。
+
+    Key 为空时仍会发 ``Authorization: Bearer ``，与历史行为一致；
+    发请求时由 http_client 内部重建，调用点不必再传 headers。
+    """
+    return http_client.build_headers(key)
 
 
 def guess_base_by_prefix(key):
@@ -73,7 +80,7 @@ def list_models(base, key, timeout=None):
         timeout = VISION_LIST_TIMEOUT
     url = vision_join(base, "models")
     try:
-        r = requests.get(url, headers=_headers(key), timeout=timeout)
+        r = http_client.get_json(url, key=key, timeout=timeout)
     except Exception as ex:
         return False, [], "连不上 %s（%s）" % (url, str(ex)[:60])
     if r.status_code == 401:
@@ -110,9 +117,8 @@ def verify_key_auth(base, name, key, timeout=None):
         return None
     from petcore.consts import VISION_PROBE_TIMEOUT
     try:
-        r = requests.get(vision_join(base, path),
-                         headers=_headers(key),
-                         timeout=timeout or VISION_PROBE_TIMEOUT)
+        r = http_client.get_json(vision_join(base, path), key=key,
+                                 timeout=timeout or VISION_PROBE_TIMEOUT)
         return r.status_code == 200
     except Exception:
         return False
@@ -341,8 +347,8 @@ def verify_model(base, key, model, timeout=None):
         "max_tokens": 16,
     }
     try:
-        r = requests.post(vision_join(base, "chat/completions"),
-                          headers=_headers(key), json=payload, timeout=timeout)
+        r = http_client.post_json(vision_join(base, "chat/completions"),
+                                  payload, key=key, timeout=timeout)
     except Exception as ex:
         return False, str(ex)[:60]
     if r.status_code == 200:

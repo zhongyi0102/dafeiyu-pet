@@ -224,10 +224,8 @@ class MemoryExtractWorker(QThread):
                           if m.get("source") != "auto"}
             prompt = build_prompt(self.user_lines, self.existing, self.now_str)
 
-            import requests
+            from petcore import http_client
             url = (self.base_url or "").rstrip("/") + "/chat/completions"
-            headers = {"Authorization": "Bearer " + (self.api_key or ""),
-                       "Content-Type": "application/json"}
             body = {
                 "model": self.model,
                 "messages": [{"role": "user", "content": prompt}],
@@ -235,7 +233,8 @@ class MemoryExtractWorker(QThread):
                 "max_tokens": MAX_TOKENS,
                 "stream": False,
             }
-            r = requests.post(url, headers=headers, json=body, timeout=60)
+            r = http_client.post_json(url, body, key=(self.api_key or ""),
+                                      timeout=60)
             if r.status_code != 200:
                 self.failed.emit(self.session_id, self.upto,
                                  "HTTP %s" % r.status_code)

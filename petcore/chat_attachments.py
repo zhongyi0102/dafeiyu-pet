@@ -232,7 +232,7 @@ class ChatAttachmentDomain:
         if not ok:
             return "", "nokey"
         try:
-            import requests
+            from petcore import http_client
             from petcore import image_b64
             from petcore.consts import (VISION_STYLE_DEFAULT,
                                         vision_style_suffix,
@@ -263,11 +263,9 @@ class ChatAttachmentDomain:
                 "temperature": 0.2,
             }
             timeout = int(_ls.get("timeout") or LOOK_SCREEN_TIMEOUT_DEFAULT)
-            r = requests.post(
+            r = http_client.post_json(
                 (base or "").rstrip("/") + "/chat/completions",
-                headers={"Authorization": "Bearer " + key,
-                         "Content-Type": "application/json"},
-                json=payload, timeout=timeout)
+                payload, key=key, timeout=timeout)
             if r.status_code in (401, 402, 403):
                 return "", "auth_rejected"
             if r.status_code != 200:

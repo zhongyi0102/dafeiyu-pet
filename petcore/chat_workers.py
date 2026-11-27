@@ -6,6 +6,7 @@ import logging
 import requests
 from PySide6.QtCore import QThread, Signal
 
+from petcore import http_client
 from petcore.api_errors import http_error_message as _http_error_message
 from petcore.consts import (DS_BASE_URL, DS_MODEL, build_system_prompt, log,
                             model_supports_reasoning)
@@ -40,10 +41,6 @@ class ChatWorker(QThread):
         usage = {}
         try:
             url = self.base_url + "/chat/completions"
-            headers = {
-                "Authorization": "Bearer " + self.api_key,
-                "Content-Type": "application/json",
-            }
             payload = {
                 "model": self.model,
                 "messages": self.messages,
@@ -65,16 +62,16 @@ class ChatWorker(QThread):
             elif self.reasoning_effort:
                 log("[聊天] %s 不支持推理等级，本次不传"
                     % self.model, logging.DEBUG)
-            r = requests.post(url, headers=headers, json=payload,
-                              stream=self.stream, timeout=180)
+            r = http_client.post_json(url, payload, key=self.api_key,
+                                      timeout=180, stream=self.stream)
             if r.status_code != 200 and _use_reasoning:
                 # 服务端可能不认 reasoning_effort：去掉后重试一次
                 log("[聊天] reasoning_effort 被拒（HTTP %s），去掉后重试"
                     % r.status_code, logging.WARNING)
                 payload.pop("reasoning_effort", None)
                 self.reasoning_effort = ""
-                r = requests.post(url, headers=headers, json=payload,
-                                  stream=self.stream, timeout=180)
+                r = http_client.post_json(url, payload, key=self.api_key,
+                                          timeout=180, stream=self.stream)
             if r.status_code != 200:
                 self.failed.emit(_http_error_message(r.status_code, r.text))
                 return
@@ -155,10 +152,6 @@ class SummaryWorker(QThread):
             if self.prev_summary:
                 prompt += "已有摘要（可合并进去）：" + self.prev_summary + "\n\n"
             prompt += "聊天记录：\n" + "\n".join(lines)
-            headers = {
-                "Authorization": "Bearer " + self.api_key,
-                "Content-Type": "application/json",
-            }
             payload = {
                 "model": self.model,
                 "messages": [
@@ -166,8 +159,8 @@ class SummaryWorker(QThread):
                     {"role": "user", "content": prompt},
                 ],
             }
-            r = requests.post(self.base_url + "/chat/completions", headers=headers,
-                              json=payload, timeout=180)
+            r = http_client.post_json(self.base_url + "/chat/completions",
+                                      payload, key=self.api_key, timeout=180)
             if r.status_code != 200:
                 self.failed.emit(_http_error_message(r.status_code, r.text))
                 return
