@@ -1,0 +1,237 @@
+# -*- coding: utf-8 -*-
+"""vision_reply_mixin.py — 看屏结果的聊天降级
+
+从 app_vision.VisionDomain 抽出的「聊天降级」一块，职责只有一件：
+把视觉识别得到的结果交给聊天模型按人设回一句；聊天不可用时降级
+显示视觉描述（不写历史）。
+
+拆出来的理由：这一块与「看屏主流程」（发起请求 / 框选 / 视觉调用 /
+事件流转 / 保存截图）只通过**实例状态**（`self._look_request`、
+`self._look_event`、`self.cfg`）耦合，不依赖 VisionLookMixin 的任何方法；
+反过来看屏主流程依赖本块的 `_look_screen_to_chat_desc`。因此 MRO 顺序是
+Look → Reply，本块放在最外层。
+
+依赖约定（与原实现完全一致，方法体逐字未改）：
+  - `self._app_runtime`         —— 宿主模块 globals()，提供 requests/log/SV/
+                                   threading/persona_from_cfg/build_system_prompt
+  - `self.cfg`                  —— PetApp 持有的配置 dict
+  - `self._chat_cfg`            —— VisionDomain 自留的聊天配置读取
+  - `self._screen_memory`       —— 看屏记忆（桌宠.py 初始化）
+  - `self.look_to_chat`         —— Signal(str, str, str)
+  - `self.chat_window`          —— 聊天窗口（可为 None）
+  - `self._append_pairs_to_chat_file` —— chat_history 提供
+  - `self._look_event`          —— Signal，事件回传给主线程的 _on_look_event
+  - `self.say_main`             —— 气泡输出
+"""
+
+
+class VisionReplyMixin(object):
+    """看屏结果的聊天降级：交给聊天模型生成回复，失败显示视觉描述。"""
+
+    def _look_screen_to_chat(self, title, text, ok=True, desc=None,
+                             shot_path=""):
+        """把「看看屏幕」的结果写进聊天（**线程安全入口**）。
+
+        可能在 worker 线程被调用，因此只 emit 信号；
+        真正的 UI/落盘在 _on_look_to_chat 里（主线程执行）。
+        """
+        try:
+            self.look_to_chat.emit(str(title or ""), str(text or ""),
+                                   str(desc or "") + "\x00" + str(shot_path or ""))
+            return True
+        except Exception as ex:
+            self._app_runtime['log']("[看看屏幕] 发信号失败: %s" % ex, self._app_runtime['logging'].WARNING)
+            return False
+
+    def _on_look_to_chat(self, title, text, desc):
+        """主线程：把结果写进聊天窗口/文件。
+
+        默认**不写**「[屏幕解析] …」到历史（只用于本次回复）；
+        高级设置里开启「保存屏幕描述到聊天记录」后才写描述；
+        开启「把截图原图也存进聊天记录」后，还会带一张截图缩略图。
+        """
+        try:
+            # desc 里可能带 \x00 分隔的截图路径
+            shot_path = ""
+            if isinstance(desc, str) and "\x00" in desc:
+                desc, shot_path = desc.split("\x00", 1)
+            user_line = "[看看屏幕] %s" % (title or "框选")
+            save_desc = bool((self.cfg.get("look_screen") or {}).get("save_desc", False))
+            save_shot = bool((self.cfg.get("look_screen") or {}).get("save_shot", False))
+            if not save_shot:
+                shot_path = ""
+            pairs = []
+            if desc and save_desc:
+                pairs.append(("user", "[屏幕解析] " + desc))
+            pairs.append(("user", user_line))
+            pairs.append(("assistant", text))
+
+            cw = self.chat_window
+            if cw is not None:
+                for role, content in pairs:
+                    # 截图挂在第一条 user 消息上
+                    img = shot_path if (role == "user"
+                                        and content == user_line) else None
+                    cw.append_external(role, content, image_path=img)
+                self._app_runtime['log']("[看看屏幕] 已同步到聊天（描述%s写入，截图%s）"
+                    % ("已" if (desc and save_desc) else "未",
+                       "已" if shot_path else "未"))
+                return
+            if self._append_pairs_to_chat_file(pairs, shot_path=shot_path):
+                self._app_runtime['log']("[看看屏幕] 已写入聊天记录（描述%s写入，截图%s）"
+                    % ("已" if (desc and save_desc) else "未",
+                       "已" if shot_path else "未"))
+        except Exception as ex:
+            self._app_runtime['log']("[看看屏幕] 写聊天失败: %s: %s"
+                % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
+
+    def _look_screen_to_chat_desc(self, chat_msg, scene="general", state="",
+                                  shot_path="", request=None, pil=None):
+        """把 analyze_screen 组装好的消息交给聊天模型，用大肥鱼人设回一句。"""
+        try:
+            self._ask_chat_for_look(chat_msg, chat_msg, scene=scene, state=state,
+                                    shot_path=shot_path, request=request, pil=pil)
+        except Exception as ex:
+            self._app_runtime['log']("[看看屏幕] 交给聊天失败: %s: %s"
+                % (type(ex).__name__, self._app_runtime['mask_secrets'](str(ex))), self._app_runtime['logging'].WARNING)
+            if request is not None:
+                self._look_event.emit((request, "error", "看屏回复处理失败；请重试。"))
+            else:
+                self.say_main(chat_msg[:80])
+
+    def _ask_chat_for_look(self, line, desc, scene="general", state="",
+                           shot_path="", request=None, pil=None):
+        """把 [屏幕观察] 交给聊天模型，用大肥鱼人设回一句。
+
+        - system 末尾追加 CHAT_LOOK_RULES（只在看屏路径）
+        - temperature 0.9 / top_p 0.95（更活泼，减少模板化）
+        - 反套路：新回复开头两字若与最近 3 次相同，重新生成一次（最多重试 1 次）
+        - 回复经 postprocess_reply 处理
+        - 成功后 mem.save(scene, state, reply)
+        聊天 Key 不可用（未配置/失效/网络错误）时降级显示视觉描述。
+        """
+        key = (self.cfg.get("ds_api_key") or "").strip()
+        if not key:
+            self._look_fallback(desc, "未配置聊天 Key", request=request, pil=pil)
+            return
+        if request is not None:
+            if request["cancel"].is_set():
+                return
+            self._look_event.emit((request, "phase", "画面已识别，正在生成回复；原菜单可取消。"))
+        persona = self._app_runtime['persona_from_cfg'](self.cfg)
+        sys_text = self._app_runtime['build_system_prompt'](persona)
+        try:
+            sys_text = self.memory.system_content(sys_text)
+        except Exception as ex:
+            self._app_runtime['log']("[%s] %s 失败: %s: %s"
+                % (__name__, "_ask_chat_for_look", type(ex).__name__, ex),
+                self._app_runtime['logging'].WARNING)
+        # 只在看屏路径追加规则
+        sys_text = sys_text + self._app_runtime['SV'].CHAT_LOOK_RULES
+        max_tokens = int(self.cfg.get("max_tokens", self._app_runtime['MAX_TOKENS_DEFAULT']))
+        base_url, _ck, model = self._chat_cfg()
+        mem = self._screen_memory
+
+        # 最近 3 次回复的开头两字（反套路比对用）
+        recent_heads = set()
+        try:
+            for rp in (mem.recent_replies() or [])[-3:]:
+                h = self._app_runtime['SV'].reply_head(rp)
+                if h:
+                    recent_heads.add(h)
+        except Exception:
+            pass
+
+        def _ask_once(extra_hint=""):
+            """发一次聊天请求，返回 (text, why)。"""
+            user_msg = line + (("\n" + extra_hint) if extra_hint else "")
+            messages = [
+                {"role": "system", "content": sys_text},
+                {"role": "user", "content": user_msg},
+            ]
+            try:
+                if request is not None and request["cancel"].is_set():
+                    return "", "已取消"
+                if request is not None:
+                    request["sent"] = True
+                r = self._app_runtime['requests'].post(
+                    base_url.rstrip("/") + "/chat/completions",
+                    headers={"Authorization": "Bearer " + key,
+                             "Content-Type": "application/json"},
+                    json={"model": model, "messages": messages,
+                          "max_tokens": max_tokens,
+                          "temperature": 0.9,
+                          "top_p": 0.95},
+                    timeout=120)
+                if request is not None and request["cancel"].is_set():
+                    return "", "已取消"
+                if r.status_code == 200:
+                    try:
+                        return (r.json()["choices"][0]["message"]["content"] or "").strip(), ""
+                    except Exception:
+                        return "", ""
+                why = "HTTP %s" % r.status_code
+                self._app_runtime['log']("[看看屏幕] 聊天模型不可用（%s），降级显示视觉描述" % why)
+                return "", why
+            except Exception as ex:
+                why = type(ex).__name__
+                self._app_runtime['log']("[看看屏幕] 聊天请求失败（%s），降级显示视觉描述" % why)
+                return "", why
+
+        def run():
+            text, why = _ask_once()
+            if request is not None and request["cancel"].is_set():
+                return
+            # 反套路：开头与最近 3 次撞了 → 重生成一次
+            if text and recent_heads:
+                head = self._app_runtime['SV'].reply_head(text)
+                if head and head in recent_heads:
+                    self._app_runtime['log']("[看看屏幕] 开头「%s」与最近重复，重新生成一次" % head)
+                    hint = ("（上一次你的开头是「%s」，和之前重复了。"
+                            "这次换一个完全不同的开头和句式，不要用“哼”“笨蛋主人”"
+                            "“才不是”开头，直接说画面里的东西。）" % head)
+                    text2, why2 = _ask_once(hint)
+                    if text2:
+                        head2 = self._app_runtime['SV'].reply_head(text2)
+                        # 新回复开头也不撞才采用；仍撞就保留第一次的
+                        if head2 and head2 not in recent_heads:
+                            text = text2
+                        else:
+                            self._app_runtime['log']("[看看屏幕] 重试后开头「%s」仍重复，保留原回复" % head2)
+                    elif why2:
+                        why = why2
+
+            if text:
+                text = self._app_runtime['SV'].postprocess_reply(text)
+                if request is not None:
+                    self._look_event.emit((request, "result", {"text": text, "desc": desc,
+                        "scene": scene, "state": state, "pil": pil}))
+                    return
+                self.say_main(text)
+                self._look_screen_to_chat("(框选)", text, ok=True, desc=desc,
+                                          shot_path=shot_path)
+                try:
+                    mem.save(scene, state, text)
+                except Exception as ex:
+                    self._app_runtime['log']("[看看屏幕] 保存看屏记忆失败: %s: %s"
+                        % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
+            else:
+                self._look_fallback(desc, why, request=request, pil=pil)
+
+        if request is not None:
+            run()  # 同一个后台任务，两阶段不再另开并行任务。
+        else:
+            self._app_runtime['threading'].Thread(target=run, daemon=True).start()
+
+    def _look_fallback(self, desc, why="", request=None, pil=None):
+        """聊天模型不可用时：把视觉描述用人设口吻显示（不写历史）。"""
+        if why:
+            self._app_runtime['log']("[看看屏幕] 降级原因：%s" % why)
+        text = "唔……我看到了：" + (desc or "（看不清）")
+        if len(text) > 120:
+            text = text[:118] + "…"
+        if request is not None:
+            self._look_event.emit((request, "result", {"text": text, "fallback": True, "pil": pil}))
+            return
+        # 只显示气泡，不写聊天历史
+        self.say_main(text)
