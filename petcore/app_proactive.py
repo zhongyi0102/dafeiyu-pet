@@ -49,12 +49,29 @@ class ProactiveDomain:
             except Exception:
                 pass
 
-            # 是否安静时段（沿用现有 DND 判断）
+            # 是否安静时段：「DND 免打扰」与「她正在睡觉」性质相同，都不该开口。
+            # 注意 bored / sit 不抑制——她坐着发呆时正是想找人说话的时机。
             quiet = False
+            quiet_reasons = []
             try:
-                quiet = bool(self._in_dnd())
+                if self._in_dnd():
+                    quiet = True
+                    quiet_reasons.append("DND 免打扰时段")
             except Exception:
                 pass
+            try:
+                # 复用上面已取的 pet，不重复取 main_pet
+                if pet is not None and getattr(pet, "_idle_stage", "normal") == "sleep":
+                    quiet = True
+                    quiet_reasons.append("待机睡觉")
+            except Exception:
+                pass
+            if quiet:
+                try:
+                    self._app_runtime['log']("[主动] 安静时段：%s" % " + ".join(quiet_reasons),
+                        self._app_runtime['logging'].DEBUG)
+                except Exception:
+                    pass
 
             # 对方刚有动静：用空闲秒数是否很短来判断（< 20 秒）
             peer_active = False
