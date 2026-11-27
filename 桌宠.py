@@ -61,6 +61,7 @@ from petcore.island import IslandController  # noqa: E402  同进程信息岛
 from petcore.weather_service import WeatherService, summary as weather_summary
 from petcore.app_state import AppState
 from petcore import todo_events as TE
+from petcore import diary as DIARY      # noqa: E402  按天沉淀的日记摘要（纯文件 IO）
 from petcore.todo_commands import TodoCommands
 from petcore.reminder_status import ReminderStatusReader
 from petcore.chat_history import ChatHistoryFiles
@@ -528,6 +529,21 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain, Sea
         self.icon = QIcon(os.path.join(SPRITE_DIR, "icon.png"))
         self.memory = MemoryStore(MEMORY_PATH)
 
+        # 日记（自动写）：启动补写昨天，跨天写当天；清理每天最多一次。失败只记日志，不影响启动
+        try:
+            self._diary = DIARY.Diary(APP_DIR)
+        except Exception as _dex:
+            log("[日记] 初始化失败（功能关闭）: %s: %s"
+                % (type(_dex).__name__, _dex))
+            self._diary = None
+        self._diary_day = datetime.date.today()
+        self._diary_cleanup_day = None
+        self._diary_boot = True
+        self._diary_timer = QTimer()
+        self._diary_timer.timeout.connect(self._diary_tick)
+        self._diary_timer.start(30 * 60 * 1000)          # 半小时看一次日期是否变了
+        QTimer.singleShot(4000, self._diary_tick)        # 启动补写（挪后 4s，不拖慢启动）
+
         if migrated:
             self.save_cfg()
 
@@ -595,6 +611,59 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain, Sea
 
 
     # ---------- 宠物集合 ----------
+
+
+    # ---------- 日记（自动写） ----------
+
+    def _diary_tick(self):
+        """定时检查：跨天写当天日记、启动补写昨天、每天清理一次。
+
+        失败只记日志，绝不影响桌宠运行。同步执行——素材是几百条记忆，
+        纯文件 IO，毫秒级，不值得为它开线程。
+        """
+        if getattr(self, "_diary", None) is None:
+            return
+        try:
+            today = datetime.date.today()
+
+            # ① 启动补写：昨天有记忆但没写日记时补上
+            if getattr(self, "_diary_boot", False):
+                self._diary_boot = False
+                yesterday = today - datetime.timedelta(days=1)
+                try:
+                    if not self._diary.read_day(yesterday):
+                        path, n = self._diary.write_today(
+                            self.memory, now=yesterday)
+                        if n:
+                            log("[日记] 启动补写昨天：%d 条 → %s"
+                                % (n, path))
+                except Exception as ex:
+                    log("[日记] 补写昨天失败: %s: %s"
+                        % (type(ex).__name__, ex))
+
+            # ② 跨天：日期变了就写当天
+            if today != getattr(self, "_diary_day", None):
+                self._diary_day = today
+                try:
+                    path, n = self._diary.write_today(self.memory)
+                    if n:
+                        log("[日记] 写当天：%d 条 → %s" % (n, path))
+                except Exception as ex:
+                    log("[日记] 写当天失败: %s: %s"
+                        % (type(ex).__name__, ex))
+
+            # ③ 清理：每天最多一次
+            if today != getattr(self, "_diary_cleanup_day", None):
+                self._diary_cleanup_day = today
+                try:
+                    removed = self._diary.cleanup(30)
+                    if removed:
+                        log("[日记] 清理旧日记 %d 篇" % removed)
+                except Exception as ex:
+                    log("[日记] 清理失败: %s: %s"
+                        % (type(ex).__name__, ex))
+        except Exception as ex:
+            log("[日记] 定时任务异常: %s: %s" % (type(ex).__name__, ex))
 
 
     # ---------- 配置 ----------

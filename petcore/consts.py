@@ -3083,7 +3083,6 @@ def default_config():
         # 「看看屏幕」配置
         "look_screen": {"vision_model": "", "vision_base": "", "vision_key": "",
                         "style": VISION_STYLE_DEFAULT,
-                        "style": VISION_STYLE_DEFAULT,
                         "max_tokens": VISION_TOKENS_DEFAULT,
                         "vision_system": VISION_SYSTEM_DEFAULT,
                         "save_desc": False,
