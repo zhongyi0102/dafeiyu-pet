@@ -187,6 +187,159 @@ class ProactiveSettingsPage:
         _sec4.body_add(self._pro_test_out)
 
         self._pro_refresh_status()
+
+        # ================= 主动看屏 =================
+        self._pro_line(lay)
+        self._build_screen_watch_section(lay)
+
+    # ---------- 主动看屏 ----------
+
+    def _build_screen_watch_section(self, lay):
+        """主动看屏：让她自己看一眼你的屏幕。默认关闭。"""
+        try:
+            cfg = self.app.screen_watch_cfg()
+        except Exception:
+            cfg = self._settings_runtime['PS'].normalize_cfg(None)
+
+        _sec = self._pro_section(lay, "主动看屏", expanded=False)
+
+        # 开关
+        self._sw_enable = self._settings_runtime['QCheckBox']("启用主动看屏")
+        self._sw_enable.setChecked(bool(cfg.get("enabled")))
+        self._sw_enable.toggled.connect(
+            lambda on: self._sw_save({"enabled": bool(on)}))
+        _sec.body_add(self._sw_enable)
+        _sec.body_add(self._sub_hint(
+            "默认关闭。开启后她会在你停手时自己看一眼屏幕，"
+            "变化够大才说话。会消耗视觉模型 token（每天上限封顶）。"))
+
+        # 感知模式
+        _mrow = self._settings_runtime['QHBoxLayout']()
+        _mrow.setSpacing(8)
+        _mrow.addWidget(self._settings_runtime['QLabel']("感知模式"))
+        self._sw_mode = self._settings_runtime['QComboBox']()
+        for _val, _label in (("passive", "被动（只存不看）"),
+                             ("active", "主动（变化就说话）"),
+                             ("quiet", "安静（完全不看）")):
+            self._sw_mode.addItem(_label, _val)
+        _idx = self._sw_mode.findData(cfg.get("mode", "passive"))
+        self._sw_mode.setCurrentIndex(max(0, _idx))
+        self._sw_mode.currentIndexChanged.connect(
+            lambda _i: self._sw_save({"mode": self._sw_mode.currentData()}))
+        _mrow.addWidget(self._sw_mode)
+        _mrow.addStretch(1)
+        _sec.body_add_layout(_mrow)
+        _sec.body_add(self._sub_hint(
+            "被动：截图先存着，不自动触发（等主动搭话取用）；"
+            "主动：检测到变化就自动看并说话；安静：完全不看，只记录历史。"))
+
+        # 频控
+        self._sw_cool = self._pro_spin_row(
+            _sec, "冷却时间", int(cfg.get("cooldown_sec", 300) // 60), 1, 120, "分钟",
+            "两次自动看屏之间至少隔多久", "cooldown_sec_min")
+        self._sw_daily = self._pro_spin_row(
+            _sec, "每日上限", int(cfg.get("daily_cap", 15)), 1, 100, "次",
+            "一天最多自动看几次，跨天自动重置", "daily_cap")
+        self._sw_dwell = self._pro_spin_row(
+            _sec, "停留门限", int(cfg.get("dwell_sec", 60)), 5, 600, "秒",
+            "同一个窗口连续停留多久才看（切窗口太频繁不看）", "dwell_sec")
+        self._sw_idle = self._pro_spin_row(
+            _sec, "闲置门限", int(cfg.get("min_idle_sec", 30)), 5, 600, "秒",
+            "你多久没动键鼠才看（正在打字时别打扰）", "min_idle_sec")
+
+        # 窗口白名单
+        _wlrow = self._settings_runtime['QHBoxLayout']()
+        _wlrow.setSpacing(8)
+        _wlrow.addWidget(self._settings_runtime['QLabel']("只看这些窗口"))
+        self._sw_white = self._settings_runtime['QLineEdit'](
+            ", ".join(cfg.get("whitelist") or []))
+        self._sw_white.setPlaceholderText("留空 = 不限制；例如 code.exe, *bilibili*")
+        self._sw_white.editingFinished.connect(self._sw_save_whitelist)
+        _wlrow.addWidget(self._sw_white, 1)
+        _sec.body_add_layout(_wlrow)
+        _sec.body_add(self._sub_hint(
+            "逗号分隔。支持通配符 * 和 ?；写「标题:关键词」可只匹配窗口标题。"))
+
+        # 黑名单（只读展示，敏感词不建议用户改掉）
+        _bl = cfg.get("blacklist") or []
+        if _bl:
+            _sec.body_add(self._sub_hint(
+                "已自动跳过这些窗口：" + "、".join(str(x) for x in _bl[:8])))
+
+        # 状态摘要
+        self._sw_status = self._settings_runtime['QLabel']("")
+        self._sw_status.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        _sec.body_add(self._sw_status)
+        self._sw_refresh_status()
+
+    def _sw_refresh_status(self):
+        """状态摘要：已关闭 / 今日 N/M 次 / 冷却剩余。"""
+        try:
+            cfg = self.app.screen_watch_cfg()
+            st = getattr(self.app, "_sw_state", None)
+            if not cfg.get("enabled"):
+                self._sw_status.setText("已关闭")
+                self._sw_status.setStyleSheet("color:#8a8f9c;font-size:11px;")
+                return
+            used = int(getattr(st, "used_today", 0) or 0)
+            mx = int(cfg.get("daily_cap") or 0)
+            mode = cfg.get("mode", "passive")
+            _mname = {"passive": "被动", "active": "主动", "quiet": "安静"}.get(mode, mode)
+            if mode == "quiet":
+                self._sw_status.setText("安静模式 · 不会自动看屏")
+                self._sw_status.setStyleSheet("color:#8a8f9c;font-size:11px;")
+                return
+            self._sw_status.setText("模式：%s · 今日 %d/%d 次" % (_mname, used, mx))
+            self._sw_status.setStyleSheet("color:#1a7f37;font-size:11px;")
+        except Exception:
+            pass
+
+    def _sw_save(self, patch):
+        """保存主动看屏配置（秒/分钟换算在这里处理）。"""
+        try:
+            cur = self.app.screen_watch_cfg()
+            # 分钟字段换算成秒
+            if "cooldown_sec_min" in patch:
+                patch = dict(patch)
+                patch["cooldown_sec"] = int(patch.pop("cooldown_sec_min")) * 60
+            cur.update(patch)
+            self.app.cfg["proactive_screen"] = self._settings_runtime['PS'].normalize_cfg(cur)
+            self.app.save_cfg()
+            self._sw_refresh_status()
+            # 开/关时立即启停定时器，不用重启程序
+            self._sw_sync_timer()
+            return True
+        except Exception as ex:
+            try:
+                self._settings_runtime['log']("[主动看屏] 保存失败: %s: %s"
+                    % (type(ex).__name__, ex))
+            except Exception:
+                pass
+            return False
+
+    def _sw_save_whitelist(self):
+        """白名单单独保存（逗号分隔 → list）。"""
+        try:
+            raw = (self._sw_white.text() or "").strip()
+            items = [x.strip() for x in raw.replace("，", ",").split(",") if x.strip()]
+            self._sw_save({"whitelist": items})
+        except Exception:
+            pass
+
+    def _sw_sync_timer(self):
+        """配置变化后立即同步定时器状态。"""
+        try:
+            timer = getattr(self.app, "_screen_watch_timer", None)
+            if timer is None:
+                return
+            on = bool(self.app.screen_watch_cfg().get("enabled"))
+            if on and not timer.isActive():
+                timer.start(8000)
+            elif not on and timer.isActive():
+                timer.stop()
+        except Exception:
+            pass
+
         lay.addStretch(1)
 
     def _pro_line(self, lay):
