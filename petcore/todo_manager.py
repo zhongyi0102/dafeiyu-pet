@@ -5,7 +5,7 @@ import re
 import time
 
 from PySide6.QtCore import Qt, QDate, QLocale, Signal, QEvent, QSize, QRectF
-from PySide6.QtGui import QFont, QKeySequence, QShortcut, QColor, QTextCharFormat, QTextDocument
+from PySide6.QtGui import QFont, QKeySequence, QShortcut, QColor, QTextCharFormat
 from PySide6.QtWidgets import (QWidget, QDialog, QVBoxLayout, QHBoxLayout,
                                QLabel, QLineEdit, QSpinBox, QComboBox, QMenu, QWidgetAction,
                                QPushButton, QListWidget, QListWidgetItem,
@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (QWidget, QDialog, QVBoxLayout, QHBoxLayout,
 
 from petcore import consts
 from petcore import todo_events
+from petcore import todo_render
+from petcore import todo_text
 from petcore.todo_model import group as todo_group, state as todo_state, legacy_deadline
 
 
@@ -31,21 +33,16 @@ def todo_deadline(item):
 
 
 def todo_stamp(value):
-    try:
-        return datetime.datetime.fromtimestamp(value).strftime("%Y-%m-%d %H:%M")
-    except (ValueError, TypeError, OverflowError, OSError):
-        return "未设有效时间"
+    """真源在 todo_text.stamp；保留本名供既有调用点使用。"""
+    return todo_text.stamp(value)
 
 
 def todo_day(item):
     """日历只投影真实截止时间（稍后优先），不生成未保存的重复周期。"""
     if todo_events.is_event(item):
         ranges = todo_events.calendar_ranges(item)
-        return datetime.datetime.fromtimestamp(ranges[0][1]).date().isoformat() if ranges else None
-    try:
-        return datetime.datetime.fromtimestamp(todo_deadline(item)).date().isoformat()
-    except (ValueError, TypeError, OverflowError, OSError):
-        return None
+        return todo_text.day(ranges[0][1]) if ranges else None
+    return todo_text.day(todo_deadline(item))
 
 
 def absolute_due(day, clock, now=None):
@@ -275,7 +272,7 @@ class TodoClockChoices(QComboBox):
 def todo_summary(item, now=None):
     if todo_events.is_event(item):
         return "%s · %s · %s" % (todo_events.event_range_text(item),
-            {"daily": "每天", "workday": "周一至周五"}.get(item.get("repeat"), "仅一次"), todo_state(item, now))
+            todo_text.repeat_label(item.get("repeat")), todo_state(item, now))
     if item.get("_record_kind") == "schedule":
         current = time.time() if now is None else now
         deadline = todo_deadline(item)
@@ -287,7 +284,7 @@ def todo_summary(item, now=None):
             state = "已停用 · " + state
     else:
         state = todo_state(item, now)
-    repeat = {"daily": "每天", "workday": "周一至周五"}.get(item.get("repeat"), "仅一次")
+    repeat = todo_text.repeat_label(item.get("repeat"))
     stamp = todo_stamp(todo_deadline(item))
     if item.get("repeat") != "once" and item.get("notified_at") and not item.get("snoozed_until"):
         stamp = "下次 " + stamp
@@ -329,15 +326,8 @@ class TodoListDelegate(QStyledItemDelegate):
     """只绘制管理列表；不为每条事项创建控件，不影响岛的三项预览。"""
     @staticmethod
     def _document(text, size, width, bold=False):
-        document = QTextDocument()
-        document.setDocumentMargin(0)
-        font = QFont(consts.CHAT_FONT_FAMILY)
-        font.setPixelSize(size)
-        font.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
-        document.setDefaultFont(font)
-        document.setPlainText(text)
-        document.setTextWidth(max(1, width))
-        return document
+        """真源在 todo_render.document_for_text；保留签名供 _parts/sizeHint/paint 调用。"""
+        return todo_render.document_for_text(text, size, width, bold)
 
     def _parts(self, index, width):
         data = index.data(_MANAGER_ROW)
@@ -359,12 +349,8 @@ class TodoListDelegate(QStyledItemDelegate):
 
     @staticmethod
     def _draw_document(painter, document, x, y, color):
-        context = document.documentLayout().PaintContext()
-        context.palette.setColor(context.palette.ColorRole.Text, QColor(color))
-        painter.save()
-        painter.translate(x, y)
-        document.documentLayout().draw(painter, context)
-        painter.restore()
+        """真源在 todo_render.draw_layout；保留签名供 paint 调用。"""
+        todo_render.draw_layout(painter, document, x, y, color)
 
     def paint(self, painter, option, index):
         parts = self._parts(index, option.rect.width())
@@ -427,7 +413,7 @@ def fill_manager_list(widget, rows, empty):
         if summary.startswith("下次 "):
             meta = "下次 · " + meta
         if row.get("_record_kind") != "schedule":
-            meta += " · " + ("仅文字" if row.get("notify") == "text" else "文字＋提示音")
+            meta += " · " + todo_text.notify_label(row.get("notify"))
         stamp = todo_stamp(todo_deadline(row))
         if todo_events.is_event(row):
             ranges = todo_events.calendar_ranges(row)
@@ -574,11 +560,13 @@ class TodoForm(QWidget):
         self.event_editor.changed.connect(self._date_preview)
         layout.addWidget(self.event_editor)
         self.repeat = QComboBox()
-        for label, value in (("不重复", "once"), ("每天", "daily"), ("周一至周五", "workday")):
-            self.repeat.addItem(label, value)
+        # 下拉项与显示投影共用 todo_text.REPEAT_LABELS，避免「选的是不重复、
+        # 列表显示仅一次」这种同一状态两套叫法。
+        for value in ("once", "daily", "workday"):
+            self.repeat.addItem(todo_text.repeat_label(value), value)
         self.notify = QComboBox()
-        self.notify.addItem("仅文字", "text")
-        self.notify.addItem("文字＋提示音", "sound")
+        self.notify.addItem(todo_text.NOTIFY_LABELS["text"], "text")
+        self.notify.addItem(todo_text.NOTIFY_LABELS["sound"], "sound")
         self.options_toggle = QPushButton("更多设置 · 展开")
         self.options_toggle.setProperty("quiet", True)
         self.options_toggle.setCheckable(True)

@@ -232,8 +232,8 @@ class ChatAttachmentDomain:
         if not ok:
             return "", "nokey"
         try:
-            import base64
             import requests
+            from petcore import image_b64
             from petcore.consts import (VISION_STYLE_DEFAULT,
                                         vision_style_suffix,
                                         LOOK_SCREEN_TIMEOUT_DEFAULT)
@@ -246,8 +246,9 @@ class ChatAttachmentDomain:
                 sys_txt = VISION_SYSTEM_DEFAULT
             if suffix:
                 sys_txt = sys_txt + "\n\n" + suffix
-            with open(img_path, "rb") as f:
-                b64 = base64.b64encode(f.read()).decode("ascii")
+            # MIME 由 image_b64 按真实字节嗅探（上游只保证"尽量转 JPEG"，
+            # 压缩失败时会回退原图，硬编码 jpeg 会与实际字节不符）
+            url, _mime = image_b64.to_data_url(img_path)
             payload = {
                 "model": model,
                 "messages": [
@@ -255,7 +256,7 @@ class ChatAttachmentDomain:
                     {"role": "user", "content": [
                         {"type": "text", "text": "描述这张图片。"},
                         {"type": "image_url",
-                         "image_url": {"url": "data:image/jpeg;base64," + b64}},
+                         "image_url": {"url": url}},
                     ]},
                 ],
                 "max_tokens": int(_ls.get("max_tokens") or 800),

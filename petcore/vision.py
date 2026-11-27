@@ -13,7 +13,6 @@
 """
 import re
 import logging
-import base64
 import io
 import threading
 
@@ -24,7 +23,11 @@ _TEST_PNG_CACHE = {}
 
 
 def make_test_png(size=32):
-    """生成一张 32×32 PNG（base64 data URL 用），带缓存。"""
+    """生成一张 32×32 PNG 的**原始字节**（base64 data URL 用），带缓存。
+
+    注意：返回 bytes，不是 data URL。转 data URL 请走
+    `image_b64.to_data_url(make_test_png())`，MIME 由字节头嗅探。
+    """
     key = int(size)
     if key in _TEST_PNG_CACHE:
         return _TEST_PNG_CACHE[key]
@@ -318,10 +321,11 @@ def filter_and_rank(models):
 def verify_model(base, key, model, timeout=None):
     """发一张小图，返回 (可用?, 说明)。200 才算可用。"""
     from petcore.consts import VISION_VERIFY_TIMEOUT, vision_join
+    from petcore import image_b64
     if timeout is None:
         timeout = VISION_VERIFY_TIMEOUT
     try:
-        b64 = base64.b64encode(make_test_png(32)).decode("ascii")
+        url, _mime = image_b64.to_data_url(make_test_png(32))
     except Exception as ex:
         return False, "造测试图失败：%s" % ex
     payload = {
@@ -331,7 +335,7 @@ def verify_model(base, key, model, timeout=None):
             "content": [
                 {"type": "text", "text": "ok"},
                 {"type": "image_url",
-                 "image_url": {"url": "data:image/png;base64," + b64}},
+                 "image_url": {"url": url}},
             ],
         }],
         "max_tokens": 16,

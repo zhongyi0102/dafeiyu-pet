@@ -115,14 +115,6 @@ class VisionSettingsPage:
         self._advanced_section.toggled.connect(
             lambda on: self._save_section_state("vision_advanced", on))
 
-        _af = self._settings_runtime['QFormLayout']()
-        _af.setLabelAlignment(self._settings_runtime['Qt'].AlignmentFlag.AlignRight | self._settings_runtime['Qt'].AlignmentFlag.AlignVCenter)
-        _af.setFormAlignment(self._settings_runtime['Qt'].AlignmentFlag.AlignLeft | self._settings_runtime['Qt'].AlignmentFlag.AlignTop)
-        _af.setFieldGrowthPolicy(self._settings_runtime['QFormLayout'].FieldGrowthPolicy.ExpandingFieldsGrow)
-        _af.setHorizontalSpacing(10)
-        _af.setVerticalSpacing(4)
-        _af.setContentsMargins(22, 0, 0, 0)
-
         # 四项放进同一个 QFormLayout：标签列同宽 → 滑块起点、数字框左边缘自动对齐
         _af = self._settings_runtime['QFormLayout']()
         _af.setLabelAlignment(self._settings_runtime['Qt'].AlignmentFlag.AlignRight | self._settings_runtime['Qt'].AlignmentFlag.AlignVCenter)
@@ -1071,19 +1063,19 @@ class VisionSettingsPage:
 
         def work():
             from petcore import vision as V
+            from petcore import image_b64
             from petcore.consts import vision_join
             import requests as _rq
-            import base64 as _b64
             t0 = _time.time()
             try:
                 png = V.make_test_png(64)
-                b64 = _b64.b64encode(png).decode("ascii")
+                url, _mime = image_b64.to_data_url(png)
                 payload = {
                     "model": model,
                     "messages": [{"role": "user", "content": [
                         {"type": "text", "text": prompt},
                         {"type": "image_url",
-                         "image_url": {"url": "data:image/png;base64," + b64}},
+                         "image_url": {"url": url}},
                     ]}],
                     "max_tokens": mt,
                 }

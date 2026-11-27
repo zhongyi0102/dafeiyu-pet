@@ -278,6 +278,7 @@ def shrink_for_vision(pil_img, max_side=1024, quality=80):
     """把 PIL 图片压成长边 ≤ max_side 的 JPEG data URL（只用于发给视觉模型）。"""
     try:
         from PIL import Image
+        from petcore import image_b64
         img = pil_img.convert("RGB")
         w, h = img.size
         m = max(w, h)
@@ -287,8 +288,10 @@ def shrink_for_vision(pil_img, max_side=1024, quality=80):
                              Image.LANCZOS if hasattr(Image, "LANCZOS") else 0)
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=quality)
-        import base64 as _b64
-        return "data:image/jpeg;base64," + _b64.b64encode(buf.getvalue()).decode()
+        # MIME 一律按实际字节嗅探，不再硬编码 image/jpeg：
+        # 上游改 format 时前缀自动跟着走，不会再发错 MIME。
+        data_url, _mime = image_b64.to_data_url(buf.getvalue())
+        return data_url
     except Exception as ex:
         import logging
         logging.getLogger("dafeiyu").warning(

@@ -49,6 +49,7 @@ from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa:
 # 兼容原导入入口；存储与后台请求不再依赖窗口。
 from petcore.memory_store import MemoryStore  # noqa: F401
 from petcore.chat_workers import ChatWorker, SummaryWorker  # noqa: F401
+from petcore.chat_voice_card import VoiceCardMixin, WaveBar  # noqa: F401
 
 
 def build_sing_hint(song_name=""):
@@ -694,6 +695,10 @@ class SendButton(QPushButton):
     用 QPainter 画箭头而不是「↑」字符，原因是字符笔画太细
     且受字体影响；几何图形可以精确控制粗细和大小。
     busy 状态画一个实心方块（停止生成）。
+
+    配色（P1-2）：从 _CHAT_THEME 读取，支持 Light / Dark 双主题。
+      常态 = accent、悬停 = accent_hover、按下 = 更深一档、
+      禁用 = bg_disabled + fg_disabled。
     """
 
     def __init__(self, parent=None):
@@ -706,6 +711,17 @@ class SendButton(QPushButton):
         self._busy = bool(busy)
         self.update()
 
+    @staticmethod
+    def _darken(hex_color, factor=0.85):
+        """把颜色按比例压暗（用于「按下」态，避免再增一个 token）。"""
+        try:
+            c = QColor(hex_color)
+            return QColor(int(c.red() * factor),
+                          int(c.green() * factor),
+                          int(c.blue() * factor))
+        except Exception:
+            return QColor(hex_color)
+
     def paintEvent(self, e):
         from PySide6.QtGui import QPainter, QPainterPath, QPen, QBrush
         from PySide6.QtCore import Qt as _Qt, QRectF, QPointF
@@ -715,21 +731,29 @@ class SendButton(QPushButton):
         cx = self.width() / 2.0
         cy = self.height() / 2.0
 
-        # 圆形底
+        # 主题取色（_CHAT_THEME 由 ChatWindow 初始化时按系统深浅色赋值）
+        t = _CHAT_THEME or {}
+        accent = t.get("accent", "#5686fe")
+        accent_hover = t.get("accent_hover", accent)
+        accent_fg = t.get("accent_fg", "#ffffff")
+        bg_disabled = t.get("bg_disabled", t.get("secondary_bg", "#f2f4f8"))
+        fg_disabled = t.get("fg_disabled", t.get("sub", "#c0c4cc"))
+
+        # 圆形底：四态
         if not self.isEnabled():
-            bg = QColor("#eef0f3")
+            bg = QColor(bg_disabled)
         elif self.isDown():
-            bg = QColor("#8aaaf0")
+            bg = self._darken(accent_hover)      # 按下最深
         elif self.underMouse():
-            bg = QColor("#9db8f0")
+            bg = QColor(accent_hover)            # 悬停
         else:
-            bg = QColor("#b3c8f5")
+            bg = QColor(accent)                  # 常态
         p.setPen(_Qt.PenStyle.NoPen)
         p.setBrush(QBrush(bg))
         p.drawEllipse(r)
 
         # 前景色
-        fg = QColor("#c2c7cf") if not self.isEnabled() else QColor("#ffffff")
+        fg = QColor(fg_disabled) if not self.isEnabled() else QColor(accent_fg)
 
         if self._busy:
             # 停止：实心圆角方块
@@ -943,7 +967,7 @@ class ChatTopBar(QWidget):
             self._edit = None
 
 
-class ChatBubble(QFrame):
+class ChatBubble(VoiceCardMixin, QFrame):
     """聊天气泡：用户靠右、宠物靠左（头像在 ChatWindow 里加），支持 ``` 代码块"""
 
     def __init__(self, role, text="", image_path=None, voice_path=None,
@@ -967,10 +991,9 @@ class ChatBubble(QFrame):
         lay.setContentsMargins(*CHAT_BUBBLE_PAD)
         lay.setSpacing(0)
         # 顶部小灰标签（主动搭话等），默认隐藏
+        # P1-1：颜色改由 chat_bubble_qss 的 QLabel#HeadTag 规则提供（随主题）
         self.head_tag = QLabel("")
-        self.head_tag.setStyleSheet(
-            "color:#a8aebb;font-size:10px;background:#f2f4f8;"
-            "border-radius:4px;padding:1px 6px;")
+        self.head_tag.setObjectName("HeadTag")
         self.head_tag.setSizePolicy(QSizePolicy.Policy.Maximum,
                                     QSizePolicy.Policy.Fixed)
         self.head_tag.hide()
@@ -997,8 +1020,11 @@ class ChatBubble(QFrame):
                     self.image_label.setPixmap(thumb)
                     self.image_label.setCursor(Qt.CursorShape.PointingHandCursor)
                     self.image_label.setToolTip("点击查看大图")
+                    # P1-1：边框色由主题 input_border 提供（随主题）
                     self.image_label.setStyleSheet(
-                        "border-radius:6px;border:1px solid #dfe3ec;")
+                        "border-radius:%dpx;border:1px solid %s;"
+                        % (RADIUS["md"], _CHAT_THEME.get(
+                            "input_border", "#dfe3ec")))
                     self._full_image_path = image_path
                     self.image_label.mousePressEvent = (
                         lambda e, p=image_path: self._show_full_image(p))
@@ -1159,14 +1185,17 @@ class ChatBubble(QFrame):
                 if voice_path:
                     # 语音气泡的时间戳：底部右对齐，留足右侧内边距
                     # （原来只有 2px，贴边看起来像被截断）
+                    # P1-1：颜色由 chat_bubble_qss 的 QLabel#BubbleTime 提供
                     self.time_label.setStyleSheet(
-                        "color:#c3c8d2;font-size:10px;"
-                        "padding:2px 8px 0 0;")
+                        "padding:%dpx %dpx 0 0;"
+                        % (SPACE[0.5], SPACE[2]))
                     self.time_label.setAlignment(
                         Qt.AlignmentFlag.AlignRight)
                 else:
+                    # P1-1：颜色由 chat_bubble_qss 提供，这里只留内边距
                     self.time_label.setStyleSheet(
-                        "color:#a8aebb;font-size:10px;padding:2px 2px 0 0;")
+                        "padding:%dpx %dpx 0 0;"
+                        % (SPACE[0.5], SPACE[0.5]))
                     if role == "user":
                         self.time_label.setAlignment(
                             Qt.AlignmentFlag.AlignRight)
@@ -1187,59 +1216,6 @@ class ChatBubble(QFrame):
             log("[聊天] 气泡样式失败: %s: %s" % (type(ex).__name__, ex),
                 logging.WARNING)
 
-    def _refresh_voice_theme(self, theme=None):
-        """主题切换后刷新语音卡片的内联样式与波形配色。"""
-        try:
-            vc = getattr(self, "voice_ctrl", None)
-            if vc is None:
-                return
-            _t = theme if theme is not None else _CHAT_THEME
-            vc.setStyleSheet(
-                "QWidget#VoiceCard{"
-                "background:%(vc_card_bg)s;"
-                "border:1px solid %(vc_card_border)s;"
-                "border-radius:4px 16px 16px 16px;}"
-                "QPushButton#VoicePlayBtn{"
-                "background:%(vc_play_bg)s;color:%(vc_play_fg)s;"
-                "border:none;border-radius:16px;font-size:13px;}"
-                "QLabel#VoiceTime{color:%(vc_time_fg)s;font-size:12px;}"
-                "QPushButton#VoiceRateBtn{"
-                "background:%(vc_rate_bg)s;color:%(vc_rate_fg)s;"
-                "border:1px solid %(vc_rate_border)s;"
-                "border-radius:12px;padding:0 8px;font-size:12px;}"
-                "QPushButton#VoiceTextBtn{"
-                "background:%(vc_rate_bg)s;color:%(vc_rate_fg)s;"
-                "border:1px solid %(vc_rate_border)s;"
-                "border-radius:12px;font-size:10px;font-weight:bold;"
-                "padding:0;}" % {
-                    "vc_card_bg": _t["vc_card_bg"],
-                    "vc_card_border": _t["vc_card_border"],
-                    "vc_play_bg": _t["vc_play_bg"],
-                    "vc_play_fg": _t["vc_play_fg"],
-                    "vc_time_fg": _t["vc_time_fg"],
-                    "vc_rate_bg": _t["vc_rate_bg"],
-                    "vc_rate_fg": _t["vc_rate_fg"],
-                    "vc_rate_border": _t["vc_rate_border"],
-                })
-            lab = getattr(self, "voice_song_label", None)
-            if lab is not None:
-                # 错误提示态保留红字，不覆盖成歌名色
-                if getattr(self, "_voice_error", None):
-                    lab.setStyleSheet(
-                        "QLabel#VoiceSong{color:%s;font-size:12px;"
-                        "background:transparent;padding:2px 0 0 2px;}"
-                        % _t.get("vc_error_fg", "#c42b31"))
-                else:
-                    lab.setStyleSheet(
-                        "QLabel#VoiceSong{color:%s;font-size:13px;"
-                        "background:transparent;padding:0;}"
-                        % _t["vc_song_fg"])
-            wb = getattr(self, "wave_bar", None)
-            if wb is not None:
-                wb.update()
-        except Exception as ex:
-            log("[聊天] 语音卡片主题刷新失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
 
     def _build_attachments(self):
         """附件区：图片 2×2 排布（最多 4 张）+ 文本文件名卡片。"""
@@ -1386,154 +1362,6 @@ class ChatBubble(QFrame):
     def plain_text(self):
         return self._plain
 
-    def _reset_other_voice_bubbles(self):
-        """复位除自己外、处于播放中/暂停中的其他语音气泡。
-
-        播放器是全局单例，同一时刻只有一条语音在播；
-        新播放开始前必须让旧卡片停下并复位 UI，否则多张卡片
-        同时显示暂停图标、共享同一进度，界面错乱。
-        """
-        try:
-            owner = self
-            while owner is not None and not hasattr(owner, "pet"):
-                owner = owner.parent()
-            if owner is None:
-                return
-            from petcore.chat import ChatBubble as _B
-            reset = 0
-            for b in owner.findChildren(_B):
-                if b is self:
-                    continue
-                if not (getattr(b, "_playing_now", False)
-                        or getattr(b, "_paused_now", False)):
-                    continue
-                b._playing_now = False
-                b._paused_now = False
-                try:
-                    w = getattr(b, "_voice_watch", None)
-                    if w is not None:
-                        w.stop()
-                except Exception:
-                    pass
-                try:
-                    b.voice_time.setText(
-                        b._fmt_pos(0, b._voice_sec))
-                    if getattr(b, "wave_bar", None) is not None:
-                        b.wave_bar.set_progress(0.0)
-                    # 直接设 ▶：该卡片已停止播放。
-                    # 不能调 _sync_pause_btn()——那看的是全局
-                    # 播放器状态（此刻正在播新的音源），
-                    # 会错误地把这张已停的卡片也显示成暂停图标。
-                    b.voice_pause_btn.setText("▶")
-                    b.voice_pause_btn.setToolTip("播放")
-                except Exception:
-                    pass
-                reset += 1
-            if reset:
-                log("[语音] 已复位 %d 张其他卡片的播放状态" % reset)
-        except Exception as ex:
-            log("[语音] 复位其他卡片失败: %s: %s"
-                % (type(ex).__name__, ex), logging.DEBUG)
-
-    def _voice_player(self):
-        """找到全局 VoicePlayer（气泡本身没有 pet，往上找 ChatWindow）。"""
-        try:
-            owner = self
-            while owner is not None and not hasattr(owner, "pet"):
-                owner = owner.parent()
-            pet = getattr(owner, "pet", None) if owner is not None else None
-            return getattr(pet, "_voice_player", None) if pet else None
-        except Exception:
-            return None
-
-    def _apply_voice_card_width(self):
-        """卡片宽度 = min(340, 可用宽度)，窗口变窄时只压缩波形。"""
-        try:
-            cap = getattr(self, "_voice_card_max", 340)
-            avail = 16777215
-            # 可用宽度：父滚动区视口宽 - 两侧留白
-            p = self.parent()
-            while p is not None:
-                vp = getattr(p, "viewport", None)
-                if callable(vp):
-                    avail = max(180, vp().width() - 24)
-                    break
-                p = p.parent()
-            target = min(cap, avail)
-            if getattr(self, "voice_ctrl", None) is not None:
-                vc = self.voice_ctrl
-                vc.setSizePolicy(QSizePolicy.Policy.Fixed,
-                                 QSizePolicy.Policy.Fixed)
-                vc.setMinimumWidth(target)
-                vc.setMaximumWidth(target)
-                vc.resize(target, vc.height())
-                # 让波形吃掉剩余宽度（按钮都是 Fixed，只有它 Expanding）
-                try:
-                    vc.layout().activate()
-                    vc.updateGeometry()
-                except Exception:
-                    pass
-            # 歌名行同步宽度（省略号按新宽度重算）
-            if getattr(self, "voice_song_label", None) is not None:
-                self.voice_song_label.setMaximumWidth(target)
-                self._refresh_song_label()
-        except Exception:
-            pass
-
-    def _show_voice_error(self, msg, disable_play=True):
-        """在卡片歌名行位置显示一行红色提示；播放键置灰。
-
-        纯文字，不用 emoji/符号。转文字按钮保持可点。
-        """
-        try:
-            if disable_play and getattr(self, "voice_pause_btn", None):
-                self.voice_pause_btn.setEnabled(False)
-                self.voice_pause_btn.setToolTip(msg)
-                self.voice_pause_btn.setStyleSheet(
-                    "QPushButton#VoicePlayBtn{"
-                    "background:#c9ccd6;color:#ffffff;border:none;"
-                    "border-radius:16px;font-size:13px;}")
-            lab = getattr(self, "voice_song_label", None)
-            if lab is None:
-                from PySide6.QtWidgets import QLabel as _QL
-                self.voice_song_label = _QL()
-                self.voice_song_label.setObjectName("VoiceSong")
-                self.voice_song_label.setWordWrap(False)
-                self.voice_song_label.setMinimumWidth(0)
-                self.voice_song_label.setSizePolicy(
-                    QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-                try:
-                    lay = self.layout()
-                    lay.insertWidget(lay.indexOf(self.voice_ctrl) + 1,
-                                     self.voice_song_label)
-                    lay.setSpacing(0)
-                except Exception:
-                    self.layout().addWidget(self.voice_song_label)
-                lab = self.voice_song_label
-            _t = _CHAT_THEME
-            lab.setText(msg)
-            lab.setToolTip(msg)
-            lab.setStyleSheet(
-                "QLabel#VoiceSong{color:%s;font-size:12px;"
-                "background:transparent;padding:2px 0 0 2px;}"
-                % _t.get("vc_error_fg", "#c42b31"))
-            lab.show()
-            self._voice_error = msg
-        except Exception as ex:
-            log("[聊天] 语音错误提示失败: %s: %s" % (type(ex).__name__, ex),
-                logging.WARNING)
-
-    def _fmt_pos(self, pos_s, dur_s):
-        """播放进度显示：00:12 / 03:58"""
-        try:
-            pos_s = max(0.0, float(pos_s or 0.0))
-            dur_s = max(0.0, float(dur_s or 0.0))
-            m1, s1 = divmod(int(pos_s), 60)
-            m2, s2 = divmod(int(round(dur_s)), 60)
-            return "%02d:%02d / %02d:%02d" % (m1, s1, m2, s2)
-        except Exception:
-            return "00:00 / 00:00"
-
     def resizeEvent(self, e):
         """窗口尺寸变化时重算卡片宽度（只压波形，不挤按钮）。"""
         try:
@@ -1542,417 +1370,6 @@ class ChatBubble(QFrame):
             pass
         if getattr(self, "voice_ctrl", None) is not None:
             self._apply_voice_card_width()
-
-    def _refresh_song_label(self):
-        """用正文里的「🎵 歌名」更新歌名小字行；没有就隐藏。"""
-        lab = getattr(self, "voice_song_label", None)
-        if lab is None:
-            # 首次：根据来源创建（正文优先，其次歌词首行）
-            if not getattr(self, "_song_line_src", ""):
-                return
-            from PySide6.QtWidgets import QLabel as _QL
-            _t = _CHAT_THEME
-            self.voice_song_label = _QL()
-            self.voice_song_label.setObjectName("VoiceSong")
-            self.voice_song_label.setStyleSheet(
-                "QLabel#VoiceSong{color:%(vc_song_fg)s;font-size:13px;"
-                "background:transparent;padding:0;}"
-                % {"vc_song_fg": _t["vc_song_fg"]})
-            # 单行 + 超长省略号（任何长度都不换行、不裁切）
-            self.voice_song_label.setWordWrap(False)
-            self.voice_song_label.setMinimumWidth(0)
-            self.voice_song_label.setSizePolicy(
-                QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            self.voice_song_label.setCursor(
-                Qt.CursorShape.PointingHandCursor)
-            self.voice_song_label.mousePressEvent = (
-                lambda e: self._toggle_voice_text())
-            try:
-                lay = self.layout()
-                lay.insertWidget(lay.indexOf(self.voice_ctrl) + 1,
-                                 self.voice_song_label)
-                lay.setSpacing(0)
-            except Exception:
-                self.layout().addWidget(self.voice_song_label)
-            lab = self.voice_song_label
-        # 提取歌名：正文「🎵 XXX - YYY」优先
-        import re as _re
-        name = ""
-        try:
-            m = _re.search(r"🎵\s*([^\n]+?)\s*$",
-                           (self._plain or "").strip(),
-                           _re.MULTILINE)
-            if m:
-                name = m.group(1).strip()
-        except Exception:
-            pass
-        if not name:
-            # 退化：歌词首行（不是路径）
-            src = (getattr(self, "_song_line_src", "") or "").strip()
-            first = src.splitlines()[0].strip() if src else ""
-            if first and ":" not in first and ":" not in first \
-                    and "/" not in first and "\\" not in first:
-                name = first
-        if name:
-            full = "🎵 %s" % name
-            # 单行省略：按卡片宽度用 QFontMetrics 截断
-            try:
-                from PySide6.QtGui import QFontMetrics as _FM
-                cap = max(80, getattr(self, "_voice_card_max", 340) - 32)
-                fm = _FM(lab.font())
-                shown = fm.elidedText(full, Qt.TextElideMode.ElideRight, cap)
-            except Exception:
-                shown = full
-            lab.setText(shown)
-            lab.setToolTip(full)          # 悬停显示完整歌名
-            lab.show()
-        else:
-            lab.hide()
-
-    def _play_voice(self):
-        """播放这条语音。三态：未播 → 播放；播放中 → 暂停；暂停中 → 继续。"""
-        try:
-            # 诊断日志：确认点击真的进来了（排查「点了没反应」用）
-            try:
-                log("[语音] 点击播放: path=%r exists=%s player=%s"
-                    % (getattr(self, "_voice_path", ""),
-                       os.path.exists(getattr(self, "_voice_path", "") or ""),
-                       type(self._voice_player()).__name__
-                       if self._voice_player() is not None else None))
-            except Exception:
-                pass
-            player = self._voice_player()
-            if player is None:
-                self._show_voice_error("播放组件缺失，暂时无法播放")
-                return
-            # 播放器是全局单例：同一时间只有一条语音真正在播。
-            # 若别的气泡处于「播放中/暂停中」，先复位它们，
-            # 否则两张卡片会同时显示暂停图标、抢同一个进度，
-            # 出现「进度超过自身总时长」这类错乱。
-            self._reset_other_voice_bubbles()
-            # 播放器存在但后端不可用（_player 为 False）
-            if getattr(player, "_player", None) is False:
-                self._show_voice_error("播放组件缺失，暂时无法播放")
-                return
-
-            # 正在播这条 → 暂停
-            if getattr(self, "_playing_now", False) and player.is_playing():
-                if player.pause():
-                    self._playing_now = False
-                    self._paused_now = True
-                    self._sync_pause_btn()
-                return
-
-            # 暂停中 → 继续
-            if getattr(self, "_paused_now", False) and player.is_paused():
-                if player.resume():
-                    self._playing_now = True
-                    self._paused_now = False
-                    self._sync_pause_btn()
-                    self._start_voice_watch()
-                return
-
-            # 全新播放
-            p = getattr(self, "_voice_path", "")
-            if not p or not os.path.exists(p):
-                self._show_voice_error("音频文件已丢失")
-                return
-            with open(p, "rb") as f:
-                data = f.read()
-            # 临时置零冷却，允许连点重播
-            old_cd = getattr(player, "_cooldown", 0.0)
-            old_ts = getattr(player, "_last_ok_ts", 0.0)
-            player._cooldown = 0.0
-            player._last_ok_ts = 0.0
-            try:
-                player._play_bytes(data, player._cfg_getter().get("volume", 80))
-            finally:
-                player._cooldown = old_cd
-                player._last_ok_ts = old_ts
-            self._playing_now = True
-            self._paused_now = False
-            if getattr(self, "wave_bar", None) is not None:
-                self.wave_bar.set_progress(0.0)
-            self._sync_pause_btn()
-            self._start_voice_watch()
-        except Exception as ex:
-            log("[聊天] 语音播放失败: %s: %s" % (type(ex).__name__, ex),
-                logging.WARNING)
-            self._show_voice_error("播放失败")
-
-    def _seek_voice(self, ms):
-        """波形条拖动定位。"""
-        log("[语音] 点击波形条 seek -> %d ms" % ms)
-        player = self._voice_player()
-        if player is None:
-            return
-        player.seek_ms(ms)
-
-    def _cycle_voice_rate(self):
-        """循环切换倍速。"""
-        try:
-            log("[语音] 点击倍速按钮（不是播放键）")
-            self._voice_rate_i = (self._voice_rate_i + 1) % len(
-                self._voice_rates)
-            rate = self._voice_rates[self._voice_rate_i]
-            # 0.75x / 1.25x 两位小数；1.0x / 1.5x / 2.0x 一位
-            self.voice_rate_btn.setText(
-                ("%.2fx" % rate) if abs(rate * 10 - int(rate * 10)) > 0.01
-                else ("%.1fx" % rate))
-            player = self._voice_player()
-            if player is not None:
-                try:
-                    from PySide6.QtCore import QTimer as _QT
-                    _QT.singleShot(0, lambda: self._apply_rate(rate))
-                except Exception:
-                    pass
-        except Exception as ex:
-            log("[聊天] 倍速切换失败: %s: %s" % (type(ex).__name__, ex),
-                logging.WARNING)
-
-    def _apply_rate(self, rate):
-        """把倍速应用到播放器。"""
-        player = self._voice_player()
-        if player is None:
-            return
-        try:
-            player.set_rate(rate)
-        except Exception as ex:
-            log("[聊天] 应用倍速失败: %s: %s" % (type(ex).__name__, ex),
-                logging.WARNING)
-
-    def _toggle_voice_text(self):
-        """展开 / 收起文字内容。"""
-        try:
-            if getattr(self, "voice_text_area", None) is not None:
-                vis = self.voice_text_area.isVisible()
-                self.voice_text_area.setVisible(not vis)
-                return
-            # 首次展开：创建
-            text = ""
-            # 优先用气泡自带的原文（TTS 念的内容 / 歌词）
-            text = getattr(self, "_voice_text", "") or ""
-            if not text:
-                # 兜底：从消息列表里找
-                try:
-                    owner = self
-                    while owner is not None and not hasattr(owner, "pet"):
-                        owner = owner.parent()
-                    cw = owner
-                except Exception:
-                    cw = None
-                if cw is not None and hasattr(cw, "messages"):
-                    vp = getattr(self, "_voice_path", "")
-                    msgs = cw.messages
-                    for idx in range(len(msgs) - 1, -1, -1):
-                        if msgs[idx].get("voice") == vp:
-                            for j in range(idx + 1, min(idx + 3, len(msgs))):
-                                if (msgs[j].get("role") == "assistant"
-                                        and not msgs[j].get("voice")):
-                                    text = msgs[j].get("content") or ""
-                                    break
-                            if text:
-                                break
-            if not text:
-                text = "（这条语音没有保存文字内容）"
-            from PySide6.QtWidgets import QLabel
-            self.voice_text_area = QLabel(text)
-            self.voice_text_area.setWordWrap(True)
-            self.voice_text_area.setTextFormat(Qt.TextFormat.PlainText)
-            self.voice_text_area.setStyleSheet(
-                "background:#f7f8fb;border:1px solid #e3e7f0;"
-                "border-radius:8px;padding:8px;color:#2f3542;font-size:12px;")
-            self.voice_text_area.setTextInteractionFlags(
-                Qt.TextInteractionFlag.TextSelectableByMouse)
-            # 插到控制条后面
-            lay = self.layout()
-            lay.insertWidget(lay.indexOf(self.voice_ctrl) + 1,
-                             self.voice_text_area)
-            self.voice_text_area.show()
-        except Exception as ex:
-            log("[聊天] 转文字失败: %s: %s" % (type(ex).__name__, ex),
-                logging.WARNING)
-
-    def _sync_pause_btn(self):
-        """播放钮图标跟随状态：待播/播放中=⏸（可暂停），暂停中=▶。"""
-        b = getattr(self, "voice_pause_btn", None)
-        if b is None:
-            return
-        player = self._voice_player()
-        playing = bool(player is not None and player.is_playing())
-        b.setText("⏸" if playing else "▶")
-        b.setToolTip("暂停" if playing else "播放")
-
-    def _stop_voice(self):
-        """停止播放并复位 UI。"""
-        player = self._voice_player()
-        if player is not None:
-            player.stop()
-        self._playing_now = False
-        self._paused_now = False
-        try:
-            self.voice_time.setText(self._fmt_pos(0, self._voice_sec))
-            if getattr(self, "wave_bar", None) is not None:
-                self.wave_bar.set_progress(0.0)
-            self._sync_pause_btn()
-        except Exception:
-            pass
-
-    def _start_voice_watch(self):
-        """播放期间每 500ms 同步一次 UI，播完自动复位。"""
-        from PySide6.QtCore import QTimer as _QT
-        t = getattr(self, "_voice_watch", None)
-        if t is None:
-            t = _QT(self)
-            t.timeout.connect(self._on_voice_watch)
-            self._voice_watch = t
-        t.start(500)
-
-    def _on_voice_watch(self):
-        player = self._voice_player()
-        if player is None:
-            return
-        st = player.state()
-        # 实时刷新进度和时间
-        try:
-            pos = max(0, player.position_ms())
-            dur = max(0.2, float(getattr(self, "_voice_sec", 1.0)))
-            if getattr(self, "wave_bar", None) is not None:
-                self.wave_bar.set_progress(min(1.0, pos / (dur * 1000.0)))
-            if getattr(self, "voice_time", None) is not None:
-                self.voice_time.setText(
-                    self._fmt_pos(pos / 1000.0, dur))
-        except Exception:
-            pass
-        if st == "stopped":
-            # 播完了：复位
-            try:
-                self._voice_watch.stop()
-            except Exception:
-                pass
-            self._playing_now = False
-            self._paused_now = False
-            try:
-                self.voice_time.setText(
-                    self._fmt_pos(0, self._voice_sec))
-                if getattr(self, "wave_bar", None) is not None:
-                    self.wave_bar.set_progress(0.0)
-                self._sync_pause_btn()
-            except Exception:
-                pass
-        else:
-            self._sync_pause_btn()
-
-
-class WaveBar(QWidget):
-    """QQ 风格波形图：播放进度用亮色竖条表示，可点击/拖动定位。"""
-
-    seekRequested = Signal(int)   # 请求跳到毫秒
-
-    def __init__(self, wav_path=None, duration=1.0, parent=None):
-        super().__init__(parent)
-        self._peaks = self._sample_peaks(wav_path)
-        self._duration = max(0.2, float(duration or 1.0))
-        self._progress = 0.0          # 0~1
-        self._dragging = False
-        self.setMinimumHeight(24)
-        self.setMaximumHeight(24)
-        # 最小宽度 0：窗口变窄时只让波形收缩，不挤掉两侧按钮
-        self.setMinimumWidth(0)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding,
-                           QSizePolicy.Policy.Fixed)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-
-    # ---- 采样：读 WAV 转 N 个峰值 ----
-    def _sample_peaks(self, path, bars=36):
-        try:
-            import wave as _w
-            import struct as _s
-            with _w.open(path, "rb") as w:
-                sr = w.getframerate() or 22050
-                n = w.getnframes()
-                raw = w.readframes(n)
-            width = w.getsampwidth()
-            ch = w.getnchannels() or 1
-            if width != 2 or n <= 0:
-                return [0.2] * bars
-            step = max(1, n // (bars * 8))
-            samples = _s.unpack("<%dh" % (len(raw) // 2),
-                                raw[:len(raw) // 2 * 2])
-            if ch > 1:
-                samples = samples[::ch]
-            peaks = []
-            per = max(1, len(samples) // bars)
-            for i in range(bars):
-                seg = samples[i * per:(i + 1) * per:step]
-                if not seg:
-                    peaks.append(0.1)
-                    continue
-                peak = max(abs(x) for x in seg) / 32768.0
-                peaks.append(max(0.08, min(1.0, peak)))
-            mx = max(peaks) or 1.0
-            return [p / mx for p in peaks]
-        except Exception:
-            return [0.3] * bars
-
-    def set_progress(self, ratio):
-        self._progress = max(0.0, min(1.0, ratio))
-        self.update()
-
-    def set_duration(self, sec):
-        self._duration = max(0.2, float(sec or 1.0))
-
-    # ---- 交互 ----
-    def mousePressEvent(self, e):
-        self._dragging = True
-        self._seek_to(e.position().x())
-
-    def mouseMoveEvent(self, e):
-        if self._dragging:
-            self._seek_to(e.position().x())
-
-    def mouseReleaseEvent(self, e):
-        self._dragging = False
-
-    def _seek_to(self, x):
-        w = max(1, self.width())
-        ratio = max(0.0, min(1.0, x / w))
-        self._progress = ratio
-        self.update()
-        self.seekRequested.emit(int(ratio * self._duration * 1000))
-
-    # ---- 绘制 ----
-    def paintEvent(self, _):
-        from PySide6.QtGui import QPainter, QColor
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        w, h = self.width(), self.height()
-        if w <= 2:
-            p.end()
-            return
-        mid = h / 2
-        n = len(self._peaks)
-        # 条宽 + 固定 2px 间距；宽度不足时自动减少条数（绝不溢出裁切）
-        gap = 2
-        bw = max(1, (w - 2 - gap * (n - 1)) // max(1, n))
-        if bw < 2:
-            n = max(1, (w - 2 + gap) // (2 + gap))
-            bw = 2
-            peaks = self._peaks[:n]
-        else:
-            peaks = self._peaks
-        total = bw * len(peaks) + gap * max(0, len(peaks) - 1)
-        x = max(0, (w - total) // 2)
-        played = self._progress
-        on = QColor(_CHAT_THEME["vc_wave_on"])
-        off = QColor(_CHAT_THEME["vc_wave_off"])
-        p.setPen(Qt.PenStyle.NoPen)
-        for i, pk in enumerate(peaks):
-            bh = max(3, int(pk * (h - 4)))
-            p.setBrush(on if (i + 1) / len(peaks) <= played + 1e-9 else off)
-            p.drawRoundedRect(QRectF(x, mid - bh / 2, bw, bh), 1.0, 1.0)
-            x += bw + gap
-        p.end()
 
 
 class ColorSwatchRow(QWidget):
@@ -2359,8 +1776,10 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self.input_card.setObjectName("InputCard")
         self.input_card.setProperty("focused", "false")   # 默认灰边，聚焦才蓝
         _card = QVBoxLayout(self.input_card)
-        _card.setContentsMargins(12, 8, 10, 6)
-        _card.setSpacing(4)
+        # P1-3：内边距用 SPACE Token（12 / 8 / 10 / 6，与原值一致）
+        _card.setContentsMargins(SPACE[3], SPACE[2], SPACE[2] + SPACE[0.5],
+                                 SPACE[1] + SPACE[0.5])
+        _card.setSpacing(SPACE[1])
         _card.addWidget(self.attach_bar)
         _card.addLayout(_inrow)
         _card.addLayout(_botrow)
@@ -3485,8 +2904,11 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             return
         self._set_usage_label("正在整理前情摘要…")
         _b2, _k3, _m2 = self.pet._chat_cfg()
+        # 摘要线程的 system 跟当前人设走（不再用 consts 里的静态默认人设）
+        from petcore.consts import persona_from_cfg
+        _persona = persona_from_cfg(self.pet.cfg)
         self.summary_worker = SummaryWorker(
-            self.summary, old, key, base_url=_b2, model=_m2)
+            self.summary, old, key, base_url=_b2, model=_m2, persona=_persona)
         self.summary_worker.done.connect(lambda text, c=cut: self._on_summary_done(text, c))
         self.summary_worker.failed.connect(self._on_summary_failed)
         self.summary_worker.start()

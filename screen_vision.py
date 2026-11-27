@@ -265,7 +265,10 @@ def preprocess(img: Image.Image, is_selection: bool):
 def img_to_data_url(img: Image.Image, quality=85):
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=quality)
-    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    # MIME 按实际字节嗅探（image_b64.sniff_mime），不再硬编码 image/jpeg。
+    from petcore import image_b64
+    data_url, _mime = image_b64.to_data_url(buf.getvalue())
+    return data_url
 
 
 # ───────────────────────── 4. 记住上一次 ─────────────────────────

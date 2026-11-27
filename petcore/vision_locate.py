@@ -45,13 +45,14 @@ def _prepare(img, max_side=MAX_SIDE):
 
 
 def _img_to_data_url(img, quality=85):
-    """PIL.Image → data:image/jpeg;base64,..."""
-    import base64
-    import io as _io
-    buf = _io.BytesIO()
-    img.convert("RGB").save(buf, "JPEG", quality=quality)
-    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-    return "data:image/jpeg;base64," + b64
+    """PIL.Image → data:image/jpeg;base64,...（MIME 由 image_b64 按字节嗅探）。
+
+    保留本函数名是因为模块内部两处调用点直接用；实际编码统一交给
+    petcore.image_b64.to_data_url，避免各处再各写一份 base64 拼接。
+    """
+    from petcore import image_b64
+    url, _mime = image_b64.to_data_url(img, quality=quality)
+    return url
 
 
 def _extract_json(text):

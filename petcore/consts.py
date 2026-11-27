@@ -2891,32 +2891,6 @@ class _RECT(ctypes.Structure):
                 ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
 
-def load_json(path, default):
-    if not os.path.exists(path):
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(
-                default,
-                f,
-                ensure_ascii=False,
-                indent=4
-            )
-        return default
-
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-
-    except Exception as ex:
-        # 配置损坏：先备份成 .bak，再用默认值继续，避免直接丢掉原文件
-        try:
-            bak = path + ".bak"
-            shutil.copy2(path, bak)
-            log("配置解析失败，已备份到 %s：%s" % (bak, ex), logging.ERROR)
-        except Exception as ex2:
-            log("配置解析失败，备份也失败: %s" % ex2, logging.ERROR)
-        return default
-
-
 # ===== 应用版本（检查更新用）=====
 # 与 GitHub Release 的 tag 对齐（tag 形如 v1.1.4）。发版时同步改这里。
 APP_VERSION = "v1.3.0"

@@ -11,7 +11,7 @@ import time
 from PySide6.QtCore import (Qt, QTimer, QRectF, QPoint, QSize, QVariantAnimation, QCoreApplication,
                             QEasingCurve, Signal, QObject, QEvent, QUrl)
 from PySide6.QtGui import (QColor, QPainter, QPainterPath, QRegion, QCursor, QFont,
-                           QTextDocument, QTextOption, QDesktopServices)
+                           QDesktopServices)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
                                QLabel, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QFrame,
                                QApplication, QScrollArea, QLayout, QSizePolicy,
@@ -25,6 +25,8 @@ from petcore.island_layout import placement, select_screen, screen_identity, off
 from petcore.island_avoidance import WindowsAvoidance
 from petcore.todo_manager import TodoManagerWindow, todo_rows, todo_state
 from petcore import todo_events
+from petcore import todo_render
+from petcore import todo_text
 from petcore.todo_model import reminder_entries
 from petcore.weather_service import FRESH_SECONDS
 from petcore.bluetooth_service import BluetoothService, MAX_DEVICES
@@ -38,7 +40,7 @@ TODO_PANEL_WIDTH = 720  # 仅待办展开页；Qt逻辑像素，沿用岛自身�
 
 def todo_display_fields(row, now=None):
     """四列只投影保存的区间与实际提醒；不解析正文或生成重复周期。"""
-    repeat = {"daily": "每天", "workday": "周一至周五"}.get(row.get("repeat"), "仅一次")
+    repeat = todo_text.repeat_label(row.get("repeat"))
     event_time, event_full = "未设置", "未设置事件区间（旧待办）"
     alarms = []
     try:
@@ -55,18 +57,20 @@ def todo_display_fields(row, now=None):
                 selected_cycle = pending[0]["cycle"] if pending else ranges[0][0]
                 _cycle, start, end = next((value for value in ranges if value[0] == selected_cycle), ranges[0])
                 first, last = (datetime.datetime.fromtimestamp(value) for value in (start, end))
-                event_full = "\n".join(datetime.datetime.fromtimestamp(begin).strftime("%Y-%m-%d %H:%M")
-                                       + " → " + datetime.datetime.fromtimestamp(finish).strftime("%Y-%m-%d %H:%M")
+                event_full = "\n".join(todo_text.stamp(datetime.datetime.fromtimestamp(begin))
+                                       + " → " + todo_text.stamp(datetime.datetime.fromtimestamp(finish))
                                        for _cycle, begin, finish in ranges)
-                event_time = (first.strftime("%Y-%m-%d\n%H:%M") + "–" + last.strftime("%H:%M")
+                # 同一天的日期与时刻分行显示；这是事件列专用排版，
+                # 由 todo_text.stamp_two_line 统一（不能套 stamp()，会丢换行）。
+                event_time = (todo_text.stamp_two_line(first) + "–" + last.strftime("%H:%M")
                               if first.date() == last.date() else
-                              first.strftime("%Y-%m-%d %H:%M") + "\n→ " + last.strftime("%Y-%m-%d %H:%M"))
+                              todo_text.stamp(first) + "\n→ " + todo_text.stamp(last))
             else:
                 event_time = "暂无未完成周期"
                 event_full = event_time
         # 送达待确认不冒充“下一次”；先展示真正待触发/已延后的提醒。
         alarms = reminder_entries(row)
-        stamps = [(datetime.datetime.fromtimestamp(at).strftime("%Y-%m-%d %H:%M")
+        stamps = [(todo_text.stamp(datetime.datetime.fromtimestamp(at))
                    + (" · " + label if label else "")) for at, label in alarms]
         reminder_full = "\n".join(stamps) or "提醒已处理 · 事件未完成"
         reminder_time = "\n".join(stamps)
@@ -80,7 +84,7 @@ def todo_display_fields(row, now=None):
     return {"text": str(row.get("text") or "（无内容）"), "event_time": event_time,
             "reminder_time": reminder_time, "event_full": event_full,
             "reminder_full": reminder_full, "state": state, "repeat": repeat,
-            "notify": "仅文字" if row.get("notify") == "text" else "文字＋提示音"}
+            "notify": todo_text.notify_label(row.get("notify"))}
 
 
 class IslandTodoDelegate(QStyledItemDelegate):
@@ -92,19 +96,11 @@ class IslandTodoDelegate(QStyledItemDelegate):
         self.theme = theme
 
     def _document(self, index, width):
-        doc = QTextDocument()
-        doc.setDocumentMargin(0)
-        font = QFont(CHAT_FONT_FAMILY)
-        font.setPixelSize(round(13 * self.scale))
-        if index.column() == 1:
-            font.setWeight(QFont.Weight.DemiBold)
-        doc.setDefaultFont(font)
-        option = doc.defaultTextOption()
-        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-        doc.setDefaultTextOption(option)
-        doc.setPlainText(str(index.data(Qt.ItemDataRole.DisplayRole) or ""))
-        doc.setTextWidth(max(1, width - round(16 * self.scale)))
-        return doc
+        """真源在 todo_render.document_for_text；保留签名供 sizeHint/paint 调用。"""
+        return todo_render.document_for_text(
+            str(index.data(Qt.ItemDataRole.DisplayRole) or ""),
+            round(13 * self.scale), width - round(16 * self.scale),
+            bold=index.column() == 1, wrap_words=True)
 
     def sizeHint(self, option, index):
         width = self.view.columnWidth(index.column())
@@ -128,10 +124,8 @@ class IslandTodoDelegate(QStyledItemDelegate):
         painter.setClipRect(rect.adjusted(padding, padding, -padding, -padding))
         painter.translate(rect.left() + padding, rect.top() + padding)
         doc = self._document(index, rect.width())
-        context = doc.documentLayout().PaintContext()
-        context.palette.setColor(context.palette.ColorRole.Text,
-                                 QColor(self.theme.text if index.column() <= 1 else self.theme.muted))
-        doc.documentLayout().draw(painter, context)
+        todo_render.draw_layout(painter, doc, 0, 0,
+                                self.theme.text if index.column() <= 1 else self.theme.muted, True)
         painter.restore()
 
 
@@ -226,9 +220,8 @@ class IslandTodoTable(QTableWidget):
 
 
 def snooze_stamp(deadline):
-    """实际延后时间直接格式化；跨天时带日期，不让模型改写。"""
-    at = datetime.datetime.fromtimestamp(deadline)
-    return at.strftime("%H:%M" if at.date() == datetime.date.today() else "%m-%d %H:%M")
+    """真源在 todo_text.snooze；保留本名供岛内既有调用点使用。"""
+    return todo_text.snooze(deadline)
 
 
 class IslandSignals(QObject):
@@ -1143,6 +1136,7 @@ class IslandController:
         self.window = IslandWindow(self)
         self.bluetooth.changed.connect(self._publish_bluetooth_state)
         self._todo_snapshot = None
+        self._active_todo_count = 0
         self.todo_manager = None
         self._temporary_hidden = False
         self._placement_key = None
@@ -1397,18 +1391,30 @@ class IslandController:
             self.todo_manager.sync_capture(hidden)
 
     def refresh(self):
+        """对外门面：全量刷新（tick、初始加载、城市与状态变化共用）。"""
         self._last_refresh = time.monotonic()
+        self._refresh_weather_domain()
+        todo_changed = self._refresh_todo_domain()
+        health_changed, todo_side_changed = self._refresh_health_domain()
+        self._refresh_header_and_place(todo_changed or todo_side_changed, health_changed)
+
+    def _refresh_weather_domain(self):
+        """天气域：只在城市变了时同步缓存，不额外查询。"""
         city = self.weather_city()
         if city != self._weather_city:
             self.show_weather(self.app.state.data("weather").get("snapshot"), "缓存")
+
+    def _refresh_todo_domain(self):
+        """待办域：投影 + 快照 diff + 控件显隐/计数文案。返回列表是否变化。"""
         pending = todo_rows(self.app.state.data("todo").get("todos") or (), "pending")
         active_todos = len(pending)
+        self._active_todo_count = active_todos
         rows = pending[:3]
         now = time.time()
         displays = [(row.get("id"), todo_display_fields(row, now)) for row in rows]
         snapshot = tuple((todo_id, tuple(fields.items())) for todo_id, fields in displays)
-        todo_changed = snapshot != self._todo_snapshot
-        if todo_changed:
+        changed = snapshot != self._todo_snapshot
+        if changed:
             self._todo_snapshot = snapshot
             self.window.todos.fill(displays)
         self.window.todos.setVisible(bool(rows))
@@ -1417,11 +1423,20 @@ class IslandController:
         self.window.todo_hint.hide()
         self.window.todo_count.setText("待处理 %d 项%s" % (
             active_todos, " · 显示最近3项" if active_todos > 3 else ""))
+        return changed
+
+    def _refresh_health_domain(self):
+        """健康域：健康状态 + 待办暂缓文案。返回 (健康是否变化, 待办侧文案是否变化)。"""
         health_before = self.window.health_display_snapshot()
         todo_status_before = self.window.todo_status.text()
         self._refresh_health_status()
-        todo_changed = todo_changed or todo_status_before != self.window.todo_status.text()
+        todo_changed = todo_status_before != self.window.todo_status.text()
         health_changed = health_before != self.window.health_display_snapshot()
+        return health_changed, todo_changed
+
+    def _refresh_header_and_place(self, todo_changed=False, health_changed=False):
+        """页头文案 + 当前页变化时重算放置。"""
+        active_todos = self._active_todo_count
         self.window.set_header_summary("大肥鱼 · %s" % (
             REMIND_TITLES.get(self.window.reminder["kind"], "提醒") if self.window.reminder
             else self._reminder_feedback if time.monotonic() < self._reminder_feedback_until
@@ -1434,11 +1449,15 @@ class IslandController:
 
     def _on_reminder_state_changed(self, _snapshot):
         if self.window.isVisible():
-            self.refresh()  # 只更新提醒领域，不触发网络查询或新轮询。
+            # 只更新提醒领域（健康 + 待办暂缓文案），不重算天气或待办投影，不触发网络查询。
+            health_changed, todo_side_changed = self._refresh_health_domain()
+            self._refresh_header_and_place(todo_side_changed, health_changed)
 
     def _on_todo_state_changed(self, _snapshot):
         if self.window.isVisible():
-            self.refresh()  # 只更新待办投影，不覆盖桌宠中的编辑草稿。
+            # 只更新待办投影，不覆盖桌宠中的编辑草稿，也不重算健康与天气。
+            todo_changed = self._refresh_todo_domain()
+            self._refresh_header_and_place(todo_changed, False)
 
     def _refresh_health_status(self):
         status = self.app.state.data("reminder")
