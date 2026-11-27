@@ -1548,6 +1548,14 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self._turn_user_text = ""
         self._typing_bubble = None
         self._typing_dots = 0
+        # 打字节奏（见 chat_requests.ChatRequestDomain._pace_*）：默认放行，
+        # 每轮请求发出时由 _pace_begin 重新关闭闸门。
+        self._pace_timer = None
+        self._pace_t0 = None
+        self._pace_open = True
+        self._pace_deadline = 0.0
+        self._pace_pending = ""
+        self._pace_deferred = None
         self._stop_seen = False
         self._rebuilding = False
         self._render_limit = 50

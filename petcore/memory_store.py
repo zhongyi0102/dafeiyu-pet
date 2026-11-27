@@ -29,6 +29,14 @@ class MemoryStore:
     MAX_INJECT = 15             # 每次最多注入多少条（旧逻辑，保留兼容）
     MAX_RELEVANT = 5            # 每轮按相关性最多追加几条
 
+    # ---------- 短期心事（kind="mood"）----------
+    KIND_FACT = "fact"          # 长期事实（默认）
+    KIND_MOOD = "mood"          # 短期心事：短半衰期、限时注入
+    MOOD_HALFLIFE_DAYS = 0.167  # 4 小时 = 0.167 天，情绪残留远短于事实
+    MOOD_MAX_KEEP = 5           # 最多保留几条（超出删最旧）
+    MOOD_INJECT_WINDOW_MS = 6 * 3600 * 1000.0   # 只在最近 6 小时内注入
+    MOOD_MAX_INJECT = 2         # 每次最多注入 2 条，避免刷屏
+
     def __init__(self, path):
         self.path = path
         self.items = []
@@ -77,11 +85,16 @@ class MemoryStore:
         ed = str(m.get("event_date") or "").strip()
         if len(ed) != 10 or ed[4] != "-" or ed[7] != "-":
             ed = ""
+        # kind：fact（长期事实，默认）/ mood（短期心事）；老数据无此字段 → fact
+        kind = str(m.get("kind") or cls.KIND_FACT).strip().lower()
+        if kind not in (cls.KIND_FACT, cls.KIND_MOOD):
+            kind = cls.KIND_FACT
         return {
             "id": int(m.get("id") or 0),
             "text": text,
             "time": t0,
             "source": src,
+            "kind": kind,
             "strength": 1.0,
             "last_access": last,
             "mention_count": max(0, mc),
@@ -157,15 +170,85 @@ class MemoryStore:
         return None
 
     def auto_items(self):
-        return [m for m in self.items if m.get("source") == "auto"]
+        """自动提取的长期事实（不含短期心事，心事有自己的容量与清理）。"""
+        return [m for m in self.items
+                if m.get("source") == "auto" and m.get("kind") != self.KIND_MOOD]
+
+    # ---------- 短期心事（kind="mood"） ----------
+
+    def mood_items(self, now=None):
+        """返回当前有效的心事条目（按时间倒序）。
+
+        「有效」= 仍在 6 小时注入窗口内。now 可注入（测试模拟时间推进），
+        默认取当前本地时间；也接受 struct_time（便于和 retention 共用）。
+        """
+        try:
+            cur = self._now_ms(now)
+            out = []
+            for m in self.items:
+                if m.get("kind") != self.KIND_MOOD:
+                    continue
+                ts = self._ts_ms(m)
+                if ts is None:
+                    continue
+                if cur - ts > self.MOOD_INJECT_WINDOW_MS:
+                    continue
+                out.append(m)
+            out.sort(key=lambda m: (-(self._ts_ms(m) or 0), -int(m.get("id") or 0)))
+            return out
+        except Exception as ex:
+            log("[记忆] 计算当前心事失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+            return []
+
+    def add_mood(self, text, origin_session=None):
+        """记一条短期心事（4 小时半衰期，最多保留 5 条，超出删最旧）。"""
+        item = self.add(text, source="auto", origin_session=origin_session,
+                        kind=self.KIND_MOOD)
+        return item
+
+    def _trim_mood(self):
+        """心事超过 MOOD_MAX_KEEP 条时删最旧的（按写入时间 / id）。"""
+        moods = [m for m in self.items if m.get("kind") == self.KIND_MOOD]
+        over = len(moods) - self.MOOD_MAX_KEEP
+        if over <= 0:
+            return 0
+        moods.sort(key=lambda m: (str(m.get("time") or ""), int(m.get("id") or 0)))
+        drop = {m.get("id") for m in moods[:over]}
+        self.items = [m for m in self.items if m.get("id") not in drop]
+        log("[记忆] 短期心事超过 %d 条，清理最旧的 %d 条（id=%s）"
+            % (self.MOOD_MAX_KEEP, len(drop), sorted(drop)))
+        return len(drop)
+
+    def _ts_ms(self, m):
+        """条目的写入时刻（毫秒时间戳）；解析失败返回 None。"""
+        ts = self.parse_ts(m.get("time")) or self.parse_ts(m.get("last_access"))
+        if ts is None:
+            return None
+        try:
+            return time.mktime(ts) * 1000.0
+        except Exception:
+            return None
+
+    def _now_ms(self, now=None):
+        """now 可传 None / struct_time / 秒级时间戳，统一折成毫秒。"""
+        if now is None:
+            return time.time() * 1000.0
+        if isinstance(now, (int, float)):
+            return float(now) * 1000.0
+        try:
+            return time.mktime(now) * 1000.0
+        except Exception:
+            return time.time() * 1000.0
 
     # ---------- 增删改 ----------
 
     def add(self, text, source="manual", origin_session=None,
-            origin_time=None, event_date=None, pinned=False):
+            origin_time=None, event_date=None, pinned=False, kind=None):
         """新增一条记忆。source: manual（默认）/ auto（自动提取）。
 
         pinned=True 表示「核心记忆」：每轮必定注入，不看相关性、不衰减。
+        kind: fact（默认，长期事实）/ mood（短期心事）；短期心事请优先用 add_mood()。
         """
         text = (text or "").strip()
         if not text:
@@ -175,11 +258,15 @@ class MemoryStore:
         ed = str(event_date or "").strip()
         if len(ed) != 10 or ed[4] != "-" or ed[7] != "-":
             ed = ""
+        kd = str(kind or self.KIND_FACT).strip().lower()
+        if kd not in (self.KIND_FACT, self.KIND_MOOD):
+            kd = self.KIND_FACT
         item = {
             "id": self.next_id,
             "text": text,
             "time": now,
             "source": src,
+            "kind": kd,
             "strength": 1.0,
             "last_access": now,
             "mention_count": 0,
@@ -193,6 +280,8 @@ class MemoryStore:
         self.items.append(item)
         if src == "auto":
             self.trim_auto()
+        if kd == self.KIND_MOOD:
+            self._trim_mood()
         self.save()
         return item
 
@@ -303,7 +392,13 @@ class MemoryStore:
     # ---------- 遗忘曲线 ----------
 
     def halflife_days(self, m):
-        """半衰期：7 × (1 + 0.5 × mention_count)，上限 28 天。"""
+        """半衰期：7 × (1 + 0.5 × mention_count)，上限 28 天。
+
+        例外：kind="mood" 的短期心事走固定 4 小时（0.167 天），
+        情绪残留不会像事实那样按天级衰减，也不再被 mention_count 延长。
+        """
+        if m.get("kind") == self.KIND_MOOD:
+            return self.MOOD_HALFLIFE_DAYS
         if m.get("source") != "auto":
             return float("inf")
         try:
@@ -318,7 +413,21 @@ class MemoryStore:
 
         now 可注入（测试用），默认取当前本地时间。
         按自然日取整，因此同一天内结果恒定。
+        例外：kind="mood" 的短期心事按**连续时间**算（半衰期只有 4 小时，
+        按天取整会让它在当天内恒为 1.0，短半衰期就没意义了）。
         """
+        if m.get("kind") == self.KIND_MOOD:
+            ts = self.parse_ts(m.get("time")) or self.parse_ts(m.get("last_access"))
+            if ts is None:
+                return 1.0
+            try:
+                days = max(0.0, (self._now_ms(now) - self._ts_ms(m)) / 86400000.0)
+                hl = self.MOOD_HALFLIFE_DAYS
+                if hl <= 0:
+                    return 1.0
+                return 0.5 ** (days / hl)
+            except Exception:
+                return 1.0
         if m.get("source") != "auto":
             return 1.0
         ts = self.parse_ts(m.get("last_access")) or self.parse_ts(m.get("time"))
@@ -344,11 +453,16 @@ class MemoryStore:
         - 手动记忆永不衰减，恒为 1.0，排在最前（按 id）
         - 自动记忆低于 DECAY_THRESHOLD 不注入（但不删除）
         - 最多 MAX_INJECT 条
+        - kind="mood" 的短期心事单独处理：只在最近 6 小时内、最多 2 条，
+          并且**排在 fact 之后**（避免心事挤掉长期事实、也不刷屏）
         """
         try:
             now = now or time.localtime()
+            cur_ms = self._now_ms(now)
             scored = []
             for m in self.sorted_items():
+                if m.get("kind") == self.KIND_MOOD:
+                    continue        # 心事走下面独立通道
                 r = self.retention(m, now)
                 if r < self.DECAY_THRESHOLD:
                     continue
@@ -357,11 +471,33 @@ class MemoryStore:
             scored.sort(key=lambda x: (-x[0],
                                       0 if x[1].get("source") == "manual" else 1,
                                       x[1].get("id", 0)))
-            return [m for _r, m in scored[:self.MAX_INJECT]]
+            facts = [m for _r, m in scored[:self.MAX_INJECT]]
+            return facts + self._mood_inject_pick(cur_ms, self.MOOD_MAX_INJECT)
         except Exception as ex:
             log("[记忆] 计算注入列表失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
-            return self.sorted_items()
+            return [m for m in self.sorted_items()
+                    if m.get("kind") != self.KIND_MOOD]
+
+    def _mood_inject_pick(self, cur_ms, limit):
+        """近期心事：最近 6 小时内、按时间倒序取前 limit 条。"""
+        out = []
+        try:
+            for m in self.items:
+                if m.get("kind") != self.KIND_MOOD:
+                    continue
+                ts = self._ts_ms(m)
+                if ts is None:
+                    continue
+                if cur_ms - ts > self.MOOD_INJECT_WINDOW_MS:
+                    continue
+                out.append((ts, int(m.get("id") or 0), m))
+            out.sort(key=lambda x: (-x[0], -x[1]))
+            return [m for _ts, _id, m in out[:max(0, int(limit))]]
+        except Exception as ex:
+            log("[记忆] 计算近期心事失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+            return []
 
     # ---------- 相关性打分（方案 B） ----------
 
@@ -451,10 +587,15 @@ class MemoryStore:
             return set()
 
     def core_items(self, now=None):
-        """核心记忆：手动记忆 + pinned 标记，按 id 稳定排序（前缀缓存稳定）。"""
+        """核心记忆：手动记忆 + pinned 标记，按 id 稳定排序（前缀缓存稳定）。
+
+        短期心事（kind="mood"）不参与核心块，走 block() 末尾的【此刻的心情】。
+        """
         try:
             out = []
             for m in self.sorted_items():
+                if m.get("kind") == self.KIND_MOOD:
+                    continue
                 if m.get("source") != "auto" or m.get("pinned"):
                     out.append(m)
             return out
@@ -462,7 +603,10 @@ class MemoryStore:
             return []
 
     def relevant_items(self, query, now=None, limit=None):
-        """相关记忆：按 (相关性 × 保留率) 排序，排除已在核心里的。"""
+        """相关记忆：按 (相关性 × 保留率) 排序，排除已在核心里的。
+
+        短期心事不参与（走 inject/block 的心事通道），避免与事实混排。
+        """
         try:
             limit = limit if limit is not None else self.MAX_RELEVANT
             now = now or time.localtime()
@@ -472,6 +616,8 @@ class MemoryStore:
             core_ids = {m.get("id") for m in self.core_items(now)}
             scored = []
             for m in self.sorted_items():
+                if m.get("kind") == self.KIND_MOOD:
+                    continue
                 if m.get("id") in core_ids:
                     continue
                 r = self.retention(m, now)
@@ -517,6 +663,13 @@ class MemoryStore:
                     lines = "\n".join("- " + (m.get("text") or "").strip()
                                       for m in rel)
                     parts.append("\n\n【可能相关的旧事】\n" + lines)
+
+            # ---- 心事块：短期情绪残留（最多 2 条、只取 6 小时内），排在 fact 之后----
+            moods = self._mood_inject_pick(self._now_ms(cur), self.MOOD_MAX_INJECT)
+            if moods:
+                lines = "\n".join("- " + (m.get("text") or "").strip()
+                                  for m in moods)
+                parts.append("\n\n【此刻的心情】\n" + lines)
 
             return "".join(parts)
         except Exception as ex:
