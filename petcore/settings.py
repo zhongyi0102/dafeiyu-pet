@@ -468,6 +468,7 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         ("motion", "物理·动画"),
         ("reminder", "提醒"),
         ("chat", "聊天"),
+        ("vision", "视觉"),
         ("proactive", "主动搭话"),
         ("voice", "语音"),
         ("general", "通用"),
@@ -605,6 +606,7 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         self._build_motion_page(self._pages["motion"])
         self._build_reminder_page(self._pages["reminder"])
         self._build_chat_page(self._pages["chat"])
+        self._build_vision_page(self._pages["vision"])
         self._build_proactive_page(self._pages["proactive"])
         self._build_voice_page(self._pages["voice"])
         self._build_general_page(self._pages["general"])

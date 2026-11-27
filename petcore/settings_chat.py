@@ -210,14 +210,27 @@ class ChatSettingsPage:
         lay.addWidget(self._chat_section)
 
         # 长期记忆入口已移到聊天窗口的「设置」菜单
-        # ================= ④ 看屏幕 / 视觉（默认折叠）=================
-        self._vision_section = self._settings_runtime['_VisionGroup'](app=self.app)
-        self._build_vision_into(self._vision_section.body_layout)
-        lay.addWidget(self._vision_section)
+        # 视觉已拆成独立导航页（见 _build_vision_page）
+        # 人设保留在聊天页（已有聊天窗口的「人设…」弹窗做快捷入口）
 
         lay.addStretch(1)
         self._refresh_chat_hint()
-        self._refresh_vision_summary()
+
+    # ---------- 视觉页（从聊天页拆出） ----------
+
+    def _build_vision_page(self, lay):
+        """视觉：看看屏幕 + 视觉模型配置。独立成页，内容量大。"""
+        self._title(
+            lay, "视觉",
+            "看看屏幕用的视觉模型。支持多服务多 Key，切换服务自动填充。")
+        self._vision_section = self._settings_runtime['_VisionGroup'](app=self.app)
+        self._build_vision_into(self._vision_section.body_layout)
+        lay.addWidget(self._vision_section)
+        lay.addStretch(1)
+        try:
+            self._refresh_vision_summary()
+        except Exception:
+            pass
 
     # ---------- 聊天服务（多服务多 Key） ----------
 
