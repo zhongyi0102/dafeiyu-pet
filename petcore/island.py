@@ -8,7 +8,7 @@ import math
 import re
 import time
 
-from PySide6.QtCore import (Qt, QTimer, QRectF, QPoint, QSize, QVariantAnimation, QCoreApplication,
+from PySide6.QtCore import (Qt, QTimer, QRect, QRectF, QPoint, QSize, QVariantAnimation, QCoreApplication,
                             QEasingCurve, Signal, QObject, QEvent, QUrl)
 from PySide6.QtGui import (QColor, QPainter, QPainterPath, QRegion, QCursor, QFont,
                            QDesktopServices)
@@ -36,6 +36,12 @@ ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
 POSITION_HOLD_MS = 500
 TODO_DISPLAY_ROLE = Qt.ItemDataRole.UserRole + 1
 TODO_PANEL_WIDTH = 720  # 仅待办展开页；Qt逻辑像素，沿用岛自身显示比例。
+
+
+def _screen_area(screen):
+    """该屏幕的可用工作区（逻辑坐标）。屏幕为 None 时返回主屏，仍无则空矩形。"""
+    screen = screen or QApplication.primaryScreen()
+    return screen.availableGeometry() if screen else QRect()
 
 
 def todo_display_fields(row, now=None):
@@ -570,7 +576,7 @@ class IslandWindow(QWidget):
         screen = self.owner.target_screen()
         if screen is None:
             return
-        area = screen.availableGeometry()
+        area = _screen_area(screen)
         self._screen = screen
         self.fade.stop()
         self.setWindowOpacity(1.0)
@@ -628,7 +634,7 @@ class IslandWindow(QWidget):
         self._position_gesture = {"started": time.monotonic(), "current": point,
                                   "press": point, "anchor": point, "armed": False,
                                   "click_cancelled": False,
-                                  "area": self._screen.availableGeometry(),
+                                  "area": _screen_area(self._screen),
                                   "options": dict(self.owner.state.data["display"]),
                                   "offset": self.owner.state.data["display"]["offset"]}
         self.header.setDown(True)
@@ -761,7 +767,7 @@ class IslandWindow(QWidget):
         # 顶部细线贴边，而展开面板有8px间距；停在原细线也算悬停，避免反复开合。
         # 仅检测原细线安全区，不创建挡鼠标的大透明窗口。
         if self.avoiding and self.expanded and self._screen is not None:
-            area = self._screen.availableGeometry()
+            area = _screen_area(self._screen)
             x, y, w, h = placement((area.x(), area.y(), area.width(), area.height()),
                                    self.owner.state.data["display"], minimal=True)
             return x <= cursor.x() < x + w and y <= cursor.y() < y + h
@@ -904,7 +910,7 @@ class IslandWindow(QWidget):
         delta = QPoint(shift if dock == "left" else -shift if dock == "right" else 0,
                        shift if dock == "top" else 0)
         candidate = self._open_position + delta
-        area = self._screen.availableGeometry()
+        area = _screen_area(self._screen)
         self.move(max(area.left(), min(area.right() - self.width() + 1, candidate.x())),
                   max(area.top(), min(area.bottom() - self.height() + 1, candidate.y())))
 
@@ -1205,7 +1211,7 @@ class IslandController:
     def _display_geometry_changed(self, *_args):
         self.window.place()
         screen = self.window._screen
-        self._placement_key = (screen, screen.availableGeometry()) if screen else None
+        self._placement_key = (screen, _screen_area(screen)) if screen else None
         self.signals.display_changed.emit()
 
     def set_display_options(self, changes):
@@ -1253,7 +1259,7 @@ class IslandController:
         if screen is None:
             self.window.set_avoiding(False)
             return
-        area = screen.availableGeometry()
+        area = _screen_area(screen)
         collapsed = placement((area.x(), area.y(), area.width(), area.height()), self.state.data["display"])
         window = self.window
         result = self.avoidance.check(int(window.winId()),
@@ -1290,7 +1296,7 @@ class IslandController:
             return
         self.window.place()
         screen = self.window._screen
-        self._placement_key = (screen, screen.availableGeometry()) if screen else None
+        self._placement_key = (screen, _screen_area(screen)) if screen else None
         self.window.show()
         self.app.apply_capture_exclude(self.window)
         self._sync_avoidance()
@@ -1352,7 +1358,7 @@ class IslandController:
             self._reminder_feedback = ""
             self.refresh()
         screen = self.target_screen()
-        placement_key = (screen, screen.availableGeometry()) if screen else None
+        placement_key = (screen, _screen_area(screen)) if screen else None
         if placement_key != self._placement_key:
             self._placement_key = placement_key
             self.window.place()
