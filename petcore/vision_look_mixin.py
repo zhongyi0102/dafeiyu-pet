@@ -75,6 +75,9 @@ class VisionLookMixin(object):
             self._look_phase(request, data)
         elif event == "error":
             self._look_phase(request, data)
+        elif event == "skipped":
+            # 去重跳过：正常行为，不弹错误，只把原因写进状态栏
+            self._look_phase(request, "跳过：%s" % (data or "内容未变化"))
         elif event == "result":
             pil = data.get("pil")
             if pil is not None:
@@ -392,7 +395,15 @@ class VisionLookMixin(object):
                     return
                 self._app_runtime['log']("[看看屏幕] 场景=%s 状态=%s" % (scene, (state or "")[:30]))
                 if not chat_msg:
-                    self._look_event.emit((request, "error", "未得到画面识别结果；请重新框选。"))
+                    # 区分两种空消息：
+                    #   ① 去重跳过 —— analyze_screen 返回 ("", "", 原因)，
+                    #      这是正常行为（同一屏不必重复看），不该报错
+                    #   ② 真的没识别出东西 —— 才提示用户重试
+                    if not scene and state:
+                        self._app_runtime['log']("[看看屏幕] 跳过：%s" % state)
+                        self._look_event.emit((request, "skipped", state))
+                    else:
+                        self._look_event.emit((request, "error", "未得到画面识别结果；请重新框选。"))
                     return
                 self._look_screen_to_chat_desc(
                     chat_msg, scene, state,

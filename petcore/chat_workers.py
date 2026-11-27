@@ -7,6 +7,7 @@ import requests
 from PySide6.QtCore import QThread, Signal
 
 from petcore import http_client
+from petcore import sampling
 from petcore.api_errors import http_error_message as _http_error_message
 from petcore.consts import (DS_BASE_URL, DS_MODEL, build_system_prompt, log,
                             model_supports_reasoning)
@@ -20,7 +21,7 @@ class ChatWorker(QThread):
 
     def __init__(self, messages, api_key, max_tokens=None, base_url=None,
                  model=None, temperature=None, top_p=None, stream=True,
-                 reasoning_effort=None):
+                 reasoning_effort=None, cfg=None):
         self.base_url = (base_url or DS_BASE_URL).rstrip("/")
         self.model = model or DS_MODEL
         super().__init__()
@@ -31,6 +32,8 @@ class ChatWorker(QThread):
         self.top_p = top_p
         self.stream = bool(stream)
         self.reasoning_effort = (reasoning_effort or "").strip()
+        # 采样去退化读这个配置（None = 只看环境变量）
+        self.cfg = cfg if isinstance(cfg, dict) else None
         self._stop = False
 
     def request_stop(self):
@@ -54,6 +57,11 @@ class ChatWorker(QThread):
                 payload["temperature"] = float(self.temperature)
             if self.top_p is not None:
                 payload["top_p"] = float(self.top_p)
+            # 采样去退化（默认关闭，由 sampling.is_enabled 决定）。
+            # 被服务商拒绝（400/422）时自动去掉重试，不因参数炸掉对话。
+            _degen = sampling.build(self.cfg)
+            if _degen:
+                payload.update(_degen)
             # 只有支持该参数的模型才传，避免多一次失败重试
             _use_reasoning = (bool(self.reasoning_effort)
                               and model_supports_reasoning(self.model))
@@ -64,6 +72,14 @@ class ChatWorker(QThread):
                     % self.model, logging.DEBUG)
             r = http_client.post_json(url, payload, key=self.api_key,
                                       timeout=180, stream=self.stream)
+            if r.status_code != 200 and _degen and sampling.should_retry_without(r.status_code):
+                # 服务商不认采样参数：去掉后重试一次（不打断对话）
+                log("[聊天] 采样参数被拒（HTTP %s），去掉后重试"
+                    % r.status_code, logging.WARNING)
+                for _k in _degen:
+                    payload.pop(_k, None)
+                r = http_client.post_json(url, payload, key=self.api_key,
+                                          timeout=180, stream=self.stream)
             if r.status_code != 200 and _use_reasoning:
                 # 服务端可能不认 reasoning_effort：去掉后重试一次
                 log("[聊天] reasoning_effort 被拒（HTTP %s），去掉后重试"

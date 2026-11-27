@@ -54,6 +54,7 @@ from weather_cn import weather_cn, weather_tip  # noqa: E402
 import pet_voice as VOICE  # noqa: E402
 VOICE.log = log          # 让 pet_voice 的日志写进本程序的 error.log
 import proactive as PRO      # noqa: E402  主动搭话
+import petcore.proactive_screen as PS   # noqa: E402  主动看屏（纯逻辑）
 from petcore.care import CareState      # noqa: E402  主动关心引擎
 from petcore.source_launcher import desktop_launch_command, update_autostart  # noqa: E402
 from petcore.ocr_service import OcrService  # noqa: E402  独立 Tkinter 取字
@@ -376,12 +377,14 @@ from petcore.settings import SettingsWindow   # noqa: F401
 from petcore.app_proactive import ProactiveDomain
 from petcore.app_reminders import ReminderDomain
 from petcore.app_vision import VisionDomain
+from petcore.app_screen_watch import ScreenWatchDomain
 from petcore.app_seasonal import SeasonalDomain
 from petcore.app_controls import ControlsDomain
 
 from petcore.app_actions import AppActionDomain
 
-class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain, SeasonalDomain, ControlsDomain, QObject):
+class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
+             ScreenWatchDomain, SeasonalDomain, ControlsDomain, QObject):
     # 宠物显示状态变化（pet_id, state, reason）——设置窗口监听后刷新列表
     pet_state_changed = Signal(str, str, str)
     reminder_state_changed = Signal()
@@ -565,6 +568,16 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain, Sea
         self._proactive_timer = QTimer()
         self._proactive_timer.timeout.connect(self._proactive_tick)
         self._proactive_timer.start(PROACTIVE_CHECK_SEC * 1000)
+
+        # 主动看屏（默认关闭，用户开启后才跑；8 秒检查一次漏斗）
+        self._screen_watch_timer = QTimer()
+        self._screen_watch_timer.timeout.connect(self._screen_watch_tick)
+        try:
+            if self.screen_watch_cfg().get("enabled"):
+                self._screen_watch_timer.start(8000)
+        except Exception as _swex:
+            log("[主动看屏] 定时器启动失败（功能关闭）: %s: %s"
+                % (type(_swex).__name__, _swex))
 
         # 节日台词：启动 3 秒后说一次，之后每个整点说一次
         self._festival_timer = QTimer()

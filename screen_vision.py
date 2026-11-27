@@ -201,6 +201,164 @@ def run_ocr(img: Image.Image, max_chars=400, min_conf=None):
     except Exception:
         return ""
 
+
+# ── OCR 分区阈值：按垂直位置把文字归到「标题栏 / 正文 / 底部」 ──
+# 窗口结构基本固定：最上面是标题栏/标签栏/导航栏，中间是正文，
+# 最下面是状态栏/工具栏。按 y 坐标切比猜「哪段文字像标题」可靠，
+# 因为 OCR 返回的 box 本来就是真实位置，不用再猜语义。
+OCR_TITLE_RATIO = 0.15      # y < 高 × 0.15 → 标题栏
+OCR_FOOTER_RATIO = 0.85     # y ≥ 高 × 0.85 → 底部
+
+
+def _region_of(cy, h):
+    """按文字中心 y 判断属于哪个区。高度异常时一律按正文处理。"""
+    try:
+        if not h or h <= 0:
+            return "body"
+        r = float(cy) / float(h)
+    except Exception:
+        return "body"
+    if r < OCR_TITLE_RATIO:
+        return "title"
+    if r >= OCR_FOOTER_RATIO:
+        return "footer"
+    return "body"
+
+
+def run_ocr_regions(img, max_chars=400, min_conf=None):
+    """OCR 并按屏幕位置分区整理，返回结构化文本。
+
+    返回 dict：
+      {
+        "title":   "顶部区域的文字",     # 屏幕上部 15%
+        "body":    "中间主体文字",       # 15% ~ 85%
+        "footer":  "底部区域的文字",     # 85% 以下
+        "raw":     "全部文字（兼容旧格式）",
+        "count":   识别到的条目数,
+      }
+
+    与 run_ocr 的关系：
+      · run_ocr 一行没动，签名/返回值/行为全部保持原样；
+      · 这里复用同一套「大图上下两半补齐漏检」策略，只是把 box 的中心 y
+        一起留下来，用来分区（裁剪出来的坐标要加回裁剪偏移）。
+    没装 OCR 或引擎加载失败时返回全空、count=0，等价于 run_ocr 返回空串。
+    其它异常向上抛，由调用方回退到 run_ocr。
+    """
+    global _ocr_engine
+    th = OCR_MIN_CONF if min_conf is None else float(min_conf)
+    empty = {"title": "", "body": "", "footer": "", "raw": "", "count": 0}
+
+    try:
+        if _ocr_engine is None:
+            from rapidocr_onnxruntime import RapidOCR
+            _ocr_engine = RapidOCR()
+        import numpy as np
+    except Exception:
+        # 没装 rapidocr / 引擎起不来：和 run_ocr 返回空串是同一个结果
+        return dict(empty)
+
+    img = img.convert("RGB")
+    w, h = img.size
+
+    def _one_with_pos(im, y_offset=0.0):
+        """跑一次，返回 [(文字, 置信度, 中心y)]，y 已加回裁剪偏移。"""
+        try:
+            res, _ = _ocr_engine(np.array(im), box_thresh=0.3,
+                                 unclip_ratio=2.0)
+        except TypeError:
+            # 老版本 RapidOCR 不支持这些参数
+            res, _ = _ocr_engine(np.array(im))
+        out = []
+        for r in (res or []):
+            box, text, conf = r[0], r[1], float(r[2])
+            try:
+                # box 是 4 个点的坐标，取各点 y 的均值当中心
+                ys = [float(p[1]) for p in box]
+                cy = sum(ys) / len(ys) + y_offset
+            except Exception:
+                # 坐标不可用就当正文，不因为一条脏数据整块丢字
+                cy = float(h) / 2.0
+            out.append((text, conf, cy))
+        return out
+
+    items = _one_with_pos(img)
+
+    # 大图且结果偏少 → 上下两半再跑一次，补齐漏检（与 run_ocr 同策略）
+    # 关键差别：下半张是从 y=half 裁出来的，坐标要加 half 才是整图坐标
+    if max(w, h) > 640 and len(items) < 6:
+        half = h // 2
+        for box, y_off in (((0, 0, w, half), 0.0), ((0, half, w, h), float(half))):
+            items += _one_with_pos(img.crop(box), y_off)
+
+    # 去重 + 按门槛过滤，同时按中心 y 落到三个区里
+    seen = set()
+    buckets = {"title": [], "body": [], "footer": []}
+    count = 0
+    for text, conf, cy in items:
+        t = (text or "").strip()
+        if not t or conf <= th or t in seen:
+            continue
+        seen.add(t)
+        buckets[_region_of(cy, h)].append(t)
+        count += 1
+
+    return {
+        "title": " | ".join(buckets["title"]),
+        "body": " | ".join(buckets["body"]),
+        "footer": " | ".join(buckets["footer"]),
+        # 兼容旧格式：顺序天然是「上 → 中 → 下」，和原 OCR 阅读顺序一致
+        "raw": " | ".join(buckets["title"] + buckets["body"]
+                          + buckets["footer"])[:max_chars],
+        "count": count,
+    }
+
+
+# 分区标签，顺序即输出顺序（也是超长时的保留优先级）
+_REGION_LABELS = (
+    ("title", "【标题栏】"),
+    ("body", "【正文】"),
+    ("footer", "【底部】"),
+)
+
+
+def format_regions(regions, max_chars=400):
+    """把分区结果格式化成给模型的文本。
+
+    输出形如：
+      【标题栏】微信 - 文件传输助手
+      【正文】张三: 明天见 | 李四: 好
+      【底部】在线
+
+    某个区为空就不输出那一行。总长度受 max_chars 限制，
+    按 title → body → footer 的顺序分配预算（标题和正文优先）。
+    """
+    if not regions:
+        return ""
+    try:
+        budget = int(max_chars)
+    except Exception:
+        budget = 400
+    if budget <= 0:
+        return ""
+
+    lines = []
+    for key, label in _REGION_LABELS:
+        text = (regions.get(key) or "").strip()
+        if not text:
+            continue
+        # 换行会把「一行一个区」的结构打散，压成空格
+        text = " ".join(text.split())
+        room = budget - len(label)
+        if room <= 0:
+            break                      # 预算用完，剩下的区不再输出
+        if len(text) > room:
+            text = text[:room]
+        line = label + text
+        lines.append(line)
+        budget -= len(line) + 1        # +1 是换行符占的位
+    return "\n".join(lines)
+
+
 def warmup_ocr(blocking=False):
     """预热 OCR 引擎（首次加载很慢）。
 
@@ -425,8 +583,31 @@ def pick_vision_model(model_ids):
 
     return sorted(model_ids, key=score, reverse=True)
 
+# ───────────────────── 3.5 屏幕去重 / 智能退避 ─────────────────────
+# analyze_screen 是模块级纯函数风格的接口,加状态用模块级单例最简单。
+_DEDUP = None
+
+
+def _get_dedup():
+    """懒加载去重单例(不 import 时不加载,避免影响既有导入路径)。"""
+    global _DEDUP
+    if _DEDUP is None:
+        from petcore.screen_dedup import ScreenDedup
+        _DEDUP = ScreenDedup()
+    return _DEDUP
+
+
+def _pixels_summary(img):
+    """把截图压成稳定的 32x32 灰度字节。
+
+    不吃原始 JPEG 字节:同样的画面每次重新压缩结果会有细微差异,
+    直接哈希原始字节会算出不同指纹。降采样灰度后差异被抹平。
+    """
+    return img.convert("L").resize((32, 32)).tobytes()
+
+
 def analyze_screen(img, fg_info, mem, vision_call, is_selection=True,
-                   vision_system_override=None):
+                   vision_system_override=None, use_dedup=True):
     """
     img:           PIL.Image,用户框选/截取的画面
     fg_info:       get_fg_info() 的返回值 (title, proc)
@@ -436,20 +617,62 @@ def analyze_screen(img, fg_info, mem, vision_call, is_selection=True,
                    temperature 请在你的函数里设成 0.2
     vision_system_override: 设置页里用户自定义的视觉提示词(有则替换场景提示词,
                    但仍会附加窗口信息和参考文字)
+    use_dedup:     是否启用内容去重/退避(默认开;传 False 完全等同原逻辑)
     返回 (chat_user_msg, scene, state)
       chat_user_msg 直接作为“用户消息”交给聊天模型(带人设的那一步)
+      被去重跳过时返回 ("", "", 原因),调用方需容忍空 chat_user_msg
     """
     title, proc = fg_info
     scene, scene_prompt = pick_scene(proc, title)
 
+    # 去重判断:只对非框选生效。框选是用户主动操作,必须处理,永不跳过。
+    dedup = None
+    fp = None
+    if use_dedup and not is_selection:
+        try:
+            dedup = _get_dedup()
+            fp = dedup.fingerprint(_pixels_summary(img), fg_info)
+            ok, reason = dedup.should_process(fp)
+            if not ok:
+                return "", "", reason
+        except Exception:
+            # 去重失败不能影响主流程:退化成不去重
+            dedup = None
+            fp = None
+
     ocr_img, vis_img = preprocess(img, is_selection)
 
-    # 聊天场景不做 OCR,避免把私人内容送出去
-    ocr_text = "" if scene == "chat" else run_ocr(ocr_img)
+    # 聊天场景不做 OCR,避免把私人内容送出去。
+    # 非聊天场景优先走「分区 OCR」:带结构喂给模型,模型能分清标题/正文/状态栏;
+    # 分区失败(引擎异常/老版本接口变化)就回退到原来的 run_ocr,不影响主流程。
+    ocr_text = ""
+    if scene != "chat":
+        try:
+            ocr_regions = run_ocr_regions(ocr_img)
+            if ocr_regions.get("count"):
+                ocr_text = format_regions(ocr_regions)
+            else:
+                # 分区跑通但一个字都没抽到,和旧路径结果一致,不用再跑一遍
+                ocr_text = ""
+        except Exception:
+            ocr_text = run_ocr(ocr_img)
+
+    # 质量评分:连续低质量触发指数退避。
+    # 只有 OCR 真的抽到文字时才记分——抽不到字（纯图片/视频屏、OCR 不可用）
+    # 不等于「画面质量差」,那种情况记 0 分会把正常画面误判进冷却。
+    if dedup is not None and fp is not None and ocr_text:
+        try:
+            from petcore.screen_dedup import quality_from_ocr
+            dedup.mark_quality(fp, quality_from_ocr(ocr_text))
+        except Exception:
+            pass
 
     info = f"【窗口标题】{title or '无'}\n【进程】{proc or '无'}\n"
     if ocr_text:
-        info += f"【参考文字】{ocr_text}\n"
+        # 标签仍用【参考文字】:COMMON_RULES 与 petcore/consts.py 的提示词里有
+        # 4 处按名字引用它("屏幕文字以【参考文字】为准"),换成新标签会让那些
+        # 指令指向不存在的段落。分区结构靠下面的【标题栏】/【正文】/【底部】体现。
+        info += f"【参考文字】\n{ocr_text}\n"
     if scene == "music" and (title or "").strip():
         info += ("【提示】窗口标题一般格式为「歌名 - 歌手 - 播放器」,歌名以窗口标题为准;"
                  "【参考文字】里其余文字多为歌词,不要当成歌名。\n")

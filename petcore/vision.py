@@ -106,6 +106,118 @@ def list_models(base, key, timeout=None):
     return True, names, ""
 
 
+def list_model_details(base, key, timeout=None):
+    """GET {base}/models，保留完整元数据。
+
+    返回 (ok, [dict], 错误说明)。每个 dict 至少有 id，可能还有：
+      modalities.input   ["text","image","video","pdf"]  ← 能看图的依据
+      reasoning          bool
+      reasoning_levels   ["low","high","max"]
+      context_length     int
+      pricing            {prompt, completion, ...}
+
+    与 list_models 的区别：那个只返回名字（保持向后兼容，不改它）。
+    """
+    from petcore.consts import VISION_LIST_TIMEOUT, vision_join
+    if timeout is None:
+        timeout = VISION_LIST_TIMEOUT
+    url = vision_join(base, "models")
+    try:
+        r = http_client.get_json(url, key=key, timeout=timeout)
+    except Exception as ex:
+        return False, [], "连不上 %s（%s）" % (url, str(ex)[:60])
+    if r.status_code == 401:
+        return False, [], "Key 无效（401）"
+    if r.status_code != 200:
+        return False, [], "HTTP %s" % r.status_code
+    try:
+        data = r.json()
+    except Exception:
+        return False, [], "返回不是 JSON"
+    items = data.get("data")
+    if not isinstance(items, list):
+        items = data.get("models") if isinstance(data.get("models"), list) else []
+    out = []
+    for it in items:
+        if isinstance(it, dict):
+            mid = it.get("id") or it.get("name")
+            if mid:
+                d = dict(it)
+                d["id"] = str(mid)
+                out.append(d)
+        elif isinstance(it, str):
+            out.append({"id": it})
+    return True, out, ""
+
+
+def model_caps(info):
+    """从 /models 返回的单个模型元数据里提取能力标签。
+
+    返回 dict：
+      vision      bool    能不能看图（modalities.input 含 image）
+      modalities  [str]   输入模态
+      reasoning   str     "" | "toggle" | "low/high/max"（档位列表）
+      context     int     上下文长度，0 = 未知
+      cheap       bool    是否带价格信息
+
+    设计原则：**只报元数据里明确写的，不猜**。
+    元数据缺失时 vision=False（宁可让用户手动勾，也不假装能看图）。
+    """
+    caps = {"vision": False, "modalities": [], "reasoning": "",
+            "context": 0, "cheap": False}
+    if not isinstance(info, dict):
+        return caps
+
+    # ---- 输入模态 ----
+    mod = info.get("modalities")
+    if isinstance(mod, dict):
+        inp = mod.get("input")
+        if isinstance(inp, list):
+            caps["modalities"] = [str(x) for x in inp if x]
+            caps["vision"] = "image" in caps["modalities"]
+
+    # ---- 推理能力 ----
+    lv = info.get("reasoning_levels")
+    if isinstance(lv, list) and lv:
+        caps["reasoning"] = "/".join(str(x) for x in lv[:4])
+    elif info.get("reasoning") is True:
+        caps["reasoning"] = "toggle"
+
+    # ---- 上下文 ----
+    for k in ("context_length", "context_window", "max_input_tokens"):
+        v = info.get(k)
+        if isinstance(v, (int, float)) and v > 0:
+            caps["context"] = int(v)
+            break
+
+    # ---- 价格 ----
+    p = info.get("pricing")
+    if isinstance(p, dict) and p:
+        caps["cheap"] = True
+    return caps
+
+
+def caps_label(info):
+    """把能力标签格式化成一行短文本，给设置页显示。
+
+    例：[识图] [思考:low/high/max] [1M] [有价]
+    没有的能力就不显示那一项。
+    """
+    c = model_caps(info)
+    parts = []
+    if c["vision"]:
+        parts.append("[识图]")
+    if c["reasoning"]:
+        parts.append("[思考:%s]" % c["reasoning"])
+    if c["context"] >= 1000:
+        n = c["context"]
+        parts.append("[%s]" % ("%dM" % (n // 1000000) if n >= 1000000
+                               else "%dK" % (n // 1000)))
+    if c["cheap"]:
+        parts.append("[有价]")
+    return " ".join(parts)
+
+
 def verify_key_auth(base, name, key, timeout=None):
     """对「/models 是公开端点」的服务商做二次确认。
 

@@ -619,12 +619,24 @@ class VisionSettingsPage:
         self._set_vision_status("Key 已改，点「测试」重新识别", "info")
 
     def _fill_vision_models(self, models, keep=None):
-        """把模型填进下拉框；keep 在列表里就选中它。不触发保存。"""
+        """把模型填进下拉框；keep 在列表里就选中它。不触发保存。
+
+        能力标签（[识图][思考:low/high/max][1M]）挂在 tooltip 上，
+        **不改 currentText()**——下游大量代码靠它取纯模型名。
+        """
+        caps = getattr(self, "_vision_caps", None) or {}
         self.vision_model.blockSignals(True)
         self.vision_model.clear()
         for m in models or []:
             if m:
                 self.vision_model.addItem(m)
+                label = caps.get(m)
+                if label:
+                    # 显示名仍是纯模型名，能力标签放悬浮提示
+                    self.vision_model.setItemData(
+                        self.vision_model.count() - 1,
+                        "%s\n%s" % (m, label),
+                        self._settings_runtime['Qt'].ItemDataRole.ToolTipRole)
         if keep and keep in (models or []):
             self.vision_model.setCurrentText(keep)
         elif models:
@@ -914,11 +926,51 @@ class VisionSettingsPage:
             if stale():
                 self._settings_runtime['log']("识别已作废，丢弃结果（模型列表阶段）")
                 return
+
+            # 优先用元数据筛「能看图」的模型，省掉逐个实发图的验证
+            # （实测某网关 76 个模型里 64 个带 modalities.input，直接可判）
+            caps_models = []
+            if ok:
+                try:
+                    cok, details, _cerr = V.list_model_details(base, key)
+                    if cok:
+                        for _m in details:
+                            if V.model_caps(_m)["vision"]:
+                                caps_models.append(_m)
+                        if caps_models:
+                            self._settings_runtime['log'](
+                                "[能力标签] 元数据筛出 %d 个能看图的模型（共 %d）"
+                                % (len(caps_models), len(details)))
+                except Exception as _ex:
+                    self._settings_runtime['log'](
+                        "[能力标签] 读元数据失败，回退实发图验证: %s"
+                        % type(_ex).__name__)
+
             if not ok:
                 # 有些服务商（如智谱）/models 不可用或不列出视觉模型：
                 # 不直接失败，改用内置已知列表继续验证
                 self._settings_runtime['log']("/models 不可用（%s），尝试内置已知列表" % err2)
                 models = []
+
+            # 元数据可用时，直接用它的模型名，跳过逐个实发图验证。
+            # 注意：test_done 的 found 必须是「模型名字符串列表」，
+            # 下游 _on_vision_test_done 会拿去做 pick_vision_model / 填下拉框。
+            # 能力标签单独走 self._vision_caps 传给 UI，不混进 found。
+            if caps_models:
+                names = [m["id"] for m in caps_models]
+                self._vision_caps = {m["id"]: V.caps_label(m) for m in caps_models}
+                ranked = names[:self._settings_runtime['VISION_MAX_VERIFY']]
+                self._settings_runtime['log'](
+                    "候选 %d 个（元数据直判，无需实发图）：%s"
+                    % (len(ranked), ", ".join(ranked[:8])))
+                if stale():
+                    return
+                self._vbus.progress.emit(len(ranked), stale)
+                self._vbus.test_done.emit(
+                    stale, True, "", base, ranked, len(ranked))
+                return
+
+            self._vision_caps = {}
             ranked, from_known = V.suggest_models(provider, models)
             ranked = ranked[:self._settings_runtime['VISION_MAX_VERIFY']]
             if from_known:
