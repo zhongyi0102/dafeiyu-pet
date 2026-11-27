@@ -1518,6 +1518,60 @@ CHAT_EMPTY_GREETINGS = [
     "唔……你想说什么就说吧。",
 ]
 
+# ============================================================================
+# ===== Primitive Design Tokens（原始设计令牌）=====
+# 借鉴 Saas UI 3.x 三层 token 结构（Primitive → Semantic → Component）。
+# 这里只定义「原始值」，不直接被界面使用；语义层见 CHAT_THEME_*，
+# 组件层见 theme_qss() / chat_qss() / chat_bubble_qss()。
+#
+# 命名与数值对齐 Saas UI 3.x 的 chakra-preset 原始令牌：
+#   - 间距基数 4px（0.25rem）
+#   - 圆角 sm/md/lg = 4/6/8px
+#   - 字号 2xs~3xl = 11~24px
+# ============================================================================
+
+# 间距（键为 Saas UI 的 token 名，值为像素）
+# 用法：SPACE[2] == 8
+SPACE = {
+    0.5: 2, 1: 4, 2: 8, 3: 12, 4: 16,
+    5: 20, 6: 24, 8: 32, 10: 40, 12: 48,
+}
+
+# 圆角（像素）
+RADIUS = {
+    "2xs": 2, "xs": 3, "sm": 4, "md": 6,
+    "lg": 8, "xl": 12, "2xl": 16, "3xl": 24,
+}
+
+# 字号（像素）。与现有 CHAT_FONT_SIZE / CHAT_TITLE_SIZE 等并存，不替换。
+FONT_SIZE = {
+    "2xs": 11, "xs": 12, "sm": 13, "md": 14,
+    "lg": 16, "xl": 18, "2xl": 20, "3xl": 24,
+}
+
+# 行高（倍数，Qt 里换算成 setLineHeight 或 QSS line-height）
+LINE_HEIGHT = {
+    "2xs": 1.25, "xs": 1.33, "sm": 1.4,
+    "md": 1.44, "lg": 1.5,
+}
+
+# 边框宽度（像素）
+BORDER = {
+    "xs": 0.5, "sm": 1, "md": 2, "lg": 4,
+}
+
+# 动效时长（毫秒）
+DURATION = {
+    "fast": 150, "normal": 200, "slow": 300,
+}
+
+# 透明度阶梯（Saas UI 的 whiteAlpha / blackAlpha 阶梯）
+ALPHA = {
+    50: 0.04, 100: 0.06, 200: 0.08,
+    300: 0.16, 400: 0.24, 500: 0.36,
+}
+
+
 CHAT_THEME_LIGHT = {
     "window": "#f7f8fb",
     "sidebar": "#eef4fd",          # 左栏（淡蓝）
