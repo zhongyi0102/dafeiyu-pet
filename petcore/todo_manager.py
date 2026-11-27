@@ -64,13 +64,6 @@ def normalize_clock(text):
     return "%02d:%02d" % (int(match[1]), int(match[2]))
 
 
-def date_description(day, clock):
-    value = datetime.datetime.strptime(day + " " + clock, "%Y-%m-%d %H:%M")
-    period = "凌晨" if value.hour == 0 else "上午" if value.hour < 12 else "中午" if value.hour == 12 else "下午"
-    hour = 0 if value.hour == 0 else value.hour % 12 or 12
-    return "%s %s%d:%02d（%s）" % (value.strftime("%Y年%m月%d日"), period, hour, value.minute, clock)
-
-
 class TodoCalendar(QCalendarWidget):
     """原生Qt月历；项目数是展示标记，不是新提醒记录。"""
     def __init__(self, parent=None):
@@ -295,28 +288,6 @@ def todo_rows(items, group="all"):
     """仅排序展示副本，不调整真实提醒队列或列表顺序。"""
     rows = [item for item in items if group == "all" or todo_group(item) == group]
     return sorted(rows, key=lambda item: (todo_deadline(item), str(item.get("id", ""))))
-
-
-def fill_todo_list(widget, rows, empty):
-    selected = widget.currentItem()
-    selected_id = selected.data(Qt.ItemDataRole.UserRole) if selected else None
-    scroll = widget.verticalScrollBar().value()
-    widget.blockSignals(True)
-    widget.clear()
-    for row in rows:
-        text = "%s\n%s" % (row.get("text") or "（无内容）", todo_summary(row))
-        entry = QListWidgetItem(text)
-        entry.setData(Qt.ItemDataRole.UserRole, row.get("id"))
-        entry.setToolTip(text)
-        widget.addItem(entry)
-        if row.get("id") == selected_id:
-            widget.setCurrentItem(entry)
-    if not rows:
-        entry = QListWidgetItem(empty)
-        entry.setFlags(Qt.ItemFlag.NoItemFlags)
-        widget.addItem(entry)
-    widget.verticalScrollBar().setValue(scroll)
-    widget.blockSignals(False)
 
 
 _MANAGER_ROW = Qt.ItemDataRole.UserRole + 1

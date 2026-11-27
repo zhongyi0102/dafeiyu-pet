@@ -20,10 +20,10 @@ import traceback
 
 import requests
 
-from PySide6.QtCore import (Qt, QTimer, QPoint, QPointF, QRectF, QThread, Signal,
+from PySide6.QtCore import (Qt, QTimer, QPoint, QRectF, QThread, Signal,
                             QEvent, QObject, QBuffer, QIODevice)
 from PySide6.QtGui import (QPainter, QPixmap, QFont, QColor, QIcon, QFontMetrics,
-                           QPolygonF, QPalette, QPainterPath, QPen, QImage,
+                           QPolygonF, QPalette, QPainterPath, QImage,
                            QRadialGradient, QCursor, QLinearGradient, QBrush)
 from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QSystemTrayIcon,
                                QMessageBox, QInputDialog, QLineEdit, QVBoxLayout,
@@ -723,8 +723,8 @@ class SendButton(QPushButton):
             return QColor(hex_color)
 
     def paintEvent(self, e):
-        from PySide6.QtGui import QPainter, QPainterPath, QPen, QBrush
-        from PySide6.QtCore import Qt as _Qt, QRectF, QPointF
+        from PySide6.QtGui import QPainter, QPainterPath, QBrush
+        from PySide6.QtCore import Qt as _Qt, QRectF
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = QRectF(0, 0, self.width(), self.height())

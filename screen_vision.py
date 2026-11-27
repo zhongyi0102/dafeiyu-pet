@@ -9,7 +9,6 @@ screen_vision.py —「看看屏幕」增强模块(可直接放进 dafeiyu-pet �
 依赖: pillow, pywin32, psutil;可选: rapidocr-onnxruntime(没装则自动跳过 OCR)
   pip install pillow pywin32 psutil rapidocr-onnxruntime
 """
-import base64
 import io
 import json
 import re

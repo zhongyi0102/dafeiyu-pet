@@ -12,7 +12,6 @@ r"""vision_locate.py — 元素定位与清单（需要视觉模型）
 """
 import json
 import logging
-import re
 
 _logger = logging.getLogger("dafeiyu")
 
