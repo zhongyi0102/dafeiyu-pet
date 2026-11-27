@@ -95,11 +95,34 @@ class VisionDomain(VisionConfigMixin, VisionCaptureMixin, VisionToolsMixin,
         """聊天配置：返回 (base_url, api_key, model)。
 
         运行时**不回落**：base/model 为空就是空，由调用方判断未配置。
+
+        多服务支持：配了 chat_services 就从当前服务解析，
+        没配就回落旧的 chat_base / ds_api_key / chat_model 三字段。
+        解析异常一律回落旧字段，绝不让聊天崩。
         """
+        try:
+            from petcore import llm_services as _LS
+            base, key, model = _LS.resolve(self.cfg, _LS.CHAT)
+            if base and key:
+                return base, key, model
+        except Exception:
+            pass
         base = (self.cfg.get("chat_base") or "").strip()
         key = (self.cfg.get("ds_api_key") or "").strip()
         model = (self.cfg.get("chat_model") or "").strip()
         return base, key, model
+
+    def _chat_keys(self):
+        """当前聊天服务的所有 Key（主 Key 优先），供 429 轮换用。"""
+        try:
+            from petcore import llm_services as _LS
+            ks = _LS.resolve_keys(self.cfg, _LS.CHAT)
+            if ks:
+                return ks
+        except Exception:
+            pass
+        k = (self.cfg.get("ds_api_key") or "").strip()
+        return [k] if k else []
 
     def _chat_cfg_raw(self):
         """界面上要显示的值（迁移后应始终有值）。"""

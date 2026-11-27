@@ -38,7 +38,7 @@ class ChatRequestDomain:
         self.current_bubble = None
         self._set_usage_label("本次　生成中…")
         self._show_typing()
-        key = (self.pet.cfg.get("ds_api_key") or "").strip()
+        _b0, key, _m0 = self.pet._chat_cfg()
         if not key:
             self._on_failed(
                 "还没配置聊天 Key。去 设置 →「聊天」→「聊天模型」填一下就能对话了。")
@@ -115,7 +115,7 @@ class ChatRequestDomain:
         self._set_usage_label("本次　生成中…")
         self._show_typing()
 
-        key = (self.pet.cfg.get("ds_api_key") or "").strip()
+        _b0, key, _m0 = self.pet._chat_cfg()
         if not key:
             self._on_failed(
                 "还没配置聊天 Key。去 设置 →「聊天」→「聊天模型」填一下就能对话了。")
@@ -398,7 +398,7 @@ class ChatRequestDomain:
                                           self._chat_runtime['logging'].WARNING)
 
     def _start_chat_stream(self):
-        key = (self.pet.cfg.get("ds_api_key") or "").strip()
+        _b0, key, _m0 = self.pet._chat_cfg()
         messages = self._build_request_messages()
         self._pace_begin()
         # 搜到真实歌词：跳过模型，直接用歌词当回复

@@ -34,6 +34,7 @@ from petcore.consts import *          # noqa: F401,F403
 from petcore.form_layout import form_sizing_qss
 import petcore.proactive_screen as PS   # noqa: F401  主动看屏配置（设置页要用）
 import petcore.vision_services as VS    # noqa: F401  多服务多 Key（设置页要用）
+import petcore.llm_services as LS       # noqa: F401  通用多服务（聊天侧要用）
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
                             _FRAME_CACHE, _CHAT_THEME, _CHAT_CODE_RE,
