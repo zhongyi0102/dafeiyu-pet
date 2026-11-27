@@ -7,6 +7,76 @@
 
 class ProactiveDomain:
 
+    # ── 冲动引擎接入 ────────────────────────────────────────────────
+    # 与 care.pick_next 的七层保护是 AND 关系：这里只回答「值不值得开口」，
+    # 冷却 / 每日上限 / 静默 / 连击保护仍由 pick_next 在 local_filter 里负责。
+
+    def _pro_needs(self):
+        """惰性创建冲动引擎实例（持久化在 pet 上，跨 tick 复用）。"""
+        eng = getattr(self, "_pro_needs_engine", None)
+        if eng is None:
+            from petcore.needs_engine import NeedsEngine
+            eng = NeedsEngine()
+            # 从存档恢复（若之前存过）
+            try:
+                st = self.cfg.get("proactive_needs") or {}
+                eng.restore(st)
+            except Exception:
+                pass
+            self._pro_needs_engine = eng
+        return eng
+
+    def _pro_impulse(self, cfg):
+        """推进需求并返回冲动值。返回 None 表示引擎不可用（跳过本关）。"""
+        try:
+            eng = self._pro_needs()
+            now = self._app_runtime['time'].time()
+
+            # 用户最近一次互动（点击/拖拽/聊天/喂食），作为「想念」的满足信号
+            pet = getattr(self, "main_pet", None)
+            last_interact = float(getattr(pet, "last_interact", 0) or 0)
+            # 上次 tick 时记录的用户互动时间，用于判断「刚才有没有说话」
+            prev = getattr(self, "_pro_needs_last_user", 0.0)
+            if last_interact > prev:
+                eng.on_user_spoke(now)
+                self._pro_needs_last_user = last_interact
+
+            # 她上次开口时间（走 care 的唯一事实来源）
+            spoke_at = None
+            try:
+                if self._care is not None:
+                    spoke_at = self._care.last_fire.get("chat")
+            except Exception:
+                pass
+
+            # 是否安静时段（沿用现有 DND 判断）
+            quiet = False
+            try:
+                quiet = bool(self._in_dnd())
+            except Exception:
+                pass
+
+            # 对方刚有动静：用空闲秒数是否很短来判断（< 20 秒）
+            peer_active = False
+            try:
+                idle = self._app_runtime['PRO'].input_idle_seconds()
+                peer_active = 0 < idle < 20
+            except Exception:
+                pass
+
+            val = eng.tick(now=now, spoke_at=spoke_at,
+                           peer_active=peer_active, quiet=quiet)
+            # 存档（每次 tick 后写，轻量）
+            try:
+                self.cfg["proactive_needs"] = eng.snapshot()
+            except Exception:
+                pass
+            return val
+        except Exception as ex:
+            self._app_runtime['log']("[主动] 冲动引擎不可用，跳过判断: %s: %s"
+                % (type(ex).__name__, ex), self._app_runtime['logging'].DEBUG)
+            return None
+
     def proactive_cfg(self):
         """读「主动搭话」配置（补齐/夹紧，旧配置也兼容）。"""
         try:
@@ -79,6 +149,7 @@ class ProactiveDomain:
 
     def _proactive_tick(self):
         """定时轮询（只在工作时间段内真正工作，段外直接返回）。"""
+        from petcore.needs_engine import should_speak as _should_speak
         cfg = self.proactive_cfg()
         if not cfg.get("enabled"):
             return
@@ -146,6 +217,33 @@ class ProactiveDomain:
         if reason:
             self._app_runtime['log']("[主动] 跳过：%s" % reason)
             return
+
+        # ⑤.4 冲动引擎：决定「此刻她有多想开口」
+        # 与 ⑤.5 的掷骰是两个独立过滤，任一不过就不请求模型。
+        # 注意：这里只是「软触发」，care.pick_next 的七层保护已在上一步
+        # （local_filter 里的 cooldown/每日上限）走过，不重复也不绕过。
+        impulse = self._pro_impulse(cfg)
+        if impulse is not None:
+            # 阈值从原始配置读：proactive_cfg() 走 normalize_cfg 的白名单，
+            # 会把不认识的键过滤掉，所以不能从 cfg 取。
+            _th = None
+            try:
+                _raw = self.cfg.get("proactive_ai") or {}
+                if isinstance(_raw, dict):
+                    _th = _raw.get("impulse_threshold")
+            except Exception:
+                _th = None
+            try:
+                _th = float(_th) if _th is not None else None
+            except Exception:
+                _th = None
+            if not _should_speak(impulse, _th):
+                self._app_runtime['log'](
+                    "[主动] 冲动不足（%.2f < %s），本轮不请求模型"
+                    % (impulse, _th if _th is not None else "默认阈值"))
+                tracker.mark_fired()   # 本次发呆不再重试
+                return
+            self._app_runtime['log']("[主动] 冲动足够（%.2f），继续" % impulse)
 
         # ⑤.5 本地掷骰：决定这次要不要真的问模型（0 token）
         # 借鉴 dsh-speak-up 的做法——先掷骰，不中直接放弃，
