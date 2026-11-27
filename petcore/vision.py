@@ -150,31 +150,109 @@ def list_model_details(base, key, timeout=None):
     return True, out, ""
 
 
+# 模型名含这些词的，大概率能看图（按 low 匹配，不区分大小写）。
+# 只在 /models 不返回 modalities 时作为二级回退使用。
+VISION_NAME_HINTS = (
+    "gemini",          # gemini 全系默认多模态
+    "claude",          # claude 3+ 全系
+    "gpt-4o", "gpt-4.1", "gpt-5",
+    "gpt-4-turbo",     # 带 vision 的老模型
+    "vision", "vl", "omni",
+    "glm-4v", "glm-5v", "glm-4.5v",
+    "qwen-vl", "qvq",
+    "grok-vision", "grok-2-vision", "grok-3",
+    "doubao-1.5-vision",
+    "pixtral",
+    "llama-3.2", "llama-4",   # 11B/90B 视觉版
+    "step-1v", "step-3",
+    "internvl",
+    "deepseek-vl",
+)
+
+# 短词（两个字母）必须走边界匹配，否则 "vl" 会误中 "resolve"/"evolve" 这类单词。
+# 边界定义：前后不能是小写字母（"-"、"_"、数字、字符串首尾都算边界），
+# 这样 "qwen-vl-max"、"qwen_vl"、"qwen2.5vl"、"vl" 都能命中，"resolver" 不会。
+_VISION_SHORT_HINTS = ("vl",)
+_VISION_SHORT_RE = re.compile(r"(?<![a-z])vl(?![a-z])")
+
+
+def _vision_by_name(model_id):
+    """按模型名猜「能不能看图」。命中 VISION_NAME_HINTS 任一关键词即 True。"""
+    low = str(model_id or "").strip().lower()
+    if not low:
+        return False
+    for hint in VISION_NAME_HINTS:
+        if hint in _VISION_SHORT_HINTS:
+            if _VISION_SHORT_RE.search(low):
+                return True
+            continue
+        if hint in low:
+            return True
+    return False
+
+
 def model_caps(info):
     """从 /models 返回的单个模型元数据里提取能力标签。
 
     返回 dict：
-      vision      bool    能不能看图（modalities.input 含 image）
-      modalities  [str]   输入模态
-      reasoning   str     "" | "toggle" | "low/high/max"（档位列表）
-      context     int     上下文长度，0 = 未知
-      cheap       bool    是否带价格信息
+      vision          bool    能不能看图
+      vision_source   str     "modalities" | "name" | "none"（判定依据）
+      vision_unknown  bool    True = 元数据没写、名字也猜不出，真实能力未知
+      modalities      [str]   输入模态
+      reasoning       str     "" | "toggle" | "low/high/max"（档位列表）
+      context         int     上下文长度，0 = 未知
+      cheap           bool    是否带价格信息
 
-    设计原则：**只报元数据里明确写的，不猜**。
-    元数据缺失时 vision=False（宁可让用户手动勾，也不假装能看图）。
+    三级回退（很多网关不返回 modalities，只靠一级会全判成「不能看图」）：
+      ① ``modalities.input`` 明确写了 → 直接用（最准）
+      ② 没写 → 按模型名猜（VISION_NAME_HINTS）
+      ③ 猜不出 → vision=False 且 vision_unknown=True，由调用方决定要不要实发图验证
     """
     caps = {"vision": False, "modalities": [], "reasoning": "",
-            "context": 0, "cheap": False}
+            "context": 0, "cheap": False,
+            "vision_source": "none", "vision_unknown": False}
     if not isinstance(info, dict):
         return caps
 
-    # ---- 输入模态 ----
-    mod = info.get("modalities")
-    if isinstance(mod, dict):
-        inp = mod.get("input")
-        if isinstance(inp, list):
-            caps["modalities"] = [str(x) for x in inp if x]
-            caps["vision"] = "image" in caps["modalities"]
+    # ---- 输入模态（一级：元数据明说） ----
+    # 三种命名都要认，各家 /models 返回的字段名不同：
+    #   OpenRouter   architecture.input_modalities  ["text","image"]
+    #   LiteLLM      supported_modalities           ["text","image","audio"]
+    #   多数网关      modalities.input               ["text","image"]
+    _inp = None
+    _arch = info.get("architecture")
+    if isinstance(_arch, dict):
+        v = _arch.get("input_modalities")
+        if isinstance(v, list):
+            _inp = v
+    if _inp is None:
+        v = info.get("supported_modalities")
+        if isinstance(v, list):
+            _inp = v
+    if _inp is None:
+        mod = info.get("modalities")
+        if isinstance(mod, dict):
+            v = mod.get("input")
+            if isinstance(v, list):
+                _inp = v
+    if _inp is not None:
+        caps["modalities"] = [str(x) for x in _inp if x]
+        caps["vision"] = "image" in caps["modalities"]
+        caps["vision_source"] = "modalities"
+
+    # LiteLLM 还有布尔位，字段缺失时也能判
+    if caps["vision_source"] != "modalities" and info.get("supports_vision") is True:
+        caps["vision"] = True
+        caps["vision_source"] = "modalities"
+
+    # ---- 二级/三级回退：元数据没说，就按名字猜 ----
+    if caps["vision_source"] != "modalities":
+        if _vision_by_name(info.get("id")):
+            caps["vision"] = True
+            caps["vision_source"] = "name"
+        else:
+            caps["vision_source"] = "none"
+            caps["vision_unknown"] = True
 
     # ---- 推理能力 ----
     lv = info.get("reasoning_levels")
@@ -202,11 +280,18 @@ def caps_label(info):
 
     例：[识图] [思考:low/high/max] [1M] [有价]
     没有的能力就不显示那一项。
+
+    识图标记三态：
+      vision=True                  → ``[识图]``（元数据或模型名命中）
+      vision_unknown=True          → ``[识图?]``（元数据没写、名字也猜不出，待实发图验证）
+      其余                         → 不显示
     """
     c = model_caps(info)
     parts = []
     if c["vision"]:
         parts.append("[识图]")
+    elif c.get("vision_unknown"):
+        parts.append("[识图?]")
     if c["reasoning"]:
         parts.append("[思考:%s]" % c["reasoning"])
     if c["context"] >= 1000:

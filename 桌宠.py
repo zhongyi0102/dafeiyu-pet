@@ -643,27 +643,16 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
             if getattr(self, "_diary_boot", False):
                 self._diary_boot = False
                 yesterday = today - datetime.timedelta(days=1)
-                try:
-                    if not self._diary.read_day(yesterday):
-                        path, n = self._diary.write_today(
-                            self.memory, now=yesterday)
-                        if n:
-                            log("[日记] 启动补写昨天：%d 条 → %s"
-                                % (n, path))
-                except Exception as ex:
-                    log("[日记] 补写昨天失败: %s: %s"
-                        % (type(ex).__name__, ex))
+                if not self._diary.read_day(yesterday):
+                    self._write_diary_day(yesterday)
 
-            # ② 跨天：日期变了就写当天
+            # ② 跨天：日期变了 → 先补写昨天整天（跨夜运行时段①已错过），再写当天
             if today != getattr(self, "_diary_day", None):
                 self._diary_day = today
-                try:
-                    path, n = self._diary.write_today(self.memory)
-                    if n:
-                        log("[日记] 写当天：%d 条 → %s" % (n, path))
-                except Exception as ex:
-                    log("[日记] 写当天失败: %s: %s"
-                        % (type(ex).__name__, ex))
+                yesterday = today - datetime.timedelta(days=1)
+                if not self._diary.read_day(yesterday):        # 昨天没写过才补
+                    self._write_diary_day(yesterday)
+                self._write_diary_day(today)
 
             # ③ 清理：每天最多一次
             if today != getattr(self, "_diary_cleanup_day", None):
@@ -677,6 +666,19 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
                         % (type(ex).__name__, ex))
         except Exception as ex:
             log("[日记] 定时任务异常: %s: %s" % (type(ex).__name__, ex))
+
+    def _write_diary_day(self, day):
+        """写某天日记（幂等覆盖）。返回写入条数，异常吞掉返回 0。"""
+        try:
+            path, n = self._diary.write_today(self.memory, now=day)
+            if n:
+                log("[日记] 写入 %s：%d 条 → %s" % (day.isoformat(), n, path))
+            return n
+        except Exception as ex:
+            log("[日记] 写入 %s 失败: %s: %s"
+                % (getattr(day, "isoformat", lambda: day)(),
+                   type(ex).__name__, ex))
+            return 0
 
 
     # ---------- 配置 ----------

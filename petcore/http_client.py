@@ -27,18 +27,28 @@ import requests
 
 JSON_CONTENT_TYPE = "application/json"
 
+# 默认浏览器 UA。
+# 为什么要有：部分服务商（实测 chuan.sylu.cc）前面挂 Cloudflare，
+# 裸 ``python-requests/x.y.z`` 会被「浏览器完整性检查」直接挡成
+# 403 error code: 1010，连 /models 都拿不到；换成浏览器 UA 后 200。
+# 任何正规 API 服务商都接受浏览器 UA，所以全局默认加，不逐处传。
+DEFAULT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36")
+
 
 def build_headers(key="", extra=None):
     """构造请求头。
 
     key   : API Key，原样拼进 ``Authorization: Bearer <key>``
             （空串时得到 ``Bearer ``，与改造前一致）
-    extra : 额外请求头，同名键覆盖默认值（改造前各处都不传）
+    extra : 额外请求头，同名键覆盖默认值；其中 ``User-Agent`` 可覆盖
+            ``DEFAULT_UA``（调用方要伪装成别的客户端时用）
 
     返回一个新的 dict，每次调用互不影响。
     """
     h = {"Authorization": "Bearer " + key,
-         "Content-Type": JSON_CONTENT_TYPE}
+         "Content-Type": JSON_CONTENT_TYPE,
+         "User-Agent": DEFAULT_UA}
     if extra:
         h.update(extra)
     return h
