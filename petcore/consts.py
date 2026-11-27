@@ -499,8 +499,10 @@ def vision_join(base, path):
             b = b[: -len(_suf)].rstrip("/")
             _low = b.lower()
             break
-    # 没有版本段就补 /v1（/openai、/api 这类已有段的不补）
-    if not any(_low.endswith(s) for s in ("/v1", "/v2", "/v3", "/openai", "/api")):
+    # 没有版本段就补 /v1（/v4、/v1beta、/openai、/api 这类已有段的不补）
+    import re as _re_vj
+    if not _re_vj.search(r"/v\d+[a-z]*$", _low) and \
+            not any(_low.endswith(s) for s in ("/openai", "/api")):
         b = b + "/v1"
     return b + "/" + p
 

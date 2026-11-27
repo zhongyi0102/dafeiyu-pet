@@ -44,6 +44,7 @@ service = {
 """
 
 import logging
+import re
 
 _log = logging.getLogger(__name__)
 
@@ -260,17 +261,22 @@ def strip_endpoint(base):
 def ensure_v1(base, api_format="openai"):
     """把 base 规范化成「到版本段为止」的地址。
 
-    处理三种常见填法：
+    处理常见填法：
       https://x.com                        → https://x.com/v1
       https://x.com/v1                     → 不变
       https://x.com/v1/chat/completions    → https://x.com/v1（先剥端点再判）
+      https://open.bigmodel.cn/api/paas/v4 → 不变（/v4 已是版本段）
+      .../v1beta/openai                    → 不变（Gemini 兼容层）
     anthropic / gemini 格式不补 /v1。
     """
     b = strip_endpoint(base)
     if not b or api_format != "openai":
         return b
     low = b.lower()
-    for seg in ("/v1", "/v2", "/v3", "/openai", "/api"):
+    # 已带版本段的不补：/v1 /v2 /v3 /v4 /v5、/v1beta、/openai、/api
+    if re.search(r"/v\d+[a-z]*$", low):
+        return b
+    for seg in ("/openai", "/api"):
         if low.endswith(seg):
             return b
     return b + "/v1"
