@@ -163,9 +163,6 @@ def restore_window_geometry(cfg, key, widget, default_w, default_h,
     return restore_geometry(cfg, key, widget, default_w, default_h, min_w, min_h)
 
 
-# 兼容旧引用：空人设下的完整 system
-DS_SYSTEM = build_system_prompt()
-
 def _user_data_dir():
     """用户数据目录：LOCALAPPDATA/DaFeiYuPet（exe 单文件模式的素材缓存）"""
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")

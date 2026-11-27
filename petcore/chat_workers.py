@@ -7,7 +7,8 @@ import requests
 from PySide6.QtCore import QThread, Signal
 
 from petcore.api_errors import http_error_message as _http_error_message
-from petcore.consts import DS_BASE_URL, DS_MODEL, DS_SYSTEM, log, model_supports_reasoning
+from petcore.consts import (DS_BASE_URL, DS_MODEL, build_system_prompt, log,
+                            model_supports_reasoning)
 
 
 class ChatWorker(QThread):
@@ -128,13 +129,16 @@ class SummaryWorker(QThread):
     done = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, prev_summary, messages, api_key, base_url=None, model=None):
+    def __init__(self, prev_summary, messages, api_key, base_url=None, model=None,
+                 persona=""):
         super().__init__()
         self.base_url = (base_url or DS_BASE_URL).rstrip("/")
         self.model = model or DS_MODEL
         self.prev_summary = prev_summary
         self.messages = messages
         self.api_key = api_key
+        # 用户当前人设：在 run() 里动态拼 system，避免用加载时的静态默认人设
+        self.persona = persona or ""
         self._stop = False
 
     def request_stop(self):
@@ -158,7 +162,7 @@ class SummaryWorker(QThread):
             payload = {
                 "model": self.model,
                 "messages": [
-                    {"role": "system", "content": DS_SYSTEM},
+                    {"role": "system", "content": build_system_prompt(self.persona)},
                     {"role": "user", "content": prompt},
                 ],
             }

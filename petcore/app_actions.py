@@ -79,6 +79,13 @@ class AppActionDomain:
             # 只在「真正在干活」时让路；success/error 是终态，情绪可以覆盖
             if getattr(self, "_work_state", "idle") in ("thinking", "working"):
                 return ""
+            # 睡着时不播情绪动作（_idle_stage 定义在 PetWindow 上，
+            # 这里通过 main_pet 取；取不到就当没睡，保持原行为）
+            try:
+                if getattr(self.main_pet, "_idle_stage", "normal") == "sleep":
+                    return ""
+            except Exception:
+                pass
             now = self._app_runtime['time'].time()
             last = getattr(self, "_mood_last", 0.0)
             text = ((user_text or "") + " " + (reply_text or "")).lower()

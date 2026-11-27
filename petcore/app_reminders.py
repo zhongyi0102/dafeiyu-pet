@@ -268,6 +268,7 @@ class ReminderDomain:
 
         water/stand/eyes 的冷却沿用用户在设置里配的间隔
         （cfg["reminders"][kind]["min"]），不用新默认值。
+        记忆回访也作为普通候选交给 pick_next 统一判定（静音/连续忽略/顺延）。
         """
         out = []
         # 主动搭话（阶段⑤）：由 proactive 自己判断时段/状态，
@@ -278,6 +279,14 @@ class ReminderDomain:
                 cd_c = max(60, int(float(self.proactive_cfg().get(
                     "cooldown_min") or 20) * 60))
                 out.append(("chat", cd_c, int(spec_c.get("daily_max") or 8)))
+        except Exception:
+            pass
+        # 记忆回访（阶段④）：模板拼接，每天最多 2 次，冷却 240 分钟。
+        # 只在确实有待回访记忆时才作为候选，避免它挤占优先级高于健康类。
+        try:
+            if self.memory is not None and self.memory.pending_revisits():
+                spec_m = self._app_runtime['CARE_KINDS'].get("memory") or {}
+                out.append(("memory", 240 * 60, int(spec_m.get("daily_max") or 2)))
         except Exception:
             pass
         for kind in self._app_runtime['REMINDERS']:
@@ -305,65 +314,55 @@ class ReminderDomain:
         return out
 
     def _care_revisit_tick(self, now=None):
-        """检查今天有没有该回访的记忆（事件当天/第二天）。
+        """选出今天该回访的记忆并拼好台词（只选料，不自行触发）。
 
-        模板拼接，不调模型。每条记忆最多回访一次。
-        回访消息写进「最近活跃的会话」，不依赖当前显示。
+        准入判定（每日上限/全局静默/全局互斥/启动保护/冷却/
+        「今天别再提」/连续忽略保护/顺延）全部由 _care.pick_next 统一做，
+        这里不再自己检查，避免绕过统一冷却引擎。
+        返回 (line, mem_item) 或 None；真正写入由 _care_tick 调用
+        _care_revisit_say 完成。
         """
         try:
-            if self._care is None or self.memory is None:
-                return
-            cur = float(now if now is not None else self._app_runtime['time'].time())
-            # 每天最多回访 2 次（与 CARE_KINDS 里 memory 的上限一致）
-            if self._care.used_today("memory") >= 2:
-                return
-            # 全局静默 / 冷却 / 互斥
-            if self._care.global_muted_left(cur) > 0:
-                return
-            if self._care.global_left(cur) > 0:
-                return
-            if self._care.startup_grace_left(cur) > 0:
-                return
-            if self._care.cooldown_left("memory", cur, 240 * 60) > 0:
-                return
+            if self.memory is None:
+                return None
             pend = self.memory.pending_revisits()
             if not pend:
-                return
-            m = pend[0]
-            # 判断是当天还是第二天
+                return None
             import datetime as _dt
             today = _dt.date.today()
-            try:
-                d = _dt.date.fromisoformat(m.get("event_date") or "")
-            except Exception:
-                self.memory.mark_revisited(m.get("id"))
-                return
-            delta = (today - d).days
-            pool = (self._app_runtime['REVISIT_TODAY_LINES'] if delta == 0
-                    else self._app_runtime['REVISIT_YESTERDAY_LINES'])
-            what = self._revisit_what(m.get("text") or "")
-            if not what:
-                # 抽不出像样的事件名：标记跳过，别用占位词硬凑
-                self.memory.mark_revisited(m.get("id"))
-                self._app_runtime['log']("[记忆] 记忆 #%s 抽不出事件名，跳过回访" % m.get("id"))
-                return
-            line = self._pick_line(
-                pool, "revisit",
-                pool_name=("REVISIT_TODAY_LINES" if delta == 0
-                           else "REVISIT_YESTERDAY_LINES"),
-            ).replace("{what}", what)
-            # 写进最近活跃的会话（不依赖当前显示）
-            self._care_revisit_say(line, m)
+            for m in pend:
+                try:
+                    d = _dt.date.fromisoformat(m.get("event_date") or "")
+                except Exception:
+                    self.memory.mark_revisited(m.get("id"))
+                    continue
+                delta = (today - d).days
+                what = self._revisit_what(m.get("text") or "")
+                if not what:
+                    # 抽不出像样的事件名：标记跳过，别用占位词硬凑
+                    self.memory.mark_revisited(m.get("id"))
+                    self._app_runtime['log']("[记忆] 记忆 #%s 抽不出事件名，跳过回访" % m.get("id"))
+                    continue
+                pool = (self._app_runtime['REVISIT_TODAY_LINES'] if delta == 0
+                        else self._app_runtime['REVISIT_YESTERDAY_LINES'])
+                line = self._pick_line(
+                    pool, "revisit",
+                    pool_name=("REVISIT_TODAY_LINES" if delta == 0
+                               else "REVISIT_YESTERDAY_LINES"),
+                ).replace("{what}", what)
+                return (line, m)
+            return None
         except Exception as ex:
-            self._app_runtime['log']("[记忆] 回访检查失败: %s: %s"
+            self._app_runtime['log']("[记忆] 回访选取失败: %s: %s"
                 % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
+            return None
 
     def _care_revisit_say(self, line, mem_item):
-        """把回访消息写进最近活跃的会话。"""
+        """把回访消息写进最近活跃的会话。成功返回 True。"""
         try:
             sid = self._most_recent_session_id()
             if not sid:
-                return
+                return False
             # 标记已回访（先标记，避免失败后重复）
             self.memory.mark_revisited(mem_item.get("id"))
             cw = self.chat_window
@@ -382,9 +381,11 @@ class ReminderDomain:
                 self.say_main(self._first_sentence(line))
             except Exception:
                 pass
+            return True
         except Exception as ex:
             self._app_runtime['log']("[记忆] 回访写入失败: %s: %s"
                 % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
+            return False
 
     def _care_live_line(self, kind):
         """实时生成一句提醒台词。返回句子或空串（空 = 回落固定台词）。
@@ -474,8 +475,9 @@ class ReminderDomain:
             self._care.roll_day(cur)
             # 上一次提醒气泡已超时且未处理 → 记为「忽略」
             self._care_check_ignored(cur)
-            # 记忆回访（阶段④）：每天最多 2 次
-            self._care_revisit_tick(cur)
+            # 记忆回访（阶段④）：准入交给 pick_next 统一判定
+            # （is_kind_muted_today / is_streak_blocked / defer_left 都在里面），
+            # 这里只在它被选中时把台词拼出来。
             # 时间窗口（sleep/meal）按真实本地时间判断
             now_dt = self._app_runtime['datetime'].datetime.fromtimestamp(cur)
             cands = self._care_candidates(now_dt)
@@ -496,6 +498,15 @@ class ReminderDomain:
             if blocked:
                 self._app_runtime['log']("[关心] %s 顺延（提醒总开关阻塞）" % kind)
                 self._care.mark_deferred(kind, cur)
+                return
+            if kind == "memory":
+                # 记忆回访：走统一调度后落到原来的 _care_revisit_say
+                revisit = self._care_revisit_tick(cur)
+                if revisit is None:
+                    return
+                if not self._care_revisit_say(revisit[0], revisit[1]):
+                    # 写不进会话（没有活跃会话等）：下个周期再试
+                    self._care.mark_deferred(kind, cur)
                 return
             # 真正触发；_fire_reminder 内部还有 _in_dnd 二次判断
             fired = False
