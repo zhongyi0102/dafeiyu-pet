@@ -549,7 +549,7 @@ VISION_KNOWN_MODELS = {
 
 
 
-VISION_MAX_VERIFY = 12      # 最多真实验证多少个候选模型
+VISION_MAX_VERIFY = 3       # 最多真实验证多少个候选模型（免费服务也别浪费请求）
 VISION_VERIFY_WORKERS = 4   # 并行验证线程数
 VISION_VERIFY_TIMEOUT = 40  # 单个验证请求超时（秒）
 VISION_LIST_TIMEOUT = 15    # GET /models 超时（秒）
