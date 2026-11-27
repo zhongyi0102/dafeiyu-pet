@@ -234,9 +234,39 @@ def guess_api_format(base):
     return "openai"
 
 
-def ensure_v1(base, api_format="openai"):
-    """智能补 /v1（兼容带不带，不重复补）。"""
+def strip_endpoint(base):
+    """剥掉用户误填的端点路径，只保留到版本段。
+
+    用户经常把完整端点整条粘进来：
+      https://chuan.sylu.cc/v1/chat/completions
+    而代码后面会自己拼 /chat/completions，不剥就会变成
+      .../v1/chat/completions/v1/chat/completions   ← HTTP 404
+
+    剥掉的已知后缀（从长到短匹配）：
+      /chat/completions  /completions  /messages  /responses
+      /embeddings  /models
+    """
     b = _as_str(base).rstrip("/")
+    if not b:
+        return b
+    for suf in ("/chat/completions", "/completions", "/messages",
+                "/responses", "/embeddings", "/models"):
+        if b.lower().endswith(suf):
+            b = b[: -len(suf)].rstrip("/")
+            break
+    return b
+
+
+def ensure_v1(base, api_format="openai"):
+    """把 base 规范化成「到版本段为止」的地址。
+
+    处理三种常见填法：
+      https://x.com                        → https://x.com/v1
+      https://x.com/v1                     → 不变
+      https://x.com/v1/chat/completions    → https://x.com/v1（先剥端点再判）
+    anthropic / gemini 格式不补 /v1。
+    """
+    b = strip_endpoint(base)
     if not b or api_format != "openai":
         return b
     low = b.lower()

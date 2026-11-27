@@ -478,8 +478,31 @@ VISION_PROVIDERS = (
 
 
 def vision_join(base, path):
-    """把 base 与 path 拼成完整 URL：去掉 base 末尾的 /，再拼 /path。"""
-    return (base or "").rstrip("/") + "/" + (path or "").lstrip("/")
+    """把 base 与 path 拼成完整 URL。
+
+    要处理用户误填的几种情况（否则会拼出 404 的地址）：
+      https://x.com                        → 补 /v1 再拼
+      https://x.com/v1                     → 直接拼
+      https://x.com/v1/chat/completions    → 先剥端点再拼（不然会重复）
+
+    注意：这里只做 openai 风格的 /v1 补全。base 为空时保持原行为。
+    """
+    b = (base or "").rstrip("/")
+    p = (path or "").lstrip("/")
+    if not b:
+        return "/" + p if p else ""
+    # 剥掉误填的端点后缀（/chat/completions 等），避免重复拼接
+    _low = b.lower()
+    for _suf in ("/chat/completions", "/completions", "/messages",
+                 "/responses", "/embeddings", "/models"):
+        if _low.endswith(_suf):
+            b = b[: -len(_suf)].rstrip("/")
+            _low = b.lower()
+            break
+    # 没有版本段就补 /v1（/openai、/api 这类已有段的不补）
+    if not any(_low.endswith(s) for s in ("/v1", "/v2", "/v3", "/openai", "/api")):
+        b = b + "/v1"
+    return b + "/" + p
 
 # 明显不是对话模型的关键词（命中就剔除）
 VISION_EXCLUDE_WORDS = (
