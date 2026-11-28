@@ -265,20 +265,33 @@ class ProactiveDomain:
         # ⑤.5 本地掷骰：决定这次要不要真的问模型（0 token）
         # 借鉴 dsh-speak-up 的做法——先掷骰，不中直接放弃，
         # 避免「每次都请求、模型说 SKIP」白花 token。
+        #
+        # 渴望度（revive-companion）：每次「考虑但放弃」就累加，
+        # 最终概率取 max(fire_prob, desire)。憋得越久越容易开口，
+        # 真的开口后清零。
         try:
             _p = float(cfg.get("fire_prob", self._app_runtime['PRO'].DEFAULT_FIRE_PROB))
         except Exception:
             _p = self._app_runtime['PRO'].DEFAULT_FIRE_PROB
         _p = max(0.0, min(1.0, _p))
-        if _p < 1.0:
+        _p_eff = st.effective_fire_prob(_p)
+        if _p_eff < 1.0:
             import random as _rnd
             _roll = _rnd.random()
-            if _roll >= _p:
-                self._app_runtime['log']("[主动] 掷骰未中（%.0f%% < %.0f%%），本轮不请求模型"
-                    % (_roll * 100, _p * 100))
+            if _roll >= _p_eff:
+                self._app_runtime['log'](
+                    "[主动] 掷骰未中（%.0f%% < %.0f%%＝基础%.0f%%/渴望%.0f%%），本轮不请求模型"
+                    % (_roll * 100, _p_eff * 100, _p * 100, (st.desire or 0) * 100))
+                # 考虑了但放弃 → 渴望度 +1 步
+                try:
+                    st.bump_desire()
+                except Exception:
+                    pass
                 tracker.mark_skipped()   # 本次发呆不再重试
                 return
-            self._app_runtime['log']("[主动] 掷骰命中（%.0f%% < %.0f%%），继续" % (_roll * 100, _p * 100))
+            self._app_runtime['log'](
+                "[主动] 掷骰命中（%.0f%% < %.0f%%＝基础%.0f%%/渴望%.0f%%），继续"
+                % (_roll * 100, _p_eff * 100, _p * 100, (st.desire or 0) * 100))
 
         # ⑥ 调模型（先在主线程截全屏，发给视觉模型观察）
         tracker.mark_fired()

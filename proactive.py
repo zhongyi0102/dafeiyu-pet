@@ -81,6 +81,9 @@ DEFAULT_PROMPT = (
     "- 结合下面【前台窗口】里的具体内容，不要套话、不要说教\n"
     "- 不要说“注意休息”“适当运动”这类放哪都成立的话\n"
     "- 不要描述“我看到你在……”这种句式，像真的在旁边看着一样自然开口\n"
+    "- 拿不准的事（不知道他在做什么、看不清窗口内容、没听过那个东西）"
+    "就说不知道或直接问，**不要编**。可以问「你这在弄啥呀」，"
+    "不要说「你在调试那个接口吧」\n"
     "- 没有值得说的就只输出 [SKIP]，不要硬编\n"
 )
 
@@ -90,6 +93,7 @@ DEFAULT_WELCOME_PROMPT = (
     "要求：\n"
     "- 1句话\n"
     "- 不要套话，不要说教\n"
+    "- 拿不准的事就说不知道，不要编\n"
     "- 只输出这一句话，不要解释\n"
 )
 
@@ -724,6 +728,10 @@ class RuntimeState:
         # 上次主动消息发出时，用户最后一次互动的时间戳。
         # 用于判断「上次主动之后主人有没有理我」（whalepal 的未回应静默）。
         self.last_user_act_ts = 0.0
+        # 渴望度（revive-companion 的做法）：
+        # 每次「考虑开口但没开口」就累加，真的开口后清零。
+        # 这让「想念」变成累积的东西，而不是每次独立随机数。
+        self.desire = 0.0
         self.load()
 
     def load(self):
@@ -740,6 +748,7 @@ class RuntimeState:
             self.blocked_today = bool(d.get("blocked_today", False))
             self.recent = list(d.get("recent") or [])[-10:]
             self.last_user_act_ts = float(d.get("last_user_act_ts") or 0.0)
+            self.desire = max(0.0, min(1.0, float(d.get("desire") or 0.0)))
         except Exception:
             pass
 
@@ -754,6 +763,7 @@ class RuntimeState:
                     "blocked_today": self.blocked_today,
                     "recent": self.recent[-10:],
                     "last_user_act_ts": self.last_user_act_ts,
+                    "desire": round(self.desire, 4),
                 }, f, ensure_ascii=False)
         except Exception:
             pass
@@ -776,10 +786,59 @@ class RuntimeState:
         # 用来判断「上次主动之后主人有没有理我」——
         # whalepal 的做法：未回应就保持安静，直到主人先互动。
         self.last_user_act_ts = self._last_user_act()
+        # 真的开口了 → 渴望度清零（revive-companion：发送 → 概率重置）
+        self.desire = 0.0
         if line:
             self.recent.append(line)
             self.recent = self.recent[-10:]
         self.save()
+
+    # ---------- 渴望度（revive-companion）----------
+    #
+    # 核心：每次「考虑了但没开口」就累加，开口后清零。
+    # 这让「想念」变成累积的东西，而不是每次独立随机数。
+    #
+    # revive-companion 的原话：
+    #   「如果没命中，概率会增长：错过 → 概率 +8%，发送 → 重置」
+    #   一晚上的曲线 00:00 7% → 07:00 95%（好想发消息啊！）
+    #
+    # 我们的实现更保守：每次 +0.08，上限 1.0，且**只在「考虑过但放弃」时加**。
+    # 门控拦掉的情况（不在时间段/在忙/未回应）不加 —— 那些不是「想发没发」，
+    # 而是「根本没到考虑这一步」。
+
+    DESIRE_STEP = 0.08          # 每次「考虑但放弃」累加多少
+    DESIRE_CAP = 1.0            # 上限
+
+    def bump_desire(self, step=None):
+        """累加渴望度（考虑了但没开口时调用）。"""
+        try:
+            s = self.DESIRE_STEP if step is None else float(step)
+            self.desire = min(self.DESIRE_CAP, max(0.0, self.desire + s))
+            self.save()
+        except Exception:
+            pass
+
+    def reset_desire(self):
+        """清零渴望度（真的开口后调用）。"""
+        self.desire = 0.0
+        self.save()
+
+    def effective_fire_prob(self, base_prob):
+        """把基础掷骰概率和渴望度合成最终概率。
+
+        基础概率 p 是「这次想不想说」，渴望度是「憋了多久」。
+        两者取较大值而不是相乘 —— 相乘会让长久的想念反而更不容易开口。
+
+        desire=0    → 用 base_prob
+        desire=0.5  → max(base_prob, 0.5)
+        desire=1.0  → 1.0（憋到极限必说）
+        """
+        try:
+            b = max(0.0, min(1.0, float(base_prob)))
+            d = max(0.0, min(1.0, float(self.desire or 0.0)))
+            return max(b, d)
+        except Exception:
+            return 0.0
 
     def _last_user_act(self):
         """最近一次用户互动的时间戳（点她/拖她/发消息都算）。
