@@ -8,23 +8,11 @@
 class PersonaSettingsPage:
 
     def _init_persona_widgets(self):
-        """预先创建人设编辑框和状态标签。
+        """预先创建台词状态标签。
 
-        人设 UI 已从设置页移到聊天窗口的弹窗，但这些控件和逻辑
-        仍留在本类里被复用，所以先建好但不加进任何布局。
+        人设编辑框已随「人设」入口一起移除：风格唯一来源是伙伴页的
+        声音层。本类只保留台词池生成能力，供伙伴页「台词…」调用。
         """
-        self.persona_edit = self._settings_runtime['QTextEdit']()
-        self.persona_edit.setFixedHeight(150)
-        self.persona_edit.setPlaceholderText(
-            "留空 = 无风格（台词用中性池）。风格和回复长短都由这里决定。\n"
-            "例：你是猫娘，说话简短，每次回复控制在 50 字以内。")
-        self.persona_edit.setStyleSheet(
-            "QTextEdit{background:#ffffff;border:1px solid #dfe3ec;"
-            "border-radius:8px;padding:8px;"
-            "font-family:'Microsoft YaHei UI';font-size:12px;}")
-        self.persona_edit.setPlainText(self.app.cfg.get("persona") or "")
-        self.persona_edit.textChanged.connect(self._on_persona_edited)
-
         self._persona_hint = self._settings_runtime['QLabel']("")
         self._persona_hint.setWordWrap(True)
         self._persona_hint.setStyleSheet(
@@ -55,7 +43,6 @@ class PersonaSettingsPage:
         self._persona_reason_btn = self._settings_runtime['QPushButton']("查看原因")
         self._persona_reason_btn.setFixedWidth(84)
         self._persona_reason_btn.setCheckable(True)
-        self._persona_reason_btn.clicked.connect(self._toggle_persona_reasons)
         self._persona_reason_btn.hide()
         self._persona_reset_lines_btn = self._settings_runtime['QPushButton']("恢复默认台词")
         self._persona_reset_lines_btn.clicked.connect(
@@ -64,63 +51,6 @@ class PersonaSettingsPage:
         self._persona_regen_btn.clicked.connect(self._regen_persona_lines)
         # 状态位（原折叠组，已移除；保留占位避免方法报错）
         self._persona_section = None
-
-    def _on_persona_edited(self):
-        """人设改动时刷新状态。"""
-        self._refresh_persona_state()
-
-    def _refresh_persona_state(self):
-        """人设状态：默认 / 已保存 / 未保存。"""
-        try:
-            cur = (self.persona_edit.toPlainText() or "").strip()
-        except Exception:
-            return
-        saved = (self.app.cfg.get("persona") or "").strip()
-        sec = self._persona_section
-        if sec is not None:
-            if cur == saved:
-                if not saved:
-                    sec.set_state("无风格", "#8a8f9c")
-                else:
-                    sec.set_state("已保存", "#1a7f37")
-            else:
-                sec.set_state("未保存", "#d08a00")
-
-    def _save_persona(self):
-        """保存人设。空 = 无风格（台词走中性池）。
-
-        只有点「保存人设」才触发生成，且仅在哈希变化时。
-        """
-        text = (self.persona_edit.toPlainText() or "").strip()
-        old = (self.app.cfg.get("persona") or "").strip()
-        self.app.cfg["persona"] = text[:4000]
-        self.app.save_cfg()
-        if text:
-            self._persona_hint.setText(
-                "已保存。前缀缓存会失效一次，建议新开一个对话。")
-        else:
-            self._persona_hint.setText("已清空人设：无风格，台词使用中性池。")
-        self._refresh_persona_state()
-        self.app.say_main("人设已保存")
-        self._refresh_chat_hint()
-        self._settings_runtime['log']("[聊天] 人设已更新（%d 字）" % len(text))
-
-        # 人设为空：不调用模型，状态行显示「未设置人设」，池回落中性
-        if not text:
-            self._cancel_persona_gen()
-            self._refresh_persona_lines_status(force_text="未设置人设，使用默认台词")
-            return
-        # 哈希一致：直接读缓存，不发起请求
-        try:
-            from petcore import persona_lines as PL
-            if PL.persona_hash(text) == PL.persona_hash(old) and \
-                    PL.get_persona_pools(self._settings_runtime['APP_DIR'], text):
-                self._refresh_persona_lines_status()
-                self._settings_runtime['log']("[台词] 人设未变，跳过生成")
-                return
-        except Exception:
-            pass
-        self._generate_persona_lines(text)
 
     def _generate_persona_lines(self, persona_text, only_pools=None):
         """后台按人设生成台词池，完成后写缓存并提示。
@@ -219,32 +149,6 @@ class PersonaSettingsPage:
         except Exception:
             pass
 
-    def _toggle_persona_reasons(self):
-        """展开/收起失败原因列表。"""
-        try:
-            show = self._persona_reason_btn.isChecked()
-            if not show:
-                self._persona_reasons.hide()
-                return
-            self._persona_reasons.setText(self._persona_reasons_html())
-            self._persona_reasons.show()
-        except Exception as ex:
-            self._settings_runtime['log']("[台词] 展开原因失败: %s: %s"
-                % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
-
-    def _persona_reasons_html(self):
-        """把失败池渲染成每行一条的纯文本（带池中文名与原因）。"""
-        from petcore import persona_lines as PL
-        out = []
-        for f in (getattr(self, "_persona_failed_pools", []) or []):
-            if not isinstance(f, dict):
-                continue
-            name = f.get("pool") or ""
-            label = PL.pool_label(name)
-            txt = PL.format_failure(f)
-            out.append("✕ %s：%s" % (label, txt))
-        return "\n".join(out) if out else ""
-
     def _on_persona_gen_result(self, res):
         """生成完成（主线程）：更新状态行 + 一次性气泡。"""
         self._persona_gen_busy = False
@@ -271,13 +175,18 @@ class PersonaSettingsPage:
             self._set_persona_status(
                 res.get("reason") or "生成失败，已使用默认台词", "#d93025")
 
-        # 失败原因列表若正展开，内容跟着刷新
-        try:
-            if self._persona_reason_btn.isChecked() and failed:
-                self._persona_reasons.setText(self._persona_reasons_html())
-                self._persona_reasons.show()
-        except Exception:
-            pass
+        # 失败原因改为直接拼进状态行（原因面板随人设入口一起移除）
+        if failed:
+            try:
+                names = "、".join(
+                    f.get("pool") if isinstance(f, dict) else str(f)
+                    for f in failed)
+                self._set_persona_status(
+                    "%s（失败池：%s）"
+                    % (res.get("reason") or "部分台词生成失败", names),
+                    "#d93025")
+            except Exception:
+                pass
 
         self._settings_runtime['log']("[台词] 生成结果：%s done=%d/%d failed=%d"
             % (status, done, total, len(failed)))
@@ -380,7 +289,8 @@ class PersonaSettingsPage:
                 names.append(f)          # 兼容旧结构
         if not names:
             return
-        text = (self.app.cfg.get("persona") or "").strip()
+        from petcore.consts import persona_from_cfg
+        text = persona_from_cfg(self.app.cfg)
         if not text:
             return
         self._generate_persona_lines(text, only_pools=names)
@@ -402,41 +312,11 @@ class PersonaSettingsPage:
                 % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
 
     def _regen_persona_lines(self):
-        """手动重新生成：用编辑框里的当前文本（不保存）。"""
-        text = (self.persona_edit.toPlainText() or "").strip()
+        """按当前伙伴声音层重新生成台词池。"""
+        from petcore.consts import persona_from_cfg
+        text = persona_from_cfg(self.app.cfg)
         if not text:
-            self._set_persona_status("未设置人设，使用默认台词", "#8a8f9c")
+            self._set_persona_status(
+                "伙伴声音层为空，使用默认台词", "#8a8f9c")
             return
         self._generate_persona_lines(text)
-
-    def _open_lines_dialog(self):
-        """打开台词查看/编辑对话框。"""
-        try:
-            dlg = self._settings_runtime['PersonaLinesDialog'](self.app, self)
-            dlg.exec()
-        except Exception as ex:
-            self._settings_runtime['log']("[台词] 打开对话框失败: %s: %s"
-                % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
-            self._settings_runtime['QMessageBox'].warning(self, "台词", "打开失败：%s" % ex)
-
-    def _fill_example_persona(self):
-        """填入示例人设（不保存，用户自己决定是否保存）。"""
-        try:
-            self.persona_edit.setPlainText(self._settings_runtime['EXAMPLE_PERSONA'])
-            self._persona_hint.setText(
-                "已填入示例人设。点「保存人设」才会生效。")
-            self._refresh_persona_state()
-        except Exception as ex:
-            self._settings_runtime['log']("[聊天] 填入示例人设失败: %s: %s"
-                % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
-
-    def _reset_persona(self):
-        """恢复默认 = 清空人设并切回中性池。"""
-        self.app.cfg["persona"] = ""
-        self.app.save_cfg()
-        self.persona_edit.setPlainText("")
-        self._persona_hint.setText(
-            "已清空人设：无风格，台词使用中性池。")
-        self._refresh_persona_state()
-        self.app.say_main("人设已清空，台词切回中性池")
-        self._refresh_chat_hint()

@@ -186,18 +186,17 @@ def _needs_time_divider(prev_ts, cur_ts):
         return False
 
 
-class PersonaDialog(QDialog):
-    """人设编辑弹窗。
+class LinesDialog(QDialog):
+    """台词查看 / 编辑（按池列出，可手动修改）。
 
-    为了不重复实现 20 多个方法，直接复用 SettingsWindow 里已有的
-    人设控件与逻辑：把 self.persona_edit 等控件临时接到本对话框显示，
-    关闭时还原回父窗口。
+    台词池的 key 来自伙伴层声音层（persona_from_cfg），所以这里编辑的
+    就是伙伴配置对应的那套台词，不涉及人设字段。
     """
 
-    def __init__(self, parent, settings_win):
+    def __init__(self, parent, app):
         super().__init__(parent)
-        self.sw = settings_win
-        self.setWindowTitle("人设")
+        self.app = app
+        self.setWindowTitle("台词查看 / 编辑")
         self.setModal(True)
         self.setMinimumWidth(520)
         try:
@@ -211,121 +210,8 @@ class PersonaDialog(QDialog):
         lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(8)
 
-        # 说明（复用设置页那条，带可点击 i）
-        head = QHBoxLayout()
-        lb = QLabel("人设内容")
-        lb.setStyleSheet("font-size:12.5px;color:#2c3040;")
-        head.addWidget(lb)
-        head.addStretch(1)
-        head.addWidget(settings_win._info_btn(
-            "人设",
-            "这段是桌宠风格的唯一来源：作为 system 开头发给模型，"
-            "也决定固定台词的语气。留空 = 无风格。\n"
-            "回复的详细程度也由这里决定——想限制长度就写"
-            "「每次回复控制在 80 字以内」，不写则不限制。\n"
-            "固定不变才有利于前缀缓存；改完缓存会失效一次，建议新开一个对话。"))
-        lay.addLayout(head)
-
-        # 人设页容器（和台词页二选一显示）
-        self._page_persona = QWidget()
-        _pl = QVBoxLayout(self._page_persona)
-        _pl.setContentsMargins(0, 0, 0, 0)
-        _pl.setSpacing(8)
-
-        # 把人设输入框临时搬进来
-        self._edit = settings_win.persona_edit
-        _pl.addWidget(self._edit, 1)
-
-        # 按钮行
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        b_save = QPushButton("保存人设")
-        b_save.clicked.connect(settings_win._save_persona)
-        row.addWidget(b_save)
-        b_import = QPushButton("导入文件")
-        b_import.setToolTip(
-            "从 .md / .txt 等文本文件读入人设（追加到现有内容后面）")
-        b_import.clicked.connect(self._import_persona_file)
-        row.addWidget(b_import)
-        self._btn_lines = QPushButton("查看/编辑台词")
-        self._btn_lines.setCheckable(True)
-        self._btn_lines.setToolTip("在同一窗口内切换到台词编辑")
-        self._btn_lines.clicked.connect(self._toggle_lines_page)
-        row.addWidget(self._btn_lines)
-        row.addStretch(1)
-        _pl.addLayout(row)
-
-        # 导入结果提示（人设页专用）
-        self._import_hint = QLabel("")
-        self._import_hint.setWordWrap(True)
-        self._import_hint.setStyleSheet("color:#d08a00;font-size:11px;")
-        self._import_hint.hide()
-        _pl.addWidget(self._import_hint)
-
-        # 状态行
-        self._status = QLabel("")
-        self._status.setWordWrap(True)
-        self._status.setStyleSheet("color:#8a8f9c;font-size:11px;")
-        _pl.addWidget(self._status)
-        lay.addWidget(self._page_persona, 1)
-
-        # ---- 台词页（默认隐藏，点按钮切换）----
         self._page_lines = self._build_lines_page()
-        self._page_lines.hide()
         lay.addWidget(self._page_lines, 1)
-
-        self.resize(620, 440)
-        self._refresh_status()
-
-    def _import_persona_file(self):
-        """导入人设：支持文本 / JSON 角色卡 / PNG 内嵌角色卡。"""
-        try:
-            from PySide6.QtWidgets import QFileDialog
-            from petcore import chat_attach as CA
-            from petcore import card_reader as CR
-            exts = " ".join("*" + e for e in CA.TEXT_EXTS)
-            path, _ = QFileDialog.getOpenFileName(
-                self, "导入人设文件", "",
-                "人设卡 (*.json *.png);;"
-                "文本文件 (%s);;"
-                "所有文件 (*)" % exts)
-            if not path:
-                return
-
-            ok, text, name, greeting, note = CR.read_card(
-                path, text_reader=CA.read_text_file)
-            if not ok:
-                QMessageBox.warning(self, "导入失败", note or "无法识别该文件")
-                return
-
-            text = (text or "").strip()
-            if not text:
-                QMessageBox.information(self, "导入", "文件里没有人设内容。")
-                return
-
-            # 追加到现有内容后面（不覆盖，避免误丢已写好的）
-            cur = self._edit.toPlainText().rstrip()
-            if cur:
-                merged = cur + "\n\n" + text
-                msg = "已追加 %d 字（原 %d 字，合计 %d 字）· %s" % (
-                    len(text), len(cur), len(merged), note)
-            else:
-                merged = text
-                msg = "已导入 %d 字 · %s" % (len(text), note)
-            if name:
-                msg += " · 角色名「%s」" % name
-            if greeting:
-                msg += " · 已保存开场白"
-                self.sw.app.cfg["persona_greeting"] = greeting[:500]
-                self.sw.app.save_cfg()
-            self._import_hint.setText(msg)
-            self._import_hint.show()
-            self._edit.setPlainText(merged)
-            self._refresh_status()
-        except Exception as ex:
-            log("[人设] 导入失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
-            QMessageBox.warning(self, "导入失败", str(ex))
 
     def _build_lines_page(self):
         """台词查看/编辑页（内嵌，不弹新窗口）。"""
@@ -335,7 +221,7 @@ class PersonaDialog(QDialog):
         v.setSpacing(8)
 
         tip = QLabel(
-            "这里显示当前人设已生成的台词池。人设为空或某池未生成时，"
+            "这里显示当前伙伴已生成的台词池。某池未生成时，"
             "该池使用中性台词。修改后点「保存修改」写入缓存。")
         tip.setWordWrap(True)
         tip.setStyleSheet("color:#8a8f9c;font-size:11px;")
@@ -343,7 +229,6 @@ class PersonaDialog(QDialog):
 
         row = QHBoxLayout()
         row.setSpacing(6)
-        row.addWidget(QLabel("台词池"))
         self._pool_box = QComboBox()
         self._pool_box.currentIndexChanged.connect(self._load_pool)
         row.addWidget(self._pool_box, 1)
@@ -352,7 +237,8 @@ class PersonaDialog(QDialog):
         self._lines_edit = QTextEdit()
         self._lines_edit.setStyleSheet(
             "QTextEdit{background:#ffffff;border:1px solid #dfe3ec;"
-            "border-radius:8px;padding:8px;font-size:12px;}")
+            "border-radius:8px;padding:8px;"
+            "font-family:'Microsoft YaHei UI';font-size:12px;}")
         v.addWidget(self._lines_edit, 1)
 
         brow = QHBoxLayout()
@@ -360,12 +246,12 @@ class PersonaDialog(QDialog):
         b_save = QPushButton("保存修改")
         b_save.clicked.connect(self._save_pool)
         brow.addWidget(b_save)
-        b_reset = QPushButton("该池恢复中性")
+        b_reset = QPushButton("恢复该池")
+        b_reset.setToolTip("删掉该池已生成的台词，回到中性台词")
         b_reset.clicked.connect(self._reset_pool)
         brow.addWidget(b_reset)
-        brow.addSpacing(12)
-        b_regen = QPushButton("重新生成台词")
-        b_regen.setToolTip("按当前人设重新生成全部台词池（耗 token）")
+        b_regen = QPushButton("重新生成")
+        b_regen.setToolTip("按当前伙伴配置重新生成全部台词池")
         b_regen.clicked.connect(self._regen_all)
         brow.addWidget(b_regen)
         brow.addStretch(1)
@@ -380,25 +266,16 @@ class PersonaDialog(QDialog):
         return w
 
     def _regen_all(self):
-        """按当前人设重新生成全部台词池，完成后刷新本页。"""
         try:
-            self.sw._regen_persona_lines()
-            self._lines_hint.setText("已发起生成，完成后会自动写入缓存")
-            # 延迟一下再刷新，给后台线程留时间
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(1500, self._fill_pools)
-            QTimer.singleShot(1500, self._refresh_status)
+            sw = getattr(self.app, "settings_window", None)
+            if sw is None or not hasattr(sw, "_regen_persona_lines"):
+                self._lines_hint.setText("请先在完整设置里生成台词池")
+                return
+            sw._regen_persona_lines()
+            self._lines_hint.setText("已提交重新生成，完成后刷新本窗口")
         except Exception as ex:
             log("[台词] 重新生成失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
-
-    def _toggle_lines_page(self, on):
-        """人设页 ↔ 台词页 切换。"""
-        self._page_persona.setVisible(not on)
-        self._page_lines.setVisible(bool(on))
-        self._btn_lines.setText("返回人设" if on else "查看/编辑台词")
-        if on:
-            self._fill_pools()
 
     def _fill_pools(self):
         try:
@@ -424,27 +301,26 @@ class PersonaDialog(QDialog):
     def _cur_persona(self):
         try:
             from petcore.consts import persona_from_cfg
-            return persona_from_cfg(self.sw.app.cfg)
+            return persona_from_cfg(self.app.cfg)
         except Exception:
             return ""
 
     def _load_pool(self, *a):
-        name = (self._pool_box.currentData()
-                if hasattr(self, "_pool_box") else "") or ""
+        name = (self._pool_box.currentData() or "")
         if not name:
             return
+        p = self._cur_persona()
         try:
             from petcore import persona_lines as PL
-            from petcore.consts import neutral_pool
-            p = self._cur_persona()
             pools = PL.get_persona_pools(APP_DIR, p) if p else {}
-            lines = pools.get(name)
-            if not isinstance(lines, list) or not lines:
-                lines = neutral_pool(name)
-                self._lines_hint.setText("该池尚未按人设生成，当前显示中性台词")
+            got = (pools or {}).get(name)
+            if got:
+                self._lines_edit.setPlainText("\n".join(got))
+                self._lines_hint.setText("该池已生成 %d 句" % len(got))
             else:
-                self._lines_hint.setText("该池已按人设生成 %d 句" % len(lines))
-            self._lines_edit.setPlainText("\n".join(lines))
+                self._lines_edit.setPlainText("")
+                self._lines_hint.setText(
+                    "（该池尚未生成，当前显示中性台词）")
         except Exception as ex:
             log("[台词] 载入池失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
@@ -456,7 +332,7 @@ class PersonaDialog(QDialog):
             return
         if not p:
             QMessageBox.information(
-                self, "台词", "人设为空，台词固定使用中性池，无需保存。")
+                self, "台词", "伙伴声音层为空，台词固定使用中性池，无需保存。")
             return
         try:
             from petcore import persona_lines as PL
@@ -469,7 +345,6 @@ class PersonaDialog(QDialog):
             pools[name] = clean
             PL.save_persona_pools(APP_DIR, p, pools)
             self._lines_hint.setText("已保存 %d 句" % len(clean))
-            self._refresh_status()
         except Exception as ex:
             QMessageBox.warning(self, "台词", "保存失败：%s" % ex)
 
@@ -485,48 +360,9 @@ class PersonaDialog(QDialog):
             PL.save_persona_pools(APP_DIR, p, pools)
             self._load_pool()
             self._lines_hint.setText("已恢复该池为中性台词")
-            self._refresh_status()
         except Exception as ex:
             QMessageBox.warning(self, "台词", "恢复失败：%s" % ex)
 
-    def _refresh_status(self):
-        try:
-            from petcore import persona_lines as PL
-            from petcore.consts import persona_from_cfg
-            p = persona_from_cfg(self.sw.app.cfg)
-            if not p:
-                self._status.setText("当前：无风格（台词用中性池）")
-                return
-            pools = PL.get_persona_pools(APP_DIR, p) if p else {}
-            n = len(pools or {})
-            if n:
-                self._status.setText(
-                    "当前人设 %d 字 · 台词池 %d 个" % (len(p), n))
-            else:
-                self._status.setText(
-                    "当前人设 %d 字 · 尚未生成台词池（用中性池）" % len(p))
-        except Exception:
-            pass
-
-    def _detach_edit(self):
-        """把输入框从本对话框摘出来，归还给设置窗口。
-
-        控件原本就没有父布局（只是预建未加入布局），
-        所以要 setParent 回设置窗口，否则本对话框销毁时会连带删除它。
-        """
-        try:
-            self._edit.setParent(self.sw)
-            self._edit.hide()
-        except Exception:
-            pass
-
-    def accept(self):
-        self._detach_edit()
-        super().accept()
-
-    def reject(self):
-        self._detach_edit()
-        super().reject()
 
 
 class DialogParamsDialog(QDialog):
@@ -1526,33 +1362,6 @@ class ChatBubble(VoiceCardMixin, QFrame):
             self.role = "error"
             self._style()
 
-    def set_status(self, state, text=""):
-        """消息状态标记（matribliss 的失败消息处理做法）。
-
-        state: ""（无）/ "sending" / "sent" / "failed"
-        text:  自定义提示，默认按 state 给
-
-        失败态额外把气泡标红（复用 mark_error），并给出可操作的提示。
-        """
-        try:
-            if state == "failed":
-                self.mark_error()
-                self.setToolTip(text or "发送失败")
-            elif state == "sending":
-                self.setToolTip("发送中…")
-            elif state == "sent":
-                self.setToolTip("")
-            else:
-                self.setToolTip("")
-        except Exception:
-            pass
-
-    def _find_pet(self):
-        owner = self
-        while owner is not None and not hasattr(owner, "pet"):
-            owner = owner.parent()
-        return owner if owner is not None else self
-
     def _label_menu(self, pos):
         """气泡文字右键菜单：复制选中/复制全文/播放语音。"""
         from PySide6.QtWidgets import QMenu
@@ -1856,14 +1665,14 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self.settings_btn.setPopupMode = None
         self.settings_menu = QMenu(self.settings_btn)
         self.settings_menu.setFixedWidth(168)
-        # 菜单项顺序：记忆 → ─── → Key → 重命名 → 清空 → ─── → 删除 → 完整设置
+        # 菜单项顺序：长期记忆 → 人设 → ─── → 对话参数 → 清空对话 → ─── → 完整设置
         # 文字在 aboutToShow 时刷新（每次打开菜单都重新读 Key 状态）
-        # 菜单：长期记忆 + 对话参数 + 完整设置
+        # 菜单：长期记忆 + 人设 + 对话参数 + 清空对话 + 完整设置
         self.memory_action = self.settings_menu.addAction(
             "长期记忆…", lambda: self.pet._open_memory())
-        self.settings_menu.addAction("人设…", self._open_persona_dlg)
         self.settings_menu.addSeparator()
         self.settings_menu.addAction("对话参数…", self._open_dialog_params)
+        self.settings_menu.addAction("清空对话…", self.clear_chat)
         self.settings_menu.addSeparator()
         self.settings_menu.addAction("打开完整设置…",
                                      lambda: self.pet.open_settings())
@@ -2123,12 +1932,6 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
 
     # ---------- 会话栏 ----------
     # ---------- 左栏：会话列表 ----------
-    def _refresh_model_label_safe(self):
-        try:
-            self._refresh_model_label()
-        except Exception:
-            pass
-
     def _refresh_combo(self):
         """把会话按最近更新排序刷进左侧列表（保留方法名，内部已改为 QListWidget）。
 
@@ -2225,6 +2028,31 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             log("[聊天] 保存显示名失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
 
+    def _cfg_with_semantic(self):
+        """返回用于记忆的 cfg 视图：语义开关关闭时抹掉 embedding 配置。
+
+        这样 memory_vector.available() 返回 False，自动回落字符串匹配。
+        """
+        try:
+            cfg = self.pet.cfg
+            feats = cfg.get("features") or {}
+            if feats.get("memory_semantic", True):
+                return cfg
+            v = dict(cfg)
+            v["memory_embed_base"] = ""
+            v["memory_embed_key"] = ""
+            return v
+        except Exception:
+            return self.pet.cfg
+
+    def _digest_text(self):
+        """取层级摘要（长期印象）。失败返回空串，不影响对话。"""
+        try:
+            fn = getattr(self.pet, "digest_text", None)
+            return fn() if callable(fn) else ""
+        except Exception:
+            return ""
+
     def _current_user_query(self):
         """本轮用于记忆相关性匹配的用户问题（最近一条 user 消息）。"""
         try:
@@ -2268,9 +2096,6 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             log("[聊天] 插入开场白失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
 
-
-    def _rename_current(self):
-        self._rename_session(self.current_id)
 
 
     # ---------- 左栏收起/展开 ----------
@@ -2339,22 +2164,6 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         x = max(win.left(), x)
 
         menu.exec(QPoint(int(x), int(y)))
-
-    def _open_persona_dlg(self):
-        """人设编辑弹窗（复用设置窗口的人设控件与逻辑）。"""
-        try:
-            sw = self.pet.settings_window
-            if sw is None:
-                # 没开过设置窗口：临时建一个（不显示），用完销毁
-                from petcore.settings import SettingsWindow
-                sw = SettingsWindow(self.pet)
-                self.pet.settings_window = sw
-            dlg = PersonaDialog(self, sw)
-            dlg.exec()
-            self._refresh_model_label()
-        except Exception as ex:
-            log("[聊天] 打开人设失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
 
     def _open_dialog_params(self):
         """对话参数弹窗：上下文条数 / 温度 / Top P / 流式输出。"""
@@ -3260,9 +3069,6 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             log("[%s] %s 失败: %s: %s"
                 % (__name__, "_update_send_button", type(ex).__name__, ex),
                 logging.WARNING)
-
-    def _usage_placeholder(self):
-        return "输入 - · 输出 - · 缓存命中 -"
 
     # ---------- 附件：添加 / 移除 / 渲染缩略条 ----------
 

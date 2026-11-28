@@ -116,6 +116,11 @@ class PartnerSettingsPage:
         self._pt_stats = R['QLabel']("")
         self._pt_stats.setStyleSheet("color:#8a8f9c;font-size:11px;")
         _foot.addWidget(self._pt_stats, 1)
+        _lines = R['QPushButton']("台词…")
+        _lines.setFixedWidth(80)
+        _lines.setToolTip("查看 / 编辑按当前伙伴配置生成的台词池")
+        _lines.clicked.connect(self._pt_open_lines)
+        _foot.addWidget(_lines, 0)
         _save = R['QPushButton']("保存")
         _save.setFixedWidth(80)
         _save.clicked.connect(self._pt_save)
@@ -280,6 +285,20 @@ class PartnerSettingsPage:
             pass
 
     # ── 外部调用 ────────────────────────────────────────────────
+
+    def _pt_open_lines(self):
+        """打开台词查看 / 编辑（台词池按伙伴声音层生成）。"""
+        try:
+            from petcore.chat import LinesDialog
+            dlg = LinesDialog(self.app.main_pet, self.app)
+            dlg.exec()
+        except Exception as ex:
+            try:
+                R = self._settings_runtime
+                R['log']("[伙伴] 打开台词失败: %s: %s"
+                         % (type(ex).__name__, ex), R['logging'].WARNING)
+            except Exception:
+                pass
 
     def _pt_reload(self):
         """设置窗口刷新时重新载入。"""

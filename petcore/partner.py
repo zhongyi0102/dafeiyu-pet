@@ -257,31 +257,6 @@ def parse_legacy_persona(persona_text):
     return out
 
 
-def migrate_from_persona(persona_text, pet_name=""):
-    """把老的 persona 卡 + 老 partner 尽力拆成新的四层结构。
-
-    返回 (partner_dict, 说明文字)。
-    """
-    d = default_partner()
-    text = _as_str(persona_text)
-    extracted = []
-
-    if text:
-        parsed = parse_legacy_persona(text)
-        for k, v in parsed.items():
-            if v:
-                d[k] = v
-                extracted.append(k)
-
-    # 名字：优先 pet_name
-    name = _as_str(pet_name)
-    if name:
-        d["identity"]["name"] = name[:40]
-        extracted.append("name")
-
-    note = ("已提取：" + "、".join(extracted)) if extracted else "未提取到结构化字段"
-    return d, note
-
 
 def migrate_old_partner(old_partner, persona_text="", pet_name=""):
     """把旧 partner（含 drives）+ 旧 persona 合并迁移到新结构。
@@ -427,15 +402,6 @@ def render(partner, for_prompt=True, app_dir=None):
 
     return "\n\n".join(parts)
 
-
-def render_constitution(partner):
-    """只渲染宪法层（用于「她不能改的部分」的自检/校验）。"""
-    p = normalize(partner)
-    return render({
-        "identity": p["identity"],
-        "personality": p["personality"],
-        "bottom_lines": p["bottom_lines"],
-    })
 
 
 def stats(partner):
