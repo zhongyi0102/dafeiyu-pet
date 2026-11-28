@@ -235,6 +235,29 @@ class ProactiveDomain:
             self._app_runtime['log']("[主动] 跳过：%s" % reason)
             return
 
+        # ⑤.2 未回应静默（whalepal 13.3）
+        # 上次主动之后主人一直没互动 → 保持安静，直到主人先开口。
+        # 这一条独立于冷却：冷却过了也不发。
+        try:
+            if st.awaiting_reply():
+                self._app_runtime['log']("[主动] 上次主动后主人未回应，保持安静")
+                tracker.mark_fired()
+                return
+        except Exception:
+            pass
+
+        # ⑤.3 防独白（qq-bridge）
+        # 上一条主动消息之后没人接话，再开口就是对着空气自言自语。
+        try:
+            _last_fire = float(getattr(st, "last_fire_ts", 0) or 0)
+            _last_act = float(getattr(st, "last_user_act_ts", 0) or 0)
+            if _last_fire and _last_act and _last_act <= _last_fire + 0.5:
+                self._app_runtime['log']("[主动] 上一条是我说的且无人接话，避免独白")
+                tracker.mark_fired()
+                return
+        except Exception:
+            pass
+
         # ⑤.4 冲动引擎：决定「此刻她有多想开口」
         # 与 ⑤.5 的掷骰是两个独立过滤，任一不过就不请求模型。
         # 注意：这里只是「软触发」，care.pick_next 的七层保护已在上一步
@@ -427,10 +450,25 @@ class ProactiveDomain:
                 line = self._pro_fallback_line(welcome)
                 if line:
                     self.pro_active_say.emit(line, bool(welcome))
+                else:
+                    # 兜底池也空 → 这次什么都不说。
+                    # qq-bridge 的取舍：主动轮失败**不弹错误提示**，
+                    # 因为根本没人问过她，那句「出错了」只是噪音。
+                    try:
+                        self._pro_state.mark_fire("")
+                    except Exception:
+                        pass
                 return
             line = self._app_runtime['PRO'].clean_reply(text)
             if not line:
-                self._app_runtime['log']("[主动] 模型返回 SKIP（静默）")
+                # 判 SKIP：一个字都不发，但**照样消耗这次机会**
+                # （qq-bridge 的教训：不扣的话 SKIP 会变成「再来一次」，
+                #   每次检查都重新掷骰，开口频率直接失控）
+                self._app_runtime['log']("[主动] 模型返回 SKIP（静默，本次机会已消耗）")
+                try:
+                    self._pro_state.mark_fire("")
+                except Exception:
+                    pass
                 return
             # 防幻觉：书名号里的专有名词若不在观察/窗口信息里，重生成一次
             bad, words = self._app_runtime['PRO'].looks_hallucinated(line, user2)
@@ -454,7 +492,11 @@ class ProactiveDomain:
                             line = self._app_runtime['PRO'].strip_hallucinated(line2, _w2)
                             self._app_runtime['log']("[主动] 重试仍有幻觉，已做中性化处理")
                     else:
-                        self._app_runtime['log']("[主动] 重试返回 SKIP，本次不搭话")
+                        self._app_runtime['log']("[主动] 重试返回 SKIP，本次不搭话（机会已消耗）")
+                        try:
+                            self._pro_state.mark_fire("")
+                        except Exception:
+                            pass
                         return
                 else:
                     # 重试失败：保留原回复并中性化

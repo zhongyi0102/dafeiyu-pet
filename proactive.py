@@ -700,6 +700,9 @@ class RuntimeState:
         self.interval_mult = 1.0
         self.blocked_today = False
         self.recent = []
+        # 上次主动消息发出时，用户最后一次互动的时间戳。
+        # 用于判断「上次主动之后主人有没有理我」（whalepal 的未回应静默）。
+        self.last_user_act_ts = 0.0
         self.load()
 
     def load(self):
@@ -715,6 +718,7 @@ class RuntimeState:
             self.interval_mult = float(d.get("interval_mult") or 1.0)
             self.blocked_today = bool(d.get("blocked_today", False))
             self.recent = list(d.get("recent") or [])[-10:]
+            self.last_user_act_ts = float(d.get("last_user_act_ts") or 0.0)
         except Exception:
             pass
 
@@ -728,6 +732,7 @@ class RuntimeState:
                     "interval_mult": self.interval_mult,
                     "blocked_today": self.blocked_today,
                     "recent": self.recent[-10:],
+                    "last_user_act_ts": self.last_user_act_ts,
                 }, f, ensure_ascii=False)
         except Exception:
             pass
@@ -746,15 +751,56 @@ class RuntimeState:
     def mark_fire(self, line):
         self.last_fire_ts = time.time()
         self.used += 1
+        # 记录「这条主动消息发出时，最后一次用户互动是什么时候」。
+        # 用来判断「上次主动之后主人有没有理我」——
+        # whalepal 的做法：未回应就保持安静，直到主人先互动。
+        self.last_user_act_ts = self._last_user_act()
         if line:
             self.recent.append(line)
             self.recent = self.recent[-10:]
         self.save()
 
+    def _last_user_act(self):
+        """最近一次用户互动的时间戳（点她/拖她/发消息都算）。
+
+        没有可用信号时返回当前时间（等价于「刚刚有互动」，
+        避免因为取不到值而永久静默）。
+        """
+        try:
+            import proactive as _P
+            idle = float(_P.input_idle_seconds() or 0)
+            return time.time() - max(0.0, idle)
+        except Exception:
+            return time.time()
+
+    def awaiting_reply(self):
+        """上次主动之后主人一直没互动 → True。
+
+        whalepal 13.3：发出主动消息后 4 分钟内无互动算「未回应」，
+        补发一次后保持安静直到主人先互动。
+        这里简化成：**上次主动之后没有新的用户互动** 就一直算未回应。
+
+        判定用「互动时间是否晚于主动时间」：只要用户在那之后有任何
+        动作（点她 / 拖她 / 发消息），mark_clicked() 会把时间戳更新到
+        主动时间之后，本方法立刻转 False。
+        """
+        if not self.last_fire_ts:
+            return False
+        try:
+            act = float(getattr(self, "last_user_act_ts", 0.0) or 0.0)
+            if not act:
+                return False
+            # 严格大于：用户互动时间晚于主动时间 = 已回应
+            return act <= float(self.last_fire_ts)
+        except Exception:
+            return False
+
     def mark_clicked(self):
         """被点开 → 清零无视计数、缩短间隔。"""
         self.ignored_streak = 0
         self.interval_mult = 1.0
+        # 用户有互动了，未回应状态解除
+        self.last_user_act_ts = time.time()
         self.save()
 
     def mark_ignored(self):
