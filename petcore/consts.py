@@ -98,23 +98,42 @@ MAX_TOKENS_MIN = 200
 _LENGTH_LINE_RE = re.compile(r"每次回复控制在\s*\d+\s*字以内[^\n]*。?")
 
 
-def build_system_prompt(persona=None):
-    """人设 + 功能规则，拼成最终 system 正文（纯函数，便于测试）。
+def build_system_prompt(persona=None, partner=None):
+    """伙伴层 + 人设 + 功能规则，拼成最终 system 正文（纯函数，便于测试）。
 
-    回复长度完全由人设决定：
-    - 人设里想限制长度，自己写「每次回复控制在 N 字以内」
-    - 人设里没写，就不限制
-    程序不再追加或改写任何长度句，保证 system 内容只随人设变化，
-    前缀缓存稳定。
+    分层（照抄四层人格模型 + cognition-engine 的预算）：
+      partner  伙伴层：她是谁 / 主人画像 / 底线 / 自我认知（≤850 字）
+      persona  人设层：她怎么说话（≤600 字）
+      规则     功能规则
+
+    顺序固定，保证前缀缓存稳定：伙伴 → 人设 → 规则。
+
+    partner 参数可以是：
+      - dict（partner 配置，走 partner.render 渲染）
+      - None / 空（不加伙伴层，保持向后兼容）
     """
     base = (persona or "").strip()
     parts = []
+
+    # ① 伙伴层（在前，因为身份和底线优先级最高）
+    if partner:
+        try:
+            from petcore import partner as _PT
+            _ptext = _PT.render(partner).strip()
+            if _ptext:
+                parts.append(_ptext)
+        except Exception:
+            pass
+
+    # ② 人设层
     if base:
         parts.append(base)
-    # 功能规则（人设里没写过才加）
-    if PERSONA_FUNC_RULES and PERSONA_FUNC_RULES not in base:
+
+    # ③ 功能规则（人设里没写过才加）
+    _joined = "\n".join(parts)
+    if PERSONA_FUNC_RULES and PERSONA_FUNC_RULES not in _joined:
         parts.append(PERSONA_FUNC_RULES)
-    return "\n".join(parts)
+    return "\n\n".join(parts)
 
 
 def persona_from_cfg(cfg):
@@ -3126,6 +3145,9 @@ def default_config():
         "max_tokens": MAX_TOKENS_DEFAULT,
         "persona": "",          # 空 = 无风格（台词用中性池）
         "pet_name": PET_NAME_DEFAULT,   # 显示名（聊天窗口顶栏可双击改）
+        # 伙伴层：她是谁 / 主人画像 / 底线 / 驱动权重 / 自我认知
+        # 与人设分开（人设管「怎么说话」，伙伴管「是谁」）
+        "partner": {},
     "persona_greeting": "", # 角色卡带来的开场白（新对话第一条）
     "history_msg_limit": 20,        # 上下文消息条数上限
     "temperature": None,            # 温度（None = 不传，用 API 默认）
@@ -3635,6 +3657,15 @@ def migrate_and_validate(raw):
         _vam = ls.get("vision_active_model")
         if isinstance(_vam, str):
             cfg["look_screen"]["vision_active_model"] = _vam[:200]
+
+    # ── 伙伴层（她是谁）────────────────────────────────────────
+    # 结构由 petcore.partner 校验，这里原样保留。不保留的话每次启动
+    # 会被 default_config() 重建为空 dict，用户填的画像就丢了。
+    _pt = raw.get("partner")
+    if isinstance(_pt, dict):
+        cfg["partner"] = _pt
+    elif _pt is not None:
+        issues.append("partner")
 
 
     # look_screen.vision_system（识别规则，字符串，空则回落默认）

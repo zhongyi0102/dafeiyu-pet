@@ -162,9 +162,26 @@ class ChatRequestDomain:
         self._set_usage_label("")
         self._finish_busy()
 
+    def _partner_cfg(self):
+        """取伙伴层配置（未配置时返回 None，保持向后兼容）。"""
+        try:
+            raw = self.pet.cfg.get("partner")
+            if not raw:
+                return None
+            from petcore import partner as _PT
+            p = _PT.normalize(raw)
+            # 全空就别加进 prompt，免得输出空段
+            if (not p["identity"].get("name") and not p["identity"].get("nature")
+                    and not p["user_profile"] and not p["self_model"]):
+                return None
+            return p
+        except Exception:
+            return None
+
     def _estimate_tokens(self):
         _persona = self._chat_runtime['persona_from_cfg'](self.pet.cfg)
-        total = len(self._chat_runtime['build_system_prompt'](_persona)) + len(self.summary)
+        total = len(self._chat_runtime['build_system_prompt'](
+            _persona, self._partner_cfg())) + len(self.summary)
         for m in self.messages[self.summarized_upto:]:
             total += len(m.get("content") or "")
         return int(total / 1.6)
@@ -174,10 +191,11 @@ class ChatRequestDomain:
                 self._estimate_tokens() > self._chat_runtime['CONTEXT_LIMIT_TOKENS'] * 0.7)
 
     def _build_request_messages(self):
-        # 开头永远是同一段 system（人设 + 功能规则 + 长期记忆）。
-        # 回复长短由人设决定：人设不变则 system 恒定 → 前缀缓存稳定。
+        # 开头永远是同一段 system（伙伴 + 人设 + 功能规则 + 长期记忆）。
+        # 伙伴层和人设不变则 system 恒定 → 前缀缓存稳定。
         persona = self._chat_runtime['persona_from_cfg'](self.pet.cfg)
-        sys_text = self._chat_runtime['build_system_prompt'](persona)
+        sys_text = self._chat_runtime['build_system_prompt'](
+            persona, self._partner_cfg())
         # 唱歌场景：**联网搜真实歌词**，搜到就直接用（跳过模型）
         # 搜不到才回退到"让模型写歌词"
         self._sing_lyrics = None
