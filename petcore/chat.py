@@ -1644,7 +1644,12 @@ class ColorCard(QWidget):
 
 
 class TimeDivider(QWidget):
-    """时间分隔线：—— 今天 14:32 ——（居中灰字）。"""
+    """时间分隔线：—— 今天 14:32 ——（居中灰字）。
+
+    截图问题：原来的颜色 #a8aebb / #e3e7f0 太淡，几乎看不见。
+    改用 objectName + QSS，颜色跟随主题的 sub / border，
+    保证亮色暗色都有足够对比度。
+    """
 
     def __init__(self, ts):
         super().__init__()
@@ -1653,13 +1658,13 @@ class TimeDivider(QWidget):
         lay.setContentsMargins(0, 10, 0, 10)
         lay.setSpacing(8)
         left = QFrame()
+        left.setObjectName("TimeDividerLine")
         left.setFrameShape(QFrame.Shape.HLine)
-        left.setStyleSheet("color:#e3e7f0;")
         right = QFrame()
+        right.setObjectName("TimeDividerLine")
         right.setFrameShape(QFrame.Shape.HLine)
-        right.setStyleSheet("color:#e3e7f0;")
         label = QLabel(_fmt_time(ts))
-        label.setStyleSheet("color:#a8aebb;font-size:11px;")
+        label.setObjectName("TimeDividerLabel")
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(left, 1)
         lay.addWidget(label, 0)
@@ -1980,6 +1985,8 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self.setAcceptDrops(True)
 
         # 底部行：用量文字（独立一行，参考图样式）
+        # 截图问题：字号小、颜色淡、贴窗口边缘。这里给最小高度 + 左右留白，
+        # 颜色在 QSS 的 #UsageLabel 里用主题 sub 色（不再用更淡的 fg_disabled）。
         self.token_label = QLabel("")
         self.token_label.setObjectName("UsageLabel")
         self.token_label.setToolTip(self._usage_tooltip())
@@ -1987,8 +1994,14 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
                                        QSizePolicy.Policy.Preferred)
         self.token_label.setAlignment(Qt.AlignmentFlag.AlignRight
                                       | Qt.AlignmentFlag.AlignVCenter)
+        self.token_label.setMinimumHeight(18)
+        self.token_label.setContentsMargins(SPACE[2], 0, SPACE[2], 0)
         self.token_label.setVisible(False)   # 没有用量数据时整行隐藏
-        rlay.addWidget(self.token_label)
+        _ulrow = QHBoxLayout()
+        _ulrow.setContentsMargins(SPACE[2], 0, SPACE[2], SPACE[1])
+        _ulrow.addStretch(1)
+        _ulrow.addWidget(self.token_label)
+        rlay.addLayout(_ulrow)
 
         # 兼容旧代码里的"生成中禁用"引用（清空按钮已移到设置菜单，这里用动作代替）
         self.clear_btn = None
@@ -2888,8 +2901,11 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             h.addStretch(1)
             h.addWidget(b)
         elif role == "assistant":
+            # 消息合并：连续同发送者且 5 分钟内，不重复显示头像（占位留白）
+            # 参考 workadventure #5682 的 5-minute threshold
+            _grouped = self._is_grouped_with_prev(role, ts)
             av = QLabel()
-            if self._avatar_small and not self._avatar_small.isNull():
+            if not _grouped and self._avatar_small and not self._avatar_small.isNull():
                 av.setPixmap(self._avatar_small)
             av.setFixedSize(CHAT_AVATAR_SIZE, CHAT_AVATAR_SIZE)
             av.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -2908,6 +2924,8 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
                 self.msg_layout.count() - 1, TimeDivider(ts))
         if ts:
             self._last_msg_ts = ts
+        # 记录「上一条是谁发的」，供下一条判断是否合并
+        self._last_role = role
         self.msg_layout.insertWidget(self.msg_layout.count() - 1, wrap)
         self._update_empty_state()
         if role == "user":
@@ -2916,6 +2934,25 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         else:
             self._scroll_bottom_if_follow()
         return b
+
+    def _is_grouped_with_prev(self, role, ts):
+        """这条消息是否该与上一条合并（不重复头像）。
+
+        规则（workadventure #5682 的 5 分钟阈值）：
+          - 上一条是同角色
+          - 且时间差 < 5 分钟
+        首条、换角色、超时都算新组。
+        """
+        try:
+            prev_role = getattr(self, "_last_role", None)
+            if prev_role != role:
+                return False
+            prev_ts = getattr(self, "_last_msg_ts", None)
+            if ts is None or prev_ts is None:
+                return False
+            return (float(ts) - float(prev_ts)) < 300.0
+        except Exception:
+            return False
 
     def _remove_bubble(self, b):
         if b is None:
@@ -3270,19 +3307,25 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         if usage:
             self.pet.add_usage(usage)
             denom = hit + miss
-            rate = ("%.1f%%" % (hit / denom * 100.0)) if denom else "-"
+            # 命中率只在**真的有缓存命中**时才显示。
+            # 0% 也是「没命中」，显示出来没意义（截图里那个「命中 -」就是这个坑）。
+            rate = ("%.1f%%" % (hit / denom * 100.0)) if (denom and hit > 0) else ""
             if prompt or comp:
-                # 参考图样式：本会话 ¥金额 · 命中 x% · 输入 · 缓存 · 输出
-                # 余额（若已查询过）也并进来，避免侧栏与用量行两套账
-                _bal = self._balance_short()
-                _parts = ["本会话 ¥%.4f" % self._session_cost(),
-                          "命中 %s" % rate,
-                          "输入 %s" % self._fmt_tokens(prompt),
-                          "缓存 %s" % self._fmt_tokens(hit),
-                          "输出 %s" % self._fmt_tokens(comp)]
-                if _bal:
-                    _parts.append("余额 %s" % _bal)
+                # 底部状态行：只显示**有值的项**，空值不占位（截图里「命中 -」就是空占位）。
+                # 余额单独一段，用不同视觉权重（它和 token 不是一回事）。
+                _parts = ["本会话 ¥%.4f" % self._session_cost()]
+                if rate:
+                    _parts.append("命中 %s" % rate)
+                if prompt:
+                    _parts.append("输入 %s" % self._fmt_tokens(prompt))
+                if hit:
+                    _parts.append("缓存 %s" % self._fmt_tokens(hit))
+                if comp:
+                    _parts.append("输出 %s" % self._fmt_tokens(comp))
                 line = " · ".join(_parts)
+                _bal = self._balance_short()
+                if _bal:
+                    line += "　｜　余额 %s" % _bal
             else:
                 line = ""
         else:

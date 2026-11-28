@@ -1880,8 +1880,15 @@ def chat_qss(t):
         border-radius: 6px; padding: 2px 6px;
     }
     QLabel#TopBarSub {
-        font-size: 11.5px; color: #a3abbb;
+        font-size: 11.5px; color: %(sub)s;
         background: transparent;
+    }
+    QLabel#TimeDividerLabel {
+        color: %(sub)s; font-size: 11px;
+        background: transparent;
+    }
+    QFrame#TimeDividerLine {
+        background: %(border)s; border: none;
     }
     QPushButton#NewChatBtn {
         background: %(accent)s; color: %(accent_fg)s; border: 1px solid %(accent)s;
