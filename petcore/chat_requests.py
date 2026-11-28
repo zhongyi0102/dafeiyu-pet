@@ -181,7 +181,7 @@ class ChatRequestDomain:
     def _estimate_tokens(self):
         _persona = self._chat_runtime['persona_from_cfg'](self.pet.cfg)
         total = len(self._chat_runtime['build_system_prompt'](
-            _persona, self._partner_cfg())) + len(self.summary)
+            _persona, self._partner_cfg(), app_dir=self._chat_runtime['APP_DIR'])) + len(self.summary)
         for m in self.messages[self.summarized_upto:]:
             total += len(m.get("content") or "")
         return int(total / 1.6)
@@ -195,7 +195,7 @@ class ChatRequestDomain:
         # 伙伴层和人设不变则 system 恒定 → 前缀缓存稳定。
         persona = self._chat_runtime['persona_from_cfg'](self.pet.cfg)
         sys_text = self._chat_runtime['build_system_prompt'](
-            persona, self._partner_cfg())
+            persona, self._partner_cfg(), app_dir=self._chat_runtime['APP_DIR'])
         # 唱歌场景：**联网搜真实歌词**，搜到就直接用（跳过模型）
         # 搜不到才回退到"让模型写歌词"
         self._sing_lyrics = None
@@ -560,6 +560,12 @@ class ChatRequestDomain:
         #   所以能覆盖掉 work_ok）
         try:
             self.pet._mood_action(_turn_user, full)
+        except Exception:
+            pass
+        # 自我认知：每 N 轮在后台跑一次反思（不阻塞对话）
+        try:
+            if hasattr(self.pet, "self_on_turn"):
+                self.pet.self_on_turn()
         except Exception:
             pass
 

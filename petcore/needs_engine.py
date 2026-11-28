@@ -166,12 +166,78 @@ class NeedsEngine:
         self.social = 0.0
         self.curious = _clamp01(self.curious * 0.5)
 
+    # ── 权重配置（原 partner.drives 的落点）──────────────────────
+    #
+    # 原来 partner.drives 定义了 4 维（relatedness/curiosity/play/meaning），
+    # 但 needs_engine 用的是另一套硬编码 3 维（W_MISS/W_SOCIAL/W_CURIOUS），
+    # 两套各说各的，配了等于没配。
+    #
+    # 现在把 drives 移到这里：4 维映射到 3 维（play/meaning 并入 curiosity，
+    # 因为「想尝试」和「想理解自己」在桌宠场景里都表现为「好奇」）。
+
+    def set_weights(self, drives):
+        """从驱动配置设置权重。drives 为空则回落默认。
+
+        drives 形如：
+          {"relatedness": 0.45, "curiosity": 0.30, "play": 0.15, "meaning": 0.10}
+        """
+        try:
+            if not isinstance(drives, dict) or not drives:
+                self._w_miss = None
+                self._w_social = None
+                self._w_curious = None
+                return
+            rel = float(drives.get("relatedness", 0.45))
+            cur = float(drives.get("curiosity", 0.30))
+            play = float(drives.get("play", 0.15))
+            mean = float(drives.get("meaning", 0.10))
+            rel = max(0.0, min(1.0, rel))
+            cur = max(0.0, min(1.0, cur))
+            play = max(0.0, min(1.0, play))
+            mean = max(0.0, min(1.0, mean))
+            # relatedness 拆给「想念」和「社交」（想念多一点）
+            self._w_miss = rel * 0.625          # 0.45 → 0.28
+            self._w_social = rel * 0.375        # 0.45 → 0.17
+            # curiosity + play + meaning 都归「好奇」。
+            # 注意：原硬编码是 0.5/0.3/0.2，若直接按 4 维归一化，
+            # 默认配置会算出 curious=0.55，明显改变现有行为。
+            # 所以这里给好奇一个 0.4 的缩放，让默认配置落在
+            # miss≈0.42 / social≈0.25 / curious≈0.33，与原值量级接近。
+            self._w_curious = (cur + play + mean) * 0.4
+            # 归一化，保证三者加起来是 1（和原来 0.5/0.3/0.2 的量级一致）
+            total = self._w_miss + self._w_social + self._w_curious
+            if total > 0:
+                self._w_miss /= total
+                self._w_social /= total
+                self._w_curious /= total
+        except Exception:
+            self._w_miss = None
+            self._w_social = None
+            self._w_curious = None
+
+    def weights(self):
+        """当前生效的权重（调试/设置页显示用）。"""
+        _wm = getattr(self, "_w_miss", None)
+        _ws = getattr(self, "_w_social", None)
+        _wc = getattr(self, "_w_curious", None)
+        return {
+            "miss": W_MISS if _wm is None else round(_wm, 3),
+            "social": W_SOCIAL if _ws is None else round(_ws, 3),
+            "curious": W_CURIOUS if _wc is None else round(_wc, 3),
+        }
+
     # ── 内部：算净冲动 ────────────────────────────────────────────
 
     def _impulse(self, now, peer_active, quiet):
-        raw = (W_MISS * self.miss
-               + W_SOCIAL * self.social
-               + W_CURIOUS * self.curious)
+        # 权重可配置（原为模块常量）。默认仍是 0.5/0.3/0.2，
+        # 由 set_weights() 从 partner 的驱动配置写入。
+        _wm = getattr(self, "_w_miss", None)
+        _ws = getattr(self, "_w_social", None)
+        _wc = getattr(self, "_w_curious", None)
+        wm = W_MISS if _wm is None else _wm
+        ws = W_SOCIAL if _ws is None else _ws
+        wc = W_CURIOUS if _wc is None else _wc
+        raw = (wm * self.miss + ws * self.social + wc * self.curious)
 
         suppression = 0.0
         if self._last_self_spoke is not None:

@@ -32,6 +32,20 @@ class ProactiveDomain:
             eng = self._pro_needs()
             now = self._app_runtime['time'].time()
 
+            # 把 partner 的驱动配置写进引擎（原 partner.drives 的落点）。
+            # 每次 tick 同步一次，用户改配置后立即生效。
+            try:
+                _pt = self.cfg.get("partner") or {}
+                _dr = _pt.get("drives") if isinstance(_pt, dict) else None
+                if _dr:
+                    eng.set_weights(_dr)
+                else:
+                    # drives 已移出 partner，改从 proactive_ai.drives 取
+                    _dr2 = cfg.get("drives") if isinstance(cfg, dict) else None
+                    eng.set_weights(_dr2)
+            except Exception:
+                pass
+
             # 用户最近一次互动（点击/拖拽/聊天/喂食），作为「想念」的满足信号
             pet = getattr(self, "main_pet", None)
             last_interact = float(getattr(pet, "last_interact", 0) or 0)
@@ -379,6 +393,21 @@ class ProactiveDomain:
             {"role": "user", "content": merged_user},
         ]
 
+    def _pro_partner(self):
+        """取伙伴层配置（主动搭话用）。
+
+        主动说话时也要知道自己是谁 —— 原来 system 里只有人设和任务规则，
+        没有身份和底线。
+        """
+        try:
+            raw = self.cfg.get("partner")
+            if not raw:
+                return None
+            from petcore import partner as _PT
+            return _PT.normalize(raw)
+        except Exception:
+            return None
+
     def _pro_core_memories(self):
         """取核心记忆（手动记忆 + ★ 核心），供主动搭话当引子。
 
@@ -481,14 +510,19 @@ class ProactiveDomain:
             return
         st = self._pro_state
         recent = list(getattr(st, "recent", []) or [])
+        # 伙伴层：主动搭话也要知道自己是谁（身份/底线/性格/声音）
+        _pt = self._pro_partner()
         if welcome:
             system, user = self._app_runtime['PRO'].build_welcome_messages(
-                cfg, info, recent, persona=self._app_runtime['persona_from_cfg'](self.cfg))
+                cfg, info, recent,
+                persona=self._app_runtime['persona_from_cfg'](self.cfg),
+                partner=_pt)
         else:
             system, user = self._app_runtime['PRO'].build_messages(
                 cfg, info, idle_sec, recent,
                 persona=self._app_runtime['persona_from_cfg'](self.cfg),
-                memories=self._pro_core_memories())
+                memories=self._pro_core_memories(),
+                partner=_pt)
 
         # 截图观察（聊天场景/黑名单在 _proactive_tick 的本地过滤已拦，
         # 这里再兜底一次：微信/QQ 等聊天进程不发截图）

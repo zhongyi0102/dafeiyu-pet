@@ -84,6 +84,9 @@ class CollapsibleSection(QWidget):
       - 收起只隐藏内容，不影响内部控件的读写
       - 状态小字由外部通过 set_state() 更新
       - 展开状态可持久化（由外部读写配置）
+
+    样式（P1-4）：颜色取自 _CHAT_THEME，支持 Light / Dark；
+    间距/圆角/字号取自 P0 Primitive Tokens（SPACE / RADIUS / FONT_SIZE）。
     """
 
     toggled = Signal(bool)   # True=展开
@@ -104,7 +107,8 @@ class CollapsibleSection(QWidget):
         self._expanded = bool(expanded)
         self._title_text = title
         self._state_text = ""
-        self._state_color = "#8a8f9c"
+        # 默认状态色 = 主题的次要文字色（不再硬编码 #8a8f9c）
+        self._state_color = self._theme_color("sub", "#8a8f9c")
         self._summary_text = ""
 
         outer = QVBoxLayout(self)
@@ -113,31 +117,28 @@ class CollapsibleSection(QWidget):
 
         # ---- 标题行（整行可点）----
         self._header = QPushButton()
+        self._header.setObjectName("SectionHeader")
         self._header.setCheckable(False)
         self._header.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._header.setStyleSheet(
-            "QPushButton{border:none;background:transparent;text-align:left;"
-            "padding:6px 2px;}")
         self._header.clicked.connect(self.toggle)
         self._header.setToolTip("点击展开 / 收起")
+        # 悬停高亮用 objectName 伪类，避免每次 hover 改样式字符串
+        self._apply_header_qss()
 
         hrow = QHBoxLayout(self._header)
-        hrow.setContentsMargins(2, 0, 8, 0)
-        hrow.setSpacing(6)
+        hrow.setContentsMargins(SPACE[0.5], 0, SPACE[2], 0)
+        hrow.setSpacing(SPACE[1] + SPACE[0.5])   # 4+2=6，与原值一致
         self._arrow = QLabel("▾")
-        self._arrow.setStyleSheet("color:#5a6070;font-size:12px;")
-        self._arrow.setFixedWidth(12)
+        self._arrow.setFixedWidth(SPACE[3])
         hrow.addWidget(self._arrow, 0, Qt.AlignmentFlag.AlignVCenter)
         self._title_lab = QLabel(title)
         f = QFont()
-        f.setPointSize(11)
+        f.setPixelSize(FONT_SIZE["xs"])
         f.setBold(True)
         self._title_lab.setFont(f)
-        self._title_lab.setStyleSheet("color:#2f3542;")
         hrow.addWidget(self._title_lab, 0, Qt.AlignmentFlag.AlignVCenter)
         hrow.addStretch(1)
         self._state_lab = QLabel("")
-        self._state_lab.setStyleSheet("color:#8a8f9c;font-size:11px;")
         hrow.addWidget(self._state_lab, 0, Qt.AlignmentFlag.AlignVCenter)
         outer.addWidget(self._header)
 
@@ -145,10 +146,61 @@ class CollapsibleSection(QWidget):
         self.body = QWidget()
         self.body_layout = QVBoxLayout(self.body)
         self.body_layout.setContentsMargins(0, 0, 0, 0)
-        self.body_layout.setSpacing(6)
+        self.body_layout.setSpacing(SPACE[1] + SPACE[0.5])  # 4+2=6，与原值一致
         outer.addWidget(self.body)
 
         self._apply_visibility()
+
+    # ---------- 主题 ----------
+    @staticmethod
+    def _theme():
+        """取当前主题字典；settings 通过 consts 的 * 导入拿到 _CHAT_THEME。"""
+        try:
+            return _CHAT_THEME or {}
+        except Exception:
+            return {}
+
+    def _theme_color(self, key, fallback):
+        """从主题取色，缺键回落。"""
+        try:
+            return self._theme().get(key, fallback)
+        except Exception:
+            return fallback
+
+    def _apply_header_qss(self):
+        """标题行 QSS：透明底 + 圆角 + hover / pressed 反馈。"""
+        fg = self._theme_color("fg", "#2c3040")
+        focus_bg = self._theme_color("focus_bg", "#eef0fd")
+        border = self._theme_color("border", "#e4e7ef")
+        r = RADIUS["md"]
+        px_y = SPACE[1] + SPACE[0.5]   # 4+2=6，与原 padding 一致
+        px_x = SPACE[0.5]
+        fs = FONT_SIZE["sm"]
+        self._header.setStyleSheet(
+            "QPushButton#SectionHeader {"
+            "  border:none; background:transparent; text-align:left;"
+            "  padding:%(py)dpx %(px)dpx;"
+            "  border-radius:%(r)dpx;"
+            "  color:%(fg)s; font-size:%(fs)dpx;"
+            "}"
+            "QPushButton#SectionHeader:hover {"
+            "  background:%(hover)s;"
+            "}"
+            "QPushButton#SectionHeader:pressed {"
+            "  background:%(border)s;"
+            "}"
+            % {"py": px_y, "px": px_x, "r": r, "fg": fg,
+               "fs": fs, "hover": focus_bg, "border": border})
+
+    def _refresh_labels(self):
+        """箭头 / 标题 / 状态小字配色（跟随主题）。"""
+        arrow_fg = self._theme_color("sub", "#5a6070")
+        title_fg = self._theme_color("fg", "#2f3542")
+        self._arrow.setStyleSheet(
+            "color:%s;font-size:%dpx;" % (arrow_fg, FONT_SIZE["xs"]))
+        self._title_lab.setStyleSheet("color:%s;" % title_fg)
+        self._state_lab.setStyleSheet(
+            "color:%s;font-size:%dpx;" % (self._state_color, FONT_SIZE["2xs"]))
 
     # ---------- 对外 ----------
     def body_add(self, w):
@@ -197,16 +249,21 @@ class CollapsibleSection(QWidget):
             self._state_lab.setText(self._summary_text)
         else:
             self._state_lab.setText(self._state_text)
-        self._state_lab.setStyleSheet(
-            "color:%s;font-size:11px;" % self._state_color)
-
+        self._refresh_labels()
 
     def set_state(self, text, color="#8a8f9c"):
-        """标题行右侧状态小字（展开时显示）。"""
-        self._state_text = text or ""
-        self._state_color = color
-        self._refresh_header_tail()
+        """标题行右侧状态小字（展开时显示）。
 
+        color 传 None 或省略时用主题的 sub 色；调用方仍可传具体色值
+        （如成功绿 / 警告金），保持向后兼容。
+        """
+        self._state_text = text or ""
+        if color is None or color == "#8a8f9c":
+            # 旧的默认值 #8a8f9c 自动升级为当前主题的次要文字色
+            self._state_color = self._theme_color("sub", "#8a8f9c")
+        else:
+            self._state_color = color
+        self._refresh_header_tail()
 
     def _apply_visibility(self):
         self._arrow.setText("▾" if self._expanded else "▸")
@@ -448,6 +505,7 @@ class ReminderTabs(QTabWidget):
         self.fit_content()
 
 
+from petcore.settings_partner import PartnerSettingsPage
 from petcore.settings_chat import ChatSettingsPage
 from petcore.settings_vision import VisionSettingsPage
 from petcore.settings_persona import PersonaSettingsPage
@@ -456,7 +514,7 @@ from petcore.settings_pet_motion import PetMotionSettingsPage
 from petcore.settings_services import ServiceSettingsPages
 from petcore.settings_general import GeneralSettingsPage
 
-class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, ProactiveSettingsPage, PetMotionSettingsPage, ServiceSettingsPages, GeneralSettingsPage, QDialog):
+class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, ProactiveSettingsPage, PetMotionSettingsPage, ServiceSettingsPages, GeneralSettingsPage, QDialog):
     """统一设置窗口：左侧分页，右侧内容。所有入口都从这里进（右键「设置…」/ 托盘）。"""
 
     # 主动搭话测试结果回主线程（worker 线程只 emit）
@@ -469,6 +527,7 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         ("pet", "宠物"),
         ("motion", "物理·动画"),
         ("reminder", "提醒"),
+        ("partner", "伙伴"),
         ("chat", "聊天"),
         ("vision", "视觉"),
         ("proactive", "主动搭话"),
@@ -491,21 +550,9 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         # 恢复上次的位置/尺寸（多屏安全，不合法则居中 820x600）
         restore_window_geometry(app.cfg, "win_settings", self, 820, 600,
                                 min_w=760, min_h=560)
-        # 说明图标样式：挂窗口级，所有页面的 i 按钮都生效
-        self.setStyleSheet(
-            "QPushButton#DialogInfoBtn {"
-            "  background: #e3e8f0; color: #5a6376;"
-            "  border: 1px solid #d3dae6; border-radius: 9px;"
-            "  font-size: 12px; font-weight: 700; padding: 0 0 1px 0;"
-            "  font-family: 'Segoe UI', 'Microsoft YaHei UI';"
-            "}"
-            "QPushButton#DialogInfoBtn:hover {"
-            "  background: #5686fe; color: #ffffff;"
-            "  border-color: #5686fe;"
-            "}"
-            "QPushButton#DialogInfoBtn:pressed {"
-            "  background: #3f6fe8; border-color: #3f6fe8;"
-            "}")
+        # P2-1：应用全局基础控件 QSS（theme_qss）+ 窗口专属规则。
+        # theme_qss 不含 objectName 选择器，不会覆盖下面的 #DialogInfoBtn。
+        self._apply_window_qss()
         self._init_persona_widgets()
         self._build_ui()
         # 视觉识别的跨线程信号（替代在线程里用 QTimer.singleShot）
@@ -533,6 +580,116 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
             pass
         self.app.state.reminder_changed.connect(self._on_reminder_state_changed)
 
+    def _theme(self):
+        """取当前主题字典（P2-1：设置窗口统一的取色入口）。"""
+        try:
+            return _CHAT_THEME or {}
+        except Exception:
+            return {}
+
+    def _apply_window_qss(self):
+        """窗口级样式：theme_qss（基础控件） + 设置窗口专属规则。
+
+        P2-1：与聊天窗口共用同一套设计系统。
+        theme_qss 只含基础控件选择器，不含 objectName，
+        因此不会覆盖下方的 #DialogInfoBtn / #SettingsNav 等专属规则。
+        """
+        try:
+            t = _CHAT_THEME or {}
+        except Exception:
+            t = {}
+        if not t:
+            try:
+                t = CHAT_THEME_LIGHT
+            except Exception:
+                t = {}
+        # 语义色（带回落）
+        sub = t.get("sub", "#8a8f9c")
+        accent = t.get("accent", "#5686fe")
+        accent_fg = t.get("accent_fg", "#ffffff")
+        accent_hover = t.get("accent_hover", accent)
+        card = t.get("card", "#ffffff")
+        border = t.get("border", "#e4e7ef")
+        focus_bg = t.get("focus_bg", t.get("secondary_bg", "#eef0fd"))
+        fg = t.get("fg", "#2c3040")
+        # Token
+        r_lg = RADIUS["lg"]
+        r_md = RADIUS["md"]
+        fs_xs = FONT_SIZE["xs"]
+        px_1 = SPACE[1]
+        px_2 = SPACE[2]
+
+        own = (
+            # ---- 说明图标 i（窗口级，所有页生效）----
+            "QPushButton#DialogInfoBtn {"
+            "  background: %(focus_bg)s; color: %(sub)s;"
+            "  border: 1px solid %(border)s; border-radius: %(r_lg)dpx;"
+            "  font-size: %(fs_xs)dpx; font-weight: 700; padding: 0 0 1px 0;"
+            "  font-family: 'Segoe UI', 'Microsoft YaHei UI';"
+            "}"
+            "QPushButton#DialogInfoBtn:hover {"
+            "  background: %(accent)s; color: %(accent_fg)s;"
+            "  border-color: %(accent)s;"
+            "}"
+            "QPushButton#DialogInfoBtn:pressed {"
+            "  background: %(accent_hover)s; border-color: %(accent_hover)s;"
+            "}"
+            # ---- 左侧导航列表 ----
+            "QListWidget#SettingsNav {"
+            "  background: %(card)s; color: %(fg)s;"
+            "  border: 1px solid %(border)s; border-radius: %(r_lg)dpx;"
+            "  padding: %(px_1)dpx; outline: none;"
+            "}"
+            "QListWidget#SettingsNav::item {"
+            "  padding: %(px_2)dpx; border-radius: %(r_md)dpx;"
+            "  color: %(fg)s;"
+            "}"
+            "QListWidget#SettingsNav::item:hover { background: %(focus_bg)s; }"
+            "QListWidget#SettingsNav::item:selected {"
+            "  background: %(accent)s; color: %(accent_fg)s;"
+            "}"
+            # ---- 滑块（P2-2-3：theme_qss 未覆盖，设置窗口自己补）----
+            "QSlider::groove:horizontal {"
+            "  height: %(groove_h)dpx; background: %(border)s;"
+            "  border-radius: %(groove_r)dpx;"
+            "}"
+            "QSlider::sub-page:horizontal {"
+            "  background: %(accent)s; border-radius: %(groove_r)dpx;"
+            "}"
+            "QSlider::handle:horizontal {"
+            "  background: %(card)s; border: 2px solid %(accent)s;"
+            "  width: %(handle_w)dpx; height: %(handle_h)dpx;"
+            "  margin: -%(handle_margin)dpx 0; border-radius: %(handle_r)dpx;"
+            "}"
+            "QSlider::handle:horizontal:hover {"
+            "  background: %(accent)s; border-color: %(accent)s;"
+            "}"
+            "QSlider::handle:horizontal:pressed {"
+            "  background: %(accent_hover)s; border-color: %(accent_hover)s;"
+            "}"
+            "QSlider::groove:horizontal:disabled { background: %(bg_disabled)s; }"
+            "QSlider::sub-page:horizontal:disabled { background: %(fg_disabled)s; }"
+            "QSlider::handle:horizontal:disabled {"
+            "  background: %(bg_disabled)s; border-color: %(border)s;"
+            "}"
+        ) % {
+            "sub": sub, "accent": accent, "accent_fg": accent_fg,
+            "accent_hover": accent_hover, "card": card, "border": border,
+            "focus_bg": focus_bg, "fg": fg,
+            "bg_disabled": t.get("bg_disabled", t.get("secondary_bg", "#f2f4f8")),
+            "fg_disabled": t.get("fg_disabled", sub),
+            "r_lg": r_lg, "r_md": r_md, "fs_xs": fs_xs,
+            "px_1": px_1, "px_2": px_2,
+            "groove_h": 6, "groove_r": 3,
+            "handle_w": 16, "handle_h": 16, "handle_r": 8,
+            "handle_margin": 5,
+        }
+        try:
+            base = theme_qss(t) if callable(globals().get("theme_qss")) else ""
+        except Exception:
+            base = ""
+        self.setStyleSheet((base or "") + "\n" + own)
+
     def _remember_geometry(self):
         """记住窗口位置/尺寸（closeEvent / hideEvent 共用）。"""
         try:
@@ -552,11 +709,9 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         root.setSpacing(10)
 
         self.list = QListWidget(self)
+        # P2-1：样式由 _apply_window_qss 的 QListWidget#SettingsNav 提供
+        self.list.setObjectName("SettingsNav")
         self.list.setFixedWidth(132)
-        self.list.setStyleSheet(
-            "QListWidget{border:1px solid #dfe3ec;border-radius:8px;padding:4px;}"
-            "QListWidget::item{padding:7px 8px;border-radius:6px;}"
-            "QListWidget::item:selected{background:#5686fe;color:white;}")
         for key, label in self.PAGES:
             self.list.addItem(label)
         self.list.currentRowChanged.connect(self._on_page_changed)
@@ -607,6 +762,7 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         self._build_pet_page(self._pages["pet"])
         self._build_motion_page(self._pages["motion"])
         self._build_reminder_page(self._pages["reminder"])
+        self._build_partner_page(self._pages["partner"])
         self._build_chat_page(self._pages["chat"])
         self._build_vision_page(self._pages["vision"])
         self._build_proactive_page(self._pages["proactive"])
@@ -667,16 +823,23 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         return True  # 尚未迁移的旧回调返回None，保留兼容，不猜已落盘。
 
     def _title(self, lay, text, desc=None):
-        """页面标题。desc 不为空时，改为标题行右侧的可点击 i 图标。"""
+        """页面标题。desc 不为空时，改为标题行右侧的可点击 i 图标。
+
+        P2-1：字号用 FONT_SIZE Token（像素制，与聊天窗口一致），
+        颜色走主题 fg，不再硬编码。
+        """
+        t = self._theme()
+        title_fg = t.get("fg", "#2c3040")
         if desc:
             row = QHBoxLayout()
             row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(6)
+            row.setSpacing(SPACE[1] + SPACE[0.5])
             lab = QLabel(text)
             f = QFont()
-            f.setPointSize(11)
+            f.setPixelSize(FONT_SIZE["sm"])
             f.setBold(True)
             lab.setFont(f)
+            lab.setStyleSheet("color:%s;" % title_fg)
             row.addWidget(lab)
             row.addStretch(1)
             row.addWidget(self._info_btn(text, desc))
@@ -684,9 +847,10 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         else:
             lab = QLabel(text)
             f = QFont()
-            f.setPointSize(11)
+            f.setPixelSize(FONT_SIZE["sm"])
             f.setBold(True)
             lab.setFont(f)
+            lab.setStyleSheet("color:%s;" % title_fg)
             lay.addWidget(lab)
 
     def _check(self, lay, label, checked, on_toggle, desc=None, note=None,
@@ -719,8 +883,11 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
             lay.addWidget(cb)
         if note:
             n = QLabel(note)
-            n.setStyleSheet("color:#d08a00;font-size:11px;margin-left:%dpx;"
-                            % (22 + int(indent)))
+            t = self._theme()
+            n.setStyleSheet(
+                "color:%s;font-size:%dpx;margin-left:%dpx;"
+                % (t.get("warning_fg", "#d08a00"), FONT_SIZE["2xs"],
+                   22 + int(indent)))
             lay.addWidget(n)
         return cb
 
@@ -761,7 +928,9 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         box.setFixedWidth(96)
         row.addWidget(box)
         unit = QLabel(suffix)
-        unit.setStyleSheet("color:#8a8f9c;")
+        _t = self._theme()
+        unit.setStyleSheet("color:%s;font-size:%dpx;"
+                           % (_t.get("sub", "#8a8f9c"), FONT_SIZE["2xs"]))
         row.addWidget(unit)
         lay.addLayout(row)
 
@@ -801,11 +970,34 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         box.valueChanged.connect(from_box)
         return s, box
 
+    def _group_hdr(self, text):
+        """分组小标题（P2-2：accent 色 + Token 字号/间距，随主题）。
+
+        与 Features 页分组标题同一套视觉：accent + 粗体 + 2xs 字号 + 4px 上边距。
+        """
+        t = self._theme()
+        w = QLabel(text)
+        w.setStyleSheet(
+            "color:%s;font-weight:bold;font-size:%dpx;margin-top:%dpx;"
+            % (t.get("accent", "#5686fe"), FONT_SIZE["2xs"], SPACE[1]))
+        return w
+
+    def _sep_line(self):
+        """分组之间的水平分隔线（P2-2：颜色随主题 border）。"""
+        t = self._theme()
+        f = QFrame()
+        f.setFrameShape(QFrame.Shape.HLine)
+        f.setStyleSheet("color:%s;" % t.get("border", "#e4e7ef"))
+        return f
+
     def _hint_label(self, text):
-        """统一风格的灰色小字说明。"""
+        """统一风格的灰色小字说明（P2-1：颜色/字号走主题与 Token）。"""
         w = QLabel(text)
         w.setWordWrap(True)
-        w.setStyleSheet("color:#8a8f9c;font-size:11px;margin-left:22px;")
+        t = self._theme()
+        w.setStyleSheet(
+            "color:%s;font-size:%dpx;margin-left:%dpx;"
+            % (t.get("sub", "#8a8f9c"), FONT_SIZE["2xs"], SPACE[5] + SPACE[0.5]))
         return w
 
 
@@ -813,10 +1005,13 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         """紧贴控件的单行小字：灰色、比控件标签小一号、无左缩进。
 
         放在 QFormLayout 的字段列，与上方控件留小间距（由行距控制）。
+        P2-1：颜色/字号走主题与 Token。
         """
         w = QLabel(text)
         w.setWordWrap(True)
-        w.setStyleSheet("color:#8a8f9c;font-size:10px;")
+        t = self._theme()
+        w.setStyleSheet("color:%s;font-size:%dpx;"
+                        % (t.get("sub", "#8a8f9c"), FONT_SIZE["2xs"]))
         w.setContentsMargins(0, 0, 0, 0)
         return w
 
@@ -848,7 +1043,9 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         h.addWidget(box)
 
         unit = QLabel(suffix)
-        unit.setStyleSheet("color:#8a8f9c;")
+        _t = self._theme()
+        unit.setStyleSheet("color:%s;font-size:%dpx;"
+                           % (_t.get("sub", "#8a8f9c"), FONT_SIZE["2xs"]))
         h.addWidget(unit)
 
         def from_slider(v):
@@ -968,6 +1165,10 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
     def _build_features_page(self, lay):
         self._title(lay, "功能开关",
                     "关掉的功能不会再触发。带「重启生效」的要重启程序。")
+        # P2-2-1：颜色全部取自主题，支持 Light / Dark
+        _t = self._theme()
+        _accent = _t.get("accent", "#5686fe")
+        _border = _t.get("border", "#e4e7ef")
         self._feature_boxes = {}
         groups = {}
         for key, spec in FEATURES.items():
@@ -980,10 +1181,12 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
             if gi > 0:
                 line = QFrame()
                 line.setFrameShape(QFrame.Shape.HLine)
-                line.setStyleSheet("color:#e6e9f0;")
+                line.setStyleSheet("color:%s;" % _border)
                 lay.addWidget(line)
             h = QLabel(gname)
-            h.setStyleSheet("color:#5686fe;font-weight:bold;font-size:11px;margin-top:4px;")
+            h.setStyleSheet(
+                "color:%s;font-weight:bold;font-size:%dpx;margin-top:%dpx;"
+                % (_accent, FONT_SIZE["2xs"], SPACE[1]))
             lay.addWidget(h)
             for key, spec in groups[gname]:
                 if key == "care_live_generate":
@@ -1003,6 +1206,8 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         # ================= ① 宠物管理 =================
         self._title(lay, "宠物管理", "可以养多只。至少要留一只。")
         self.pet_list = QListWidget()
+        # P2-2：复用 SettingsNav 的主题化列表样式（原来用 Qt 默认，深色不协调）
+        self.pet_list.setObjectName("SettingsNav")
         self.pet_list.setFixedHeight(120)
         self.pet_list.currentRowChanged.connect(lambda _r: self.refresh_pet_page())
         lay.addWidget(self.pet_list)
@@ -1018,14 +1223,9 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         lay.addLayout(row)
 
         # ================= ② 选中的宠物 =================
-        line = QFrame()
-        line.setFrameShape(QFrame.Shape.HLine)
-        lay.addWidget(line)
+        lay.addWidget(self._sep_line())
 
-        _sel_hdr = QLabel("选中的宠物")
-        _sel_hdr.setStyleSheet(
-            "color:#5686fe;font-weight:bold;font-size:11px;margin-top:4px;")
-        lay.addWidget(_sel_hdr)
+        lay.addWidget(self._group_hdr("选中的宠物"))
 
         self._pet_size_row = QHBoxLayout()
         self.pet_size_box = self._combo_row(
@@ -1070,14 +1270,9 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         lay.addLayout(vis_row)
 
         # ================= ③ 物理 =================
-        line_ph = QFrame()
-        line_ph.setFrameShape(QFrame.Shape.HLine)
-        lay.addWidget(line_ph)
+        lay.addWidget(self._sep_line())
 
-        _ph_hdr = QLabel("物理")
-        _ph_hdr.setStyleSheet(
-            "color:#5686fe;font-weight:bold;font-size:11px;margin-top:4px;")
-        lay.addWidget(_ph_hdr)
+        lay.addWidget(self._group_hdr("物理"))
 
         _ph = self.app._physics_cfg()
         self._feature_boxes["physics"] = self._check(
@@ -1115,20 +1310,15 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
             "宠物互撞",
             "多只宠物碰到会互相弹开。\n只有一只宠物时此项不可用。"), 0)
         self._collision_hint = QLabel("多只时生效")
-        self._collision_hint.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        self._collision_hint.setStyleSheet(self._hint_style())
         _col_row.addWidget(self._collision_hint)
         _col_row.addStretch(1)
         lay.addLayout(_col_row)
 
         # ================= ④ 窗口 =================
-        line_w = QFrame()
-        line_w.setFrameShape(QFrame.Shape.HLine)
-        lay.addWidget(line_w)
+        lay.addWidget(self._sep_line())
 
-        _w_hdr = QLabel("窗口")
-        _w_hdr.setStyleSheet(
-            "color:#5686fe;font-weight:bold;font-size:11px;margin-top:4px;")
-        lay.addWidget(_w_hdr)
+        lay.addWidget(self._group_hdr("窗口"))
 
         cfg = self.app.cfg
         self._check(lay, "窗口置顶", bool(cfg.get("topmost", True)),
@@ -1144,6 +1334,12 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
 
         lay.addStretch(1)
         self._refresh_pet_physics_state()
+
+    def _hint_style(self):
+        """P2-2：hint 小字的主题化 QSS（sub 色 + 2xs 字号）。"""
+        t = self._theme()
+        return "color:%s;font-size:%dpx;" % (
+            t.get("sub", "#8a8f9c"), FONT_SIZE["2xs"])
 
 
     def _refresh_pet_physics_state(self):
@@ -1164,13 +1360,13 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
                 if hint is not None:
                     if not multi:
                         hint.setText("多只时生效")
-                        hint.setStyleSheet("color:#8a8f9c;font-size:11px;")
+                        hint.setStyleSheet(self._hint_style())
                     elif not physics_on:
                         hint.setText("需先开启甩抛物理")
-                        hint.setStyleSheet("color:#8a8f9c;font-size:11px;")
+                        hint.setStyleSheet(self._hint_style())
                     else:
                         hint.setText("多只时生效")
-                        hint.setStyleSheet("color:#8a8f9c;font-size:11px;")
+                        hint.setStyleSheet(self._hint_style())
         except Exception as ex:
             log("[设置] 刷新物理组状态失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
@@ -1206,9 +1402,7 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         lay.addWidget(btn)
 
         # ==== 动画部分 ====
-        line_pa = QFrame()
-        line_pa.setFrameShape(QFrame.Shape.HLine)
-        lay.addWidget(line_pa)
+        lay.addWidget(self._sep_line())
         self._anim_sliders = {}
         weights = self.app.cfg.get("animation_weights") or {}
         labels = {"idle": "待机权重", "turn": "转向权重", "move": "移动权重"}
@@ -1218,9 +1412,7 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
                 lay, labels[key], cur, 0, 50, 1, None,
                 lambda v, k=key: self._set_anim_weight(k, v), "")
 
-        line = QFrame()
-        line.setFrameShape(QFrame.Shape.HLine)
-        lay.addWidget(line)
+        lay.addWidget(self._sep_line())
         self._combo_row(
             lay, "减少动效",
             [(label, key) for label, key in ANIMATION_MODE_CHOICES],
@@ -1228,9 +1420,7 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
             lambda v: self.app.set_animation_mode(str(v)))
 
         # ---- 播放速率 ----
-        line2 = QFrame()
-        line2.setFrameShape(QFrame.Shape.HLine)
-        lay.addWidget(line2)
+        lay.addWidget(self._sep_line())
         self._combo_row(
             lay, "播放速率",
             [("%.2gx" % r, r) for r in ANIM_RATE_CHOICES],
@@ -1248,9 +1438,7 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         # 主动搭话已独立成页（见「主动搭话」）
 
         # ---- 帧序列动画（可收缩）----
-        line2 = QFrame()
-        line2.setFrameShape(QFrame.Shape.HLine)
-        lay.addWidget(line2)
+        lay.addWidget(self._sep_line())
         fa = self.app.cfg.get("frame_anim")
         if not isinstance(fa, dict):
             fa = {}
@@ -1286,9 +1474,7 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
         lay.addWidget(self._frame_section)
 
         # ---- 强度 ----
-        line3 = QFrame()
-        line3.setFrameShape(QFrame.Shape.HLine)
-        lay.addWidget(line3)
+        lay.addWidget(self._sep_line())
         self._combo_row(
             lay, "转向强度",
             [(label, v) for label, v in TURN_STRENGTH_CHOICES],
@@ -1301,9 +1487,7 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
             lambda v: self._set_strength("action_strength", v))
 
         # ---- 待机 tier 概率 ----
-        line4 = QFrame()
-        line4.setFrameShape(QFrame.Shape.HLine)
-        lay.addWidget(line4)
+        lay.addWidget(self._sep_line())
         tiers = self.app.cfg.get("animation_tiers") or {}
         self._tier_sliders = {}
         tier_labels = {"small": "小动作概率", "medium": "中动作概率", "large": "大动作概率"}
@@ -1314,22 +1498,23 @@ class SettingsWindow(ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, 
                 lambda v, k=key: self._set_tier_weight(k, v), "%")
 
         # ---- 当前状态（折叠组，默认收起，展开时自动刷新）----
-        line5 = QFrame()
-        line5.setFrameShape(QFrame.Shape.HLine)
-        lay.addWidget(line5)
+        lay.addWidget(self._sep_line())
         self._debug_section = CollapsibleSection(
             "当前状态", expanded=False, state_key="sec_debug", app=self.app)
         _dbgbody = self._debug_section.body_layout
         self._idle_state = QLabel("")
         self._idle_state.setWordWrap(True)
+        _t = self._theme()
         self._idle_state.setStyleSheet(
-            "color:#8a8f9c;font-size:11px;margin-left:8px;")
+            "color:%s;font-size:%dpx;margin-left:%dpx;"
+            % (_t.get("sub", "#8a8f9c"), FONT_SIZE["2xs"], SPACE[2]))
         _dbgbody.addWidget(self._idle_state)
         self._action_log = QLabel("")
         self._action_log.setWordWrap(True)
         self._action_log.setStyleSheet(
-            "color:#8a8f9c;font-size:11px;margin-left:8px;"
-            "font-family:Consolas,monospace;")
+            "color:%s;font-size:%dpx;margin-left:%dpx;"
+            "font-family:Consolas,monospace;"
+            % (_t.get("sub", "#8a8f9c"), FONT_SIZE["2xs"], SPACE[2]))
         _dbgbody.addWidget(self._action_log)
         lay.addWidget(self._debug_section)
 

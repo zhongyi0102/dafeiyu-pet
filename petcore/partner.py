@@ -337,7 +337,23 @@ def migrate_old_partner(old_partner, persona_text="", pet_name=""):
 
 # ── 渲染 ────────────────────────────────────────────────────────
 
-def render(partner, for_prompt=True):
+def load_self_model(app_dir):
+    """从 self_model.json 读自动积累的自我认知，拼成文本。
+
+    与 partner["self_model"]（用户手写的）分开：
+      - partner["self_model"]  用户写的，优先级高
+      - 自动积累的              从状态文件读
+    两者都渲染时，用户写的在前。
+    """
+    try:
+        from petcore import self_model as _SM
+        st = _SM.load_state(app_dir)
+        return _SM.render_text(st)
+    except Exception:
+        return ""
+
+
+def render(partner, for_prompt=True, app_dir=None):
     """渲染成 system prompt 片段。
 
     顺序（照 dsh-remembers 的铁律在前 + 示例放末尾）：
@@ -347,7 +363,7 @@ def render(partner, for_prompt=True):
       ⑧ 主人画像 → ⑨ 自我认知
 
     示例放最后：它最长，放末尾对前缀缓存最友好（前面不变，只追加）。
-    驱动权重不进 prompt（它是行为参数，不是文本）。
+    app_dir 传了就去读自动积累的自我认知（self_model.json）。
     """
     p = normalize(partner)
     parts = []
@@ -398,9 +414,16 @@ def render(partner, for_prompt=True):
     if p["user_profile"]:
         parts.append("关于主人：\n" + p["user_profile"])
 
-    # ⑨ 自我认知
+    # ⑨ 自我认知（用户写的在前，自动积累的在后）
+    _self_bits = []
     if p["self_model"]:
-        parts.append("你对自己的认识：\n" + p["self_model"])
+        _self_bits.append(p["self_model"])
+    if app_dir:
+        _auto = load_self_model(app_dir)
+        if _auto:
+            _self_bits.append(_auto)
+    if _self_bits:
+        parts.append("你对自己的认识：\n" + "\n".join(_self_bits))
 
     return "\n\n".join(parts)
 

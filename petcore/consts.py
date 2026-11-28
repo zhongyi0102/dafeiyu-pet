@@ -98,7 +98,7 @@ MAX_TOKENS_MIN = 200
 _LENGTH_LINE_RE = re.compile(r"每次回复控制在\s*\d+\s*字以内[^\n]*。?")
 
 
-def build_system_prompt(persona=None, partner=None):
+def build_system_prompt(persona=None, partner=None, app_dir=None):
     """伙伴层 + 功能规则，拼成最终 system 正文（纯函数，便于测试）。
 
     分层（照抄四层人格模型 + openclaw-soul 四层建造法）：
@@ -111,11 +111,9 @@ def build_system_prompt(persona=None, partner=None):
       persona 参数：**已废弃**，保留仅为兼容老调用方。
         如果传了且 partner 里没有对应的声音层内容，会拼在后面。
 
-    顺序固定，保证前缀缓存稳定：伙伴 → 遗留 persona → 规则。
+    app_dir：传了就去读自动积累的自我认知（self_model.json）。
 
-    partner 参数可以是：
-      - dict（partner 配置，走 partner.render 渲染）
-      - None / 空（不加伙伴层，保持向后兼容）
+    顺序固定，保证前缀缓存稳定：伙伴 → 遗留 persona → 规则。
     """
     base = (persona or "").strip()
     parts = []
@@ -125,7 +123,7 @@ def build_system_prompt(persona=None, partner=None):
     if partner:
         try:
             from petcore import partner as _PT
-            _ptext = _PT.render(partner).strip()
+            _ptext = _PT.render(partner, app_dir=app_dir).strip()
             if _ptext:
                 parts.append(_ptext)
         except Exception:

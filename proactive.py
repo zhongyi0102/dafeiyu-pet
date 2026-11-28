@@ -145,6 +145,14 @@ def default_cfg():
         "fire_prob": DEFAULT_FIRE_PROB,
         # 冲动阈值：0 = 用 needs_engine 的默认（0.45），>0 覆盖
         "impulse_threshold": 0.0,
+        # 驱动权重（原 partner.drives 移到这里 —— 它是行为参数，不是文本）
+        # 4 维：relatedness 想连接 / curiosity 想理解 / play 想尝试 / meaning 想明白自己
+        "drives": {
+            "relatedness": 0.45,
+            "curiosity": 0.30,
+            "play": 0.15,
+            "meaning": 0.10,
+        },
         "send_title": True,
         "private_words": list(DEFAULT_PRIVATE_WORDS),
         "skip_words": list(DEFAULT_SKIP_WORDS),
@@ -208,6 +216,20 @@ def normalize_cfg(raw):
     except Exception:
         _it = 0.0
     out["impulse_threshold"] = max(0.0, min(1.0, _it))
+    # 驱动权重（4 维，夹到 0~1，归一化到和为 1）
+    _dr = raw.get("drives")
+    if isinstance(_dr, dict):
+        _got = {}
+        for _k in ("relatedness", "curiosity", "play", "meaning"):
+            try:
+                _got[_k] = max(0.0, min(1.0, float(_dr.get(_k, d["drives"][_k]))))
+            except Exception:
+                _got[_k] = d["drives"][_k]
+        _tot = sum(_got.values())
+        out["drives"] = ({k: round(v / _tot, 3) for k, v in _got.items()}
+                         if _tot > 0 else dict(d["drives"]))
+    else:
+        out["drives"] = dict(d["drives"])
     out["send_title"] = bool(raw.get("send_title", True))
 
     for key in ("private_words", "skip_words"):
@@ -524,7 +546,11 @@ def local_filter(info, cfg, cooldown_left_sec, used_today, chat_key_ok):
 # ───────────────────────── 搭话提示词组装 ─────────────────────────
 
 def _persona_prefix(persona=""):
-    """把用户人设拼到 system 开头；空人设返回空串。"""
+    """把伙伴层/人设拼到 system 开头；空返回空串。
+
+    现在传进来的通常是 partner.render() 的结果（四层结构），
+    也可能是迁移期的旧 persona 文本。两者格式一样，直接前置即可。
+    """
     p = (persona or "").strip()
     if not p:
         return ""
@@ -532,10 +558,12 @@ def _persona_prefix(persona=""):
 
 
 def build_messages(cfg, info, idle_sec, recent_lines, now=None,
-                   persona="", memories=None):
+                   persona="", memories=None, partner=None):
     """组装发给聊天模型的 messages。返回 (system, user)。
 
-    persona：当前用户人设（空 = 无风格），拼在 system 开头。
+    persona：迁移期的旧人设文本（空 = 没有）。
+    partner：伙伴层配置（四层结构）。传了就用 partner.render() 渲染，
+             **优先于 persona** —— 主动搭话也要知道自己是谁。
     memories：核心记忆（手动记忆 + ★ 核心），用来做「上次你说那个事…」
               这种引子。空/None 则不加这一段。
     """
@@ -565,7 +593,18 @@ def build_messages(cfg, info, idle_sec, recent_lines, now=None,
         for line in recent_lines[-5:]:
             parts.append("- " + str(line)[:60])
     user = "\n".join(parts)
-    system = _persona_prefix(persona) + (cfg.get("prompt") or DEFAULT_PROMPT)
+
+    # system：伙伴层优先（身份+底线+性格+声音），其次旧 persona
+    _head = ""
+    if partner:
+        try:
+            from petcore import partner as _PT
+            _head = _PT.render(partner).strip()
+        except Exception:
+            _head = ""
+    if not _head:
+        _head = (persona or "").strip()
+    system = _persona_prefix(_head) + (cfg.get("prompt") or DEFAULT_PROMPT)
     return system, user
 
 
@@ -587,8 +626,11 @@ def build_observe_messages(info, shot_data_url, now=None):
 
 
 def build_welcome_messages(cfg, info, recent_lines, now=None,
-                           persona=""):
-    """回来打招呼的 messages。"""
+                           persona="", partner=None):
+    """回来打招呼的 messages。
+
+    partner：伙伴层配置，传了就用它渲染 system 开头（优先于 persona）。
+    """
     now = now or datetime.datetime.now()
     parts = ["当前时间：%s" % now.strftime("%Y-%m-%d %H:%M %A"),
              "用户刚回到电脑前。"]
@@ -604,7 +646,16 @@ def build_welcome_messages(cfg, info, recent_lines, now=None,
         parts.append("你最近说过（别重复这些）：")
         for line in recent_lines[-5:]:
             parts.append("- " + str(line)[:60])
-    system = _persona_prefix(persona) + (
+    _head = ""
+    if partner:
+        try:
+            from petcore import partner as _PT
+            _head = _PT.render(partner).strip()
+        except Exception:
+            _head = ""
+    if not _head:
+        _head = (persona or "").strip()
+    system = _persona_prefix(_head) + (
         cfg.get("welcome_prompt") or DEFAULT_WELCOME_PROMPT)
     return system, "\n".join(parts)
 

@@ -378,13 +378,14 @@ from petcore.app_proactive import ProactiveDomain
 from petcore.app_reminders import ReminderDomain
 from petcore.app_vision import VisionDomain
 from petcore.app_screen_watch import ScreenWatchDomain
+from petcore.app_self import SelfDomain
 from petcore.app_seasonal import SeasonalDomain
 from petcore.app_controls import ControlsDomain
 
 from petcore.app_actions import AppActionDomain
 
 class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
-             ScreenWatchDomain, SeasonalDomain, ControlsDomain, QObject):
+             ScreenWatchDomain, SelfDomain, SeasonalDomain, ControlsDomain, QObject):
     # 宠物显示状态变化（pet_id, state, reason）——设置窗口监听后刷新列表
     pet_state_changed = Signal(str, str, str)
     reminder_state_changed = Signal()
@@ -578,6 +579,13 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         except Exception as _swex:
             log("[主动看屏] 定时器启动失败（功能关闭）: %s: %s"
                 % (type(_swex).__name__, _swex))
+
+        # 自我认知（后台反思，每 N 轮触发一次）
+        try:
+            self._self_init()
+        except Exception as _selfex:
+            log("[自省] 初始化失败（功能关闭）: %s: %s"
+                % (type(_selfex).__name__, _selfex))
 
         # 节日台词：启动 3 秒后说一次，之后每个整点说一次
         self._festival_timer = QTimer()
