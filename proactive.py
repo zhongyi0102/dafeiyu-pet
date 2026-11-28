@@ -139,6 +139,8 @@ def default_cfg():
         "cooldown_min": DEFAULT_COOLDOWN_MIN,
         "daily_max": DEFAULT_DAILY_MAX,
         "fire_prob": DEFAULT_FIRE_PROB,
+        # 冲动阈值：0 = 用 needs_engine 的默认（0.45），>0 覆盖
+        "impulse_threshold": 0.0,
         "send_title": True,
         "private_words": list(DEFAULT_PRIVATE_WORDS),
         "skip_words": list(DEFAULT_SKIP_WORDS),
@@ -195,6 +197,13 @@ def normalize_cfg(raw):
     except Exception:
         _fp = d["fire_prob"]
     out["fire_prob"] = max(0.0, min(1.0, _fp))
+    # 冲动阈值：0~1，不填则用 needs_engine 的默认值（0.45）。
+    # 之前不在白名单里，调用方只能从原始 cfg 字典读，是个特例。
+    try:
+        _it = float(raw.get("impulse_threshold", d.get("impulse_threshold") or 0.0))
+    except Exception:
+        _it = 0.0
+    out["impulse_threshold"] = max(0.0, min(1.0, _it))
     out["send_title"] = bool(raw.get("send_title", True))
 
     for key in ("private_words", "skip_words"):
@@ -454,6 +463,16 @@ class StateTracker:
         return not self._fired_this_idle
 
     def mark_fired(self):
+        """真的开口了（气泡显示了）。"""
+        self._fired_this_idle = True
+
+    def mark_skipped(self):
+        """这次机会放弃（未回应 / 冲动不足 / 掷骰未中）—— **并没有说话**。
+
+        与 mark_fired 效果相同（本次发呆不再重试），但语义不同：
+        mark_fired 表示「说过了」，mark_skipped 表示「决定不说」。
+        分开命名是为了让调用点读起来诚实。
+        """
         self._fired_this_idle = True
 
     def was_away(self):
@@ -587,11 +606,13 @@ def clean_reply(text):
     t = (text or "").strip()
     if not t:
         return ""
-    # 明确 SKIP
+    # 明确 SKIP（search 会匹配任意位置的 [SKIP]，句中也算）
     if re.search(r"\[\s*SKIP\s*\]", t, re.I) or t.upper() == "SKIP":
         return ""
-    # 去掉可能的 [SKIP] 残留与其他方括号标记
-    t = re.sub(r"\[\s*SKIP\s*\]", "", t, flags=re.I).strip()
+    # 去掉其他方括号标记（如 [开心]、[动作]）。
+    # 注意：不能只删 [SKIP]——那行原本顺带清理所有方括号，删掉后
+    # [开心] 这类标签会漏出来显示给用户。
+    t = re.sub(r"\[[^\[\]]{1,12}\]", "", t).strip()
     # 去掉整句被引号包住的情况
     if len(t) >= 2 and t[0] in "\"'“「『" and t[-1] in "\"'”」』":
         t = t[1:-1].strip()

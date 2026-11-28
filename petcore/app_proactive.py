@@ -155,15 +155,6 @@ class ProactiveDomain:
         except Exception:
             return 0.0
 
-    def _proactive_used_today(self):
-        """今日已搭话次数（引擎为准）。"""
-        try:
-            if self._care is None:
-                return 0
-            return self._care.used_today("chat")
-        except Exception:
-            return 0
-
     def _proactive_tick(self):
         """定时轮询（只在工作时间段内真正工作，段外直接返回）。"""
         from petcore.needs_engine import should_speak as _should_speak
@@ -230,7 +221,8 @@ class ProactiveDomain:
         # 计数以引擎为准：把引擎的今日次数传给 local_filter
         reason = self._app_runtime['PRO'].local_filter(
             info, cfg, self._proactive_cooldown_left(cfg),
-            self._proactive_used_today(), ready)
+            (self._care.used_today("chat") if self._care is not None else 0),
+            ready)
         if reason:
             self._app_runtime['log']("[主动] 跳过：%s" % reason)
             return
@@ -238,22 +230,12 @@ class ProactiveDomain:
         # ⑤.2 未回应静默（whalepal 13.3）
         # 上次主动之后主人一直没互动 → 保持安静，直到主人先开口。
         # 这一条独立于冷却：冷却过了也不发。
+        # 注：它同时覆盖「防独白」——两者判断的是同一件事（上次主动后用户有没有互动），
+        # 所以不需要单独的门控。
         try:
             if st.awaiting_reply():
                 self._app_runtime['log']("[主动] 上次主动后主人未回应，保持安静")
-                tracker.mark_fired()
-                return
-        except Exception:
-            pass
-
-        # ⑤.3 防独白（qq-bridge）
-        # 上一条主动消息之后没人接话，再开口就是对着空气自言自语。
-        try:
-            _last_fire = float(getattr(st, "last_fire_ts", 0) or 0)
-            _last_act = float(getattr(st, "last_user_act_ts", 0) or 0)
-            if _last_fire and _last_act and _last_act <= _last_fire + 0.5:
-                self._app_runtime['log']("[主动] 上一条是我说的且无人接话，避免独白")
-                tracker.mark_fired()
+                tracker.mark_skipped()
                 return
         except Exception:
             pass
@@ -264,24 +246,19 @@ class ProactiveDomain:
         # （local_filter 里的 cooldown/每日上限）走过，不重复也不绕过。
         impulse = self._pro_impulse(cfg)
         if impulse is not None:
-            # 阈值从原始配置读：proactive_cfg() 走 normalize_cfg 的白名单，
-            # 会把不认识的键过滤掉，所以不能从 cfg 取。
+            # 阈值现在已在 normalize_cfg 白名单里，直接从 cfg 读即可。
+            # 0 表示「用 needs_engine 的默认阈值」。
             _th = None
             try:
-                _raw = self.cfg.get("proactive_ai") or {}
-                if isinstance(_raw, dict):
-                    _th = _raw.get("impulse_threshold")
-            except Exception:
-                _th = None
-            try:
-                _th = float(_th) if _th is not None else None
+                _raw_th = float(cfg.get("impulse_threshold") or 0.0)
+                _th = _raw_th if _raw_th > 0 else None
             except Exception:
                 _th = None
             if not _should_speak(impulse, _th):
                 self._app_runtime['log'](
                     "[主动] 冲动不足（%.2f < %s），本轮不请求模型"
                     % (impulse, _th if _th is not None else "默认阈值"))
-                tracker.mark_fired()   # 本次发呆不再重试
+                tracker.mark_skipped()   # 本次发呆不再重试
                 return
             self._app_runtime['log']("[主动] 冲动足够（%.2f），继续" % impulse)
 
@@ -299,7 +276,7 @@ class ProactiveDomain:
             if _roll >= _p:
                 self._app_runtime['log']("[主动] 掷骰未中（%.0f%% < %.0f%%），本轮不请求模型"
                     % (_roll * 100, _p * 100))
-                tracker.mark_fired()   # 本次发呆不再重试
+                tracker.mark_skipped()   # 本次发呆不再重试
                 return
             self._app_runtime['log']("[主动] 掷骰命中（%.0f%% < %.0f%%），继续" % (_roll * 100, _p * 100))
 
@@ -316,13 +293,22 @@ class ProactiveDomain:
         self._pro_fire(cfg, info, idle_sec, welcome=False, shot_img=pil)
 
     def _pro_can_welcome(self, cfg):
-        """回来打招呼是否允许（每日上限/冷却同样适用，以引擎为准）。"""
+        """回来打招呼是否允许。
+
+        注意：welcome 分支在 tick 里是**独立于 ⑤ local_filter 的**
+        （它在判 IDLE 之前就走），所以这里必须自己把「Key / 每日上限 /
+        冷却」再查一遍 —— 不算重复检查。
+
+        统一用 _care 作为事实来源（与主流程一致），不再混用 st.used。
+        """
         ready, _b, _k, _m = self._proactive_chat_ready()
         if not ready:
             return False
-        st = self._pro_state
-        st.roll_day()
-        if st.used >= int(cfg.get("daily_max") or 0):
+        try:
+            used = (self._care.used_today("chat") if self._care is not None else 0)
+        except Exception:
+            used = 0
+        if used >= int(cfg.get("daily_max") or 0):
             return False
         if self._proactive_cooldown_left(cfg) > 0:
             return False

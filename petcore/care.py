@@ -341,7 +341,18 @@ class CareState:
     # ---------- 记账 ----------
 
     def mark_fired(self, kind, now=None):
-        """气泡确实显示出来了：记次数、刷新 last_fire、开全局互斥。"""
+        """记一次「决定开口」：次数 +1、刷新 last_fire、开全局互斥。
+
+        ⚠️ 调用时机是**发出请求之前**，不是气泡显示之后。
+        所以它记的是「这次机会用掉了」，而不是「真的说出来了」。
+
+        为什么这样设计（qq-bridge 的教训）：主动轮如果因为模型判 SKIP
+        或请求失败而没有说话，这次机会**也应该扣掉** —— 否则每次检查
+        都会重新掷骰，SKIP 会变成「再来一次」，开口频率直接失控。
+
+        因此 used_today 会大于「实际听到的句数」，这是刻意的。
+        想看真实句数请用 proactive 的 st.used（成功后才 +1）。
+        """
         cur = float(now if now is not None else time.time())
         self.roll_day(cur)
         self.used[kind] = self.used_today(kind) + 1
