@@ -510,10 +510,42 @@ class ChatRequestDomain:
                 self._gen_voice_bubble(full)
             return
 
-        if self.current_bubble is None:
-            self.current_bubble = self._add_bubble("assistant", full)
+        # ── 拟人化：去 AI 标记 + 填充音规整 + 分条发送 ──
+        # 对比 Lowkey / dsh-huoren / characteristic-voice 的做法。
+        # 分条发送走 QTimer 逐条上屏，最后一条才记账（history/usage）。
+        _parts = [(full, 0)]
+        try:
+            from petcore import humanize as _HZ
+            _parts, _info = _HZ.humanize_reply(full)
+            if not _parts:
+                _parts = [(full, 0)]
+            if _info.get("tells") or _info.get("parts", 1) > 1:
+                self._chat_runtime['log'](
+                    "[拟人化] 去标记=%s 分%d条" % (_info.get("tells"), len(_parts)))
+        except Exception as _hz_ex:
+            self._chat_runtime['log']("[拟人化] 处理失败，按原文显示: %s: %s"
+                % (type(_hz_ex).__name__, _hz_ex),
+                self._chat_runtime['logging'].WARNING)
+            _parts = [(full, 0)]
+
+        if len(_parts) <= 1:
+            # 单条：保持原逻辑
+            if self.current_bubble is None:
+                self.current_bubble = self._add_bubble("assistant", _parts[0][0])
+            else:
+                self.current_bubble.set_text(_parts[0][0])
         else:
-            self.current_bubble.set_text(full)
+            # 多条：先显示第一条，其余用定时器逐条追加
+            self._burst_parts = list(_parts[1:])
+            self._burst_full = full
+            self._burst_usage = usage
+            self._burst_user = _turn_user
+            if self.current_bubble is None:
+                self.current_bubble = self._add_bubble("assistant", _parts[0][0])
+            else:
+                self.current_bubble.set_text(_parts[0][0])
+            self._burst_next()
+
         self.messages.append({"role": "assistant", "content": full, "ts": self._chat_runtime['time'].time()})
         self._turn_user_bubble = None
         self._turn_user_text = ""
@@ -528,6 +560,62 @@ class ChatRequestDomain:
         #   所以能覆盖掉 work_ok）
         try:
             self.pet._mood_action(_turn_user, full)
+        except Exception:
+            pass
+
+    def _burst_next(self):
+        """分条发送：等延迟后追加下一条。"""
+        try:
+            parts = getattr(self, "_burst_parts", None)
+            if not parts:
+                return
+            text, delay = parts[0]
+            timer = getattr(self, "_burst_timer", None)
+            if timer is None:
+                timer = self._chat_runtime['QTimer']()
+                timer.setSingleShot(True)
+                self._burst_timer = timer
+                timer.timeout.connect(self._burst_fire)
+            timer.start(max(200, int(delay or 800)))
+        except Exception as ex:
+            self._chat_runtime['log']("[拟人化] 分条调度失败: %s: %s"
+                % (type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
+            self._burst_flush()
+
+    def _burst_fire(self):
+        """定时器到点：追加一条，还有就继续排。"""
+        try:
+            parts = getattr(self, "_burst_parts", None)
+            if not parts:
+                return
+            text, _delay = parts.pop(0)
+            bubble = self.current_bubble
+            if bubble is not None:
+                try:
+                    cur = bubble.plain_text() if callable(getattr(bubble, "plain_text", None)) else ""
+                except Exception:
+                    cur = ""
+                # 把已有文本 + 新的一条拼起来（视觉上像连发）
+                bubble.set_text((cur + "\n" + text).strip())
+            if parts:
+                self._burst_next()
+            else:
+                self._burst_flush()
+        except Exception as ex:
+            self._chat_runtime['log']("[拟人化] 分条追加失败: %s: %s"
+                % (type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
+            self._burst_flush()
+
+    def _burst_flush(self):
+        """收尾：清状态、停定时器。"""
+        try:
+            timer = getattr(self, "_burst_timer", None)
+            if timer is not None:
+                try:
+                    timer.stop()
+                except Exception:
+                    pass
+            self._burst_parts = []
         except Exception:
             pass
 
