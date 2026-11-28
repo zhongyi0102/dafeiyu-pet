@@ -435,12 +435,44 @@ class ProactiveSettingsPage:
         h.addWidget(lab, 0)
         sec.body_add(self._pro_form_row(label, wrap, desc))
 
+        # 实际开口概率提示：fire_prob 只是两道闸中的一道，
+        # 还要过「冲动阈值」才有机会真发。用户调 50% 以为是一半，
+        # 实际远低于此 —— 这行把真实概率算给他看。
+        self._pro_real_prob_hint = self._settings_runtime['QLabel']("")
+        self._pro_real_prob_hint.setWordWrap(True)
+        self._pro_real_prob_hint.setStyleSheet(
+            "color:#8a8f9c;font-size:11px;margin-left:2px;")
+        sec.body_add(self._pro_real_prob_hint)
+        self._pro_refresh_real_prob(s.value())
+
         def _on(v):
             lab.setText("%d%%" % v)
             self._pro_save({"fire_prob": max(0.0, min(1.0, v / 100.0))})
+            self._pro_refresh_real_prob(v)
 
         s.valueChanged.connect(_on)
         return s
+
+    def _pro_refresh_real_prob(self, fire_pct):
+        """显示「实际开口概率」= fire_prob × 过冲动阈值的概率估算。"""
+        try:
+            # 冲动值近似均匀分布在 0~1（needs_engine 的权重归一后大致如此），
+            # 阈值 T 的通过率约为 (1 - T)。
+            th = 0.0
+            try:
+                th = float((self.app.cfg.get("proactive_ai") or {})
+                           .get("impulse_threshold") or 0.0)
+            except Exception:
+                th = 0.0
+            if th <= 0:
+                th = 0.45        # needs_engine 的默认阈值
+            pass_rate = max(0.0, min(1.0, 1.0 - th))
+            real = (fire_pct / 100.0) * pass_rate
+            self._pro_real_prob_hint.setText(
+                "实际开口概率约 %.0f%%（还要过冲动阈值 %.0f%%）"
+                % (real * 100, th * 100))
+        except Exception:
+            pass
 
     def _pro_spin_row(self, sec, label, value, lo, hi, suffix, desc, key):
         """数字框 + i 说明图标（原「频率控制」控件，去掉滑条）。返回数字框。"""

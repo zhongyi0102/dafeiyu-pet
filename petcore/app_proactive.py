@@ -292,6 +292,47 @@ class ProactiveDomain:
         _, pil = self._pro_grab_fullscreen_jpg()
         self._pro_fire(cfg, info, idle_sec, welcome=False, shot_img=pil)
 
+    def _merge_observe_into_chat(self, system, user, observe_msgs):
+        """把「截图观察」的图片并进「聊天说话」的 messages，合成一次请求。
+
+        原来两步：
+          ① 视觉模型看图 → 输出一段文字观察
+          ② 聊天模型读观察 → 说话
+        总耗时 2-6 秒。
+
+        合并后：直接把图片放进聊天请求，一次搞定（1-3 秒）。
+        代价是聊天模型必须支持看图；不支持时会 400，调用方退回两步流程。
+
+        返回 OpenAI 兼容的 messages（含 image_url）。
+        """
+        # 从 observe_msgs 里取出图片
+        data_url = ""
+        try:
+            for m in (observe_msgs or []):
+                content = m.get("content")
+                if not isinstance(content, list):
+                    continue
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") == "image_url":
+                        data_url = ((part.get("image_url") or {}).get("url") or "")
+                        break
+                if data_url:
+                    break
+        except Exception:
+            data_url = ""
+        if not data_url:
+            raise ValueError("observe_msgs 里没有图片")
+
+        # 组装：system + user(文本 + 图片)
+        merged_user = [
+            {"type": "text", "text": user},
+            {"type": "image_url", "image_url": {"url": data_url}},
+        ]
+        return [
+            {"role": "system", "content": system},
+            {"role": "user", "content": merged_user},
+        ]
+
     def _pro_can_welcome(self, cfg):
         """回来打招呼是否允许。
 
@@ -413,22 +454,54 @@ class ProactiveDomain:
         rid = self._pro_req_id
 
         def work():
-            observe_text = ""
-            if observe_msgs:
-                obs, oerr = self._app_runtime['PRO'].call_chat(vbase, vkey, vmodel, "", "",
-                                          timeout=vtimeout, max_tokens=200,
-                                          temperature=0.2, top_p=1.0,
-                                          messages=observe_msgs)
-                if obs:
-                    observe_text = obs.strip()
-                elif oerr:
-                    self._app_runtime['log']("[主动] 截图观察失败（降级为无观察继续）：%s" % oerr)
-            # 把观察并进聊天 user 消息
+            # ── 一次调用完成「看 + 说」──
+            # 原来：视觉模型观察（1-3s）→ 聊天模型说话（1-3s），总 2-6s。
+            # 现在：把图片直接放进聊天请求的 messages，一次搞定。
+            # 只有「模型不支持看图」时才退回两步流程。
+            _merged_ok = False
+            text, err = "", ""
+            # 幻觉检测要用的「实际发出去的 user 文本」。
+            # 必须在两个分支都有定义 —— 否则合并成功时这里会 NameError。
             user2 = user
-            if observe_text:
-                user2 = user + "\n\n【屏幕观察】\n" + observe_text
-            text, err = self._app_runtime['PRO'].call_chat(base, key, model, system, user2,
-                                      timeout=timeout)
+            if observe_msgs:
+                try:
+                    _merged = self._merge_observe_into_chat(
+                        system, user, observe_msgs)
+                    text, err = self._app_runtime['PRO'].call_chat(
+                        base, key, model, system, user,
+                        timeout=max(timeout, vtimeout),
+                        messages=_merged)
+                    if not err:
+                        _merged_ok = True
+                        self._app_runtime['log']("[主动] 一次调用完成（看图+说话）")
+                    else:
+                        self._app_runtime['log'](
+                            "[主动] 合并调用失败（%s），退回两步流程" % err)
+                except Exception as ex:
+                    self._app_runtime['log']("[主动] 合并调用异常（%s），退回两步流程"
+                        % type(ex).__name__)
+
+            if not _merged_ok:
+                # 退回原来的两步：先观察，再说话
+                observe_text = ""
+                if observe_msgs:
+                    obs, oerr = self._app_runtime['PRO'].call_chat(vbase, vkey, vmodel, "", "",
+                                              timeout=vtimeout, max_tokens=200,
+                                              temperature=0.2, top_p=1.0,
+                                              messages=observe_msgs)
+                    if obs:
+                        observe_text = obs.strip()
+                    elif oerr:
+                        self._app_runtime['log']("[主动] 截图观察失败（降级为无观察继续）：%s" % oerr)
+                # 把观察并进聊天 user 消息
+                user2 = user
+                if observe_text:
+                    user2 = user + "\n\n【屏幕观察】\n" + observe_text
+                text, err = self._app_runtime['PRO'].call_chat(base, key, model, system, user2,
+                                          timeout=timeout)
+                # 后续幻觉检测要用实际发出去的 user 文本
+                user = user2
+
             if err:
                 # 请求失败/超时 → 从兜底池抽一句（仍计入次数与冷却，
                 # 计数在 _proactive_tick 里已经 mark_fired 了）
