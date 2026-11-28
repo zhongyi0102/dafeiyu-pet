@@ -824,7 +824,18 @@ class ChatSettingsPage:
                 if stale():
                     return
                 if not ok:
-                    models = []
+                    # 取模型列表失败 → 把真实原因报出去。
+                    # 原来只写 models = []，下游会显示「没有可验证的对话模型」，
+                    # 把「连不上 / Key 无效」这种真实原因吞掉，用户无法判断。
+                    _why = str(err2 or "").strip()
+                    # 截短，避免把整段异常栈塞进状态行
+                    if len(_why) > 90:
+                        _why = _why[:88] + "…"
+                    self._cbus.test_done.emit(
+                        stale, False,
+                        _why or "取不到模型列表（检查接口地址和 Key）",
+                        base, [], 0)
+                    return
                 EXCLUDE = ("embed", "rerank", "whisper", "tts", "asr", "audio",
                            "moderation", "dall", "flux", "video", "image",
                            "speech", "transcri")
