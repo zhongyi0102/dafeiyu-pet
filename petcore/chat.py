@@ -1796,6 +1796,8 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         # 用它做判断会在流式输出时把读者反复拽回底部。
         self._follow_tail = True
         self._last_scroll_value = 0
+        # 多选批量删除模式（Memoh #1305 的做法）
+        self._multi_select = False
 
         _CHAT_THEME = chat_detect_theme()
         self.setStyleSheet(chat_qss(_CHAT_THEME))

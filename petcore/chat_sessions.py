@@ -197,18 +197,166 @@ class ChatSessionDomain:
         self._switch_session(sid)
 
     def _session_context_menu(self, pos):
-        """会话项右键：重命名 / 删除。"""
+        """会话项右键：重命名 / 删除 / 多选批量删除。"""
         item = self.session_list.itemAt(pos)
         if item is None:
             return
-        sid = item.data(self._chat_runtime['Qt'].ItemDataRole.UserRole)
+        Qt = self._chat_runtime['Qt']
+        sid = item.data(Qt.ItemDataRole.UserRole)
+        is_header = item.data(Qt.ItemDataRole.UserRole + 2) == "header"
         m = self._chat_runtime['QMenu'](self)
-        a1 = m.addAction("重命名", lambda: self._rename_session(sid))
-        a2 = m.addAction("删除", lambda: self._delete_session(sid))
+        if not is_header:
+            a1 = m.addAction("重命名", lambda: self._rename_session(sid))
+            a2 = m.addAction("删除", lambda: self._delete_session(sid))
+        else:
+            a1 = a2 = None
+        m.addSeparator()
+        # 多选模式（Memoh #1305 的做法）
+        if self._multi_select:
+            n = len(self._selected_sids())
+            a_sel_all = m.addAction("全选（%d 个）" % len(self.sessions),
+                                    self._select_all_sessions)
+            a_del = m.addAction("删除选中的 %d 个" % n, self._delete_selected_sessions)
+            a_del.setEnabled(n > 0)
+            a_exit = m.addAction("退出多选", self._exit_multi_select)
+        else:
+            m.addAction("多选…", self._enter_multi_select)
         if self.busy:
-            a1.setEnabled(False)
-            a2.setEnabled(False)
+            for a in (a1, a2):
+                if a is not None:
+                    a.setEnabled(False)
         m.exec(self.session_list.viewport().mapToGlobal(pos))
+
+    # ---------- 多选批量删除 ----------
+
+    def _selected_sids(self):
+        """当前选中的会话 id 列表（排除分组标题）。
+
+        只在**多选模式**下返回选择结果 —— 非多选时列表里的「当前项高亮」
+        不算选中，否则右键菜单会把当前会话误当成待删除项。
+        """
+        out = []
+        try:
+            if not getattr(self, "_multi_select", False):
+                return out
+            Qt = self._chat_runtime['Qt']
+            for it in self.session_list.selectedItems():
+                if it.data(Qt.ItemDataRole.UserRole + 2) == "header":
+                    continue
+                sid = it.data(Qt.ItemDataRole.UserRole)
+                if sid:
+                    out.append(sid)
+        except Exception:
+            pass
+        return out
+
+    def _enter_multi_select(self):
+        """进入多选模式：列表改为可多选，并选中当前会话。"""
+        try:
+            self._multi_select = True
+            self.session_list.setSelectionMode(
+                self._chat_runtime['QAbstractItemView']
+                .SelectionMode.ExtendedSelection)
+            # 选中当前会话作为起点
+            Qt = self._chat_runtime['Qt']
+            for i in range(self.session_list.count()):
+                it = self.session_list.item(i)
+                if it.data(Qt.ItemDataRole.UserRole) == self.current_id:
+                    it.setSelected(True)
+                    break
+            self._update_multi_select_hint()
+            self._chat_runtime['log']("[聊天] 进入多选模式")
+        except Exception as ex:
+            self._chat_runtime['log']("[聊天] 进入多选失败: %s: %s"
+                % (type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
+
+    def _exit_multi_select(self):
+        """退出多选模式：恢复单选，清空选择。"""
+        try:
+            self._multi_select = False
+            self.session_list.clearSelection()
+            self.session_list.setSelectionMode(
+                self._chat_runtime['QAbstractItemView']
+                .SelectionMode.SingleSelection)
+            self._update_multi_select_hint()
+            # 恢复当前会话的高亮
+            self._refresh_combo()
+        except Exception:
+            pass
+
+    def _select_all_sessions(self):
+        """全选所有会话（跳过分组标题）。"""
+        try:
+            Qt = self._chat_runtime['Qt']
+            self.session_list.blockSignals(True)
+            for i in range(self.session_list.count()):
+                it = self.session_list.item(i)
+                if it.data(Qt.ItemDataRole.UserRole + 2) == "header":
+                    continue
+                it.setSelected(True)
+            self.session_list.blockSignals(False)
+            self._update_multi_select_hint()
+        except Exception:
+            pass
+
+    def _update_multi_select_hint(self):
+        """多选模式提示（写在状态行）。"""
+        try:
+            if not getattr(self, "_multi_select", False):
+                return
+            n = len(self._selected_sids())
+            self._set_usage_label("多选模式：已选 %d 个 · 右键可批量删除" % n)
+        except Exception:
+            pass
+
+    def _delete_selected_sessions(self):
+        """批量删除选中的会话。"""
+        if self.busy:
+            return
+        sids = self._selected_sids()
+        if not sids:
+            return
+        QMB = self._chat_runtime['QMessageBox']
+        ret = QMB.question(
+            self, "批量删除",
+            "确定删除选中的 %d 个对话吗？\n（聊天记录与附件会被删除，不可恢复）" % len(sids),
+            QMB.StandardButton.Yes | QMB.StandardButton.No,
+            QMB.StandardButton.No)
+        if ret != QMB.StandardButton.Yes:
+            return
+
+        sid_set = set(sids)
+        # 先清附件
+        for sid in sids:
+            try:
+                from petcore import chat_attach as CA
+                CA.delete_session_images(self._chat_runtime['APP_DIR'], sid)
+            except Exception:
+                pass
+
+        self.sessions = [x for x in self.sessions if x.get("id") not in sid_set]
+
+        # 会话被删空 → 新建一个
+        if not self.sessions:
+            self.sessions = [self._make_session(self._next_default_title())]
+            self._activate_session(self.sessions[0]["id"])
+        elif self.current_id in sid_set:
+            # 当前会话被删 → 切到最近的
+            recent = max(self.sessions, key=lambda x: x.get("updated") or "")
+            self._activate_session(recent["id"])
+
+        self._render_current_session()
+        self._write_sessions()
+        # 关键：删除后必须复位多选状态（Memoh #1305 修过的那个 bug）
+        self._multi_select = False
+        self.session_list.clearSelection()
+        self.session_list.setSelectionMode(
+            self._chat_runtime['QAbstractItemView']
+            .SelectionMode.SingleSelection)
+        self._refresh_combo()
+        self._set_usage_label("")
+        self._update_busy_ui()
+        self._chat_runtime['log']("[聊天] 批量删除 %d 个会话" % len(sids))
 
     def _switch_session(self, sid):
         if self.busy or not sid or sid == self.current_id:
