@@ -99,14 +99,19 @@ _LENGTH_LINE_RE = re.compile(r"每次回复控制在\s*\d+\s*字以内[^\n]*。?
 
 
 def build_system_prompt(persona=None, partner=None):
-    """伙伴层 + 人设 + 功能规则，拼成最终 system 正文（纯函数，便于测试）。
+    """伙伴层 + 功能规则，拼成最终 system 正文（纯函数，便于测试）。
 
-    分层（照抄四层人格模型 + cognition-engine 的预算）：
-      partner  伙伴层：她是谁 / 主人画像 / 底线 / 自我认知（≤850 字）
-      persona  人设层：她怎么说话（≤600 字）
-      规则     功能规则
+    分层（照抄四层人格模型 + openclaw-soul 四层建造法）：
 
-    顺序固定，保证前缀缓存稳定：伙伴 → 人设 → 规则。
+      partner 的九段（见 petcore.partner.render）：
+        ① 身份 → ② 底线 → ③ 性格
+        ④ 说话 → ⑤ 规则 → ⑥ 要/不要 → ⑦ 示例
+        ⑧ 主人画像 → ⑨ 自我认知
+
+      persona 参数：**已废弃**，保留仅为兼容老调用方。
+        如果传了且 partner 里没有对应的声音层内容，会拼在后面。
+
+    顺序固定，保证前缀缓存稳定：伙伴 → 遗留 persona → 规则。
 
     partner 参数可以是：
       - dict（partner 配置，走 partner.render 渲染）
@@ -115,7 +120,8 @@ def build_system_prompt(persona=None, partner=None):
     base = (persona or "").strip()
     parts = []
 
-    # ① 伙伴层（在前，因为身份和底线优先级最高）
+    # ① 伙伴层（身份/底线/性格/声音/画像/自省 全在里面）
+    _ptext = ""
     if partner:
         try:
             from petcore import partner as _PT
@@ -123,13 +129,14 @@ def build_system_prompt(persona=None, partner=None):
             if _ptext:
                 parts.append(_ptext)
         except Exception:
-            pass
+            _ptext = ""
 
-    # ② 人设层
-    if base:
+    # ② 遗留 persona：只在伙伴层没覆盖到时才拼（避免重复）
+    #    新结构下 partner 已含 speech/rules/examples，persona 应该为空。
+    if base and base not in _ptext:
         parts.append(base)
 
-    # ③ 功能规则（人设里没写过才加）
+    # ③ 功能规则（没写过才加）
     _joined = "\n".join(parts)
     if PERSONA_FUNC_RULES and PERSONA_FUNC_RULES not in _joined:
         parts.append(PERSONA_FUNC_RULES)
@@ -137,14 +144,39 @@ def build_system_prompt(persona=None, partner=None):
 
 
 def persona_from_cfg(cfg):
-    """从配置取人设。空/空白 → 返回空串（= 无风格）。"""
+    """取「声音文本」（台词池/风格判断用）。
+
+    兼容说明：
+      - 新结构：从 cfg["partner"] 的声音层拼出一段文本（speech + rules +
+        dos/donts + examples + personality），作为台词池的缓存 key 与风格输入。
+      - 老结构：cfg["persona"] 有内容就直接用（迁移期间两者并存）。
+
+    返回空串 = 无风格（台词走中性池）。
+    """
+    # 老字段优先（迁移期间它还可能有值）
     try:
         v = (cfg or {}).get("persona")
+        if isinstance(v, str) and v.strip():
+            return v.strip()
     except Exception:
-        v = None
-    if isinstance(v, str):
-        return v.strip()
-    return ""
+        pass
+    # 新结构：从 partner 声音层拼
+    try:
+        p = (cfg or {}).get("partner")
+        if not isinstance(p, dict):
+            return ""
+        from petcore import partner as _PT
+        n = _PT.normalize(p)
+        bits = []
+        for k in ("personality", "speech", "rules"):
+            if n.get(k):
+                bits.append(n[k])
+        for k in ("dos", "donts", "examples"):
+            for x in (n.get(k) or []):
+                bits.append(x)
+        return "\n".join(bits).strip()
+    except Exception:
+        return ""
 
 
 def pet_name_from_cfg(cfg):
@@ -3150,10 +3182,13 @@ def default_config():
         "vision_active_model": "",
         # reply_style 已移除：回复长度由人设控制
         "max_tokens": MAX_TOKENS_DEFAULT,
-        "persona": "",          # 空 = 无风格（台词用中性池）
+        "persona": "",          # 【已废弃】旧人设卡，会自动迁移进 partner
         "pet_name": PET_NAME_DEFAULT,   # 显示名（聊天窗口顶栏可双击改）
-        # 伙伴层：她是谁 / 主人画像 / 底线 / 驱动权重 / 自我认知
-        # 与人设分开（人设管「怎么说话」，伙伴管「是谁」）
+        # 伙伴层：四层结构（宪法/声音/画像/自省），见 petcore.partner
+        #   宪法：identity + personality + bottom_lines（AI 永不触碰）
+        #   声音：speech + rules + dos/donts + examples
+        #   画像：user_profile
+        #   自省：self_model
         "partner": {},
     "persona_greeting": "", # 角色卡带来的开场白（新对话第一条）
     "history_msg_limit": 20,        # 上下文消息条数上限
@@ -3665,11 +3700,39 @@ def migrate_and_validate(raw):
         if isinstance(_vam, str):
             cfg["look_screen"]["vision_active_model"] = _vam[:200]
 
-    # ── 伙伴层（她是谁）────────────────────────────────────────
+    # ── 伙伴层（四层：宪法/声音/画像/自省）──────────────────────
     # 结构由 petcore.partner 校验，这里原样保留。不保留的话每次启动
     # 会被 default_config() 重建为空 dict，用户填的画像就丢了。
     _pt = raw.get("partner")
+    _old_persona = raw.get("persona")
+    _old_persona = _old_persona.strip() if isinstance(_old_persona, str) else ""
+
+    # 一次性迁移：旧 partner + 旧 persona → 新四层结构
+    # 触发条件：partner 里还没有声音层字段（personality/speech/rules），
+    # 但有旧 persona 文本 → 说明是老配置，需要拆。
+    _need_migrate = False
     if isinstance(_pt, dict):
+        _has_voice = any(_pt.get(k) for k in ("personality", "speech", "rules",
+                                              "dos", "donts", "examples"))
+        if _old_persona and not _has_voice:
+            _need_migrate = True
+    elif _old_persona:
+        _need_migrate = True
+
+    if _need_migrate:
+        try:
+            from petcore import partner as _PT
+            _merged, _note = _PT.migrate_old_partner(
+                _pt if isinstance(_pt, dict) else {},
+                _old_persona,
+                pet_name=raw.get("pet_name") or "")
+            cfg["partner"] = _merged
+            # 迁移成功后清空旧 persona，避免重复进 prompt
+            cfg["persona"] = ""
+            issues.append("partner.migrated")
+        except Exception:
+            cfg["partner"] = _pt if isinstance(_pt, dict) else {}
+    elif isinstance(_pt, dict):
         cfg["partner"] = _pt
     elif _pt is not None:
         issues.append("partner")
