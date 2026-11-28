@@ -176,36 +176,9 @@ class ChatSettingsPage:
         _mt_row.addStretch(0)
         _body.addLayout(_mt_row)
 
-        # ---- 余额（原「余额」页迁入，一行）----
-        _bsep = self._settings_runtime['QFrame']()
-        _bsep.setFrameShape(self._settings_runtime['QFrame'].Shape.HLine)
-        _body.addWidget(_bsep)
-        _brow = self._settings_runtime['QHBoxLayout']()
-        _brow.setSpacing(6)
-        _brow.addWidget(self._settings_runtime['QLabel']("余额"))
-        bc = self.app._balance_cfg()
-        self._balance_provider_box = self._settings_runtime['QComboBox']()
-        self._balance_provider_box.setMinimumHeight(26)
-        for _txt, _val in (("两家同时查", "auto"),
-                           ("只查 DeepSeek", "deepseek"),
-                           ("只查智谱", "zhipu")):
-            self._balance_provider_box.addItem(_txt, _val)
-        for _i in range(self._balance_provider_box.count()):
-            if self._balance_provider_box.itemData(_i) == bc.get("provider", "auto"):
-                self._balance_provider_box.setCurrentIndex(_i)
-                break
-        self._balance_provider_box.currentIndexChanged.connect(
-            lambda _i: self._set_balance_provider(
-                self._balance_provider_box.currentData()))
-        _brow.addWidget(self._balance_provider_box)
-        self._balance_btn = self._settings_runtime['QPushButton']("立即查询")
-        self._balance_btn.setFixedWidth(84)
-        self._balance_btn.clicked.connect(self._on_balance_click)
-        _brow.addWidget(self._balance_btn)
-        self._balance_result = self._settings_runtime['QLabel']("")
-        self._balance_result.setStyleSheet("color:#8a8f9c;font-size:11px;")
-        _brow.addWidget(self._balance_result, 1)
-        _body.addLayout(_brow)
+        # 余额查询已移除（用户要求：设置页不显示余额）。
+        # _set_balance_provider / _on_balance_click 等方法保留，
+        # 但不再创建 UI 控件 —— 主界面状态行仍会显示余额。
 
         lay.addWidget(self._chat_section)
 
