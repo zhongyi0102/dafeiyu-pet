@@ -292,6 +292,25 @@ class ProactiveDomain:
         _, pil = self._pro_grab_fullscreen_jpg()
         self._pro_fire(cfg, info, idle_sec, welcome=False, shot_img=pil)
 
+    def _chat_supports_vision(self, model):
+        """聊天模型是否支持看图（决定要不要走「合并成一次请求」）。
+
+        合并能省一半时间，但只对多模态模型有效 —— 纯文本模型会直接 400，
+        白等一轮超时反而更慢。所以先判能力。
+
+        用 petcore.vision 的名字启发式（_vision_by_name）：
+        它能认出 glm-4v / gpt-4o / *-vl / gemini 这类多模态命名。
+        注意不能用 model_caps() —— 那个要传 /models 返回的元数据 dict，
+        离线或没查过 /models 时一律返回 vision=False。
+
+        判定不出来时返回 False（保守：走两步流程，一定能跑）。
+        """
+        try:
+            from petcore import vision as V
+            return bool(V._vision_by_name(model or ""))
+        except Exception:
+            return False
+
     def _merge_observe_into_chat(self, system, user, observe_msgs):
         """把「截图观察」的图片并进「聊天说话」的 messages，合成一次请求。
 
@@ -457,13 +476,14 @@ class ProactiveDomain:
             # ── 一次调用完成「看 + 说」──
             # 原来：视觉模型观察（1-3s）→ 聊天模型说话（1-3s），总 2-6s。
             # 现在：把图片直接放进聊天请求的 messages，一次搞定。
-            # 只有「模型不支持看图」时才退回两步流程。
+            # 只有「聊天模型支持看图」时才走合并，否则直接两步流程 ——
+            # 不做无谓的失败尝试（纯文本模型必然 400，白等一轮超时）。
             _merged_ok = False
             text, err = "", ""
             # 幻觉检测要用的「实际发出去的 user 文本」。
             # 必须在两个分支都有定义 —— 否则合并成功时这里会 NameError。
             user2 = user
-            if observe_msgs:
+            if observe_msgs and self._chat_supports_vision(model):
                 try:
                     _merged = self._merge_observe_into_chat(
                         system, user, observe_msgs)
@@ -480,6 +500,9 @@ class ProactiveDomain:
                 except Exception as ex:
                     self._app_runtime['log']("[主动] 合并调用异常（%s），退回两步流程"
                         % type(ex).__name__)
+            elif observe_msgs:
+                self._app_runtime['log'](
+                    "[主动] 聊天模型 %s 不支持看图，直接走两步流程" % model)
 
             if not _merged_ok:
                 # 退回原来的两步：先观察，再说话
