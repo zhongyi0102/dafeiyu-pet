@@ -831,7 +831,9 @@ class ChatSettingsPage:
                 cand = [m for m in (models or [])
                         if not any(w in m.lower() for w in EXCLUDE)]
                 try:
-                    cand = V.filter_and_rank(cand)
+                    # for_chat=True：保留纯文本 GLM（glm-4.7/5.3 等），
+                    # 它们才是最适合聊天的。视觉场景才需要剔除。
+                    cand = V.filter_and_rank(cand, for_chat=True)
                 except Exception as ex:
                     self._settings_runtime['log']("[聊天识别] 排序失败: %s: %s"
                         % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
@@ -868,12 +870,41 @@ class ChatSettingsPage:
                                                     "content": "回复 ok"}],
                                       "max_tokens": 16},
                                 timeout=40)
-                            if r.status_code == 200:
-                                with lock:
-                                    if m not in found:
-                                        found.append(m)
-                                if not stale():
-                                    self._cbus.model_found.emit(m, stale)
+                            if r.status_code != 200:
+                                continue
+                            # 不能只看 200 —— thinking 模型会把 16 个 token
+                            # 全花在思考上，content 返回空串但 HTTP 仍是 200。
+                            # 实测（智谱）：
+                            #   glm-4.7        content='ok'  completion=13
+                            #   glm-5.3-flash  content=''    completion=16  ← 空
+                            #   glm-4.6v       content=''    completion=16  ← 空
+                            # 这种模型选了也用不了，不该判为「可用」。
+                            _ok_model = True
+                            try:
+                                _d = r.json()
+                                _msg = ((_d.get("choices") or [{}])[0]
+                                        .get("message") or {})
+                                _txt = (_msg.get("content") or "").strip()
+                                _reason = (_msg.get("reasoning_content")
+                                           or _msg.get("reasoning") or "")
+                                if not _txt:
+                                    # content 空：要么被思考吃光，要么真不产出
+                                    _ok_model = False
+                                    log2("跳过 %s：返回空内容（%s）" % (
+                                        m,
+                                        "思考占满 max_tokens"
+                                        if str(_reason).strip()
+                                        else "无 content"))
+                            except Exception:
+                                # 解析不了就按旧逻辑当可用
+                                _ok_model = True
+                            if not _ok_model:
+                                continue
+                            with lock:
+                                if m not in found:
+                                    found.append(m)
+                            if not stale():
+                                self._cbus.model_found.emit(m, stale)
                         except Exception:
                             continue
 

@@ -473,19 +473,24 @@ def _version_key(name):
 
 
 
-def filter_and_rank(models):
+def filter_and_rank(models, for_chat=False):
     """剔除明显非对话模型，并按「档位 → 版本号从新到旧」排序。
 
-    剔除：
-      1) 命中 VISION_EXCLUDE_WORDS（含 ocr / autoglm）
-      2) 纯文本 GLM（glm-<数字>[.<数字>]，无 v、无 flash）
+    参数 for_chat：
+      - False（默认，视觉场景）：额外剔除「纯文本 GLM」——
+        `^glm-\\d+(\\.\\d+)?$` 这类没有 v / flash 的模型不能看图。
+      - True（聊天场景）：**保留**这些纯文本模型 —— 它们恰恰最适合聊天
+        （glm-4.7 / glm-5.3 等）。只按 EXCLUDE_WORDS 剔除明显非对话的。
+
+    为什么要区分：原来聊天测试也走视觉规则，把 glm-4.5/4.6/4.7/5/5.1/
+    5.2/5.3 全筛掉了，只剩 glm-5-turbo 和几个 flash（实测 13 个 → 5 个）。
 
     排序（升序）：
-      档位 0：含 "-flash" 且其后不是 "x"（含 glm-5.3-flash-0901）
+      档位 0：含 "-flash" 且其后不是 "x"
       档位 1：含 "flashx"
       档位 2：其它
-      档位 3：含 turbo / thinking / pro（无论有没有 flash，一律最后）
-    同档内：版本号从新到旧 → 偏好分 → 名字
+      档位 3：含 turbo / thinking / pro（一律最后）
+      同档内：版本号从新到旧 → 偏好分 → 名字
     """
     from petcore.consts import (VISION_EXCLUDE_WORDS, VISION_PREFER_WORDS,
                                 VISION_RANK_LAST_WORDS, _VISION_PLAINTEXT_GLM)
@@ -495,7 +500,9 @@ def filter_and_rank(models):
         low = n.lower()
         if any(w in low for w in VISION_EXCLUDE_WORDS):
             continue
-        if _VISION_PLAINTEXT_GLM.match(low) and "v" not in low and "flash" not in low:
+        # 纯文本 GLM 只在视觉场景剔除；聊天场景要保留（它们最适合聊天）
+        if (not for_chat) and _VISION_PLAINTEXT_GLM.match(low) \
+                and "v" not in low and "flash" not in low:
             continue
         if n in seen:
             continue
