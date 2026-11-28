@@ -2660,6 +2660,7 @@ def current_time_slot(now=None):
     return "凌晨"
 
 
+
 def time_matches(tag, now=None):
     """动作的 time_of_day 标签是否命中当前时段（支持 9 档与旧的 4 档）。"""
     if not tag or tag == "any":
@@ -3021,6 +3022,18 @@ FEATURES = {
         "name": "自动记忆", "group": "互动", "default": False, "needs_restart": False,
         "desc": "从对话中自动提取值得记住的个人信息；关闭后完全停止提取",
     },
+    "memory_semantic": {
+        "name": "语义记忆检索", "group": "互动", "default": True,
+        "needs_restart": False,
+        "desc": "用向量检索记忆，换个说法也能想起来；"
+                "关闭后回落到关键词匹配",
+    },
+    "memory_dream": {
+        "name": "睡眠整合", "group": "互动", "default": False,
+        "needs_restart": False,
+        "desc": "定时整理记忆：合并重复、淡忘过时、模糊细节、升格重要的；"
+                "关闭后只做简单容量清理",
+    },
     "idle_talk": {
         "name": "待机碎碎念", "group": "互动", "default": True, "needs_restart": False,
         "desc": "空闲时小概率冒出台词 / 思维链心声",
@@ -3215,6 +3228,13 @@ def default_config():
         # reply_style 已移除：回复长度由人设控制
         "max_tokens": MAX_TOKENS_DEFAULT,
         "persona": "",          # 【已废弃】旧人设卡，会自动迁移进 partner
+        # 记忆语义能力（留空 = 自动回落到第一个可用 chat 服务）
+        "memory_embed_base": "",
+        "memory_embed_key": "",
+        "memory_embed_model": "embedding-3",
+        # 睡眠整合用的模型（留空 = 用当前聊天模型）
+        "memory_dream_model": "",
+        "memory_last_dream": "",
         "pet_name": PET_NAME_DEFAULT,   # 显示名（聊天窗口顶栏可双击改）
         # 伙伴层：四层结构（宪法/声音/画像/自省），见 petcore.partner
         #   宪法：identity + personality + bottom_lines（AI 永不触碰）
@@ -3606,13 +3626,9 @@ def migrate_and_validate(raw):
             issues.append("frame_anim")
         changed = True
 
-    # persona：自定义人设（空串 = 用默认人设；限制长度防配置爆炸）
-    pv = raw.get("persona")
-    if isinstance(pv, str):
-        cfg["persona"] = pv[:4000]
-    elif pv is not None:
-        issues.append("persona")
-    if pv is None:
+    # persona：已废弃字段（风格唯一来源是 partner 声音层）。
+    # 历史配置里可能还有值，一律忽略；若存在则标记 changed 让下次保存时清掉。
+    if raw.get("persona"):
         changed = True
 
     # anim_rate：播放速率
@@ -3759,8 +3775,8 @@ def migrate_and_validate(raw):
                 _old_persona,
                 pet_name=raw.get("pet_name") or "")
             cfg["partner"] = _merged
-            # 迁移成功后清空旧 persona，避免重复进 prompt
-            cfg["persona"] = ""
+            # 旧 persona 已被 migrate_old_partner 吸收进声音层，
+            # 该字段本身不再写入 cfg（已废弃）。
             issues.append("partner.migrated")
         except Exception:
             cfg["partner"] = _pt if isinstance(_pt, dict) else {}
@@ -4051,6 +4067,19 @@ def migrate_and_validate(raw):
     elif _so is not None:
         issues.append("stream_output")
         changed = True
+
+    # 4.8.5) 记忆语义能力 / 睡眠整合（字符串，直接透传，带长度上限）
+    for _mk, _lim in (("memory_embed_base", 300),
+                      ("memory_embed_key", 300),
+                      ("memory_embed_model", 100),
+                      ("memory_dream_model", 100),
+                      ("memory_last_dream", 20)):
+        _mv = raw.get(_mk)
+        if isinstance(_mv, str):
+            cfg[_mk] = _mv.strip()[:_lim]
+        elif _mv is not None:
+            issues.append(_mk)
+            changed = True
 
     # 4.9) 聊天侧栏宽度 / 折叠状态（UI 偏好，直接透传）
     _sw = raw.get("chat_sidebar_width")

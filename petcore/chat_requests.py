@@ -92,7 +92,7 @@ class ChatRequestDomain:
         # 「记住 xxx」→ 写入长期记忆（会拼进 system 消息固定位置）
         mem_text = self._extract_memory(text)
         if mem_text:
-            self.pet.memory.add(mem_text)
+            self.pet.memory.add(mem_text, cfg=self.pet.cfg)
             self._add_notice("✅ 已记住：" + mem_text)
 
         # 视觉工具意图（找元素/列元素/主色/对比/长图OCR/抠图）
@@ -245,7 +245,9 @@ class ChatRequestDomain:
             self._chat_runtime['log']("[歌词] 搜索异常: %s" % ex, self._chat_runtime['logging'].WARNING)
         msgs = [{"role": "system",
                  "content": self.pet.memory.system_content(
-                     sys_text, query=self._current_user_query())}]
+                     sys_text, query=self._current_user_query(),
+                     cfg=self._cfg_with_semantic(),
+                     digest_text=self._digest_text())}]
         if self.summary:
             msgs.append({"role": "system",
                          "content": "以下是你和用户更早的聊天摘要（原始记录保留在本地，不再重复发送）：\n" + self.summary})

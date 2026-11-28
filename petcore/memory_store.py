@@ -89,6 +89,15 @@ class MemoryStore:
         kind = str(m.get("kind") or cls.KIND_FACT).strip().lower()
         if kind not in (cls.KIND_FACT, cls.KIND_MOOD):
             kind = cls.KIND_FACT
+        # embedding：语义检索用，惰性计算并缓存；老数据没有此字段
+        emb = m.get("embedding")
+        if not isinstance(emb, list):
+            emb = None
+        # superseded_by：被哪条新记忆取代（冲突处理，保留历史可查）
+        try:
+            sb = int(m.get("superseded_by") or 0) or None
+        except Exception:
+            sb = None
         return {
             "id": int(m.get("id") or 0),
             "text": text,
@@ -103,6 +112,9 @@ class MemoryStore:
             "event_date": ed,
             "revisit_done": bool(m.get("revisit_done", False)),
             "pinned": bool(m.get("pinned", False)),
+            "embedding": emb,
+            "superseded_by": sb,
+            "digest_level": str(m.get("digest_level") or "").strip(),
         }
 
     def load(self):
@@ -244,15 +256,32 @@ class MemoryStore:
     # ---------- 增删改 ----------
 
     def add(self, text, source="manual", origin_session=None,
-            origin_time=None, event_date=None, pinned=False, kind=None):
+            origin_time=None, event_date=None, pinned=False, kind=None,
+            cfg=None, dedup=True):
         """新增一条记忆。source: manual（默认）/ auto（自动提取）。
 
         pinned=True 表示「核心记忆」：每轮必定注入，不看相关性、不衰减。
         kind: fact（默认，长期事实）/ mood（短期心事）；短期心事请优先用 add_mood()。
+
+        cfg：传了才做语义去重（需要 embedding 配置）。不传则跳过，行为与旧版一致。
+        dedup：语义去重开关。命中同义记忆时不新增，改为强化那条（mention_count+1）。
         """
         text = (text or "").strip()
         if not text:
             return None
+
+        # ---- 语义去重：同一件事只留一条，重复出现算强化 ----
+        if dedup and cfg:
+            try:
+                dup_id = self._find_duplicate(text, cfg)
+                if dup_id is not None:
+                    self.reinforce(dup_id, text=None)
+                    log("[记忆] 语义重复（id=%s），已改为强化而非新增" % dup_id)
+                    return self.get(dup_id)
+            except Exception as ex:
+                log("[记忆] 去重检查失败（继续新增）: %s: %s"
+                    % (type(ex).__name__, ex), logging.WARNING)
+
         now = self.now_str()
         src = "auto" if source == "auto" else "manual"
         ed = str(event_date or "").strip()
@@ -275,7 +304,19 @@ class MemoryStore:
             "event_date": ed,
             "revisit_done": False,
             "pinned": bool(pinned),
+            "embedding": None,
+            "superseded_by": None,
+            "digest_level": "",
         }
+        # 新条目立即算一次向量（异步性由调用方决定；这里失败不阻塞）
+        if cfg:
+            try:
+                from petcore import memory_vector as MV
+                v = MV.embed_one(cfg, text)
+                if v:
+                    item["embedding"] = v
+            except Exception:
+                pass
         self.next_id += 1
         self.items.append(item)
         if src == "auto":
@@ -349,6 +390,99 @@ class MemoryStore:
         m["revisit_done"] = True
         self.save()
         return True
+
+    # ---------- 语义能力（方案 A） ----------
+
+    def _candidates_with_vec(self, cfg, exclude_id=None, ensure=True):
+        """取出 [(id, text, embedding)]，必要时补齐缺失的向量。
+
+        ensure=True 时会为没有向量的条目补算（一次批量请求）。
+        """
+        out = []
+        need = []
+        for m in self.sorted_items():
+            mid = m.get("id")
+            if exclude_id is not None and mid == exclude_id:
+                continue
+            v = m.get("embedding")
+            if isinstance(v, list) and v:
+                out.append((mid, m.get("text") or "", v))
+            elif ensure:
+                need.append(m)
+        if need and cfg:
+            try:
+                from petcore import memory_vector as MV
+                vecs = MV.embed_texts(cfg, [m.get("text") or "" for m in need])
+                for m, v in zip(need, vecs):
+                    if v:
+                        m["embedding"] = v
+                        out.append((m.get("id"), m.get("text") or "", v))
+                if any(v for v in vecs):
+                    self.save()
+            except Exception as ex:
+                log("[记忆] 补算向量失败: %s: %s"
+                    % (type(ex).__name__, ex), logging.WARNING)
+        return out
+
+    def _find_duplicate(self, text, cfg):
+        """语义查重：返回最相似的已有记忆 id，无则 None。"""
+        try:
+            from petcore import memory_vector as MV
+            if not MV.available(cfg):
+                return None
+            cands = self._candidates_with_vec(cfg, ensure=True)
+            if not cands:
+                return None
+            did, score = MV.best_match(cfg, text, cands)
+            if did is not None:
+                log("[记忆] 语义查重命中 id=%s 相似度=%.3f" % (did, score))
+            return did
+        except Exception:
+            return None
+
+    def semantic_relevant(self, query, cfg, limit=5):
+        """语义相关检索：返回按相似度降序的 [记忆 dict]。
+
+        与 relevant_items 的区别：这个走向量，能命中「换个说法」的内容。
+        两者都不排除 core（由调用方去重）。
+        """
+        try:
+            from petcore import memory_vector as MV
+            if not MV.available(cfg):
+                return []
+            cands = self._candidates_with_vec(cfg, ensure=True)
+            if not cands:
+                return []
+            ranked = MV.rank_by_similarity(cfg, query, cands)
+            out = []
+            for mid, score in ranked:
+                if score < MV.RELEVANT_THRESHOLD:
+                    break
+                m = self.get(mid)
+                if m and not m.get("superseded_by"):
+                    out.append(m)
+                if len(out) >= limit:
+                    break
+            return out
+        except Exception as ex:
+            log("[记忆] 语义检索失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+            return []
+
+    def supersede(self, old_id, new_id):
+        """冲突处理：旧记忆标记为「已被新记忆取代」，保留可查但不注入。"""
+        m = self.get(old_id)
+        if m is None or old_id == new_id:
+            return False
+        m["superseded_by"] = int(new_id)
+        m["last_access"] = self.now_str()
+        self.save()
+        log("[记忆] #%s 已被 #%s 取代（保留历史）" % (old_id, new_id))
+        return True
+
+    def active_items(self):
+        """未被取代的记忆（注入与检索都只该用这些）。"""
+        return [m for m in self.sorted_items() if not m.get("superseded_by")]
 
     def reinforce(self, mem_id, text=None):
         """自动记忆被再次提到：mention_count +1、last_access 刷新。
@@ -634,7 +768,7 @@ class MemoryStore:
                 % (type(ex).__name__, ex), logging.WARNING)
             return []
 
-    def block(self, now=None, query=""):
+    def block(self, now=None, query="", cfg=None, digest_text=""):
         """拼到 system 消息尾部（方案 B：固定块 + 相关块）。
 
         结构：
@@ -649,6 +783,11 @@ class MemoryStore:
             cur = now or time.localtime()
             parts = []
 
+            # ---- 长期印象：层级摘要（最稳定，放最前面）----
+            _dg = (digest_text or "").strip()
+            if _dg:
+                parts.append("\n\n" + _dg)
+
             # ---- 固定块：核心记忆（同日缓存，前缀稳定）----
             core = self.core_items(cur)
             if core:
@@ -657,8 +796,19 @@ class MemoryStore:
                 parts.append("\n\n【请长期记住的事】\n" + lines)
 
             # ---- 相关块：按当前问题重排（不缓存，追加在末尾）----
+            # 优先语义检索（能命中换个说法），无向量能力时回落到字符串匹配
             if query:
-                rel = self.relevant_items(query, cur)
+                rel = []
+                if cfg:
+                    try:
+                        from petcore import memory_vector as MV
+                        if MV.available(cfg):
+                            rel = self.semantic_relevant(
+                                query, cfg, limit=self.MAX_RELEVANT)
+                    except Exception:
+                        rel = []
+                if not rel:
+                    rel = self.relevant_items(query, cur)
                 if rel:
                     lines = "\n".join("- " + (m.get("text") or "").strip()
                                       for m in rel)
@@ -679,5 +829,6 @@ class MemoryStore:
                               for m in self.sorted_items())
             return "\n\n【请长期记住的事】\n" + lines
 
-    def system_content(self, base, query=""):
-        return base + self.block(query=query)
+    def system_content(self, base, query="", cfg=None, digest_text=""):
+        return base + self.block(query=query, cfg=cfg,
+                                 digest_text=digest_text)

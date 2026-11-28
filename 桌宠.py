@@ -379,13 +379,15 @@ from petcore.app_reminders import ReminderDomain
 from petcore.app_vision import VisionDomain
 from petcore.app_screen_watch import ScreenWatchDomain
 from petcore.app_self import SelfDomain
+from petcore.app_dream import DreamDomain
 from petcore.app_seasonal import SeasonalDomain
 from petcore.app_controls import ControlsDomain
 
 from petcore.app_actions import AppActionDomain
 
 class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
-             ScreenWatchDomain, SelfDomain, SeasonalDomain, ControlsDomain, QObject):
+             ScreenWatchDomain, SelfDomain, DreamDomain, SeasonalDomain,
+             ControlsDomain, QObject):
     # 宠物显示状态变化（pet_id, state, reason）——设置窗口监听后刷新列表
     pet_state_changed = Signal(str, str, str)
     reminder_state_changed = Signal()
@@ -532,6 +534,14 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         self.tray = None
         self.icon = QIcon(os.path.join(SPRITE_DIR, "icon.png"))
         self.memory = MemoryStore(MEMORY_PATH)
+        # 睡眠整合：启动周期性检查（内部自带开关判断，关闭时不做事）
+        self._dream_worker = None
+        self._dream_timer = None
+        self._dream_last_ts = 0.0
+        try:
+            QTimer.singleShot(60000, self.start_dream_timer)
+        except Exception:
+            pass
 
         # 日记（自动写）：启动补写昨天，跨天写当天；清理每天最多一次。失败只记日志，不影响启动
         try:
