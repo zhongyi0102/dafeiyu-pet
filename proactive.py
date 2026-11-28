@@ -143,6 +143,11 @@ def default_cfg():
         "cooldown_min": DEFAULT_COOLDOWN_MIN,
         "daily_max": DEFAULT_DAILY_MAX,
         "fire_prob": DEFAULT_FIRE_PROB,
+        # 未回应上限：连续被无视这么多次后不再完全静默，改为降频继续
+        # （astrbot_plugin_proactive_chat 的 max_unanswered_times，默认 4）
+        "max_unanswered": 4,
+        # 启动后多久才开始主动（分钟），避免一开机就凑上来
+        "startup_grace_min": 5,
         # 冲动阈值：0 = 用 needs_engine 的默认（0.45），>0 覆盖
         "impulse_threshold": 0.0,
         # 驱动权重（原 partner.drives 移到这里 —— 它是行为参数，不是文本）
@@ -230,6 +235,8 @@ def normalize_cfg(raw):
                          if _tot > 0 else dict(d["drives"]))
     else:
         out["drives"] = dict(d["drives"])
+    out["max_unanswered"] = _int("max_unanswered", 1, 20)
+    out["startup_grace_min"] = _int("startup_grace_min", 0, 120)
     out["send_title"] = bool(raw.get("send_title", True))
 
     for key in ("private_words", "skip_words"):
@@ -802,6 +809,7 @@ class RuntimeState:
         # 键是类别名（目前只有 "chat"，将来提醒类会有自己的键）。
         # 全局 ignored_streak 保留做兼容，但判断时优先看分项。
         self.ignored_by_kind = {}
+        self.unanswered_total_by_kind = {}
         # 已经为哪一次主动（last_fire_ts）记过「被无视」，
         # 避免每次 tick 都重复计数。
         self.ignored_marked_for = 0.0
@@ -833,6 +841,16 @@ class RuntimeState:
             self.ignored_marked_for = float(d.get("ignored_marked_for") or 0.0)
         except Exception:
             pass
+        try:
+            _ut = d.get("unanswered_total_by_kind")
+            if isinstance(_ut, dict):
+                self.unanswered_total_by_kind = {
+                    str(k): int(v) for k, v in _ut.items()
+                    if isinstance(v, (int, float))}
+            else:
+                self.unanswered_total_by_kind = {}
+        except Exception:
+            self.unanswered_total_by_kind = {}
 
     def save(self):
         try:
@@ -850,6 +868,8 @@ class RuntimeState:
                     "clicked": self.clicked,
                     "ignored_by_kind": dict(self.ignored_by_kind),
                     "ignored_marked_for": self.ignored_marked_for,
+                    "unanswered_total_by_kind": dict(
+                        getattr(self, "unanswered_total_by_kind", {}) or {}),
                 }, f, ensure_ascii=False)
         except Exception:
             pass
@@ -980,16 +1000,19 @@ class RuntimeState:
         except Exception:
             return time.time()
 
-    def awaiting_reply(self):
-        """上次主动之后主人一直没互动 → True。
-
-        whalepal 13.3：发出主动消息后 4 分钟内无互动算「未回应」，
-        补发一次后保持安静直到主人先互动。
-        这里简化成：**上次主动之后没有新的用户互动** 就一直算未回应。
+    def awaiting_reply(self, max_unanswered=None):
+        """上次主动之后主人一直没互动 → True（完全静默）。
 
         判定用「互动时间是否晚于主动时间」：只要用户在那之后有任何
         动作（点她 / 拖她 / 发消息），mark_clicked() 会把时间戳更新到
         主动时间之后，本方法立刻转 False。
+
+        max_unanswered（P0-1）：
+          连续被无视达到这个次数后，不再完全静默 —— 返回 False，
+          由调用方按降频方式继续（见 reply_penalty）。这样用户去忙
+          一天回来，她不会一句都不说，显得像坏了。
+
+        传 None 表示沿用旧行为（无限静默）。
         """
         if not self.last_fire_ts:
             return False
@@ -998,15 +1021,48 @@ class RuntimeState:
             if not act:
                 return False
             # 严格大于：用户互动时间晚于主动时间 = 已回应
-            return act <= float(self.last_fire_ts)
+            if act > float(self.last_fire_ts):
+                return False
+            # 未回应：检查是否已超过上限
+            if max_unanswered is not None:
+                try:
+                    cap = int(max_unanswered)
+                except Exception:
+                    cap = 0
+                if cap > 0 and self.unanswered_total("chat") >= cap:
+                    return False        # 忍够了，不再完全静默
+            return True
         except Exception:
             return False
+
+    def reply_penalty(self, max_unanswered=None):
+        """未回应达到上限后，给掷骰概率乘的降频系数（P0-1）。
+
+        未达上限 → 1.0（不惩罚，正常流程由 awaiting_reply 完全拦住）
+        超过上限 → 0.35 / 0.5 / 0.65 分档递减，越被无视越少说话，
+                    但不会归零。
+        """
+        try:
+            if max_unanswered is None:
+                return 1.0
+            cap = int(max_unanswered)
+            if cap <= 0:
+                return 1.0
+            n = self.unanswered_total("chat")
+            if n < cap:
+                return 1.0
+            over = n - cap
+            # 0 次超出 → 0.65；1 次 → 0.5；2 次及以上 → 0.35
+            return max(0.35, 0.65 - 0.15 * over)
+        except Exception:
+            return 1.0
 
     def mark_clicked(self):
         """被点开 → 清零无视计数、缩短间隔。"""
         self.ignored_streak = 0
         self.interval_mult = 1.0
-        # 用户有互动了，未回应状态解除
+        # 用户有互动了，未回应状态解除（总账也清零）
+        self.reset_unanswered()
         self.last_user_act_ts = time.time()
         self.save()
 
@@ -1022,6 +1078,8 @@ class RuntimeState:
         k = str(kind or "chat")
         cur = int(self.ignored_by_kind.get(k) or 0) + 1
         self.ignored_by_kind[k] = cur
+        # P0-1：总账单独累加，不受下面 3 次清零影响
+        self.bump_unanswered(k)
         # 全局计数照旧累加（兼容老逻辑）
         self.ignored_streak += 1
         if cur >= 3:
@@ -1033,8 +1091,46 @@ class RuntimeState:
         self.save()
 
     def ignored_count(self, kind="chat"):
-        """某类被无视的连续次数。"""
+        """某类被无视的连续次数（会被 mark_ignored 在 3 次后清零）。"""
         try:
             return int(self.ignored_by_kind.get(str(kind or "chat")) or 0)
         except Exception:
             return 0
+
+    def unanswered_total(self, kind="chat"):
+        """累计被无视次数（单调递增，只有用户互动才清零）。
+
+        与 ignored_count 的区别：那个会在连续 3 次后清零并 blocked_today，
+        是「退避」用的；这个是「忍了多久」的总账，P0-1 的上限判断要用它。
+        """
+        try:
+            d = getattr(self, "unanswered_total_by_kind", None)
+            if not isinstance(d, dict):
+                return 0
+            return int(d.get(str(kind or "chat")) or 0)
+        except Exception:
+            return 0
+
+    def bump_unanswered(self, kind="chat"):
+        """累加「被无视」总账（mark_ignored 内部调用）。"""
+        try:
+            k = str(kind or "chat")
+            d = getattr(self, "unanswered_total_by_kind", None)
+            if not isinstance(d, dict):
+                d = {}
+                self.unanswered_total_by_kind = d
+            d[k] = int(d.get(k) or 0) + 1
+        except Exception:
+            pass
+
+    def reset_unanswered(self, kind=None):
+        """用户有互动 → 清零总账（全部或指定类别）。"""
+        try:
+            if kind is None:
+                self.unanswered_total_by_kind = {}
+            else:
+                d = getattr(self, "unanswered_total_by_kind", None)
+                if isinstance(d, dict):
+                    d.pop(str(kind), None)
+        except Exception:
+            pass

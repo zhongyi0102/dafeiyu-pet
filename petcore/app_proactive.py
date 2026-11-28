@@ -175,6 +175,20 @@ class ProactiveDomain:
         cfg = self.proactive_cfg()
         if not cfg.get("enabled"):
             return
+        # ⓪ 启动宽限期：刚开机不主动，避免一启动就凑上来（P0-2）
+        try:
+            _grace = int(cfg.get("startup_grace_min") or 0)
+            if _grace > 0:
+                _t0 = getattr(self, "_pro_start_ts", None)
+                if _t0 is None:
+                    import time as _t
+                    _t0 = _t.time()
+                    self._pro_start_ts = _t0
+                if _t.time() - _t0 < _grace * 60:
+                    return
+        except Exception:
+            pass
+
         # ① 时间段门控：段外完全不轮询
         inside, _seg = self._app_runtime['PRO'].in_work_session(cfg)
         if not inside:
@@ -247,7 +261,8 @@ class ProactiveDomain:
         # 注：它同时覆盖「防独白」——两者判断的是同一件事（上次主动后用户有没有互动），
         # 所以不需要单独的门控。
         try:
-            if st.awaiting_reply():
+            _mu = cfg.get("max_unanswered")
+            if st.awaiting_reply(max_unanswered=_mu):
                 # 判定「上一条被无视」：未回应就算无视一次。
                 # 这里只在「从有回应变成没回应」的边界记一次，
                 # 靠 last_user_act_ts 已经前移来判断是否重复记。
@@ -273,6 +288,11 @@ class ProactiveDomain:
         # 注意：这里只是「软触发」，care.pick_next 的七层保护已在上一步
         # （local_filter 里的 cooldown/每日上限）走过，不重复也不绕过。
         impulse = self._pro_impulse(cfg)
+        # P2：记下本轮冲动值，供设置页「她现在的状态」面板读取
+        try:
+            self._pro_last_impulse = impulse
+        except Exception:
+            pass
         if impulse is not None:
             # 阈值现在已在 normalize_cfg 白名单里，直接从 cfg 读即可。
             # 0 表示「用 needs_engine 的默认阈值」。
@@ -303,6 +323,15 @@ class ProactiveDomain:
             _p = self._app_runtime['PRO'].DEFAULT_FIRE_PROB
         _p = max(0.0, min(1.0, _p))
         _p_eff = st.effective_fire_prob(_p)
+        # P0-1：连续被无视超过上限后降频（但不归零），避免「忙一天回来她一句不说」
+        try:
+            _pen = st.reply_penalty(cfg.get("max_unanswered"))
+            if _pen < 1.0:
+                _p_eff = max(0.0, min(1.0, _p_eff * _pen))
+                self._app_runtime['log'](
+                    "[主动] 未回应降频 ×%.2f → %.0f%%" % (_pen, _p_eff * 100))
+        except Exception:
+            pass
         if _p_eff < 1.0:
             import random as _rnd
             _roll = _rnd.random()

@@ -28,6 +28,26 @@ class ProactiveSettingsPage:
             "工作时间段内发现你发呆，宠物会主动说一句。"
             "关闭后不检测、不调用模型"))
 
+        # ================= 情绪状态（P2：可视化三个需求） =================
+        self._pro_line(lay)
+        _msec = self._pro_section(lay, "她现在的状态", expanded=True)
+        self._pro_mood = self._settings_runtime['QLabel']("")
+        self._pro_mood.setTextFormat(
+            self._settings_runtime['Qt'].TextFormat.RichText)
+        self._pro_mood.setWordWrap(True)
+        self._pro_mood.setStyleSheet(
+            "background:#fafbfc;border:1px solid #eef1f6;"
+            "border-radius:8px;padding:10px;")
+        _msec.body_add(self._pro_mood)
+        _mbtn = self._settings_runtime['QPushButton']("刷新")
+        _mbtn.setFixedWidth(64)
+        _mbtn.clicked.connect(self._pro_refresh_mood)
+        _msec.body_add(_mbtn)
+        _msec.body_add(self._sub_hint(
+            "想念 / 社交 / 好奇 是驱动她开口的三个需求，随时间累积；"
+            "你和她互动会降低。冲动值超过阈值她才会考虑说话。"))
+        self._pro_refresh_mood()
+
         # ================= 工作时间段 =================
         self._pro_line(lay)
         _sec = self._pro_section(lay, "工作时间段", expanded=True)
@@ -59,6 +79,17 @@ class ProactiveSettingsPage:
             _sec2, "触发概率", float(cfg.get("fire_prob", 0.65)),
             "满足所有条件后再掷一次骰子；没中就直接跳过，不调用模型、不花 token。"
             "调低更省钱，调高更爱说话。")
+
+        # P0-1 / P0-2：未回应上限 + 启动宽限
+        self._pro_max_unans = self._pro_spin_row(
+            _sec2, "未回应上限", int(cfg.get("max_unanswered") or 4), 1, 20, "次",
+            "连续被无视这么多次后不再完全沉默，改为降低触发概率继续说话。"
+            "设 1 表示被无视一次就降频。", "max_unanswered")
+        self._pro_grace = self._pro_spin_row(
+            _sec2, "启动后静默", int(cfg.get("startup_grace_min") or 5), 0, 120,
+            "分钟",
+            "程序启动后多久才开始主动，避免一开机就凑上来。0 = 不等待",
+            "startup_grace_min")
 
         # ================= 内容（三个标签页）=================
         self._pro_line(lay)
@@ -341,6 +372,74 @@ class ProactiveSettingsPage:
             pass
 
         lay.addStretch(1)
+
+    def _pro_refresh_mood(self):
+        """刷新情绪状态面板（P2）。
+
+        数据来源：needs_engine 的实时快照 + RuntimeState 的渴望度/计数。
+        任何一步取不到都渲染空串，不影响设置页。
+        """
+        try:
+            from petcore import proactive_mood_panel as MP
+            snap = {}
+            impulse = None
+            desire = None
+            used = None
+            dmax = None
+            cooldown = None
+
+            # ① 需求快照（引擎可能在首次 tick 前还不存在）
+            try:
+                eng = getattr(self.app, "_pro_needs_engine", None)
+                if eng is not None:
+                    snap = eng.snapshot()
+            except Exception:
+                snap = {}
+
+            # ② 渴望度 / 今日计数
+            try:
+                st = getattr(self.app, "_pro_state", None)
+                if st is not None:
+                    desire = float(getattr(st, "desire", 0.0) or 0.0)
+            except Exception:
+                pass
+            try:
+                if getattr(self.app, "_care", None) is not None:
+                    used = self.app._care.used_today("chat")
+            except Exception:
+                pass
+
+            # ③ 配置里的上限与冷却
+            try:
+                cfg = self.app.proactive_cfg()
+                dmax = int(cfg.get("daily_max") or 0)
+                cooldown = self.app._proactive_cooldown_left(cfg)
+            except Exception:
+                pass
+
+            # ④ 冲动值：优先用上次 tick 记下的，没有就不显示
+            try:
+                info = getattr(self.app, "_pro_last_impulse", None)
+                if info is not None:
+                    impulse = float(info)
+            except Exception:
+                pass
+
+            html = MP.render(snap, impulse=impulse, desire=desire,
+                             cooldown_left=cooldown, used_today=used,
+                             daily_max=dmax)
+            if not html:
+                html = ('<span style="color:#8a8f9c;font-size:11px;">'
+                        '暂无数据（她还没开始计时，或主动搭话未启用）</span>')
+            self._pro_mood.setText(html)
+        except Exception as ex:
+            try:
+                self._settings_runtime['log'](
+                    "[主动] 刷新情绪面板失败: %s: %s"
+                    % (type(ex).__name__, ex),
+                    self._settings_runtime['logging'].DEBUG)
+            except Exception:
+                pass
 
     def _pro_line(self, lay):
         f = self._settings_runtime['QFrame']()
