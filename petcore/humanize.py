@@ -32,6 +32,10 @@ DELAY_LAST_MS = 2000         # 最后一条前多等一点
 
 # 句子分隔符（保留在句尾）
 _SENT_END = "。！？…~～\n"
+# 硬断句符：只有这几个才拆条。
+# `…` 不算 —— 它常是句中停顿（「才没有偷看你呢…哼，就是有点想你了」），
+# 在这里断会拆出「…不过你肯定没问题的」这种突兀开头。
+_HARD_SENT_END = "。！？\n"
 
 # ── 去 AI 标记 ──────────────────────────────────────────────────
 # 每条：(正则, 替换, 说明)
@@ -166,12 +170,19 @@ def normalize_ellipsis(text):
     """把「。。。」「...」「···」统一成「…」（一拍沉默）。
 
     characteristic-voice：「填充音后用 ... 表示一拍沉默」。
+
+    额外清理：句末标点后的省略号（「哦。 …不过」→「哦。不过」）——
+    句号已经断句了，后面再挂省略号会显得突兀。
     """
     s = _as_str(text)
     s = re.sub(r"[。]{2,}", "…", s)
     s = re.sub(r"\.{2,}", "…", s)
     s = re.sub(r"[·]{2,}", "…", s)
     s = re.sub(r"…{2,}", "…", s)
+    # 句末标点 + 空白 + 省略号 → 只留句末标点
+    s = re.sub(r"([。！？])\s*…\s*", r"\1", s)
+    # 开头的省略号（没有前文）也去掉
+    s = re.sub(r"^…\s*", "", s)
     return s
 
 
@@ -182,8 +193,11 @@ def split_sentences(text):
 
     返回句子列表。空串返回 []。
 
-    注意：`……`（两个省略号）是一个整体，不能拆成两个 `…`。
-    所以先把 `……` 规整成单个 `…` 再拆（normalize_ellipsis 的效果）。
+    注意：
+    1. `……`（两个省略号）是一个整体，不能拆成两个 `…`。
+    2. `…` 常被模型用作「句中停顿」（「才没有偷看你呢…哼，就是有点想你了」），
+       **不该在这里断句**，否则会拆出「…不过你肯定没问题的」这种突兀的开头。
+       只有句号、问号、感叹号、换行才断句。
     """
     s = _as_str(text).strip()
     if not s:
@@ -194,7 +208,7 @@ def split_sentences(text):
     buf = ""
     for ch in s:
         buf += ch
-        if ch in _SENT_END:
+        if ch in _HARD_SENT_END:
             out.append(buf)
             buf = ""
     if buf.strip():
@@ -242,19 +256,22 @@ def split_for_sending(text, max_parts=SPLIT_MAX_PARTS,
     if len(merged) <= 1:
         return [(s, 0)]
 
-    # 生成延迟
+    # 生成延迟：等待时长按**前一条**的长度算（前一条越长，读它花的时间越久）
     out = []
+    total = len(merged)
+    prev_len = 0
     for i, part in enumerate(merged):
         part = part.strip()
         if not part:
             continue
-        if i == len(merged) - 1:
-            delay = DELAY_LAST_MS
-        elif len(part) > 20:
-            delay = DELAY_LONG_MS
+        if i == 0:
+            delay = 0                      # 第一条立即显示
+        elif i == total - 1:
+            delay = DELAY_LAST_MS          # 最后一条前多等一点
         else:
-            delay = DELAY_SHORT_MS
+            delay = DELAY_LONG_MS if prev_len > 20 else DELAY_SHORT_MS
         out.append((part, delay))
+        prev_len = len(part)
     return out if len(out) > 1 else [(s, 0)]
 
 
