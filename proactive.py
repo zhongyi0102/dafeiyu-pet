@@ -532,10 +532,12 @@ def _persona_prefix(persona=""):
 
 
 def build_messages(cfg, info, idle_sec, recent_lines, now=None,
-                   persona=""):
+                   persona="", memories=None):
     """组装发给聊天模型的 messages。返回 (system, user)。
 
     persona：当前用户人设（空 = 无风格），拼在 system 开头。
+    memories：核心记忆（手动记忆 + ★ 核心），用来做「上次你说那个事…」
+              这种引子。空/None 则不加这一段。
     """
     now = now or datetime.datetime.now()
     parts = []
@@ -551,6 +553,13 @@ def build_messages(cfg, info, idle_sec, recent_lines, now=None,
             parts.append("窗口标题：%s" % title)
     else:
         parts.append("前台程序：%s" % (info.get("proc") or "未知"))
+    # 核心记忆：给她一个「记得主人的事」的抓手。
+    # 只放少量（最多 6 条、每条截 40 字），避免挤掉窗口信息。
+    _mems = [str(x).strip() for x in (memories or []) if str(x).strip()]
+    if _mems:
+        parts.append("你记得关于主人的事（可以用上，但别生硬地背）：")
+        for x in _mems[:6]:
+            parts.append("- " + x[:40])
     if recent_lines:
         parts.append("你最近说过（别重复这些）：")
         for line in recent_lines[-5:]:
@@ -732,6 +741,19 @@ class RuntimeState:
         # 每次「考虑开口但没开口」就累加，真的开口后清零。
         # 这让「想念」变成累积的东西，而不是每次独立随机数。
         self.desire = 0.0
+        # 采纳统计（cs329z 第18讲的「准确率」）：
+        #   shown   真的显示出来的条数
+        #   clicked 其中被主人点开的条数
+        # 用来回答「发了到底有没有用」。按天聚合，跨天清零。
+        self.shown = 0
+        self.clicked = 0
+        # 按类别的无视计数（cs329z：拒绝某类建议后，只对该类静默退避）。
+        # 键是类别名（目前只有 "chat"，将来提醒类会有自己的键）。
+        # 全局 ignored_streak 保留做兼容，但判断时优先看分项。
+        self.ignored_by_kind = {}
+        # 已经为哪一次主动（last_fire_ts）记过「被无视」，
+        # 避免每次 tick 都重复计数。
+        self.ignored_marked_for = 0.0
         self.load()
 
     def load(self):
@@ -749,6 +771,15 @@ class RuntimeState:
             self.recent = list(d.get("recent") or [])[-10:]
             self.last_user_act_ts = float(d.get("last_user_act_ts") or 0.0)
             self.desire = max(0.0, min(1.0, float(d.get("desire") or 0.0)))
+            self.shown = max(0, int(d.get("shown") or 0))
+            self.clicked = max(0, int(d.get("clicked") or 0))
+            _ibk = d.get("ignored_by_kind")
+            if isinstance(_ibk, dict):
+                self.ignored_by_kind = {
+                    str(k): max(0, int(v or 0)) for k, v in _ibk.items()
+                    if str(k)
+                }
+            self.ignored_marked_for = float(d.get("ignored_marked_for") or 0.0)
         except Exception:
             pass
 
@@ -764,6 +795,10 @@ class RuntimeState:
                     "recent": self.recent[-10:],
                     "last_user_act_ts": self.last_user_act_ts,
                     "desire": round(self.desire, 4),
+                    "shown": self.shown,
+                    "clicked": self.clicked,
+                    "ignored_by_kind": dict(self.ignored_by_kind),
+                    "ignored_marked_for": self.ignored_marked_for,
                 }, f, ensure_ascii=False)
         except Exception:
             pass
@@ -777,7 +812,48 @@ class RuntimeState:
             self.blocked_today = False
             self.ignored_streak = 0
             self.interval_mult = 1.0
+            self.ignored_by_kind = {}
+            # 采纳统计按天清零（要看「今天发了有没有用」）
+            self.shown = 0
+            self.clicked = 0
             self.save()
+
+    # ---------- 采纳统计（准确率）----------
+    #
+    # cs329z 第18讲：主动式 Agent 要看「准确率」——
+    # 发出的主动打扰中有多少比例真正被用户采纳。
+    #
+    # 我们已有的信号：
+    #   _on_proactive_clicked()  用户点开气泡 → 采纳
+    #   没点没回                  → 忽略
+    #
+    # 这里只做计数，不改任何决策逻辑（后续可以让它驱动调参）。
+
+    def mark_shown(self):
+        """一条主动消息真的显示出来了。"""
+        self.shown += 1
+        self.save()
+
+    def mark_adopted(self):
+        """主人点开了这条主动消息（采纳）。"""
+        self.clicked += 1
+        self.save()
+
+    def adopt_rate(self):
+        """采纳率（0~1）。今天还没发过返回 0.0。"""
+        try:
+            if self.shown <= 0:
+                return 0.0
+            return max(0.0, min(1.0, float(self.clicked) / float(self.shown)))
+        except Exception:
+            return 0.0
+
+    def stats_line(self):
+        """一行摘要，给设置页/日志显示。"""
+        if self.shown <= 0:
+            return "今天还没主动说过话"
+        return "今天说了 %d 次，你点开 %d 次（%.0f%%）" % (
+            self.shown, self.clicked, self.adopt_rate() * 100)
 
     def mark_fire(self, line):
         self.last_fire_ts = time.time()
@@ -883,11 +959,31 @@ class RuntimeState:
         self.last_user_act_ts = time.time()
         self.save()
 
-    def mark_ignored(self):
-        """被无视 → 记一次；连续 3 次翻倍并当天停止。"""
+    def mark_ignored(self, kind="chat"):
+        """被无视 → 记一次；连续 3 次翻倍并当天停止。
+
+        cs329z 第18讲：「用户拒绝建议后的静默退避能力 —— 当用户刚刚
+        拒绝过某类建议后，绝不在五分钟后又换个花样弹出来烦人」。
+
+        关键在「某类」：拒绝喝水提醒不该连带压掉搭话。
+        所以计数按 kind 分开存，判定时优先看分项；全局 streak 保留做兼容。
+        """
+        k = str(kind or "chat")
+        cur = int(self.ignored_by_kind.get(k) or 0) + 1
+        self.ignored_by_kind[k] = cur
+        # 全局计数照旧累加（兼容老逻辑）
         self.ignored_streak += 1
-        if self.ignored_streak >= 3:
+        if cur >= 3:
+            # 该类连续被无视 3 次 → 拉长间隔 + 今天不再试这一类
             self.interval_mult = min(8.0, self.interval_mult * 2.0)
+            self.ignored_by_kind[k] = 0
             self.ignored_streak = 0
             self.blocked_today = True
         self.save()
+
+    def ignored_count(self, kind="chat"):
+        """某类被无视的连续次数。"""
+        try:
+            return int(self.ignored_by_kind.get(str(kind or "chat")) or 0)
+        except Exception:
+            return 0

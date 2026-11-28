@@ -234,6 +234,20 @@ class ProactiveDomain:
         # 所以不需要单独的门控。
         try:
             if st.awaiting_reply():
+                # 判定「上一条被无视」：未回应就算无视一次。
+                # 这里只在「从有回应变成没回应」的边界记一次，
+                # 靠 last_user_act_ts 已经前移来判断是否重复记。
+                _last_fire = float(getattr(st, "last_fire_ts", 0) or 0)
+                _marked = float(getattr(st, "ignored_marked_for", 0) or 0)
+                if _last_fire and _last_fire != _marked:
+                    try:
+                        st.mark_ignored("chat")
+                        st.ignored_marked_for = _last_fire
+                        self._app_runtime['log'](
+                            "[主动] 上一条被无视（连续 %d 次）"
+                            % st.ignored_count("chat"))
+                    except Exception:
+                        pass
                 self._app_runtime['log']("[主动] 上次主动后主人未回应，保持安静")
                 tracker.mark_skipped()
                 return
@@ -365,6 +379,31 @@ class ProactiveDomain:
             {"role": "user", "content": merged_user},
         ]
 
+    def _pro_core_memories(self):
+        """取核心记忆（手动记忆 + ★ 核心），供主动搭话当引子。
+
+        记忆系统里 core_items() 已经区分了 pinned：
+          source != "auto"（用户手动加的）或 pinned=True（★ 核心）
+        短期心事（kind="mood"）不在里面，走 block() 的另一条通道。
+
+        返回文本列表；拿不到就返回空列表（不影响搭话）。
+        """
+        try:
+            mem = getattr(self, "memory", None)
+            if mem is None:
+                return []
+            items = mem.core_items()
+            out = []
+            for m in (items or []):
+                t = str((m or {}).get("text") or "").strip()
+                if t:
+                    out.append(t)
+            return out
+        except Exception as ex:
+            self._app_runtime['log']("[主动] 读取核心记忆失败（忽略）: %s: %s"
+                % (type(ex).__name__, ex), self._app_runtime['logging'].DEBUG)
+            return []
+
     def _pro_can_welcome(self, cfg):
         """回来打招呼是否允许。
 
@@ -448,7 +487,8 @@ class ProactiveDomain:
         else:
             system, user = self._app_runtime['PRO'].build_messages(
                 cfg, info, idle_sec, recent,
-                persona=self._app_runtime['persona_from_cfg'](self.cfg))
+                persona=self._app_runtime['persona_from_cfg'](self.cfg),
+                memories=self._pro_core_memories())
 
         # 截图观察（聊天场景/黑名单在 _proactive_tick 的本地过滤已拦，
         # 这里再兜底一次：微信/QQ 等聊天进程不发截图）
@@ -620,6 +660,11 @@ class ProactiveDomain:
             return
         st = self._pro_state
         st.mark_fire(line)
+        # 采纳统计：这条真的显示出来了（准确率的分母）
+        try:
+            st.mark_shown()
+        except Exception:
+            pass
         self._pro_pending = {"line": line, "info": self._pro_last_info,
                              "ts": self._app_runtime['time'].time(), "welcome": welcome}
         # 写入聊天（与「看看屏幕」一致：聊天窗口开着就实时追加，否则写文件）
@@ -645,6 +690,8 @@ class ProactiveDomain:
             return False
         try:
             self._pro_state.mark_clicked()
+            # 采纳统计：主人点开了（准确率的分子）
+            self._pro_state.mark_adopted()
         except Exception:
             pass
         self._pro_pending = None
