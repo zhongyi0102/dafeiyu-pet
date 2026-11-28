@@ -99,6 +99,13 @@ class ChatSettingsPage:
         _ckh.addWidget(self._chat_eye_btn, 0, self._settings_runtime['Qt'].AlignmentFlag.AlignVCenter)
         _cf.addRow("聊天 Key", _ckw)
 
+        # Key 格式提示（明显问题即时提示，不判断真假）
+        self._chat_key_hint = self._settings_runtime['QLabel']("")
+        self._chat_key_hint.setWordWrap(True)
+        self._chat_key_hint.setStyleSheet("color:#d08a00;font-size:11px;")
+        self._chat_key_hint.setVisible(False)
+        _cf.addRow("", self._chat_key_hint)
+
         # 2) 接口地址（可编辑：留空自动识别，填了就用填的）
         self.chat_base = self._settings_runtime['QLineEdit']()
         self.chat_base.setPlaceholderText(
@@ -551,6 +558,7 @@ class ChatSettingsPage:
         if getattr(self, "_chat_filling", False):
             return
         self._refresh_chat_status()
+        self._check_key_format()
         # Key 变了 → 旧模型列表不再适用，清空下拉（等重新测试）
         try:
             cur_key = (self.chat_key.text() or "").strip()
@@ -567,6 +575,44 @@ class ChatSettingsPage:
         except Exception as ex:
             self._settings_runtime['log']("[聊天] 清空模型列表失败: %s: %s"
                 % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
+
+    def _check_key_format(self):
+        """Key 格式即时校验（不点按钮就能看出明显问题）。
+
+        只做「明显错误」的提示，不判断真假 ——
+        真假要靠点「测试」实际请求才知道。
+        依据：settings-design「validation before saving」。
+        """
+        try:
+            lab = getattr(self, "_chat_key_hint", None)
+            raw = (self.chat_key.text() or "").strip()
+            if lab is None:
+                return
+            if not raw:
+                lab.setText("")
+                lab.setVisible(False)
+                return
+            # 去掉首尾空白后再判断（粘贴时常带换行/空格）
+            issues = []
+            if raw != (self.chat_key.text() or ""):
+                pass  # 已 strip，不算问题
+            if any(c in raw for c in (" ", "\n", "\t", "\r")):
+                issues.append("含空格或换行，粘贴时可能多带了字符")
+            if len(raw) < 8:
+                issues.append("太短了，正常的 Key 一般 20 位以上")
+            if raw.startswith("Bearer "):
+                issues.append("不要带「Bearer 」前缀，只填 Key 本身")
+            if raw.count(".") > 3:
+                issues.append("点号太多，可能粘错了内容")
+            if issues:
+                lab.setText("⚠ " + "；".join(issues))
+                lab.setStyleSheet("color:#d08a00;font-size:11px;")
+                lab.setVisible(True)
+            else:
+                lab.setText("")
+                lab.setVisible(False)
+        except Exception:
+            pass
 
     def _on_chat_model_changed(self, *_a):
         """切换/手填模型后立即保存。"""
@@ -651,7 +697,29 @@ class ChatSettingsPage:
             pass
 
     def _clear_chat_cfg(self):
-        """清空三项。"""
+        """清空 Key / 地址 / 模型。
+
+        破坏性操作，加二次确认（settings-design：
+        「Warning before destructive settings」）。
+        原来点了就清、还立刻写配置，误触代价高。
+        """
+        # 三项都空的话没什么可清，直接返回（避免无谓弹窗）
+        _k = (self.chat_key.text() or "").strip()
+        _b = (self.chat_base.text() or "").strip()
+        _m = (self.chat_model.currentText() or "").strip()
+        if not (_k or _b or _m):
+            self._set_chat_status("已经是空的了", "info")
+            return
+        QMB = self._settings_runtime['QMessageBox']
+        ret = QMB.question(
+            self, "清空聊天配置",
+            "确定清空聊天 Key、接口地址和模型吗？\n"
+            "（清空后需要重新填写并测试才能聊天）",
+            QMB.StandardButton.Yes | QMB.StandardButton.No,
+            QMB.StandardButton.No)
+        if ret != QMB.StandardButton.Yes:
+            self._set_chat_status("已取消", "info")
+            return
         self._chat_filling = True
         self.chat_key.clear()
         self.chat_base.clear()
@@ -663,6 +731,12 @@ class ChatSettingsPage:
         self.app.cfg["chat_base"] = ""
         self.app.cfg["chat_model"] = ""
         self.app.save_cfg()
+        # 清空后旧校验记录也没意义了
+        try:
+            from petcore import check_state as _CS
+            _CS.clear(self._settings_runtime['APP_DIR'], "chat", _k)
+        except Exception:
+            pass
         self._set_chat_status(
             "已清空。尚未配置聊天 Key，点「测试」前请先填写", "info")
 
