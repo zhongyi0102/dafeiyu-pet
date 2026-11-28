@@ -110,6 +110,31 @@ def _fmt_time(ts):
     return "%d月%d日 %s" % (dt.month, dt.day, hm)
 
 
+def _fmt_time_with_day(ts):
+    """时间分隔线专用：**总是带日期词**。
+
+    _fmt_time 对今天只返回「14:32」，但作为分隔线单独一行时，
+    只显示时间会让人不知道是哪天（截图里那条 `13:54` 就是这个情况）。
+    这里改成「今天 14:32」，和 lobehub #22556 的 WeChat-style day divider 一致。
+    """
+    import datetime
+    try:
+        dt = datetime.datetime.fromtimestamp(float(ts))
+    except Exception:
+        return ""
+    now = datetime.datetime.now()
+    hm = dt.strftime("%H:%M")
+    d = dt.date()
+    today = now.date()
+    if d == today:
+        return "今天 " + hm
+    if d == today - datetime.timedelta(days=1):
+        return "昨天 " + hm
+    if d == today - datetime.timedelta(days=2):
+        return "前天 " + hm
+    return "%d月%d日 %s" % (dt.month, dt.day, hm)
+
+
 # 相邻两条消息间隔超过这个秒数才插时间分隔线
 TIME_GAP_SEC = 300
 
@@ -1501,6 +1526,27 @@ class ChatBubble(VoiceCardMixin, QFrame):
             self.role = "error"
             self._style()
 
+    def set_status(self, state, text=""):
+        """消息状态标记（matribliss 的失败消息处理做法）。
+
+        state: ""（无）/ "sending" / "sent" / "failed"
+        text:  自定义提示，默认按 state 给
+
+        失败态额外把气泡标红（复用 mark_error），并给出可操作的提示。
+        """
+        try:
+            if state == "failed":
+                self.mark_error()
+                self.setToolTip(text or "发送失败")
+            elif state == "sending":
+                self.setToolTip("发送中…")
+            elif state == "sent":
+                self.setToolTip("")
+            else:
+                self.setToolTip("")
+        except Exception:
+            pass
+
     def _find_pet(self):
         owner = self
         while owner is not None and not hasattr(owner, "pet"):
@@ -1647,8 +1693,10 @@ class TimeDivider(QWidget):
     """时间分隔线：—— 今天 14:32 ——（居中灰字）。
 
     截图问题：原来的颜色 #a8aebb / #e3e7f0 太淡，几乎看不见。
-    改用 objectName + QSS，颜色跟随主题的 sub / border，
-    保证亮色暗色都有足够对比度。
+    改用 objectName + QSS，颜色跟随主题的 sub / border。
+
+    日期前缀（lobehub #22556 的 WeChat-style day dividers）：
+    今天/昨天/前天 的日期换成词，更符合中文 IM 习惯。
     """
 
     def __init__(self, ts):
@@ -1663,7 +1711,7 @@ class TimeDivider(QWidget):
         right = QFrame()
         right.setObjectName("TimeDividerLine")
         right.setFrameShape(QFrame.Shape.HLine)
-        label = QLabel(_fmt_time(ts))
+        label = QLabel(_fmt_time_with_day(ts))
         label.setObjectName("TimeDividerLabel")
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(left, 1)
@@ -2080,7 +2128,11 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             pass
 
     def _refresh_combo(self):
-        """把会话按最近更新排序刷进左侧列表（保留方法名，内部已改为 QListWidget）。"""
+        """把会话按最近更新排序刷进左侧列表（保留方法名，内部已改为 QListWidget）。
+
+        按时间分组（enterprise-ai 的做法）：今天 / 昨天 / 近 7 天 / 更早。
+        分组标签是不可选中的标题行，视觉上把会话列表分段。
+        """
         try:
             self._rebuilding = True
             self.session_list.blockSignals(True)
@@ -2090,17 +2142,34 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             # 侧栏可用宽度 → 单行省略号（保留完整标题在 tooltip）
             _avail = max(80, CHAT_LEFT_WIDTH - 34)
             _fm = self.session_list.fontMetrics()
-            for i, s in enumerate(ordered):
+            _last_group = None
+            _row = 0
+            for s in ordered:
+                # 分组标题
+                _grp = self._session_group(s.get("updated") or "")
+                if _grp != _last_group:
+                    _last_group = _grp
+                    _hdr = QListWidgetItem(_grp)
+                    _hdr.setFlags(Qt.ItemFlag.NoItemFlags)      # 不可选、不可点
+                    _hdr.setData(Qt.ItemDataRole.UserRole + 2, "header")
+                    _f = _hdr.font()
+                    _f.setPointSize(max(8, _f.pointSize() - 1))
+                    _hdr.setFont(_f)
+                    from PySide6.QtGui import QBrush as _QB, QColor as _QC
+                    _hdr.setForeground(_QB(_QC("#9aa0ad")))
+                    self.session_list.addItem(_hdr)
+                    _row += 1
                 _full = s.get("title") or "未命名"
                 _shown = _fm.elidedText(_full, Qt.TextElideMode.ElideRight,
                                         _avail)
-                item = QListWidgetItem(_shown)
+                item = QListWidgetItem("  " + _shown)
                 item.setData(Qt.ItemDataRole.UserRole, s.get("id"))
                 item.setData(Qt.ItemDataRole.UserRole + 1, _full)
                 item.setToolTip(_full)
                 self.session_list.addItem(item)
                 if s.get("id") == self.current_id:
-                    cur_row = i
+                    cur_row = _row
+                _row += 1
             if ordered:
                 self.session_list.setCurrentRow(cur_row)
             self.session_list.blockSignals(False)
@@ -2108,6 +2177,36 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             log("刷新会话列表失败: %s" % ex, logging.WARNING)
         finally:
             self._rebuilding = False
+
+    @staticmethod
+    def _session_group(updated):
+        """按 updated 时间戳判断分组标签。无法解析时归「更早」。"""
+        try:
+            import datetime as _dt
+            ts = str(updated or "").strip()
+            if not ts:
+                return "更早"
+            # 支持 ISO 与 "YYYY-MM-DD HH:MM:SS"
+            ts2 = ts.replace("T", " ").replace("Z", "")
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+                try:
+                    d = _dt.datetime.strptime(ts2[:len(fmt) + 4].strip(), fmt)
+                    break
+                except Exception:
+                    d = None
+            if d is None:
+                return "更早"
+            today = _dt.date.today()
+            delta = (today - d.date()).days
+            if delta <= 0:
+                return "今天"
+            if delta == 1:
+                return "昨天"
+            if delta <= 7:
+                return "近 7 天"
+            return "更早"
+        except Exception:
+            return "更早"
 
 
     def _on_pet_name_changed(self, name):
