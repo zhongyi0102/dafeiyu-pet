@@ -82,37 +82,32 @@ class VisionSettingsPage:
         # 描述风格说明：改为可点击图标（内容动态生成）
         self._vision_style_hint = self._info_btn("描述风格", "…")
 
-        # ---- 识别规则（视觉请求 system，可收缩，默认收起）----
-        _r_exp = bool((self.app.cfg.get("ui_sections") or {}).get("vision_rule", False))
-        self._rule_section = self._settings_runtime['CollapsibleSection']("识别规则", expanded=_r_exp, state_key="vision_rule", app=self.app)
-        self._rule_section.toggled.connect(
-            lambda on: self._save_section_state("vision_rule", on))
-
-        _rrow = self._settings_runtime['QHBoxLayout']()
-        _rrow.addWidget(self._settings_runtime['QLabel']("识别规则内容"))
-        _rrow.addStretch(1)
-        _rrow.addWidget(self._info_btn(
-            "识别规则",
-            "这段会作为视觉请求的 system，长度句自动追加在末尾"))
-        self._rule_section.body_add_layout(_rrow)
+        # ---- 识别规则：**已从界面移除**（用户要求）----
+        #
+        # 为什么移除：
+        #   原逻辑是 `system = vision_system_override or scene_prompt` ——
+        #   用户一填自定义规则，就会**完全替换**掉按场景自动选的提示词，
+        #   代价是丢掉各场景的专业优化，尤其：
+        #     · music 场景 732 字，专门要求 歌名/歌手/歌词/播放状态/意境
+        #     · chat 场景 151 字，含「严禁转述聊天内容/人名/群名」的隐私保护
+        #   而通用默认规则（693 字）没有这些字段。
+        #   这个功能当前配置值为空（没人用），一用却有实质风险，所以删掉。
+        #
+        # 做法：控件仍然创建（避免 40+ 处引用报 AttributeError），
+        #      但**不加入任何布局**，所以界面上看不见。
+        #      look_screen.vision_system 字段保留，老配置不炸。
+        self._rule_section = self._settings_runtime['CollapsibleSection'](
+            "识别规则", expanded=False, state_key="vision_rule", app=self.app)
 
         self.vision_rule_edit = self._settings_runtime['QTextEdit']()
-        self.vision_rule_edit.setFixedHeight(120)   # 约 6 行
+        self.vision_rule_edit.setFixedHeight(120)
         self.vision_rule_edit.setPlaceholderText("留空则使用内置默认规则")
-        self.vision_rule_edit.setStyleSheet(
-            "QTextEdit{background:#ffffff;border:1px solid #dfe3ec;border-radius:8px;"
-            "padding:8px;font-family:'Microsoft YaHei UI';font-size:12px;}")
         self.vision_rule_edit.textChanged.connect(self._on_vision_rule_edited)
-        self._rule_section.body_add(self.vision_rule_edit)
 
-        _rrow = self._settings_runtime['QHBoxLayout']()
         self._vision_rule_save = self._settings_runtime['QPushButton']("保存规则")
         self._vision_rule_save.clicked.connect(self._save_vision_rule)
-        _rrow.addWidget(self._vision_rule_save)
-        _rrow.addStretch(1)
-        self._rule_section.body_add_layout(_rrow)
 
-        lay.addWidget(self._rule_section)
+        # 注意：这里**故意不** lay.addWidget(self._rule_section)
         self._refresh_rule_state()
 
         # ---- 高级设置（可收缩，默认收起）----
