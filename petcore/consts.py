@@ -108,18 +108,16 @@ def build_system_prompt(persona=None, partner=None, app_dir=None):
         ④ 说话 → ⑤ 规则 → ⑥ 要/不要 → ⑦ 示例
         ⑧ 主人画像 → ⑨ 自我认知
 
-      persona 参数：**已废弃**，保留仅为兼容老调用方。
-        如果传了且 partner 里没有对应的声音层内容，会拼在后面。
+      persona 参数：**已废弃且被忽略**，仅为兼容老调用方保留形参。
+        风格只来自 partner 声音层，不再接受第二套描述，避免双写打架。
 
     app_dir：传了就去读自动积累的自我认知（self_model.json）。
 
-    顺序固定，保证前缀缓存稳定：伙伴 → 遗留 persona → 规则。
+    顺序固定，保证前缀缓存稳定：伙伴 → 规则。
     """
-    base = (persona or "").strip()
     parts = []
 
     # ① 伙伴层（身份/底线/性格/声音/画像/自省 全在里面）
-    _ptext = ""
     if partner:
         try:
             from petcore import partner as _PT
@@ -127,14 +125,9 @@ def build_system_prompt(persona=None, partner=None, app_dir=None):
             if _ptext:
                 parts.append(_ptext)
         except Exception:
-            _ptext = ""
+            pass
 
-    # ② 遗留 persona：只在伙伴层没覆盖到时才拼（避免重复）
-    #    新结构下 partner 已含 speech/rules/examples，persona 应该为空。
-    if base and base not in _ptext:
-        parts.append(base)
-
-    # ③ 功能规则（没写过才加）
+    # ② 功能规则（没写过才加）
     _joined = "\n".join(parts)
     if PERSONA_FUNC_RULES and PERSONA_FUNC_RULES not in _joined:
         parts.append(PERSONA_FUNC_RULES)
@@ -144,21 +137,15 @@ def build_system_prompt(persona=None, partner=None, app_dir=None):
 def persona_from_cfg(cfg):
     """取「声音文本」（台词池/风格判断用）。
 
-    兼容说明：
-      - 新结构：从 cfg["partner"] 的声音层拼出一段文本（speech + rules +
-        dos/donts + examples + personality），作为台词池的缓存 key 与风格输入。
-      - 老结构：cfg["persona"] 有内容就直接用（迁移期间两者并存）。
+    唯一来源：cfg["partner"] 的声音层（speech + rules + dos/donts +
+    examples + personality），作为台词池的缓存 key 与风格输入。
+
+    旧的 cfg["persona"] 字段已废弃，不再参与；保留兼容读取仅为让
+    历史配置文件不报错（值恒被忽略）。
 
     返回空串 = 无风格（台词走中性池）。
     """
-    # 老字段优先（迁移期间它还可能有值）
-    try:
-        v = (cfg or {}).get("persona")
-        if isinstance(v, str) and v.strip():
-            return v.strip()
-    except Exception:
-        pass
-    # 新结构：从 partner 声音层拼
+    # 从 partner 声音层拼（唯一来源）
     try:
         p = (cfg or {}).get("partner")
         if not isinstance(p, dict):
@@ -2673,15 +2660,6 @@ def current_time_slot(now=None):
     return "凌晨"
 
 
-def current_time_of_day(now=None):
-    """兼容旧接口：返回 4 档之一（morning/noon/evening/night）。"""
-    slot = current_time_slot(now)
-    for key, names in TIME_SLOT_ALIAS.items():
-        if slot in names:
-            return key
-    return "night"
-
-
 def time_matches(tag, now=None):
     """动作的 time_of_day 标签是否命中当前时段（支持 9 档与旧的 4 档）。"""
     if not tag or tag == "any":
@@ -3120,32 +3098,6 @@ UPDATE_TIMEOUT_SEC = 5
 
 
 # ===== 开发模式（调试控件显隐的唯一判断入口）=====
-def is_dev_mode():
-    """是否处于开发模式（显示调试控件）。
-
-    - 源码运行（sys.frozen 为 False）→ True
-    - 打包版 → False，除非：
-        · config.json 里 "dev_mode": true
-        · 启动参数带 --dev
-    """
-    if not getattr(sys, "frozen", False):
-        return True
-    try:
-        if "--dev" in (sys.argv or []):
-            return True
-    except Exception:
-        pass
-    try:
-        p = globals().get("CONFIG_PATH")
-        if p and os.path.exists(p):
-            with open(p, "r", encoding="utf-8") as f:
-                d = json.load(f)
-            if isinstance(d, dict) and d.get("dev_mode") is True:
-                return True
-    except Exception:
-        pass
-    return False
-
 # ===== 配置版本与默认值 =====
 CONFIG_VERSION = 2
 VALID_MODES = ("wander", "follow", "still")
