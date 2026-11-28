@@ -141,27 +141,28 @@ class VisionSettingsPage:
         _af.addRow("", self._sub_hint(
             "识别结果最多写多少字。太小会截断。"))
 
-        # 6) 图片最长边
-        self._vision_side_field, self.vision_side_slider, self.vision_side_spin = \
-            self._tokens_field(
-                int((self.app.cfg.get("look_screen") or {}).get("max_side")
-                    or self._settings_runtime['LOOK_SCREEN_SIDE_DEFAULT']),
-                self._settings_runtime['LOOK_SCREEN_SIDE_MIN'], self._settings_runtime['LOOK_SCREEN_SIDE_MAX'], self._settings_runtime['LOOK_SCREEN_SIDE_STEP'],
-                lambda v: self._on_vision_limit_changed("max_side", int(v)), "px")
-        _af.addRow("图片最长边", self._vision_side_field)
-        _af.addRow("", self._sub_hint(
-            "截图缩放后的最长边。越大越清楚，也越慢越贵。1024 一般够用。"))
+        # 6) 清晰度（三档，替代原来的「最长边 + 图片质量」两个滑块）
+        #
+        # 依据 pixelbudget / webrain：
+        #   token 按像素格计费，max_side 决定 token，quality 只影响上传体积。
+        #   用户调 quality 没有收益感，所以打包成三档。
+        _ls = self.app.cfg.get("look_screen") or {}
+        _tier = self._settings_runtime['vision_tier_of'](
+            _ls.get("max_side"), _ls.get("quality"))
+        self._vision_tier_combo = self._settings_runtime['QComboBox']()
+        for _i, (_s, _q, _n, _d) in enumerate(
+                self._settings_runtime['VISION_QUALITY_TIERS']):
+            self._vision_tier_combo.addItem(
+                "%s（最长边 %d）" % (_n, _s), _i)
+        self._vision_tier_combo.setCurrentIndex(_tier)
+        self._vision_tier_combo.setMinimumHeight(26)
+        self._vision_tier_combo.currentIndexChanged.connect(
+            lambda _i: self._on_vision_tier_changed())
+        _af.addRow("清晰度", self._vision_tier_combo)
 
-        # 7) 图片质量
-        self._vision_quality_field, self.vision_quality_slider, self.vision_quality_spin = \
-            self._tokens_field(
-                int((self.app.cfg.get("look_screen") or {}).get("quality")
-                    or self._settings_runtime['LOOK_SCREEN_QUALITY_DEFAULT']),
-                self._settings_runtime['LOOK_SCREEN_QUALITY_MIN'], self._settings_runtime['LOOK_SCREEN_QUALITY_MAX'], 5,
-                lambda v: self._on_vision_limit_changed("quality", int(v)), "")
-        _af.addRow("图片质量", self._vision_quality_field)
-        _af.addRow("", self._sub_hint(
-            "越低上传越快，字会变糊。一般不用动。"))
+        self._vision_tier_hint = self._sub_hint(
+            self._settings_runtime['vision_tier_desc'](_tier))
+        _af.addRow("", self._vision_tier_hint)
 
         # 8) 请求超时（宽度与数字框一致）
         self.vision_timeout_spin = self._settings_runtime['QSpinBox']()
@@ -179,6 +180,15 @@ class VisionSettingsPage:
             "等多久没反应就放弃。慢模型可以调大。"))
 
         self._advanced_section.body_add_layout(_af)
+
+        # ── 保存到聊天记录（小标题，让这两个复选框有归属）──
+        _save_title = self._settings_runtime['QLabel']("保存到聊天记录")
+        _save_title.setStyleSheet(
+            "color:#2f3542;font-size:11px;font-weight:bold;margin-top:6px;")
+        try:
+            self._advanced_section.body_add(_save_title)
+        except Exception:
+            pass
 
         # 保存屏幕描述到聊天记录（默认关闭）
         self._vision_save_desc = self._check(
@@ -200,6 +210,13 @@ class VisionSettingsPage:
 
 
         # 按钮：保存 / 测试 / 取消 / 清空
+        # 加一条分隔线，让这排按钮明确「作用于整个视觉页」
+        try:
+            _btn_sep = self._settings_runtime['QFrame']()
+            _btn_sep.setFrameShape(self._settings_runtime['QFrame'].Shape.HLine)
+            lay.addWidget(_btn_sep)
+        except Exception:
+            pass
         vbtn_row = self._settings_runtime['QHBoxLayout']()
         vbtn_row.addSpacing(22)
         self._vision_save_btn = self._settings_runtime['QPushButton']("保存")
@@ -562,14 +579,14 @@ class VisionSettingsPage:
                 self._rule_section.set_state("未保存", "#d08a00")
 
     def _refresh_advanced_summary(self):
-        """高级设置收起时显示的摘要：上限 · 最长边 · 质量 · 超时。"""
+        """高级设置收起时显示的摘要：上限 · 清晰度 · 超时。"""
         try:
             mt = int(round(self.vision_tokens_spin.value()))
-            side = int(round(self.vision_side_spin.value()))
-            qual = int(round(self.vision_quality_spin.value()))
             tout = int(self.vision_timeout_spin.value())
+            _tier = self._vision_tier_combo.currentData()
+            _name = self._settings_runtime['vision_tier_label'](_tier)
             self._advanced_section.set_summary(
-                "上限 %d · 最长边 %d · 质量 %d · 超时 %d 秒" % (mt, side, qual, tout))
+                "上限 %d · 清晰度%s · 超时 %d 秒" % (mt, _name, tout))
         except Exception as ex:
             self._settings_runtime['log']("[%s] %s 失败: %s: %s"
                 % (__name__, "_refresh_advanced_summary", type(ex).__name__, ex),
@@ -741,10 +758,11 @@ class VisionSettingsPage:
             index = self.vision_style.findData(self._vision_style_value())
             controls = [(self.vision_style, index, "setCurrentIndex")]
             side, quality, timeout = self.app._vision_limits()
-            for slider, box, value in ((self.vision_tokens_slider, self.vision_tokens_spin, self._vision_tokens_value()),
-                                       (self.vision_side_slider, self.vision_side_spin, side),
-                                       (self.vision_quality_slider, self.vision_quality_spin, quality)):
+            # 清晰度三档：按当前 max_side/quality 反查档位
+            _tier = self._settings_runtime['vision_tier_of'](side, quality)
+            for slider, box, value in ((self.vision_tokens_slider, self.vision_tokens_spin, self._vision_tokens_value()),):
                 controls.extend(((slider, value, "setValue"), (box, value, "setValue")))
+            controls.append((self._vision_tier_combo, _tier, "setCurrentIndex"))
             controls.extend(((self.vision_timeout_spin, timeout, "setValue"),
                              (self._vision_save_desc, bool(ls.get("save_desc", False)), "setChecked"),
                              (self._vision_save_shot, bool(ls.get("save_shot", False)), "setChecked")))
@@ -796,14 +814,40 @@ class VisionSettingsPage:
         self._refresh_advanced_summary()
         return True
 
-    def _limits_from_widget(self):
-        """从控件读三项限制（保存时用）。"""
+    def _on_vision_tier_changed(self):
+        """清晰度档位改变：写 max_side + quality，并刷新说明。"""
         try:
-            _s1, _b1 = self._vision_side_field, self.vision_side_spin
-            _s2, _b2 = self._vision_quality_field, self.vision_quality_spin
-            return (int(round(self.vision_side_spin.value())),
-                    int(round(self.vision_quality_spin.value())),
-                    int(self.vision_timeout_spin.value()))
+            if getattr(self, "_vision_filling", False):
+                return
+            _tier = self._vision_tier_combo.currentData()
+            _side, _qual = self._settings_runtime['vision_tier_values'](_tier)
+            ls = self._vision_cfg_dict()
+            ls["max_side"] = int(_side)
+            ls["quality"] = int(_qual)
+            if not self._save_vision_changes(ls):
+                return
+            # 刷新说明文字
+            try:
+                self._vision_tier_hint.setText(
+                    self._settings_runtime['vision_tier_desc'](_tier))
+            except Exception:
+                pass
+            self._refresh_advanced_summary()
+        except Exception as ex:
+            self._settings_runtime['log']("[%s] %s 失败: %s: %s"
+                % (__name__, "_on_vision_tier_changed",
+                   type(ex).__name__, ex),
+                self._settings_runtime['logging'].WARNING)
+
+    def _limits_from_widget(self):
+        """从控件读三项限制（保存时用）。
+
+        max_side / quality 现在由「清晰度」三档决定，不再有独立控件。
+        """
+        try:
+            _tier = self._vision_tier_combo.currentData()
+            _side, _qual = self._settings_runtime['vision_tier_values'](_tier)
+            return (_side, _qual, int(self.vision_timeout_spin.value()))
         except Exception:
             ls = self._vision_cfg_dict()
             return (int(ls.get("max_side") or self._settings_runtime['LOOK_SCREEN_SIDE_DEFAULT']),
@@ -900,20 +944,15 @@ class VisionSettingsPage:
         _vb.setValue(float(self._vision_tokens_value()))
         _vs.blockSignals(False)
         _vb.blockSignals(False)
-        # 三项限制：最长边 / 质量 / 超时
+        # 清晰度三档 + 超时
         _ls2 = self._vision_cfg_dict()
         _side = int(_ls2.get("max_side") or self._settings_runtime['LOOK_SCREEN_SIDE_DEFAULT'])
         _qual = int(_ls2.get("quality") or self._settings_runtime['LOOK_SCREEN_QUALITY_DEFAULT'])
         _tout = int(_ls2.get("timeout") or self._settings_runtime['LOOK_SCREEN_TIMEOUT_DEFAULT'])
-        for _sl, _bx, _val in (
-                (self.vision_side_slider, self.vision_side_spin, _side),
-                (self.vision_quality_slider, self.vision_quality_spin, _qual)):
-            _sl.blockSignals(True)
-            _bx.blockSignals(True)
-            _sl.setValue(_val)
-            _bx.setValue(float(_val))
-            _sl.blockSignals(False)
-            _bx.blockSignals(False)
+        _tier = self._settings_runtime['vision_tier_of'](_side, _qual)
+        self._vision_tier_combo.blockSignals(True)
+        self._vision_tier_combo.setCurrentIndex(_tier)
+        self._vision_tier_combo.blockSignals(False)
         self.vision_timeout_spin.blockSignals(True)
         self.vision_timeout_spin.setValue(_tout)
         self.vision_timeout_spin.blockSignals(False)
@@ -1167,16 +1206,12 @@ class VisionSettingsPage:
         self.vision_tokens_slider.blockSignals(False)
         self.vision_tokens_spin.blockSignals(False)
 
-        for _sl, _bx, _val in (
-                (self.vision_side_slider, self.vision_side_spin, defaults["max_side"]),
-                (self.vision_quality_slider, self.vision_quality_spin,
-                 defaults["quality"])):
-            _sl.blockSignals(True)
-            _bx.blockSignals(True)
-            _sl.setValue(_val)
-            _bx.setValue(float(_val))
-            _sl.blockSignals(False)
-            _bx.blockSignals(False)
+        # 清晰度三档（恢复默认后回到「标准」档）
+        _dtier = self._settings_runtime['vision_tier_of'](
+            defaults["max_side"], defaults["quality"])
+        self._vision_tier_combo.blockSignals(True)
+        self._vision_tier_combo.setCurrentIndex(_dtier)
+        self._vision_tier_combo.blockSignals(False)
 
         self.vision_timeout_spin.blockSignals(True)
         self.vision_timeout_spin.setValue(defaults["timeout"])

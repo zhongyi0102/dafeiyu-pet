@@ -204,6 +204,11 @@ class ChatSettingsPage:
             self._refresh_vision_summary()
         except Exception:
             pass
+        # 显示上次 Key 校验结果（如果测过）
+        try:
+            self._show_last_check()
+        except Exception:
+            pass
 
     # ---------- 聊天服务（多服务多 Key） ----------
 
@@ -694,6 +699,12 @@ class ChatSettingsPage:
         self._chat_testing = True
         self._chat_token = getattr(self, "_chat_token", 0) + 1
         token = self._chat_token
+        # 记开始时间，测完算耗时
+        try:
+            import time as _t
+            self._chat_test_t0 = _t.time()
+        except Exception:
+            self._chat_test_t0 = 0
         self._chat_test_btn.setEnabled(False)
         self._chat_cancel_btn.show()
         self._set_chat_status("识别中…（正在探测服务商）", "info")
@@ -854,12 +865,60 @@ class ChatSettingsPage:
             return
         self._set_chat_status("识别中…（正在验证 %d 个候选模型）" % n, "info")
 
+    def _show_last_check(self):
+        """显示上次校验结果（Browser-Limit #38：存下来给下次看）。
+
+        没有记录就不显示，不占空间。
+        """
+        try:
+            from petcore import check_state as _CS
+            key = (self.chat_key.text() or "").strip()
+            rec = _CS.get(self._settings_runtime['APP_DIR'], "chat", key)
+            line = _CS.summary_line(rec) if rec else ""
+            if not line:
+                return
+            # 用 info 色显示，不覆盖「当前：…」那行
+            lab = getattr(self, "_chat_last_check", None)
+            if lab is None:
+                lab = self._settings_runtime['QLabel']("")
+                lab.setStyleSheet("color:#8a8f9c;font-size:11px;")
+                lab.setWordWrap(True)
+                self._chat_last_check = lab
+                try:
+                    self._chat_section.body_add(lab)
+                except Exception:
+                    pass
+            lab.setText(line)
+            lab.setVisible(True)
+        except Exception:
+            pass
+
     def _on_chat_test_done(self, stale, ok, err, base, found, total=None):
         if stale():
             return
         self._chat_testing = False
         self._chat_test_btn.setEnabled(True)
         self._chat_cancel_btn.hide()
+        # 记录校验结果（成功/失败都记），供下次打开设置时显示
+        try:
+            from petcore import check_state as _CS
+            _elapsed = 0
+            _t0 = getattr(self, "_chat_test_t0", 0)
+            if _t0:
+                import time as _t
+                _elapsed = int((_t.time() - _t0) * 1000)
+            _CS.record(
+                self._settings_runtime['APP_DIR'], "chat",
+                (self.chat_key.text() or "").strip(),
+                bool(ok and found), _elapsed,
+                len(found or []), err or "")
+        except Exception:
+            pass
+        # 刷新「上次校验」那一行
+        try:
+            self._show_last_check()
+        except Exception:
+            pass
         if not ok:
             # 测试失败 → 清空旧列表（旧模型不代表这个 Key 能用）
             try:

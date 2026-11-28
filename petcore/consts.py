@@ -458,9 +458,85 @@ LOOK_SCREEN_QUALITY_MIN = 60
 LOOK_SCREEN_QUALITY_MAX = 95
 LOOK_SCREEN_QUALITY_DEFAULT = 88    # 85 略保守，88 清晰度和体积的折中
 
+# ===== 视觉清晰度三档 =====
+# 为什么三档而不是两个滑块（依据 pixelbudget / webrain）：
+#   token 按「像素格」计费，不按「文件字节」。
+#   max_side 决定 token，quality 只影响上传体积 —— 用户调 quality 没有收益感。
+#   所以把两者打包成三档，每档给出「清晰度 / 大概多少字 / 上传体积」的直观描述。
+#
+# 每档：(max_side, quality, 名称, 说明)
+VISION_QUALITY_TIERS = (
+    (1024, 70, "省流",
+     "最快最省。小字可能看不清，适合只想看个大概。"),
+    (1280, 85, "标准",
+     "日常够用。正文和界面文字都能认出来。"),
+    (1600, 93, "清晰",
+     "最清楚也最慢。截图里字很小、要看细节时用。"),
+)
+VISION_QUALITY_TIER_DEFAULT = 1     # 索引，1 = 标准
+
+
+def vision_tier_of(max_side, quality):
+    """根据当前的 max_side/quality 反查最接近的档位索引。
+
+    用于老配置迁移：用户原来设的是 1280/88，最接近「标准」档。
+
+    空值（None / 0 / 空串）直接返回默认档 —— 不能参与距离比较，
+    否则 0 会算出「最接近省流」，把没配过的用户判成省流。
+    """
+    try:
+        if max_side in (None, "", 0) or quality in (None, "", 0):
+            return VISION_QUALITY_TIER_DEFAULT
+        ms = int(max_side)
+        q = int(quality)
+    except Exception:
+        return VISION_QUALITY_TIER_DEFAULT
+    if ms <= 0 or q <= 0:
+        return VISION_QUALITY_TIER_DEFAULT
+    best, best_d = VISION_QUALITY_TIER_DEFAULT, None
+    for i, (s, qq, _n, _d) in enumerate(VISION_QUALITY_TIERS):
+        # 边长差按比例、质量差按绝对，粗略加权
+        d = abs(ms - s) / 256.0 + abs(q - qq) / 10.0
+        if best_d is None or d < best_d:
+            best, best_d = i, d
+    return best
+
+
+def vision_tier_values(index):
+    """取某档的 (max_side, quality)。索引越界回落默认。"""
+    try:
+        i = int(index)
+    except Exception:
+        i = VISION_QUALITY_TIER_DEFAULT
+    if not (0 <= i < len(VISION_QUALITY_TIERS)):
+        i = VISION_QUALITY_TIER_DEFAULT
+    s, q, _n, _d = VISION_QUALITY_TIERS[i]
+    return s, q
+
+
+def vision_tier_label(index):
+    """取某档的名称。"""
+    try:
+        i = int(index)
+    except Exception:
+        i = VISION_QUALITY_TIER_DEFAULT
+    if not (0 <= i < len(VISION_QUALITY_TIERS)):
+        i = VISION_QUALITY_TIER_DEFAULT
+    return VISION_QUALITY_TIERS[i][2]
+
+
+def vision_tier_desc(index):
+    """取某档的说明。"""
+    try:
+        i = int(index)
+    except Exception:
+        i = VISION_QUALITY_TIER_DEFAULT
+    if not (0 <= i < len(VISION_QUALITY_TIERS)):
+        i = VISION_QUALITY_TIER_DEFAULT
+    return VISION_QUALITY_TIERS[i][3]
+
 LOOK_SCREEN_TIMEOUT_MIN = 10
-LOOK_SCREEN_TIMEOUT_MAX = 120
-# 推理型视觉模型（glm-4.5v / glm-5.x 等）单次实测 40~50 秒，
+LOOK_SCREEN_TIMEOUT_MAX = 120# 推理型视觉模型（glm-4.5v / glm-5.x 等）单次实测 40~50 秒，
 # 30 秒会直接超时失败，默认给到 60 秒留一倍余量。
 LOOK_SCREEN_TIMEOUT_DEFAULT = 60
 # 视觉模型多为推理模型，思考过程也消耗 token；太小会导致 content 为空
