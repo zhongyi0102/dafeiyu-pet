@@ -541,11 +541,6 @@ class VisionSettingsPage:
             t = ""
         return t or self._settings_runtime['VISION_SYSTEM_DEFAULT']
 
-    def _saved_rule(self):
-        """配置里保存的规则（空则默认）。"""
-        ls = self.app.cfg.get("look_screen") or {}
-        return (ls.get("vision_system") or "").strip() or self._settings_runtime['VISION_SYSTEM_DEFAULT']
-
     def _on_vision_rule_edited(self):
         """实时刷新规则区块的状态小字。"""
         self._refresh_rule_state()
@@ -622,32 +617,6 @@ class VisionSettingsPage:
             "✓ 已保存（跟随默认）" if not saved else "✓ 已保存自定义规则", "ok")
         return True
 
-    def _reset_vision_rule(self, ask=True):
-        """恢复默认 = 清除配置里的副本（之后自动跟随代码里的最新默认值）。"""
-        if ask:
-            ans = self._settings_runtime['QMessageBox'].question(
-                self, "恢复默认规则",
-                "确定把识别规则恢复成内置默认吗？\n"
-                "（会清除你自定义的副本，之后默认规则更新时自动跟随）",
-                self._settings_runtime['QMessageBox'].StandardButton.Yes | self._settings_runtime['QMessageBox'].StandardButton.No,
-                self._settings_runtime['QMessageBox'].StandardButton.No)
-            if ans != self._settings_runtime['QMessageBox'].StandardButton.Yes:
-                return
-        # 清空副本
-        ls = self._vision_cfg_dict()
-        ls["vision_system"] = ""
-        if not self._save_vision_changes(ls):
-            return False
-        # 界面回填最新默认值
-        self.vision_rule_edit.blockSignals(True)
-        self.vision_rule_edit.setPlainText(self._settings_runtime['VISION_SYSTEM_DEFAULT'])
-        self.vision_rule_edit.blockSignals(False)
-        self._on_vision_rule_edited()
-        if ask:
-            self._set_vision_status(
-                "✓ 已恢复默认（副本已清除，将跟随新版默认）", "ok")
-        return True
-
     def _on_vision_base_edited(self):
         """手动改视觉接口地址：立即写配置。"""
         try:
@@ -661,26 +630,6 @@ class VisionSettingsPage:
         except Exception as ex:
             self._settings_runtime['log']("[视觉] 保存地址失败: %s: %s"
                 % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
-
-    def _vision_provider_name(self):
-        """从当前地址判断服务商名（用于选默认模型）。"""
-        base = (self.vision_base.text() or "").strip().lower()
-        if "bigmodel" in base or "z.ai" in base:
-            return "智谱"
-        if "deepseek" in base:
-            return "DeepSeek"
-        if "generativelanguage" in base or "gemini" in base:
-            return "Gemini"
-        return ""
-
-    def _current_vision_model(self):
-        """当前下拉/手填的模型名（空就是空，不回落）。"""
-        try:
-            return (self.vision_model.currentText() or "").strip()
-        except Exception as ex:
-            self._settings_runtime['log']("[设置] 读视觉模型失败: %s: %s"
-                % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
-            return ""
 
     def _vision_cfg_dict(self):
         """取 look_screen 配置（缺失时补空）。"""
@@ -896,20 +845,6 @@ class VisionSettingsPage:
             self._settings_runtime['log']("[%s] %s 失败: %s: %s"
                 % (__name__, "_refresh_vision_style_hint", type(ex).__name__, ex),
                 self._settings_runtime['logging'].WARNING)
-
-    def _save_vision_extra(self):
-        """把描述风格与单次上限写进配置（独立于聊天页）。"""
-        ls = self._vision_cfg_dict()
-        ls["style"] = self._style_from_widget()
-        ls["max_tokens"] = self._tokens_from_widget()
-        _side, _qual, _tout = self._limits_from_widget()
-        ls["max_side"] = _side
-        ls["quality"] = _qual
-        ls["timeout"] = _tout
-        ls["vision_key"] = (self.vision_key.text() or "").strip()[:300]
-        ls["vision_base"] = (self.vision_base.text() or "").strip()[:300]
-        ls["vision_model"] = (self.vision_model.currentText() or "").strip()[:200]
-        return self._save_vision_changes(ls)
 
     def _vision_fill_from_cfg(self):
         """从配置把 Key / 地址 / 模型填进控件（不触发识别、不触发保存）。"""
@@ -1179,46 +1114,6 @@ class VisionSettingsPage:
         self._on_vision_rule_edited()
         self._set_vision_status(
             "✓ 高级设置与识别规则均已恢复默认（Key / 地址 / 模型保留）", "ok")
-        return True
-
-    def _reset_vision_advanced(self, ask=True):
-        """恢复默认：只把高级设置四项恢复为默认值，**不动 Key / 地址 / 模型**。"""
-        ls = self._vision_cfg_dict()
-        defaults = {
-            "max_tokens": self._settings_runtime['VISION_TOKENS_DEFAULT'],        # 800
-            "max_side": self._settings_runtime['LOOK_SCREEN_SIDE_DEFAULT'],       # 1024
-            "quality": self._settings_runtime['LOOK_SCREEN_QUALITY_DEFAULT'],     # 85
-            "timeout": self._settings_runtime['LOOK_SCREEN_TIMEOUT_DEFAULT'],     # 30
-        }
-        ls.update(defaults)
-        if not self._save_vision_changes(ls):
-            return False
-        # 1) 写回控件（阻止信号，避免逐项触发保存）
-        self.vision_tokens_slider.blockSignals(True)
-        self.vision_tokens_spin.blockSignals(True)
-        self.vision_tokens_slider.setValue(defaults["max_tokens"])
-        self.vision_tokens_spin.setValue(float(defaults["max_tokens"]))
-        self.vision_tokens_slider.blockSignals(False)
-        self.vision_tokens_spin.blockSignals(False)
-
-        # 清晰度三档（恢复默认后回到「标准」档）
-        _dtier = self._settings_runtime['vision_tier_of'](
-            defaults["max_side"], defaults["quality"])
-        self._vision_tier_combo.blockSignals(True)
-        self._vision_tier_combo.setCurrentIndex(_dtier)
-        self._vision_tier_combo.blockSignals(False)
-
-        self.vision_timeout_spin.blockSignals(True)
-        self.vision_timeout_spin.setValue(defaults["timeout"])
-        self.vision_timeout_spin.blockSignals(False)
-
-        # 2) 写进配置（只改这四项，其余字段原样保留）
-        self._refresh_advanced_summary()
-        if ask:
-            self._set_vision_status(
-                "✓ 高级设置已恢复默认（上限 %d · 最长边 %d · 质量 %d · 超时 %d 秒）"
-                % (defaults["max_tokens"], defaults["max_side"],
-                   defaults["quality"], defaults["timeout"]), "ok")
         return True
 
     def _test_vision(self):
@@ -1554,7 +1449,3 @@ class VisionSettingsPage:
         tail = ("（" + "，".join(parts) + "）") if parts else ""
         self._set_vision_status(
             "✓ 识别完成。试拍输出 %d 字%s" % (n, tail), "ok")
-
-    def _refresh_vision_hint(self):
-        """兼容旧调用点。"""
-        self._restore_vision_status()

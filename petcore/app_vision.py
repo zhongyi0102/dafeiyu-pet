@@ -112,19 +112,7 @@ class VisionDomain(VisionConfigMixin, VisionCaptureMixin, VisionToolsMixin,
         model = (self.cfg.get("chat_model") or "").strip()
         return base, key, model
 
-    def _chat_keys(self):
-        """当前聊天服务的所有 Key（主 Key 优先），供 429 轮换用。"""
-        try:
-            from petcore import llm_services as _LS
-            ks = _LS.resolve_keys(self.cfg, _LS.CHAT)
-            if ks:
-                return ks
-        except Exception:
-            pass
-        k = (self.cfg.get("ds_api_key") or "").strip()
-        return [k] if k else []
-
     def _chat_cfg_raw(self):
         """界面上要显示的值（迁移后应始终有值）。"""
         return self._chat_cfg()
-
+

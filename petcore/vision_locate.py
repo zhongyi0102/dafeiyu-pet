@@ -255,20 +255,6 @@ def detect_elements(img, kind, vision_call, limit=MAX_ELEMENTS):
         return out
 
 
-def crop_box(img, box):
-    """按原图坐标裁剪，返回 PIL.Image 或 None。"""
-    try:
-        x1, y1, x2, y2 = [int(v) for v in box]
-        w, h = img.size
-        x1 = max(0, min(x1, w - 1))
-        y1 = max(0, min(y1, h - 1))
-        x2 = max(x1 + 1, min(x2, w))
-        y2 = max(y1 + 1, min(y2, h))
-        return img.crop((x1, y1, x2, y2))
-    except Exception as ex:
-        _log("[视觉] 裁剪失败: %s" % ex, logging.DEBUG)
-        return None
-
 
 def draw_boxes(img, boxes, color=(255, 60, 60), width=3):
     """在原图上画框（返回新图，不改原图）。

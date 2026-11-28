@@ -613,9 +613,6 @@ class WaveBar(QWidget):
         self._progress = max(0.0, min(1.0, ratio))
         self.update()
 
-    def set_duration(self, sec):
-        self._duration = max(0.2, float(sec or 1.0))
-
     # ---- 交互 ----
     def mousePressEvent(self, e):
         self._dragging = True

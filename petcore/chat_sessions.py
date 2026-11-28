@@ -489,9 +489,6 @@ class ChatSessionDomain:
         self._refresh_combo()
         self._update_busy_ui()
 
-    def _delete_current_session(self):
-        self._delete_session(self.current_id)
-
     def append_external_to_session(self, sid, role, text, notice=None,
                                    image_path=None, voice_path=None,
                                    voice_sec=0.0, voice_text="", ts=None):
@@ -534,9 +531,6 @@ class ChatSessionDomain:
             self._chat_runtime['log']("[记忆] 写入指定会话失败: %s: %s"
                 % (type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
             return None
-
-    def render_history(self):
-        self._render_current_session()
 
     def _render_current_session(self):
         """只渲染当前会话；消息多时先渲染最近 50 条，上方给「加载更早消息」"""

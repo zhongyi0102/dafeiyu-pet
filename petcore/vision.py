@@ -42,14 +42,6 @@ def make_test_png(size=32):
     return data
 
 
-def _headers(key):
-    """请求头（保留为对外约定，实现委托给 http_client.build_headers）。
-
-    Key 为空时仍会发 ``Authorization: Bearer ``，与历史行为一致；
-    发请求时由 http_client 内部重建，调用点不必再传 headers。
-    """
-    return http_client.build_headers(key)
-
 
 def guess_base_by_prefix(key):
     """按 Key 格式/前缀猜服务商地址；猜不出返回 None。

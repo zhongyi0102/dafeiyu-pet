@@ -164,31 +164,6 @@ def delete_session_images(app_dir, session_id):
     return n
 
 
-def gc_orphans(app_dir, live_paths):
-    """清理不在任何会话里引用的附件文件。返回删除数量。"""
-    live = set()
-    for p in (live_paths or ()):
-        try:
-            live.add(os.path.normcase(os.path.abspath(str(p))))
-        except Exception:
-            pass
-    n = 0
-    base = images_dir(app_dir)
-    try:
-        for root, _dirs, files in os.walk(base):
-            for f in files:
-                fp = os.path.join(root, f)
-                if os.path.normcase(os.path.abspath(fp)) in live:
-                    continue
-                try:
-                    os.remove(fp)
-                    n += 1
-                except Exception:
-                    pass
-    except Exception:
-        pass
-    return n
-
 
 def format_text_attachment(att):
     """把文本附件拼进用户消息（明确分隔）。"""
