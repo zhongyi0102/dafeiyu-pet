@@ -422,7 +422,27 @@ class ServiceSettingsPages:
         self._ocr_capture_btn.setAccessibleName(label + "：本地截图取字")
 
     def _build_island_page(self, lay):
+        """灵动岛设置页。
+
+        按职责分五段，控件创建顺序与拆分前逐行一致：
+          ① _build_island_switch   启用开关 + 打开按钮 + 说明
+          ② _build_island_display  主题 / 停靠 / 屏 / 大小 / 位置
+          ③ _build_island_avoid    避让开关 + 应用列表 + 三个按钮
+          ④ _build_island_status   状态行 + 首次刷新
+          ⑤ _bind_island_signals   全部信号接线
+        """
         self._title(lay, "灵动岛", "由桌宠控制的屏幕边缘信息入口，不增加独立 EXE。")
+        self._build_island_switch(lay)
+        lay.addWidget(self._hsep())
+        self._build_island_display(lay)
+        lay.addWidget(self._hsep())
+        self._build_island_avoid(lay)
+        self._build_island_status(lay)
+        self._bind_island_signals()
+        lay.addStretch(1)
+
+    def _build_island_switch(self, lay):
+        """① 启用开关 + 打开灵动岛按钮 + 两条说明。"""
         self._island_enabled = self._settings_runtime['QCheckBox']("启用灵动岛")
         self._island_enabled.setChecked(self.app._island.state.data["enabled"])
         self._island_enabled.toggled.connect(self._set_island_enabled)
@@ -437,7 +457,9 @@ class ServiceSettingsPages:
         lay.addLayout(row)
         lay.addWidget(self._sub_hint("短按胶囊展开/收起，长按半秒后沿边拖动；悬停不展开。天气只主动查询。"))
         lay.addWidget(self._sub_hint("关闭岛后，待办和健康提醒回到原宠物气泡；间隔与免打扰仍在「提醒」页设置。"))
-        lay.addWidget(self._hsep())
+
+    def _build_island_display(self, lay):
+        """② 显示设置：主题 / 停靠位置 / 显示屏 / 岛体大小 / 水平位置。"""
         display_form = self._settings_runtime['QFormLayout']()
         display_form.setFieldGrowthPolicy(self._settings_runtime['QFormLayout'].FieldGrowthPolicy.AllNonFixedFieldsGrow)
         from petcore.island_theme import THEMES
@@ -464,6 +486,16 @@ class ServiceSettingsPages:
         self._island_size.setKeyboardTracking(False)
         self._island_size.setAccessibleName("灵动岛大小百分比")
         display_form.addRow("岛体大小", self._island_size)
+        display_form.addRow(*self._build_island_position_row())
+        lay.addLayout(display_form)
+        self._island_display_hint = self._sub_hint("")
+        lay.addWidget(self._island_display_hint)
+        self._build_island_reset_row(lay)
+        lay.addWidget(self._sub_hint("桌面上短按胶囊/标题展开或收起，长按半秒后沿边拖动，松手保存位置。顶部左右、侧边上下移动；这里仍可精细调整。"))
+        lay.addWidget(self._sub_hint("侧边收起为竖胶囊，展开仍使用横向功能面板。大小只影响岛体，不改变设置窗口或宠物大小。"))
+
+    def _build_island_position_row(self):
+        """水平位置行：← 滑块 → 居中值。返回 (label, row) 供 addRow 用。"""
         position_row = self._settings_runtime['QHBoxLayout']()
         self._island_position_label = self._settings_runtime['QLabel']("水平位置")
         self._island_less = self._settings_runtime['QPushButton']("←")
@@ -478,10 +510,10 @@ class ServiceSettingsPages:
         position_row.addWidget(self._island_offset, 1)
         position_row.addWidget(self._island_more)
         position_row.addWidget(self._island_position_value)
-        display_form.addRow(self._island_position_label, position_row)
-        lay.addLayout(display_form)
-        self._island_display_hint = self._sub_hint("")
-        lay.addWidget(self._island_display_hint)
+        return self._island_position_label, position_row
+
+    def _build_island_reset_row(self, lay):
+        """恢复居中 / 恢复100% 两个按钮。"""
         reset_row = self._settings_runtime['QHBoxLayout']()
         center = self._settings_runtime['QPushButton']("恢复居中")
         center.clicked.connect(lambda _=False: self._save_island_display({"offset": 0}))
@@ -491,9 +523,9 @@ class ServiceSettingsPages:
         reset_row.addWidget(size_default)
         reset_row.addStretch(1)
         lay.addLayout(reset_row)
-        lay.addWidget(self._sub_hint("桌面上短按胶囊/标题展开或收起，长按半秒后沿边拖动，松手保存位置。顶部左右、侧边上下移动；这里仍可精细调整。"))
-        lay.addWidget(self._sub_hint("侧边收起为竖胶囊，展开仍使用横向功能面板。大小只影响岛体，不改变设置窗口或宠物大小。"))
-        lay.addWidget(self._hsep())
+
+    def _build_island_avoid(self, lay):
+        """③ 避让：开关 + 应用列表 + 选择运行中/选择EXE/移除 三个按钮 + 说明。"""
         self._island_avoid_enabled = self._settings_runtime['QCheckBox']("指定应用遮挡时，收成贴边细线")
         self._island_avoid_enabled.setAccessibleName("灵动岛指定应用自动避让")
         lay.addWidget(self._island_avoid_enabled)
@@ -512,9 +544,15 @@ class ServiceSettingsPages:
         avoidance_row.addStretch(1)
         lay.addLayout(avoidance_row)
         lay.addWidget(self._sub_hint("仅当前台应用遮住岛的收起位置时避让；切换或移开后恢复，点击细线可临时展开。提醒已显示时先保留面板，细线不算提醒送达。"))
+
+    def _build_island_status(self, lay):
+        """④ 状态行 + 首次刷新。"""
         self._island_status = self._sub_hint("")
         lay.addWidget(self._island_status)
         self._refresh_island_controls()
+
+    def _bind_island_signals(self):
+        """⑤ 全部信号接线：显示项、位置按钮、避让项、外部 display_changed。"""
         self._island_theme.currentIndexChanged.connect(self._save_island_theme)
         self._island_dock.currentIndexChanged.connect(lambda _index: self._save_island_display(
             {"dock": self._island_dock.currentData(), "offset": 0}))
@@ -532,7 +570,6 @@ class ServiceSettingsPages:
         self._island_avoid_file.clicked.connect(self._choose_island_app_file)
         self._island_avoid_remove.clicked.connect(self._remove_island_avoid_app)
         self._island_avoid_list.itemSelectionChanged.connect(self._update_island_avoid_remove)
-        lay.addStretch(1)
 
     def _refresh_island_controls(self, message=None):
         if not hasattr(self, "_island_enabled"):
