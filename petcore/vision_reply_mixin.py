@@ -109,6 +109,8 @@ class VisionReplyMixin(object):
         - 回复经 postprocess_reply 处理
         - 成功后 mem.save(scene, state, reply)
         聊天 Key 不可用（未配置/失效/网络错误）时降级显示视觉描述。
+
+        分五段：前置校验 → system 组装 → 单次请求 → 反套路重试 → 结果处理。
         """
         key = (self.cfg.get("ds_api_key") or "").strip()
         if not key:
@@ -117,7 +119,22 @@ class VisionReplyMixin(object):
         if request is not None:
             if request["cancel"].is_set():
                 return
-            self._look_event.emit((request, "phase", "画面已识别，正在生成回复；原菜单可取消。"))
+            self._look_event.emit(
+                (request, "phase", "画面已识别，正在生成回复；原菜单可取消。"))
+
+        ctx = self._look_chat_context(key)
+        ctx.update({"line": line, "desc": desc, "scene": scene, "state": state,
+                    "shot_path": shot_path, "request": request, "pil": pil})
+
+        if request is not None:
+            # 同一个后台任务，两阶段不再另开并行任务。
+            self._look_chat_run(ctx)
+        else:
+            self._app_runtime['threading'].Thread(
+                target=lambda: self._look_chat_run(ctx), daemon=True).start()
+
+    def _look_chat_context(self, key):
+        """组装 system 提示词与请求参数，返回上下文 dict。"""
         persona = self._app_runtime['persona_from_cfg'](self.cfg)
         sys_text = self._app_runtime['build_system_prompt'](persona)
         try:
@@ -128,100 +145,122 @@ class VisionReplyMixin(object):
                 self._app_runtime['logging'].WARNING)
         # 只在看屏路径追加规则
         sys_text = sys_text + self._app_runtime['SV'].CHAT_LOOK_RULES
-        max_tokens = int(self.cfg.get("max_tokens", self._app_runtime['MAX_TOKENS_DEFAULT']))
+        max_tokens = int(self.cfg.get("max_tokens",
+                                      self._app_runtime['MAX_TOKENS_DEFAULT']))
         base_url, _ck, model = self._chat_cfg()
-        mem = self._screen_memory
 
         # 最近 3 次回复的开头两字（反套路比对用）
         recent_heads = set()
         try:
-            for rp in (mem.recent_replies() or [])[-3:]:
+            for rp in (self._screen_memory.recent_replies() or [])[-3:]:
                 h = self._app_runtime['SV'].reply_head(rp)
                 if h:
                     recent_heads.add(h)
         except Exception:
             pass
 
-        def _ask_once(extra_hint=""):
-            """发一次聊天请求，返回 (text, why)。"""
-            user_msg = line + (("\n" + extra_hint) if extra_hint else "")
-            messages = [
-                {"role": "system", "content": sys_text},
-                {"role": "user", "content": user_msg},
-            ]
-            try:
-                if request is not None and request["cancel"].is_set():
-                    return "", "已取消"
-                if request is not None:
-                    request["sent"] = True
-                r = self._app_runtime['requests'].post(
-                    base_url.rstrip("/") + "/chat/completions",
-                    headers={"Authorization": "Bearer " + key,
-                             "Content-Type": "application/json"},
-                    json={"model": model, "messages": messages,
-                          "max_tokens": max_tokens,
-                          "temperature": 0.9,
-                          "top_p": 0.95},
-                    timeout=120)
-                if request is not None and request["cancel"].is_set():
-                    return "", "已取消"
-                if r.status_code == 200:
-                    try:
-                        return (r.json()["choices"][0]["message"]["content"] or "").strip(), ""
-                    except Exception:
-                        return "", ""
-                why = "HTTP %s" % r.status_code
-                self._app_runtime['log']("[看看屏幕] 聊天模型不可用（%s），降级显示视觉描述" % why)
-                return "", why
-            except Exception as ex:
-                why = type(ex).__name__
-                self._app_runtime['log']("[看看屏幕] 聊天请求失败（%s），降级显示视觉描述" % why)
-                return "", why
+        return {"key": key, "sys_text": sys_text, "max_tokens": max_tokens,
+                "base_url": base_url, "model": model,
+                "mem": self._screen_memory, "recent_heads": recent_heads}
 
-        def run():
-            text, why = _ask_once()
+    def _look_chat_once(self, ctx, extra_hint=""):
+        """发一次聊天请求，返回 (text, why)。"""
+        request = ctx["request"]
+        user_msg = ctx["line"] + (("\n" + extra_hint) if extra_hint else "")
+        messages = [
+            {"role": "system", "content": ctx["sys_text"]},
+            {"role": "user", "content": user_msg},
+        ]
+        try:
             if request is not None and request["cancel"].is_set():
-                return
-            # 反套路：开头与最近 3 次撞了 → 重生成一次
-            if text and recent_heads:
-                head = self._app_runtime['SV'].reply_head(text)
-                if head and head in recent_heads:
-                    self._app_runtime['log']("[看看屏幕] 开头「%s」与最近重复，重新生成一次" % head)
-                    hint = ("（上一次你的开头是「%s」，和之前重复了。"
-                            "这次换一个完全不同的开头和句式，不要用“哼”“笨蛋主人”"
-                            "“才不是”开头，直接说画面里的东西。）" % head)
-                    text2, why2 = _ask_once(hint)
-                    if text2:
-                        head2 = self._app_runtime['SV'].reply_head(text2)
-                        # 新回复开头也不撞才采用；仍撞就保留第一次的
-                        if head2 and head2 not in recent_heads:
-                            text = text2
-                        else:
-                            self._app_runtime['log']("[看看屏幕] 重试后开头「%s」仍重复，保留原回复" % head2)
-                    elif why2:
-                        why = why2
-
-            if text:
-                text = self._app_runtime['SV'].postprocess_reply(text)
-                if request is not None:
-                    self._look_event.emit((request, "result", {"text": text, "desc": desc,
-                        "scene": scene, "state": state, "pil": pil}))
-                    return
-                self.say_main(text)
-                self._look_screen_to_chat("(框选)", text, ok=True, desc=desc,
-                                          shot_path=shot_path)
+                return "", "已取消"
+            if request is not None:
+                request["sent"] = True
+            r = self._app_runtime['requests'].post(
+                ctx["base_url"].rstrip("/") + "/chat/completions",
+                headers={"Authorization": "Bearer " + ctx["key"],
+                         "Content-Type": "application/json"},
+                json={"model": ctx["model"], "messages": messages,
+                      "max_tokens": ctx["max_tokens"],
+                      "temperature": 0.9,
+                      "top_p": 0.95},
+                timeout=120)
+            if request is not None and request["cancel"].is_set():
+                return "", "已取消"
+            if r.status_code == 200:
                 try:
-                    mem.save(scene, state, text)
-                except Exception as ex:
-                    self._app_runtime['log']("[看看屏幕] 保存看屏记忆失败: %s: %s"
-                        % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
-            else:
-                self._look_fallback(desc, why, request=request, pil=pil)
+                    return (r.json()["choices"][0]["message"]["content"]
+                            or "").strip(), ""
+                except Exception:
+                    return "", ""
+            why = "HTTP %s" % r.status_code
+            self._app_runtime['log'](
+                "[看看屏幕] 聊天模型不可用（%s），降级显示视觉描述" % why)
+            return "", why
+        except Exception as ex:
+            why = type(ex).__name__
+            self._app_runtime['log'](
+                "[看看屏幕] 聊天请求失败（%s），降级显示视觉描述" % why)
+            return "", why
 
-        if request is not None:
-            run()  # 同一个后台任务，两阶段不再另开并行任务。
+    def _look_chat_run(self, ctx):
+        """线程主体：请求 → 反套路重试 → 处理结果。"""
+        request = ctx["request"]
+        text, why = self._look_chat_once(ctx)
+        if request is not None and request["cancel"].is_set():
+            return
+        text, why = self._look_anti_template(ctx, text, why)
+
+        if text:
+            text = self._app_runtime['SV'].postprocess_reply(text)
+            self._look_chat_deliver(ctx, text)
         else:
-            self._app_runtime['threading'].Thread(target=run, daemon=True).start()
+            self._look_fallback(ctx["desc"], why,
+                                request=request, pil=ctx["pil"])
+
+    def _look_anti_template(self, ctx, text, why):
+        """反套路：开头与最近 3 次撞了 → 重生成一次。返回 (text, why)。"""
+        recent_heads = ctx["recent_heads"]
+        if not (text and recent_heads):
+            return text, why
+        head = self._app_runtime['SV'].reply_head(text)
+        if not (head and head in recent_heads):
+            return text, why
+        self._app_runtime['log'](
+            "[看看屏幕] 开头「%s」与最近重复，重新生成一次" % head)
+        hint = ("（上一次你的开头是「%s」，和之前重复了。"
+                "这次换一个完全不同的开头和句式，不要用“哼”“笨蛋主人”"
+                "“才不是”开头，直接说画面里的东西。）" % head)
+        text2, why2 = self._look_chat_once(ctx, hint)
+        if text2:
+            head2 = self._app_runtime['SV'].reply_head(text2)
+            # 新回复开头也不撞才采用；仍撞就保留第一次的
+            if head2 and head2 not in recent_heads:
+                return text2, why
+            self._app_runtime['log'](
+                "[看看屏幕] 重试后开头「%s」仍重复，保留原回复" % head2)
+            return text, why
+        if why2:
+            return text, why2
+        return text, why
+
+    def _look_chat_deliver(self, ctx, text):
+        """把回复交给 UI / 聊天记录 / 看屏记忆。"""
+        request = ctx["request"]
+        if request is not None:
+            self._look_event.emit(
+                (request, "result", {"text": text, "desc": ctx["desc"],
+                                     "scene": ctx["scene"], "state": ctx["state"],
+                                     "pil": ctx["pil"]}))
+            return
+        self.say_main(text)
+        self._look_screen_to_chat("(框选)", text, ok=True, desc=ctx["desc"],
+                                  shot_path=ctx["shot_path"])
+        try:
+            ctx["mem"].save(ctx["scene"], ctx["state"], text)
+        except Exception as ex:
+            self._app_runtime['log']("[看看屏幕] 保存看屏记忆失败: %s: %s"
+                % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
 
     def _look_fallback(self, desc, why="", request=None, pil=None):
         """聊天模型不可用时：把视觉描述用人设口吻显示（不写历史）。"""
