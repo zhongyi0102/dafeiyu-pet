@@ -1014,7 +1014,10 @@ class ProactiveSettingsPage:
             pass
 
     def _pro_run_test(self, welcome=False):
-        """测试：忽略时间段/阈值/冷却，直接调一次模型。"""
+        """测试：忽略时间段/阈值/冷却，直接调一次模型。
+
+        分四段：前置检查 → 组装消息 → 置测试态 → 起线程。
+        """
         if getattr(self, "_pro_testing", False):
             return
         cfg = self.app.proactive_cfg()
@@ -1025,9 +1028,22 @@ class ProactiveSettingsPage:
                 "#c0392b")
             return
 
+        req = self._pro_build_test_messages(cfg, welcome)
+        self._pro_test_begin(req["info"])
+        shot_img = self._pro_test_shot()
+
+        self._pro_test_seq = getattr(self, "_pro_test_seq", 0) + 1
+        seq = self._pro_test_seq
+        import threading
+        threading.Thread(
+            target=lambda: self._pro_test_work(
+                seq, req, shot_img, base, key, model), daemon=True).start()
+
+    def _pro_build_test_messages(self, cfg, welcome):
+        """取前台窗口 + 组装 system/user。返回 dict。"""
+        import proactive as _P
         # 取当前前台窗口（测试不看时间段）
         try:
-            import proactive as _P
             _h, _proc, _title = _P.foreground_window()
             info = {"proc": _proc, "title": _title, "hwnd": _h}
         except Exception:
@@ -1040,24 +1056,27 @@ class ProactiveSettingsPage:
             recent = list(getattr(self.app._pro_state, "recent", []) or [])
         except Exception:
             pass
-        import proactive as _P
         if welcome:
             system, user = _P.build_welcome_messages(cfg, info, recent)
         else:
             system, user = _P.build_messages(cfg, info, idle_sec, recent)
+        # 预览要发送的内容（可折叠显示在结果里）
+        preview = user if len(user) <= 300 else user[:300] + "…"
+        return {"info": info, "system": system, "user": user,
+                "preview": preview, "welcome": welcome}
 
+    def _pro_test_begin(self, info):
+        """置测试态：禁用按钮、显示取消、写提示。"""
         self._pro_testing = True
         self._pro_test_btn.setEnabled(False)
         self._pro_test_welcome_btn.setEnabled(False)
         self._pro_test_cancel_btn.show()
         self._pro_test_cancel_btn.setEnabled(True)
-        self._pro_set_test_out("…正在调用模型（前台：%s）" % (info.get("proc") or "未知"),
-                               "#8a8f9c")
+        self._pro_set_test_out(
+            "…正在调用模型（前台：%s）" % (info.get("proc") or "未知"), "#8a8f9c")
 
-        # 预览要发送的内容（可折叠显示在结果里）
-        preview = user if len(user) <= 300 else user[:300] + "…"
-
-        # 截全屏（与正式触发一致）：视觉模型先看，观察结果并进 user
+    def _pro_test_shot(self):
+        """截全屏（与正式触发一致）。失败返回 None。"""
         shot_img = None
         try:
             from PySide6.QtCore import QBuffer, QIODevice
@@ -1070,50 +1089,54 @@ class ProactiveSettingsPage:
                 buf.open(QIODevice.OpenModeFlag.WriteOnly)
                 pix.save(buf, "PNG")
                 from PIL import Image as _PIL
-                shot_img = _PIL.open(self._settings_runtime['io'].BytesIO(bytes(buf.data()))).convert("RGB")
+                shot_img = _PIL.open(
+                    self._settings_runtime['io'].BytesIO(
+                        bytes(buf.data()))).convert("RGB")
                 buf.close()
         except Exception:
             shot_img = None
+        return shot_img
 
-        import threading
-        self._pro_test_seq = getattr(self, "_pro_test_seq", 0) + 1
-        seq = self._pro_test_seq
+    def _pro_test_work(self, seq, req, shot_img, base, key, model):
+        """线程主体：可选视觉观察 → 调聊天模型 → 回报结果。"""
+        import proactive as _P
+        t0 = self._settings_runtime['time'].time()
+        observe_text = self._pro_test_observe(shot_img, req["info"], _P)
+        user2 = req["user"] + ("\n\n【屏幕观察】\n" + observe_text
+                               if observe_text else "")
+        text, err = _P.call_chat(base, key, model, req["system"], user2,
+                                 timeout=45)
+        dt = self._settings_runtime['time'].time() - t0
+        if seq != getattr(self, "_pro_test_seq", 0):
+            return          # 已取消/作废
+        self._pro_test_done.emit(seq, text, err, dt, req["preview"],
+                                 req["welcome"],
+                                 bool(self._pro_test_real.isChecked()))
 
-        def work():
-            t0 = self._settings_runtime['time'].time()
-            observe_text = ""
-            if shot_img is not None:
-                # 视觉模型观察（用视觉页配置）
-                try:
-                    _ls = self.app.cfg.get("look_screen") or {}
-                    _vb = (_ls.get("vision_base") or "").strip()
-                    _vk = (_ls.get("vision_key") or "").strip()
-                    _vm = (_ls.get("vision_model") or "").strip()
-                    if _vb and _vk and _vm:
-                        from petcore.consts import LOOK_SCREEN_QUALITY_DEFAULT
-                        du = _P.shrink_for_vision(
-                            shot_img, max_side=1024,
-                            quality=int(_ls.get("quality")
-                                        or LOOK_SCREEN_QUALITY_DEFAULT))
-                        omsg = _P.build_observe_messages(info, du)
-                        if omsg:
-                            obs, _oerr = _P.call_chat(
-                                _vb, _vk, _vm, "", omsg,
-                                timeout=30, max_tokens=200, temperature=0.2)
-                            if obs:
-                                observe_text = obs.strip()
-                except Exception:
-                    observe_text = ""
-            user2 = user + ("\n\n【屏幕观察】\n" + observe_text
-                            if observe_text else "")
-            text, err = _P.call_chat(base, key, model, system, user2, timeout=45)
-            dt = self._settings_runtime['time'].time() - t0
-            if seq != getattr(self, "_pro_test_seq", 0):
-                return          # 已取消/作废
-            self._pro_test_done.emit(seq, text, err, dt, preview, welcome,
-                                     bool(self._pro_test_real.isChecked()))
-
-        threading.Thread(target=work, daemon=True).start()
+    def _pro_test_observe(self, shot_img, info, _P):
+        """用视觉页配置做一次观察。返回观察文本（失败为空串）。"""
+        if shot_img is None:
+            return ""
+        try:
+            _ls = self.app.cfg.get("look_screen") or {}
+            _vb = (_ls.get("vision_base") or "").strip()
+            _vk = (_ls.get("vision_key") or "").strip()
+            _vm = (_ls.get("vision_model") or "").strip()
+            if not (_vb and _vk and _vm):
+                return ""
+            from petcore.consts import LOOK_SCREEN_QUALITY_DEFAULT
+            du = _P.shrink_for_vision(
+                shot_img, max_side=1024,
+                quality=int(_ls.get("quality") or LOOK_SCREEN_QUALITY_DEFAULT))
+            omsg = _P.build_observe_messages(info, du)
+            if not omsg:
+                return ""
+            obs, _oerr = _P.call_chat(
+                _vb, _vk, _vm, "", omsg,
+                timeout=30, max_tokens=200, temperature=0.2)
+            return obs.strip() if obs else ""
+        except Exception:
+            return ""
 
     def _pro_cancel_test(self):
         self._pro_test_seq = getattr(self, "_pro_test_seq", 0) + 1
