@@ -26,10 +26,13 @@ class PartnerSettingsPage:
 
         lay：SettingsWindow 传入的页面容器（**QVBoxLayout**，
              和其他 _build_xxx_page 一样）。
+
+        按四层结构分四段 + 底部工具行，控件创建顺序与拆分前一致：
+          ① 宪法（她是谁）② 声音（怎么说话）③ 画像（她了解你）
+          ④ 自省（她自己的积累）⑤ 底部保存行
         """
         from petcore import partner as PT
         R = self._settings_runtime
-        Qt = R['Qt']
 
         outer = lay
         outer.setContentsMargins(0, 0, 0, 0)
@@ -45,7 +48,14 @@ class PartnerSettingsPage:
 
         self._pt = PT.normalize(self.app.cfg.get("partner") or {})
 
-        # ══ ① 宪法层 ══
+        self._build_pt_identity(ilay)
+        self._build_pt_voice(ilay)
+        self._build_pt_profile(ilay)
+        self._build_pt_self(ilay)
+        self._build_pt_footer(outer, ilay)
+
+    def _build_pt_identity(self, ilay):
+        """① 宪法层：身份、性格、底线。"""
         _c = self._pt_group(ilay, "① 宪法（只有你能改，AI 永不触碰）",
                             "身份、性格、底线 —— 这三样决定「她是谁」，"
                             "改动会改变她的根本。")
@@ -63,7 +73,8 @@ class PartnerSettingsPage:
                                         "绝对红线，一行一条。最后一条「不修改自己的身份、性格和底线」"
                                         "是系统保护，删了也会自动加回。")
 
-        # ══ ② 声音层 ══
+    def _build_pt_voice(self, ilay):
+        """② 声音层：说话方式、规则、要/不要、示例。"""
         _v = self._pt_group(ilay, "② 声音（她怎么说话）",
                             "说话方式、规则、示例 —— 改这些只影响「怎么说」，不改变「她是谁」。")
 
@@ -78,14 +89,17 @@ class PartnerSettingsPage:
         self._pt_examples = self._pt_text(_v, "示例对话", "\n".join(self._pt["examples"]),
                                           "最能教出声音的东西。2-3 句就够，一行一句。")
 
-        # ══ ③ 画像层 ══
+    def _build_pt_profile(self, ilay):
+        """③ 画像层：关于主人。"""
         _u = self._pt_group(ilay, "③ 主人画像（她了解你）",
                             "你是什么样的人。写在这里她会一直记得。")
         self._pt_profile = self._pt_text(_u, "关于你", self._pt["user_profile"],
                                          "如「程序员，常熬夜，喜欢冰美式」。"
                                          "也可以留空，以后让她自己慢慢学。")
 
-        # ══ ④ 自省层 ══
+    def _build_pt_self(self, ilay):
+        """④ 自省层：她自己积累的认识 + 回滚/清空按钮。"""
+        R = self._settings_runtime
         _s = self._pt_group(ilay, "④ 自我认知（她自己积累的）",
                             "她在对话中慢慢发现的「关于我自己的事」。"
                             "每条要重复出现才采信，可回滚。")
@@ -110,7 +124,9 @@ class PartnerSettingsPage:
         _s.body_add(_swrap)
         self._pt_refresh_self_status()
 
-        # ── 底部：保存 + 字数 ──
+    def _build_pt_footer(self, outer, ilay):
+        """⑤ 底部：字数统计 + 台词… + 保存。"""
+        R = self._settings_runtime
         ilay.addStretch(1)
 
         _foot = R['QHBoxLayout']()
