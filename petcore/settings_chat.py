@@ -875,13 +875,24 @@ class ChatSettingsPage:
         threading.Thread(target=work, daemon=True).start()
 
     def _test_chat(self):
-        """点「测试」才识别：服务商/地址 + 可用模型（子线程，硬性总超时 30 秒）。"""
+        """点「测试」才识别：服务商/地址 + 可用模型（子线程，硬性总超时 30 秒）。
+
+        流程分五段：前置检查 → 状态与定时器 → 线程主体（取列表 / 选模型 /
+        并发验证 / 收尾）。
+        """
         if getattr(self, "_chat_testing", False):
             return
         key = (self.chat_key.text() or "").strip()
         if not key:
             self._set_chat_status("✗ 请先填写聊天 Key", "err")
             return
+
+        ctx = self._chat_test_begin()
+        import threading
+        threading.Thread(target=lambda: self._chat_test_work(ctx), daemon=True).start()
+
+    def _chat_test_begin(self):
+        """置测试态、起超时定时器。返回本次测试的上下文 dict。"""
         self._chat_testing = True
         self._chat_token = getattr(self, "_chat_token", 0) + 1
         token = self._chat_token
@@ -898,9 +909,6 @@ class ChatSettingsPage:
         self._chat_cancel_btn.show()
         self._set_chat_status("识别中…（正在取模型列表）", "info")
 
-        def stale():
-            return getattr(self, "_chat_token", 0) != token
-
         # 硬性总超时：到点直接复位 UI 并提示，不等线程 join
         self._chat_deadline_timer = self._settings_runtime['QTimer'](self)
         self._chat_deadline_timer.setSingleShot(True)
@@ -908,167 +916,202 @@ class ChatSettingsPage:
             lambda t=token: self._on_chat_timeout(t))
         self._chat_deadline_timer.start(30000)
 
+        return {
+            "token": token,
+            "key": (self.chat_key.text() or "").strip(),
+            "keep_model": keep_model,
+        }
+
+    def _chat_test_work(self, ctx):
+        """线程主体：取模型列表 → 选模型 → 并发验证 → 报结果。"""
+        import time as _t
+        t0 = _t.time()
+        token = ctx["token"]
+        key = ctx["key"]
+        keep_model = ctx["keep_model"]
+
+        def stale():
+            return getattr(self, "_chat_token", 0) != token
+
         def log2(m):
             self._settings_runtime['log']("[聊天识别] " + str(m))
 
-        def work():
-            import time as _t
-            t0 = _t.time()
-            from petcore import vision as V
+        try:
+            base = self._chat_test_resolve_base(stale)
+            if base is None:
+                return
+            models = self._chat_test_fetch_models(base, key, stale)
+            if models is None:
+                return
+            cand = self._chat_test_pick_model(models, keep_model, base, stale, log2)
+            if cand is None:
+                return
+            found = self._chat_test_verify(base, key, cand, stale, t0, log2)
+            if found is None:
+                return
+            self._cbus.test_done.emit(stale, True, "", base, list(found),
+                                      len(cand))
+        except Exception as ex:
+            self._cbus.test_done.emit(stale, False, str(ex)[:80], "", [], None)
+
+    def _chat_test_resolve_base(self, stale):
+        """确认已填接口地址并报服务商。返回 base；None 表示已报错结束。"""
+        from petcore import vision as V
+        # 必须已填接口地址：不自动探测服务商（探测会连发多次请求，
+        # 且容易撞到不认识的中转站）。让用户明确填好再测。
+        _cur = (self.chat_base.text() or "").strip()
+        if not _cur:
+            self._cbus.test_done.emit(
+                stale, False,
+                "请先填写接口地址再测试（不自动探测服务商）",
+                "", [], 0)
+            return None
+        base = _cur
+        provider = V._provider_name(_cur)
+        self._settings_runtime['log']("[聊天识别] 使用已填地址：%s（服务商：%s）"
+                                      % (_cur, provider or "未知"))
+        if stale():
+            return None
+        self._cbus.base_found.emit(base, provider, stale)
+        return base
+
+    def _chat_test_fetch_models(self, base, key, stale):
+        """取模型列表。返回 list；None 表示已报错结束。"""
+        import time as _t
+        from petcore import vision as V
+        ok, models, err2 = V.list_models(base, key, timeout=4)
+        if stale():
+            return None
+        if not ok:
+            # 取模型列表失败 → 把真实原因报出去。
+            # 原来只写 models = []，下游会显示「没有可验证的对话模型」，
+            # 把「连不上 / Key 无效」这种真实原因吞掉，用户无法判断。
+            _why = str(err2 or "").strip()
+            # 截短，避免把整段异常栈塞进状态行
+            if len(_why) > 90:
+                _why = _why[:88] + "…"
+            self._cbus.test_done.emit(
+                stale, False,
+                _why or "取不到模型列表（检查接口地址和 Key）",
+                base, [], 0)
+            return None
+        return models or []
+
+    def _chat_test_pick_model(self, models, keep_model, base, stale, log2):
+        """过滤 + 排序 + 锁定用户选中的那一个。返回 [keep_model]；None 表示已报错。"""
+        from petcore import vision as V
+        EXCLUDE = ("embed", "rerank", "whisper", "tts", "asr", "audio",
+                   "moderation", "dall", "flux", "video", "image",
+                   "speech", "transcri")
+        cand = [m for m in models
+                if not any(w in m.lower() for w in EXCLUDE)]
+        try:
+            # for_chat=True：保留纯文本 GLM（glm-4.7/5.3 等），
+            # 它们才是最适合聊天的。视觉场景才需要剔除。
+            cand = V.filter_and_rank(cand, for_chat=True)
+        except Exception as ex:
+            self._settings_runtime['log']("[聊天识别] 排序失败: %s: %s"
+                % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
+
+        # 测试只验证用户已选中的那一个（省额度）：每个验证都要发一次
+        # 真实 chat/completions。未选中就直接提示，不自动挑、不遍历。
+        if not keep_model:
+            self._cbus.test_done.emit(
+                stale, False,
+                "请先在「模型」下拉里选中一个再测试"
+                "（不自动挑选，避免消耗额度）",
+                base, [], 0)
+            return None
+        if cand and keep_model not in cand:
+            self._cbus.test_done.emit(
+                stale, False,
+                "选中的模型 %s 不在服务商返回的列表里，无法验证"
+                "（可用：%s）" % (keep_model, ", ".join(cand[:5])),
+                base, [], 0)
+            return None
+        log2("只验证选中的模型：%s（跳过其余候选）" % keep_model)
+        self._cbus.progress.emit(1, stale)
+        return [keep_model]
+
+    def _chat_test_verify(self, base, key, cand, stale, t0, log2):
+        """并发验证候选模型。返回 found 列表；None 表示被取消。"""
+        import threading as _th
+        import time as _t
+        found = []
+        lock = _th.Lock()
+        q = list(cand)
+        qi = [0]
+
+        def worker():
+            while True:
+                with lock:
+                    if qi[0] >= len(q):
+                        return
+                    m = q[qi[0]]
+                    qi[0] += 1
+                if stale() or _t.time() - t0 > 60:
+                    return
+                if self._chat_probe_model(base, key, m, stale, log2):
+                    with lock:
+                        if m not in found:
+                            found.append(m)
+                    if not stale():
+                        self._cbus.model_found.emit(m, stale)
+
+        # 线程数按候选数决定：只测 1-2 个模型时开 4 个线程纯属空转
+        _n_worker = max(1, min(len(q), 4))
+        ths = [_th.Thread(target=worker, daemon=True) for _ in range(_n_worker)]
+        for th in ths:
+            th.start()
+        for th in ths:
+            th.join()
+        if stale():
+            return None
+        return found
+
+    def _chat_probe_model(self, base, key, m, stale, log2):
+        """探一个模型是否真的可用。返回 True 表示可用。"""
+        import requests as _rq
+        from petcore.consts import vision_join
+        try:
+            r = _rq.post(
+                vision_join(base, "chat/completions"),
+                headers={"Authorization": "Bearer " + key,
+                         "Content-Type": "application/json"},
+                json={"model": m,
+                      "messages": [{"role": "user", "content": "ok"}],
+                      "max_tokens": 16},
+                timeout=40)
+            if r.status_code != 200:
+                return False
+            # 不能只看 200 —— thinking 模型会把 16 个 token
+            # 全花在思考上，content 返回空串但 HTTP 仍是 200。
+            # 实测（智谱）：
+            #   glm-4.7        content='ok'  completion=13
+            #   glm-5.3-flash  content=''    completion=16  ← 空
+            #   glm-4.6v       content=''    completion=16  ← 空
+            # 这种模型选了也用不了，不该判为「可用」。
             try:
-                # 必须已填接口地址：不自动探测服务商（探测会连发多次请求，
-                # 且容易撞到不认识的中转站）。让用户明确填好再测。
-                _cur = (self.chat_base.text() or "").strip()
-                if not _cur:
-                    self._cbus.test_done.emit(
-                        stale, False,
-                        "请先填写接口地址再测试（不自动探测服务商）",
-                        "", [], 0)
-                    return
-                base = _cur
-                provider = V._provider_name(_cur)
-                log2("使用已填地址：%s（服务商：%s）"
-                     % (_cur, provider or "未知"))
-                if stale():
-                    return
-                self._cbus.base_found.emit(base, provider, stale)
-                if _t.time() - t0 > 60 or stale():
-                    return
-                ok, models, err2 = V.list_models(base, key, timeout=4)
-                if stale():
-                    return
-                if not ok:
-                    # 取模型列表失败 → 把真实原因报出去。
-                    # 原来只写 models = []，下游会显示「没有可验证的对话模型」，
-                    # 把「连不上 / Key 无效」这种真实原因吞掉，用户无法判断。
-                    _why = str(err2 or "").strip()
-                    # 截短，避免把整段异常栈塞进状态行
-                    if len(_why) > 90:
-                        _why = _why[:88] + "…"
-                    self._cbus.test_done.emit(
-                        stale, False,
-                        _why or "取不到模型列表（检查接口地址和 Key）",
-                        base, [], 0)
-                    return
-                EXCLUDE = ("embed", "rerank", "whisper", "tts", "asr", "audio",
-                           "moderation", "dall", "flux", "video", "image",
-                           "speech", "transcri")
-                cand = [m for m in (models or [])
-                        if not any(w in m.lower() for w in EXCLUDE)]
-                try:
-                    # for_chat=True：保留纯文本 GLM（glm-4.7/5.3 等），
-                    # 它们才是最适合聊天的。视觉场景才需要剔除。
-                    cand = V.filter_and_rank(cand, for_chat=True)
-                except Exception as ex:
-                    self._settings_runtime['log']("[聊天识别] 排序失败: %s: %s"
-                        % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
-
-                # 测试只验证用户已选中的那一个（省额度）：每个验证都要发一次
-                # 真实 chat/completions。未选中就直接提示，不自动挑、不遍历。
-                if not keep_model:
-                    self._cbus.test_done.emit(
-                        stale, False,
-                        "请先在「模型」下拉里选中一个再测试"
-                        "（不自动挑选，避免消耗额度）",
-                        base, [], 0)
-                    return
-                if cand and keep_model not in cand:
-                    self._cbus.test_done.emit(
-                        stale, False,
-                        "选中的模型 %s 不在服务商返回的列表里，无法验证"
-                        "（可用：%s）" % (keep_model, ", ".join(cand[:5])),
-                        base, [], 0)
-                    return
-                cand = [keep_model]
-                log2("只验证选中的模型：%s（跳过其余候选）" % keep_model)
-                if not cand:
-                    self._cbus.test_done.emit(stale, False,
-                                              "没有可验证的对话模型", base, [], 0)
-                    return
-                self._cbus.progress.emit(len(cand), stale)
-
-                found = []
-                lock = __import__("threading").Lock()
-                q = list(cand)
-                qi = [0]
-
-                def worker():
-                    import requests as _rq
-                    from petcore.consts import vision_join
-                    while True:
-                        with lock:
-                            if qi[0] >= len(q):
-                                return
-                            m = q[qi[0]]
-                            qi[0] += 1
-                        if stale() or _t.time() - t0 > 60:
-                            return
-                        try:
-                            r = _rq.post(
-                                vision_join(base, "chat/completions"),
-                                headers={"Authorization": "Bearer " + key,
-                                         "Content-Type": "application/json"},
-                                json={"model": m,
-                                      "messages": [{"role": "user",
-                                                    "content": "ok"}],
-                                      "max_tokens": 16},
-                                timeout=40)
-                            if r.status_code != 200:
-                                continue
-                            # 不能只看 200 —— thinking 模型会把 16 个 token
-                            # 全花在思考上，content 返回空串但 HTTP 仍是 200。
-                            # 实测（智谱）：
-                            #   glm-4.7        content='ok'  completion=13
-                            #   glm-5.3-flash  content=''    completion=16  ← 空
-                            #   glm-4.6v       content=''    completion=16  ← 空
-                            # 这种模型选了也用不了，不该判为「可用」。
-                            _ok_model = True
-                            try:
-                                _d = r.json()
-                                _msg = ((_d.get("choices") or [{}])[0]
-                                        .get("message") or {})
-                                _txt = (_msg.get("content") or "").strip()
-                                _reason = (_msg.get("reasoning_content")
-                                           or _msg.get("reasoning") or "")
-                                if not _txt:
-                                    # content 空：要么被思考吃光，要么真不产出
-                                    _ok_model = False
-                                    log2("跳过 %s：返回空内容（%s）" % (
-                                        m,
-                                        "思考占满 max_tokens"
-                                        if str(_reason).strip()
-                                        else "无 content"))
-                            except Exception:
-                                # 解析不了就按旧逻辑当可用
-                                _ok_model = True
-                            if not _ok_model:
-                                continue
-                            with lock:
-                                if m not in found:
-                                    found.append(m)
-                            if not stale():
-                                self._cbus.model_found.emit(m, stale)
-                        except Exception:
-                            continue
-
-                import threading as _th
-                # 线程数按候选数决定：只测 1-2 个模型时开 4 个线程纯属空转
-                _n_worker = max(1, min(len(q), 4))
-                ths = [_th.Thread(target=worker, daemon=True)
-                       for _ in range(_n_worker)]
-                for th in ths:
-                    th.start()
-                for th in ths:
-                    th.join()
-                if stale():
-                    return
-                self._cbus.test_done.emit(stale, True, "", base, list(found),
-                                          len(cand))
-            except Exception as ex:
-                self._cbus.test_done.emit(stale, False, str(ex)[:80], "", [], None)
-
-        import threading
-        threading.Thread(target=work, daemon=True).start()
+                _d = r.json()
+                _msg = ((_d.get("choices") or [{}])[0]
+                        .get("message") or {})
+                _txt = (_msg.get("content") or "").strip()
+                _reason = (_msg.get("reasoning_content")
+                           or _msg.get("reasoning") or "")
+                if not _txt:
+                    # content 空：要么被思考吃光，要么真不产出
+                    log2("跳过 %s：返回空内容（%s）" % (
+                        m,
+                        "思考占满 max_tokens"
+                        if str(_reason).strip()
+                        else "无 content"))
+                    return False
+            except Exception:
+                # 解析不了就按旧逻辑当可用
+                pass
+            return True
+        except Exception:
+            return False
 
     def _on_chat_timeout(self, token):
         """硬性总超时：保留已找到的模型，提示验证被中断。"""

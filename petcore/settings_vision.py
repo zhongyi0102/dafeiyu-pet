@@ -1277,7 +1277,11 @@ class VisionSettingsPage:
         threading.Thread(target=work, daemon=True).start()
 
     def _test_vision(self):
-        """识别：服务商 → 模型列表 → 真实图片验证（全程后台线程）。"""
+        """识别：服务商 → 模型列表 → 真实图片验证（全程后台线程）。
+
+        流程分六段：前置检查 → 置态 → 取地址/列表 → 元数据直判 →
+        锁定选中模型 → 实发图验证。
+        """
         if getattr(self, "_vision_testing", False):
             return
         key = (self.vision_key.text() or "").strip()
@@ -1285,6 +1289,13 @@ class VisionSettingsPage:
             self._set_vision_status("✗ 请先填写视觉 Key", "err")
             return
 
+        ctx = self._vision_test_begin(key)
+        import threading
+        threading.Thread(target=lambda: self._vision_test_work(ctx),
+                         daemon=True).start()
+
+    def _vision_test_begin(self, key):
+        """置测试态、起超时定时器、清空上次结果。返回上下文 dict。"""
         # 记住用户当前选择，识别后若仍在可用列表里就保持
         keep = (self.vision_model.currentText() or "").strip()
         self._vision_testing = True
@@ -1304,8 +1315,13 @@ class VisionSettingsPage:
         self._fill_vision_models([])
         self._set_vision_status("识别中…（正在取模型列表）", "info")
         self._vision_models_found = []
+        return {"token": token, "key": key, "keep": keep}
 
-        import threading
+    def _vision_test_work(self, ctx):
+        """线程主体：串起各阶段，任一阶段返回 None 就结束。"""
+        token = ctx["token"]
+        key = ctx["key"]
+        keep = ctx["keep"]
 
         def stale():
             """本批是否已作废（取消 / 关闭 / 重新测试）"""
@@ -1316,150 +1332,192 @@ class VisionSettingsPage:
                 return
             self._vbus.model_found.emit(model, stale)
 
-        def work():
-            from petcore import vision as V
-            self._settings_runtime['log']("===== 视觉识别开始（token=%s）=====" % token)
-            # 必须已填接口地址：不自动探测服务商（探测会连发多次请求，
-            # 且容易撞到不认识的中转站）。让用户明确填好再测。
-            _cur = (self.vision_base.text() or "").strip()
-            if not _cur:
-                self._vbus.test_done.emit(
-                    stale, False,
-                    "请先填写接口地址再测试（不自动探测服务商）",
-                    "", [], None)
-                return
-            base = _cur
-            provider = V._provider_name(_cur)
-            self._settings_runtime['log']("使用已填地址：%s（服务商：%s）"
-                % (_cur, provider or "未知"))
-            if stale():
-                self._settings_runtime['log']("识别已作废，丢弃结果（服务商阶段）")
-                return
-            self._vbus.base_found.emit(base, provider, stale)
-            ok, models, err2 = V.list_models(base, key)
-            if stale():
-                self._settings_runtime['log']("识别已作废，丢弃结果（模型列表阶段）")
-                return
+        self._settings_runtime['log']("===== 视觉识别开始（token=%s）=====" % token)
+        base = self._vision_test_resolve_base(stale)
+        if base is None:
+            return
+        ok, models, err2, caps_models, provider = self._vision_test_fetch(
+            base, key, stale)
+        if ok is None:
+            return
+        if self._vision_test_from_caps(caps_models, base, stale):
+            return
+        self._vision_test_verify(base, key, models, err2, keep, provider,
+                                 stale, on_found)
 
-            # 优先用元数据筛「能看图」的模型，省掉逐个实发图的验证
-            # （实测某网关 76 个模型里 64 个带 modalities.input，直接可判）
-            caps_models = []
-            if ok:
-                try:
-                    cok, details, _cerr = V.list_model_details(base, key)
-                    if cok:
-                        for _m in details:
-                            _caps = V.model_caps(_m)
-                            # 元数据/名字命中 → 直接用；都没有（vision_unknown）
-                            # 也先放进来，靠后续实发图验证兜底，避免
-                            # 「/models 不返回 modalities」的服务商一个都进不来。
-                            if _caps["vision"] or _caps.get("vision_unknown"):
-                                caps_models.append(_m)
-                        if caps_models:
-                            self._settings_runtime['log'](
-                                "[能力标签] 元数据筛出 %d 个能看图的模型（共 %d）"
-                                % (len(caps_models), len(details)))
-                except Exception as _ex:
-                    self._settings_runtime['log'](
-                        "[能力标签] 读元数据失败，回退实发图验证: %s"
-                        % type(_ex).__name__)
+    def _vision_test_resolve_base(self, stale):
+        """确认已填接口地址并报服务商。返回 base；None 表示已结束。"""
+        from petcore import vision as V
+        # 必须已填接口地址：不自动探测服务商（探测会连发多次请求，
+        # 且容易撞到不认识的中转站）。让用户明确填好再测。
+        _cur = (self.vision_base.text() or "").strip()
+        if not _cur:
+            self._vbus.test_done.emit(
+                stale, False,
+                "请先填写接口地址再测试（不自动探测服务商）",
+                "", [], None)
+            return None
+        base = _cur
+        provider = V._provider_name(_cur)
+        self._settings_runtime['log']("使用已填地址：%s（服务商：%s）"
+            % (_cur, provider or "未知"))
+        if stale():
+            self._settings_runtime['log']("识别已作废，丢弃结果（服务商阶段）")
+            return None
+        self._vbus.base_found.emit(base, provider, stale)
+        return base
 
-            if not ok:
-                # 有些服务商（如智谱）/models 不可用或不列出视觉模型：
-                # 不直接失败，改用内置已知列表继续验证
-                self._settings_runtime['log']("/models 不可用（%s），尝试内置已知列表" % err2)
-                models = []
+    def _vision_test_fetch(self, base, key, stale):
+        """取模型列表 + 元数据能力标签。
 
-            # 元数据可用时，直接用它的模型名，跳过逐个实发图验证。
-            # 注意：test_done 的 found 必须是「模型名字符串列表」，
-            # 下游 _on_vision_test_done 会拿去做 pick_vision_model / 填下拉框。
-            # 能力标签单独走 self._vision_caps 传给 UI，不混进 found。
-            if caps_models:
-                names = [m["id"] for m in caps_models]
-                self._vision_caps = {m["id"]: V.caps_label(m) for m in caps_models}
-                # 元数据直判不发任何请求（0 成本），但下拉框塞几十个模型
-                # 会让用户选择困难。取前 VISION_CAPS_SHOW_MAX 个，
-                # 其余只记日志（用户仍可手动填名字）。
-                _show_max = self._settings_runtime.get('VISION_CAPS_SHOW_MAX', 8)
-                ranked = names[:_show_max]
+        返回 (ok, models, err2, caps_models, provider)；ok 为 None 表示已作废结束。
+        """
+        from petcore import vision as V
+        provider = V._provider_name(base)
+        ok, models, err2 = V.list_models(base, key)
+        if stale():
+            self._settings_runtime['log']("识别已作废，丢弃结果（模型列表阶段）")
+            return None, None, None, None, None
+
+        # 优先用元数据筛「能看图」的模型，省掉逐个实发图的验证
+        # （实测某网关 76 个模型里 64 个带 modalities.input，直接可判）
+        caps_models = []
+        if ok:
+            try:
+                cok, details, _cerr = V.list_model_details(base, key)
+                if cok:
+                    for _m in details:
+                        _caps = V.model_caps(_m)
+                        # 元数据/名字命中 → 直接用；都没有（vision_unknown）
+                        # 也先放进来，靠后续实发图验证兜底，避免
+                        # 「/models 不返回 modalities」的服务商一个都进不来。
+                        if _caps["vision"] or _caps.get("vision_unknown"):
+                            caps_models.append(_m)
+                    if caps_models:
+                        self._settings_runtime['log'](
+                            "[能力标签] 元数据筛出 %d 个能看图的模型（共 %d）"
+                            % (len(caps_models), len(details)))
+            except Exception as _ex:
                 self._settings_runtime['log'](
-                    "候选 %d 个（元数据直判，无需实发图，展示前 %d 个）：%s%s"
-                    % (len(names), len(ranked), ", ".join(ranked[:8]),
-                       "…" if len(names) > len(ranked) else ""))
-                if len(names) > len(ranked):
-                    self._settings_runtime['log'](
-                        "另有 %d 个能看图的模型未展示（可手动填写模型名）"
-                        % (len(names) - len(ranked)))
-                if stale():
-                    return
-                self._vbus.progress.emit(len(ranked), stale)
-                self._vbus.test_done.emit(
-                    stale, True, "", base, ranked, len(ranked))
-                return
+                    "[能力标签] 读元数据失败，回退实发图验证: %s"
+                    % type(_ex).__name__)
 
-            self._vision_caps = {}
-            ranked, from_known = V.suggest_models(provider, models)
-            if from_known:
-                self._settings_runtime['log']("（/models 无可用视觉模型，改用内置已知列表：%s）" % provider)
-            self._settings_runtime['log']("候选 %d 个（列出 %d）：%s" % (len(ranked), len(models), ", ".join(ranked[:8])))
+        if not ok:
+            # 有些服务商（如智谱）/models 不可用或不列出视觉模型：
+            # 不直接失败，改用内置已知列表继续验证
+            self._settings_runtime['log']("/models 不可用（%s），尝试内置已知列表" % err2)
+            models = []
+        return ok, models, err2, caps_models, provider
 
-            # 测试只验证用户已选中的那一个（省额度）：每个验证都要发一次
-            # 真实图片请求。未选中就直接提示，不自动挑、不遍历。
-            _picked = (keep or "").strip()
-            if not _picked:
-                self._vbus.test_done.emit(
-                    stale, False,
-                    "请先在「模型」下拉里选中一个再测试"
-                    "（不自动挑选，避免消耗额度）",
-                    base, [], None)
-                return
-            if ranked and _picked not in ranked:
-                self._vbus.test_done.emit(
-                    stale, False,
-                    "选中的模型 %s 不在服务商返回的列表里，无法验证"
-                    "（可用：%s）" % (_picked, ", ".join(ranked[:5])),
-                    base, [], None)
-                return
-            to_verify = [_picked]
+    def _vision_test_from_caps(self, caps_models, base, stale):
+        """元数据直判路径。返回 True 表示已处理完（调用方应结束）。"""
+        from petcore import vision as V
+        if not caps_models:
+            return False
+        # 注意：test_done 的 found 必须是「模型名字符串列表」，
+        # 下游 _on_vision_test_done 会拿去做 pick_vision_model / 填下拉框。
+        # 能力标签单独走 self._vision_caps 传给 UI，不混进 found。
+        names = [m["id"] for m in caps_models]
+        self._vision_caps = {m["id"]: V.caps_label(m) for m in caps_models}
+        # 元数据直判不发任何请求（0 成本），但下拉框塞几十个模型
+        # 会让用户选择困难。取前 VISION_CAPS_SHOW_MAX 个，
+        # 其余只记日志（用户仍可手动填名字）。
+        _show_max = self._settings_runtime.get('VISION_CAPS_SHOW_MAX', 8)
+        ranked = names[:_show_max]
+        self._settings_runtime['log'](
+            "候选 %d 个（元数据直判，无需实发图，展示前 %d 个）：%s%s"
+            % (len(names), len(ranked), ", ".join(ranked[:8]),
+               "…" if len(names) > len(ranked) else ""))
+        if len(names) > len(ranked):
             self._settings_runtime['log'](
-                "只验证选中的模型：%s（跳过其余 %d 个候选）"
-                % (_picked, max(0, len(ranked) - 1)))
+                "另有 %d 个能看图的模型未展示（可手动填写模型名）"
+                % (len(names) - len(ranked)))
+        if stale():
+            return True
+        self._vbus.progress.emit(len(ranked), stale)
+        self._vbus.test_done.emit(
+            stale, True, "", base, ranked, len(ranked))
+        return True
 
-            if not to_verify:
-                self._vbus.test_done.emit(
-                    stale, False,
-                    "没有可验证的视觉模型（%s）" % (err2 or "列表为空"),
-                    base, [], None)
-                return
-            self._vbus.progress.emit(len(to_verify), stale)
-            found, _stopped = V.verify_all(base, key, to_verify,
-                                           on_found=on_found, log=self._settings_runtime['log'],
-                                           should_stop=stale)
-            if stale():
-                self._settings_runtime['log']("识别已作废，丢弃结果（验证阶段）")
-                return
-            # 验证失败：只提示，不自动烧额度去试其他候选
-            if not found:
-                self._settings_runtime['log'](
-                    "未通过验证：%s（候选里还有 %d 个未测，不自动验证）"
-                    % (", ".join(to_verify), max(0, len(ranked) - len(to_verify))))
-                # 自动挑的模型失败时，文案不能说「选中的模型」（用户没选）
-                if _picked:
-                    _fail_msg = (
-                        "选中的模型 %s 未通过视觉验证"
-                        "（可用候选：%s，请改选后重测）"
-                        % (_picked, ", ".join(ranked[:5]) or "无"))
-                else:
-                    _fail_msg = (
-                        "自动测试的 %d 个模型都没通过视觉验证"
-                        "（候选：%s，请手动选一个再测）"
-                        % (len(to_verify), ", ".join(ranked[:5]) or "无"))
-                self._vbus.test_done.emit(
-                    stale, False, _fail_msg, base, [], len(to_verify))
-                return
-            self._vbus.test_done.emit(stale, True, "", base, found, len(to_verify))
+    def _vision_test_verify(self, base, key, models, err2, keep, provider,
+                            stale, on_found):
+        """无元数据时的实发图验证路径。"""
+        from petcore import vision as V
+        self._vision_caps = {}
+        ranked, from_known = V.suggest_models(provider, models)
+        if from_known:
+            self._settings_runtime['log'](
+                "（/models 无可用视觉模型，改用内置已知列表：%s）"
+                % provider)
+        self._settings_runtime['log'](
+            "候选 %d 个（列出 %d）：%s"
+            % (len(ranked), len(models), ", ".join(ranked[:8])))
 
-        threading.Thread(target=work, daemon=True).start()
+        to_verify = self._vision_test_pick(ranked, keep, base, err2, stale)
+        if to_verify is None:
+            return
+        self._vbus.progress.emit(len(to_verify), stale)
+        found, _stopped = V.verify_all(base, key, to_verify,
+                                       on_found=on_found,
+                                       log=self._settings_runtime['log'],
+                                       should_stop=stale)
+        if stale():
+            self._settings_runtime['log']("识别已作废，丢弃结果（验证阶段）")
+            return
+        # 验证失败：只提示，不自动烧额度去试其他候选
+        if not found:
+            self._settings_runtime['log'](
+                "未通过验证：%s（候选里还有 %d 个未测，不自动验证）"
+                % (", ".join(to_verify), max(0, len(ranked) - len(to_verify))))
+            self._vbus.test_done.emit(
+                stale, False,
+                self._vision_fail_msg(keep, to_verify, ranked),
+                base, [], len(to_verify))
+            return
+        self._vbus.test_done.emit(stale, True, "", base, found, len(to_verify))
+
+    def _vision_test_pick(self, ranked, keep, base, err2, stale):
+        """锁定用户选中的模型。返回 [picked]；None 表示已报错结束。"""
+        # 测试只验证用户已选中的那一个（省额度）：每个验证都要发一次
+        # 真实图片请求。未选中就直接提示，不自动挑、不遍历。
+        _picked = (keep or "").strip()
+        if not _picked:
+            self._vbus.test_done.emit(
+                stale, False,
+                "请先在「模型」下拉里选中一个再测试"
+                "（不自动挑选，避免消耗额度）",
+                base, [], None)
+            return None
+        if ranked and _picked not in ranked:
+            self._vbus.test_done.emit(
+                stale, False,
+                "选中的模型 %s 不在服务商返回的列表里，无法验证"
+                "（可用：%s）" % (_picked, ", ".join(ranked[:5])),
+                base, [], None)
+            return None
+        self._settings_runtime['log'](
+            "只验证选中的模型：%s（跳过其余 %d 个候选）"
+            % (_picked, max(0, len(ranked) - 1)))
+        to_verify = [_picked]
+        if not to_verify:
+            self._vbus.test_done.emit(
+                stale, False,
+                "没有可验证的视觉模型（%s）" % (err2 or "列表为空"),
+                base, [], None)
+            return None
+        return to_verify
+
+    def _vision_fail_msg(self, keep, to_verify, ranked):
+        """验证失败时的提示文案（区分「用户选中的」与「自动挑的」）。"""
+        _picked = (keep or "").strip()
+        # 自动挑的模型失败时，文案不能说「选中的模型」（用户没选）
+        if _picked:
+            return ("选中的模型 %s 未通过视觉验证"
+                    "（可用候选：%s，请改选后重测）"
+                    % (_picked, ", ".join(ranked[:5]) or "无"))
+        return ("自动测试的 %d 个模型都没通过视觉验证"
+                "（候选：%s，请手动选一个再测）"
+                % (len(to_verify), ", ".join(ranked[:5]) or "无"))
 
     def _on_vision_timeout(self, token):
         """硬性总超时：保留已找到的模型，提示验证被中断。"""
