@@ -1217,8 +1217,19 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
     # ---------- 宠物页 ----------
     def _build_pet_page(self, lay):
-        """宠物页：四组 —— 宠物管理 / 选中的宠物 / 物理 / 窗口。"""
-        # ================= ① 宠物管理 =================
+        """宠物页：四组 —— 宠物管理 / 选中的宠物 / 物理 / 窗口。
+
+        控件创建顺序与拆分前逐行一致。
+        """
+        self._build_pet_list_group(lay)
+        self._build_pet_selected_group(lay)
+        self._build_pet_physics_group(lay)
+        self._build_pet_window_group(lay)
+        lay.addStretch(1)
+        self._refresh_pet_physics_state()
+
+    def _build_pet_list_group(self, lay):
+        """① 宠物管理：列表 + 添加/删除按钮。"""
         self._title(lay, "宠物管理", "可以养多只。至少要留一只。")
         self.pet_list = QListWidget()
         # P2-2：复用 SettingsNav 的主题化列表样式（原来用 Qt 默认，深色不协调）
@@ -1237,9 +1248,9 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         row.addStretch(1)
         lay.addLayout(row)
 
-        # ================= ② 选中的宠物 =================
+    def _build_pet_selected_group(self, lay):
+        """② 选中的宠物：大小 / 模式 / 位置 / 显隐。"""
         lay.addWidget(self._sep_line())
-
         lay.addWidget(self._group_hdr("选中的宠物"))
 
         self._pet_size_row = QHBoxLayout()
@@ -1284,9 +1295,9 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         vis_row.addStretch(1)
         lay.addLayout(vis_row)
 
-        # ================= ③ 物理 =================
+    def _build_pet_physics_group(self, lay):
+        """③ 物理：甩抛物理 / 顶部反弹 / 撞飞彩蛋 / 宠物互撞。"""
         lay.addWidget(self._sep_line())
-
         lay.addWidget(self._group_hdr("物理"))
 
         _ph = self.app._physics_cfg()
@@ -1313,12 +1324,14 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         _col_row.setSpacing(6)
         self._pet_collision_box = QCheckBox("宠物互撞")
         self._pet_collision_box.setChecked(bool(_ph.get("pet_collision", False)))
+
         def collision_changed(on):
             if not self.app.set_physics("pet_collision", bool(on)):
                 blocked = self._pet_collision_box.blockSignals(True)
                 self._pet_collision_box.setChecked(not on)
                 self._pet_collision_box.blockSignals(blocked)
                 self._setting_feedback(False)
+
         self._pet_collision_box.toggled.connect(collision_changed)
         _col_row.addWidget(self._pet_collision_box)
         _col_row.addWidget(self._info_btn(
@@ -1330,9 +1343,9 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         _col_row.addStretch(1)
         lay.addLayout(_col_row)
 
-        # ================= ④ 窗口 =================
+    def _build_pet_window_group(self, lay):
+        """④ 窗口：置顶 / 鼠标穿透 / 截屏时隐藏。"""
         lay.addWidget(self._sep_line())
-
         lay.addWidget(self._group_hdr("窗口"))
 
         cfg = self.app.cfg
@@ -1346,9 +1359,6 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             self.app.is_enabled("capture_hide"),
             lambda on: self.app.set_feature("capture_hide", bool(on)),
             "从系统截图 / 录屏里排除，并在截图工具出现时自动隐藏（关闭后就能被拍到）")
-
-        lay.addStretch(1)
-        self._refresh_pet_physics_state()
 
     def _hint_style(self):
         """P2-2：hint 小字的主题化 QSS（sub 色 + 2xs 字号）。"""
