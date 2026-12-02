@@ -103,3 +103,9 @@ node_modules/
 voice-server/
 package-lock.json
 look_shots/
+
+check_state.json
+check_state.json.tmp
+
+# 本地配置备份（运行时生成）
+backup/
