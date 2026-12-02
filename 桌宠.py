@@ -1011,11 +1011,11 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
     def save_voice_cfg(self, patch=None):
         return self._voice_coordinator.save_voice_cfg(patch)
 
-    def make_voice_file(self, text):
-        return self._voice_coordinator.make_voice_file(text)
+    def make_voice_file(self, text, emotion=""):
+        return self._voice_coordinator.make_voice_file(text, emotion=emotion)
 
-    def speak_voice(self, text):
-        return self._voice_coordinator.speak_voice(text)
+    def speak_voice(self, text, emotion=""):
+        return self._voice_coordinator.speak_voice(text, emotion=emotion)
 
 
     # ---------- 余额 ----------

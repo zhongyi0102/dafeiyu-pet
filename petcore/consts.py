@@ -83,6 +83,50 @@ PERSONA_FUNC_RULES = (
     "不知道的事不要编造。"
 )
 
+# 情绪标签规则：让模型在回复末尾输出一个情绪标签，语音合成按标签换参考音频。
+# 只用一条短指令，避免污染人设风格；解析后标签会从显示文本里剥掉。
+# 注意：规则必须写得足够强硬——实测 gemini-3.1-flash 会忽略「写」这种软措辞。
+EMOTION_TAG_RULES = (
+    "【必须遵守的输出格式】\n"
+    "每次回复的最后一行，必须原样输出一个情绪标记，格式为 [emo:英文情绪名]，"
+    "不要加空格、不要换其他写法。\n"
+    "英文情绪名只能从下面选一个（括号里是中文含义，不要输出中文）：\n"
+    "neutral / happy / excited / gentle / calm / sad / angry / surprise / "
+    "fearful / serious\n"
+    "示例（照这个格式写）：\n"
+    "  主人今天回来得好晚呀，我等了好久呢。\n"
+    "  [emo:gentle]\n"
+    "这个标记只用于给语音配音选语气，不会显示给用户，也不影响正文内容。"
+    "绝对不要省略这一行。"
+)
+
+# 从回复里提取情绪标签的正则（兼容 [emo:x] / 【emo:x】 / (emo:x)）
+EMOTION_TAG_RE = re.compile(
+    r"[\[【(（]\s*emo\s*[:：]\s*([a-zA-Z]+)\s*[\]】)）]", re.I)
+
+# 合法情绪名（与服务端 EMOTION_REFS 对齐）
+EMOTION_NAMES = ("neutral", "happy", "excited", "gentle", "calm",
+                 "sad", "angry", "surprise", "fearful", "serious")
+
+
+def split_emotion_tag(text):
+    """把回复拆成 (去掉标签的正文, 情绪名)。没标签则情绪为空串。
+
+    标签位置不限（行首行尾都行），多个只取最后一个。
+    """
+    t = text or ""
+    emo = ""
+    for m in EMOTION_TAG_RE.finditer(t):
+        cand = (m.group(1) or "").lower()
+        if cand in EMOTION_NAMES:
+            emo = cand
+    clean = EMOTION_TAG_RE.sub("", t)
+    # 清理标签留下的空行
+    lines = [ln.rstrip() for ln in clean.splitlines()]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines).strip(), emo
+
 DS_BASE_URL = "https://api.deepseek.com/v1"
 
 DS_MODEL = "deepseek-chat"
@@ -131,6 +175,10 @@ def build_system_prompt(persona=None, partner=None, app_dir=None):
     _joined = "\n".join(parts)
     if PERSONA_FUNC_RULES and PERSONA_FUNC_RULES not in _joined:
         parts.append(PERSONA_FUNC_RULES)
+    # ③ 情绪标签（语音合成用：让回复自带情绪，TTS 按标签换参考音频）
+    # 放在最后一块但独立成段：模型对末尾的强格式指令遵守率更高。
+    if EMOTION_TAG_RULES and EMOTION_TAG_RULES not in _joined:
+        parts.append(EMOTION_TAG_RULES)
     return "\n\n".join(parts)
 
 
@@ -667,10 +715,15 @@ VISION_KNOWN_MODELS = {
 
 
 
-VISION_MAX_VERIFY = 3       # 最多真实验证多少个候选模型（免费服务也别浪费请求）
+# 真实验证的数量上限已改为「按需」：元数据能直判就全列（0 请求），
+# 实发图时只测 1-2 个（见 vision.pick_auto_models_any）。
+# 下面这个常量仅保留给旧代码引用，新逻辑不再用它限制数量。
+VISION_MAX_VERIFY = 3       # （已废弃，勿新增引用）
 VISION_VERIFY_WORKERS = 4   # 并行验证线程数
-VISION_VERIFY_TIMEOUT = 40  # 单个验证请求超时（秒）
+VISION_VERIFY_TIMEOUT = 25  # 单个验证请求超时（秒）——配合总超时 30 秒
 VISION_LIST_TIMEOUT = 15    # GET /models 超时（秒）
+VISION_CAPS_SHOW_MAX = 8    # 元数据直判时最多展示几个模型（0 成本，但别塞满下拉框）
+CHAT_META_SHOW_MAX = 8      # 聊天「只列模型」最多展示几个（同上）
 # 反幻觉：只描述可见内容，禁止猜作品/出处/剧情
 LOOK_SCREEN_ANTI_HALLUCINATION = (
     "严格要求（违反作答无效）：\n"
@@ -1623,7 +1676,7 @@ CHAT_CODE_FONT = "Consolas, 'Cascadia Mono', 'Courier New', monospace"
 PET_NAME_DEFAULT = "大肥鱼"
 
 # ===== 设计令牌：三级字号 =====
-CHAT_FONT_SIZE = 13          # 正文
+CHAT_FONT_SIZE = 14          # 正文（对齐 QQ 的 14px）
 CHAT_TITLE_SIZE = 15         # 标题（会话名、空状态标题）
 CHAT_SMALL_SIZE = 11         # 辅助（时间戳、提示）
 CHAT_USAGE_SIZE = 12         # 用量行（比辅助略大，保证可读）
@@ -1634,12 +1687,12 @@ CHAT_RADIUS_MD = 10          # 气泡
 CHAT_RADIUS_LG = 12          # 容器（输入区卡片）
 
 CHAT_BUBBLE_RADIUS = 16               # 气泡主圆角（方案 B）
-CHAT_BUBBLE_TIP = 5                   # 气泡尖端圆角（指向头像那侧）
+CHAT_BUBBLE_TIP = 4                   # 气泡尖端圆角（指向头像那侧，对齐 QQ）
 CHAT_BUBBLE_MAXW_RATIO = 0.72         # 气泡最大宽 = 聊天区宽度 × 该比例
 CHAT_BUBBLE_PAD = (13, 10, 13, 10)     # 左 上 右 下
 CHAT_BUBBLE_MAXW = 460
-CHAT_BUBBLE_GAP = 11                   # 气泡之间的间距
-CHAT_AVATAR_SIZE = 30
+CHAT_BUBBLE_GAP = 13                   # 气泡之间的间距（对齐 QQ 的宽松感）
+CHAT_AVATAR_SIZE = 36
 CHAT_EMPTY_AVATAR = 150               # 空白状态头像（约 120px 高）
 CHAT_LEFT_WIDTH = 220                 # 左栏默认宽（旧配置兼容）
 CHAT_LEFT_COLLAPSED = 34              # 收起后的窄条宽
@@ -1648,7 +1701,7 @@ CHAT_LEFT_MAX = 400                   # 左栏可拖拽的最大宽度
 CHAT_LEFT_DEFAULT = 220               # 左栏默认宽度（可拖拽后）
 CHAT_TOP_BAR_H = 54                   # 聊天顶部栏高度
 CHAT_MIN_WIDTH = 560                  # 窗口最小宽度，避免内容被挤
-CHAT_INPUT_MIN_H = 72                 # 输入框默认 3 行（DSH 比例约 60-70%）
+CHAT_INPUT_MIN_H = 80                 # 输入框默认高度（对齐 QQ 的宽松输入区）
 CHAT_INPUT_MAX_LINES = 6              # 最多 6 行自动增高
 
 # 空白状态的欢迎语（傲娇风，随机取一条）
@@ -1982,6 +2035,24 @@ def chat_qss(t):
         font-size: 11.5px; color: %(sub)s;
         background: transparent;
     }
+    /* 聊天回复形式切换（顶栏）：文字/语音二选一 */
+    QPushButton#ReplyModeBtn {
+        font-size: 11.5px; font-weight: 600;
+        border-radius: 12px; padding: 2px 8px;
+        background: transparent; border: 1px solid %(border)s;
+        color: %(sub)s;
+    }
+    QPushButton#ReplyModeBtn:hover {
+        border-color: %(accent)s; color: %(accent)s;
+    }
+    QPushButton#ReplyModeBtn[modeVoice="true"] {
+        background: %(accent)s; color: %(accent_fg)s;
+        border: 1px solid %(accent)s;
+    }
+    QPushButton#ReplyModeBtn[modeText="true"] {
+        background: transparent; color: %(sub)s;
+        border: 1px solid %(border)s;
+    }
     QLabel#TimeDividerLabel {
         color: %(sub)s; font-size: 11px;
         background: transparent;
@@ -2165,9 +2236,10 @@ def chat_bubble_qss(role, t=None):
                 "QLabel#BubbleText{color:%s;font-size:%dpx;font-family:'%s';}" % (
                     t["note_bg"], t["note_border"], CHAT_BUBBLE_RADIUS,
                     t["note_fg"], CHAT_SMALL_SIZE, CHAT_FONT_FAMILY))
-    return ("QFrame#Bubble{background:%s;border:1px solid %s;border-radius:%s;}"
+    # 助手气泡：无边框纯白（对齐 QQ，边框会让气泡显脏）
+    return ("QFrame#Bubble{background:%s;border:none;border-radius:%s;}"
             "QLabel#BubbleText{color:%s;font-size:%dpx;font-family:'%s';}" % (
-                t["pet_bg"], t["border"], _PET_RADIUS,
+                t["pet_bg"], _PET_RADIUS,
                 t["pet_fg"], CHAT_FONT_SIZE, CHAT_FONT_FAMILY))
 
 
@@ -3020,7 +3092,14 @@ FEATURES = {
     },
     "auto_memory": {
         "name": "自动记忆", "group": "互动", "default": False, "needs_restart": False,
-        "desc": "从对话中自动提取值得记住的个人信息；关闭后完全停止提取",
+        "desc": "从对话中自动提取值得记住的个人信息；关闭后完全停止提取"
+                "（每次提取会调用一次模型，消耗 token）",
+    },
+    "self_reflect": {
+        "name": "自我反思", "group": "互动", "default": False,
+        "needs_restart": False,
+        "desc": "每 12 轮对话后在后台回顾近期聊天、更新自我认知；"
+                "关闭后完全停止（每次反思会调用一次模型，消耗 token）",
     },
     "memory_semantic": {
         "name": "语义记忆检索", "group": "互动", "default": True,
@@ -3101,7 +3180,7 @@ class _RECT(ctypes.Structure):
 
 # ===== 应用版本（检查更新用）=====
 # 与 GitHub Release 的 tag 对齐（tag 形如 v1.1.4）。发版时同步改这里。
-APP_VERSION = "v1.3.0"
+APP_VERSION = "v1.3.4"
 
 # 更新源：GitHub Releases latest 接口（项目确实托管在 GitHub 且有 Releases）
 GITHUB_REPO = "zhongyi0102/dafeiyu-pet"
@@ -3192,16 +3271,28 @@ def default_config():
             "cooldown_min": 15,
             "daily_max": 8,
         },
-        # 语音（引擎可选：Edge-TTS+RVC 或 VoxCPM2，走外部推理服务）
+        # 语音（引擎可选：Edge-TTS+RVC / VoxCPM2 / GPT-SoVITS 直出）
         "voice": {
             "enabled": False,        # 默认关，服务没起不请求
-            # engine: "edge" = Edge-TTS + RVC（快，约 2 秒）
+            # engine: "edge"   = Edge-TTS + RVC（快，约 2 秒）
             #         "voxcpm" = VoxCPM2 直出（慢，48kHz 高音质，能克隆音色）
+            #         "yin1"   = GPT-SoVITS 直出（离线、音色由 sovits_path 决定）
             "engine": "edge",
             "url": "http://127.0.0.1:9880",       # RVC 服务
             "vox_url": "http://127.0.0.1:9881",   # VoxCPM2 服务
+            "gpt_url": "http://127.0.0.1:9882",   # GPT-SoVITS 服务
             "vox_steps": 24,                      # VoxCPM 推理步数
             "vox_control": "",                    # 空=用服务端默认音色
+            # SoVITS 音色模型（仅 engine=yin1 生效）。相对路径按项目根解析。
+            # 融合模型：voice-server\refs\voice-models-blend\blend_a50.pth
+            "sovits_path": "",
+            # 流式播放：边合成边播，首音更快（仅 engine=yin1 生效）
+            "stream": True,
+            # 聊天回复形式（聊天窗口顶栏开关切换）：
+            #   True  = 语音：回复只出语音条，不出文字气泡
+            #   False = 文字：只出文字气泡，不出声
+            # 「唱/念」等明确要求仍走语音，不受此开关限制
+            "chat_voice_reply": False,
             "timeout": 25,
             "volume": 80,
         },
@@ -3667,14 +3758,23 @@ def migrate_and_validate(raw):
         if isinstance(_vc.get("enabled"), bool):
             _vd["enabled"] = _vc["enabled"]
         _eng = _vc.get("engine")
-        if _eng in ("edge", "voxcpm"):
+        if _eng in ("edge", "voxcpm", "yin1"):
             _vd["engine"] = _eng
-        for _k in ("url", "vox_url"):
+        for _k in ("url", "vox_url", "gpt_url"):
             _v = _vc.get(_k)
             if isinstance(_v, str) and _v.strip():
                 _vd[_k] = _v.strip().rstrip("/")
         if isinstance(_vc.get("vox_control"), str):
             _vd["vox_control"] = _vc["vox_control"]
+        # SoVITS 音色模型路径（决定音色，仅 engine=yin1 生效）
+        if isinstance(_vc.get("sovits_path"), str):
+            _vd["sovits_path"] = _vc["sovits_path"].strip()
+        # 流式播放开关
+        if isinstance(_vc.get("stream"), bool):
+            _vd["stream"] = _vc["stream"]
+        # 聊天回复形式：语音（只语音条）或文字（只文字气泡）
+        if isinstance(_vc.get("chat_voice_reply"), bool):
+            _vd["chat_voice_reply"] = _vc["chat_voice_reply"]
         for _k, _lo, _hi in (("timeout", 5, 120), ("volume", 0, 100),
                              ("vox_steps", 4, 60)):
             try:
