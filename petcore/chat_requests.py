@@ -397,7 +397,9 @@ class ChatRequestDomain:
         self._pace_open = True
         self._pace_deadline = 0.0
         pending, self._pace_pending = self._pace_pending, ""
-        if pending and self.busy:
+        # 语音回复模式不建文字气泡：这里只清空攒下的文本，不渲染，
+        # 也不累加 current_text（否则 _on_chunk 会再累一次，文本翻倍）
+        if pending and self.busy and not self._is_voice_reply_mode():
             try:
                 self._hide_typing()
                 if self.current_bubble is None:
@@ -453,6 +455,19 @@ class ChatRequestDomain:
             self.pet.set_work_state("working")
         if not self.busy:
             return
+        # 语音回复模式：流式阶段不建文字气泡（否则会先闪一段文字再被删）。
+        # 只累积文本，收尾时直接出语音条。明确要求「唱/念」时仍保留
+        # 文字气泡（那条路径本来就要语音条 + 文字）。
+        if self._is_voice_reply_mode():
+            self._n_chunk = getattr(self, "_n_chunk", 0) + 1
+            self.current_text += text
+            if self._n_chunk <= 3 or self._n_chunk % 20 == 0:
+                self._chat_runtime['log'](
+                    "[语音] chunk#%d len=%d 累计=%d字"
+                    % (self._n_chunk, len(text or ""),
+                       len(self.current_text or "")))
+            self._scroll_bottom_if_follow()
+            return
         # 打字节奏：等待窗口内只攒不渲染（「正在想…」继续转）。
         # _pace_hold 返回 None = 继续等；返回字符串 = 立即渲染这段（可能为空）。
         if not self._pace_open:
@@ -467,6 +482,19 @@ class ChatRequestDomain:
         self.current_bubble.set_text(self.current_text)
         self._scroll_bottom_if_follow()
 
+    def _is_voice_reply_mode(self):
+        """当前是否处于「只语音、不文字」的聊天回复模式。
+
+        条件：顶栏开关打开（chat_voice_reply=True）且本轮不是明确
+        要求唱歌/念台词（那种情况语音条和文字都要）。
+        """
+        try:
+            if bool(getattr(self, "_turn_is_sing", False)):
+                return False
+            return bool(self.pet.voice_cfg().get("chat_voice_reply"))
+        except Exception:
+            return False
+
     def _on_done(self, full, usage):
         _turn_user = self._turn_user_text or ""
         self.pet.set_work_state("success")
@@ -480,6 +508,14 @@ class ChatRequestDomain:
             return
         self._hide_typing()
         full = (full or "").strip()
+        # 情绪标签：[emo:happy] 这类标记只用于合成语音，不显示给用户。
+        # 在一切文本处理之前先剥掉，避免它进入气泡/历史/记忆。
+        _turn_emotion = ""
+        try:
+            from petcore.consts import split_emotion_tag as _split_emo
+            full, _turn_emotion = _split_emo(full)
+        except Exception:
+            pass
         if not full:
             full = "（这轮没有返回内容）"
 
@@ -491,25 +527,49 @@ class ChatRequestDomain:
             _is_sing = _V.is_sing_request(_turn_user)
         except Exception:
             pass
-        if _is_sing:
-            # 暂存文字，等语音条就绪后再补上
+        # 供 _on_chunk 判断：本轮是明确要求（唱/念）还是纯语音模式
+        self._turn_is_sing = _is_sing
+
+        # 顶栏回复形式开关（语音/文字二选一）：
+        #   开（chat_voice_reply=True）→ 日常回复也走语音条，不出文字气泡
+        #   关 → 只出文字气泡
+        # 「唱/念」等明确要求不受开关限制，永远走语音。
+        _voice_reply_mode = False
+        try:
+            _voice_reply_mode = bool(
+                self.pet.voice_cfg().get("chat_voice_reply"))
+        except Exception:
+            pass
+        _want_voice = _is_sing or _voice_reply_mode
+
+        if _want_voice:
+            self._chat_runtime['log'](
+                "[语音] 进入语音分支: full=%d字 is_sing=%s mode=%s current_text=%d字"
+                % (len(full), _is_sing, _voice_reply_mode,
+                   len(self.current_text or "")))
+            # 暂存文字，等语音条就绪后再处理
             self._pending_voice_text = full
             self._pending_voice_user = _turn_user
             self._pending_voice_usage = usage
+            # 记录是「明确要求」还是「开关开的语音模式」：
+            # 决定语音条就绪后要不要补文字气泡
+            self._pending_voice_is_sing = _is_sing
             self._turn_user_bubble = None
             self._turn_user_text = ""
-            # 流式期间 _on_chunk 已创建了文字气泡。记下它，
-            # 成功路径里随语音条一起处理（语音条在前、文字在后），
-            # 失败路径里复用它显示文字，避免出现两条相同回复。
+            # 流式期间若已建过文字气泡，记下它（收尾时按模式决定删/留）。
+            # 语音模式下 _on_chunk 不会建气泡，这里通常是 None。
             self._stream_bubble_for_sing = self.current_bubble
             self.current_bubble = None
+            self.current_text = ""
+            self._n_chunk = 0
             self._finish_busy()
             # 唱歌：走完整翻唱流水线（有旋律）
             _q = getattr(self, "_sing_query", "") or ""
             if _q:
                 self._gen_voice_bubble(full, sing_query=_q)
             else:
-                self._gen_voice_bubble(full)
+                # 情绪标签来自模型回复（[emo:xxx]），决定 TTS 用哪套参考音频
+                self._gen_voice_bubble(full, emotion=_turn_emotion)
             return
 
         # ── 拟人化：去 AI 标记 + 填充音规整 + 分条发送 ──

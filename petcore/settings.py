@@ -1006,6 +1006,10 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
         放在 QFormLayout 的字段列，与上方控件留小间距（由行距控制）。
         P2-1：颜色/字号走主题与 Token。
+
+        宽度：QFormLayout 的字段列宽度受同行控件约束——同一行的控件窄
+        （如下拉框只有 120px），提示就会被挤成两三行、右边留一大片空白。
+        用 add_hint() 添加可让它跨两列（占满整行宽度）。
         """
         w = QLabel(text)
         w.setWordWrap(True)
@@ -1013,6 +1017,16 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         w.setStyleSheet("color:%s;font-size:%dpx;"
                         % (t.get("sub", "#8a8f9c"), FONT_SIZE["2xs"]))
         w.setContentsMargins(0, 0, 0, 0)
+        return w
+
+    def _add_hint(self, form, text):
+        """把说明文字加进表单并**跨两列**（占满整行，不会被窄控件挤成多行）。"""
+        w = self._sub_hint(text)
+        try:
+            form.addRow(w)
+            # 跨列：QFormLayout.addRow(单控件) 会占满整行
+        except Exception:
+            form.addRow("", w)
         return w
 
 

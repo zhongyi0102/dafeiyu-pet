@@ -28,26 +28,6 @@ class ProactiveSettingsPage:
             "工作时间段内发现你发呆，宠物会主动说一句。"
             "关闭后不检测、不调用模型"))
 
-        # ================= 情绪状态（P2：可视化三个需求） =================
-        self._pro_line(lay)
-        _msec = self._pro_section(lay, "她现在的状态", expanded=True)
-        self._pro_mood = self._settings_runtime['QLabel']("")
-        self._pro_mood.setTextFormat(
-            self._settings_runtime['Qt'].TextFormat.RichText)
-        self._pro_mood.setWordWrap(True)
-        self._pro_mood.setStyleSheet(
-            "background:#fafbfc;border:1px solid #eef1f6;"
-            "border-radius:8px;padding:10px;")
-        _msec.body_add(self._pro_mood)
-        _mbtn = self._settings_runtime['QPushButton']("刷新")
-        _mbtn.setFixedWidth(64)
-        _mbtn.clicked.connect(self._pro_refresh_mood)
-        _msec.body_add(_mbtn)
-        _msec.body_add(self._sub_hint(
-            "想念 / 社交 / 好奇 是驱动她开口的三个需求，随时间累积；"
-            "你和她互动会降低。冲动值超过阈值她才会考虑说话。"))
-        self._pro_refresh_mood()
-
         # ================= 工作时间段 =================
         self._pro_line(lay)
         _sec = self._pro_section(lay, "工作时间段", expanded=True)
@@ -80,7 +60,8 @@ class ProactiveSettingsPage:
             "满足所有条件后再掷一次骰子；没中就直接跳过，不调用模型、不花 token。"
             "调低更省钱，调高更爱说话。")
 
-        # P0-1 / P0-2：未回应上限 + 启动宽限
+        # ---- 降频与静默（都属频率控制，与上面三项同类）----
+        _sec2.body_add(self._pro_sub_title("降频与静默"))
         self._pro_max_unans = self._pro_spin_row(
             _sec2, "未回应上限", int(cfg.get("max_unanswered") or 4), 1, 20, "次",
             "连续被无视这么多次后不再完全沉默，改为降低触发概率继续说话。"
@@ -90,6 +71,11 @@ class ProactiveSettingsPage:
             "分钟",
             "程序启动后多久才开始主动，避免一开机就凑上来。0 = 不等待",
             "startup_grace_min")
+
+        # 驱动权重：决定她「为什么想说话」
+        _sec2.body_add(self._pro_sub_title("驱动权重（她为什么想说话）"))
+        self._pro_drives = self._pro_drives_editor(
+            _sec2, cfg.get("drives") or {})
 
         # ================= 内容（三个标签页）=================
         self._pro_line(lay)
@@ -147,11 +133,14 @@ class ProactiveSettingsPage:
         _l2.addStretch(1)
         _tabs.addTab(_p2, "回来打招呼")
 
-        # ③ 隐私与过滤
-        _p3 = self._settings_runtime['QWidget']()
-        _l3 = self._settings_runtime['QVBoxLayout'](_p3)
-        _l3.setContentsMargins(8, 8, 8, 8)
-        _l3.setSpacing(6)
+        _sec3.body_add(_tabs)
+
+        # ================= 隐私与过滤（提到顶层）=================
+        # 从「内容 → 隐私与过滤」标签页提出：窗口标题外发和隐私黑名单
+        # 属于敏感配置，藏在两层折叠里用户很难发现。
+        self._pro_line(lay)
+        _sec_priv = self._pro_section(lay, "隐私与过滤", expanded=False)
+        _l3 = _sec_priv.body_layout
         self._pro_send_title = self._settings_runtime['QCheckBox']("把前台窗口标题发给模型")
         self._pro_send_title.setChecked(bool(cfg.get("send_title")))
         self._pro_send_title.toggled.connect(
@@ -170,16 +159,13 @@ class ProactiveSettingsPage:
         _rst = self._settings_runtime['QPushButton']("恢复默认跳过词")
         _rst.clicked.connect(self._pro_reset_skip)
         _l3.addWidget(_rst)
-        _l3.addStretch(1)
-        _tabs.addTab(_p3, "隐私与过滤")
-
-        _sec3.body_add(_tabs)
 
         # ================= 测试（默认折叠，页面最底）=================
         self._pro_line(lay)
         _sec4 = self._pro_section(lay, "测试", expanded=False)
         _sec4.body_add(self._sub_hint(
-            "跳过时段、阈值和冷却，立刻调一次模型。不计次数。"))
+            "跳过时段、阈值和冷却，立刻调一次模型。不计次数。\n"
+            "⚠ 每点一次会真实调用模型一次，消耗 token。"))
         _trow = self._settings_runtime['QHBoxLayout']()
         self._pro_test_btn = self._settings_runtime['QPushButton']("测试搭话")
         self._pro_test_btn.setToolTip("立刻调一次模型，结果显示在下方")
@@ -263,6 +249,10 @@ class ProactiveSettingsPage:
         _sec.body_add(self._sub_hint(
             "被动：截图先存着，不自动触发（等主动搭话取用）；"
             "主动：检测到变化就自动看并说话；安静：完全不看，只记录历史。"))
+        # 视觉模型配置在「视觉」页，这里只做说明，避免用户到处找
+        _sec.body_add(self._sub_hint(
+            "看屏用的视觉模型 / Key / 地址取「视觉」页的配置；"
+            "这里只管「什么时候看」。"))
 
         # 频控
         self._sw_cool = self._pro_spin_row(
@@ -277,6 +267,9 @@ class ProactiveSettingsPage:
         self._sw_idle = self._pro_spin_row(
             _sec, "闲置门限", int(cfg.get("min_idle_sec", 30)), 5, 600, "秒",
             "你多久没动键鼠才看（正在打字时别打扰）", "min_idle_sec")
+        _sec.body_add(self._sub_hint(
+            "注意：以上是「主动看屏」独立的频控，与上方「主动搭话」的"
+            "冷却/每日上限互不影响。"))
 
         # 窗口白名单
         _wlrow = self._settings_runtime['QHBoxLayout']()
@@ -302,6 +295,27 @@ class ProactiveSettingsPage:
         self._sw_status.setStyleSheet("color:#8a8f9c;font-size:11px;")
         _sec.body_add(self._sw_status)
         self._sw_refresh_status()
+
+        # ================= 她现在的状态（放最后：参考信息，非配置项） =================
+        self._pro_line(lay)
+        _msec = self._pro_section(lay, "她现在的状态", expanded=False)
+        _msec.body_add(self._sub_hint("仅展示当前状态，不可修改。"))
+        self._pro_mood = self._settings_runtime['QLabel']("")
+        self._pro_mood.setTextFormat(
+            self._settings_runtime['Qt'].TextFormat.RichText)
+        self._pro_mood.setWordWrap(True)
+        self._pro_mood.setStyleSheet(
+            "background:#fafbfc;border:1px solid #eef1f6;"
+            "border-radius:8px;padding:10px;")
+        _msec.body_add(self._pro_mood)
+        _mbtn = self._settings_runtime['QPushButton']("刷新")
+        _mbtn.setFixedWidth(64)
+        _mbtn.clicked.connect(self._pro_refresh_mood)
+        _msec.body_add(_mbtn)
+        _msec.body_add(self._sub_hint(
+            "想念 / 社交 / 好奇 是驱动她开口的三个需求，随时间累积；"
+            "你和她互动会降低。冲动值超过阈值她才会考虑说话。"))
+        self._pro_refresh_mood()
 
     def _sw_refresh_status(self):
         """状态摘要：已关闭 / 今日 N/M 次 / 冷却剩余。"""
@@ -511,6 +525,101 @@ class ProactiveSettingsPage:
         idle.valueChanged.connect(on_idle)
         away.valueChanged.connect(on_away)
         return idle, away
+
+    # 驱动权重：四个维度，改一个自动归一化其余三个
+    _DRIVE_SPECS = (
+        ("relatedness", "想连接", "有多想和你说话。拆给「想念」和「社交」两个需求"),
+        ("curiosity", "想理解", "对你正在做什么的好奇心"),
+        ("play", "想尝试", "想逗你、想玩闹的冲动"),
+        ("meaning", "想明白", "想搞懂自己存在的意义（占比越高越容易说深沉的话）"),
+    )
+
+    def _pro_drives_editor(self, sec, drives):
+        """四维驱动权重编辑器。
+
+        权重是相对值，保存前自动归一化到和为 1，用户怎么调都不会坏。
+        下方实时显示归一化后的「想念/社交/好奇」实际生效值。
+        """
+        cur = dict(drives or {})
+        sliders = {}
+        labels = {}
+
+        for key, name, desc in self._DRIVE_SPECS:
+            try:
+                v0 = float(cur.get(key, 0.25))
+            except Exception:
+                v0 = 0.25
+            wrap = self._settings_runtime['QWidget']()
+            h = self._settings_runtime['QHBoxLayout'](wrap)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(8)
+            s = self._settings_runtime['QSlider'](
+                self._settings_runtime['Qt'].Orientation.Horizontal)
+            s.setRange(0, 100)
+            s.setSingleStep(5)
+            s.setPageStep(10)
+            s.setValue(int(round(max(0.0, min(1.0, v0)) * 100)))
+            s.setMinimumWidth(150)
+            lab = self._settings_runtime['QLabel']("%d%%" % s.value())
+            lab.setFixedWidth(44)
+            lab.setAlignment(self._settings_runtime['Qt'].AlignmentFlag.AlignRight
+                             | self._settings_runtime['Qt'].AlignmentFlag.AlignVCenter)
+            lab.setStyleSheet("color:#5686fe;font-size:12px;")
+            h.addWidget(s, 1)
+            h.addWidget(lab, 0)
+            sec.body_add(self._pro_form_row(name, wrap, desc))
+            sliders[key] = s
+            labels[key] = lab
+
+        # 归一化结果提示
+        self._pro_drives_hint = self._settings_runtime['QLabel']("")
+        self._pro_drives_hint.setWordWrap(True)
+        self._pro_drives_hint.setStyleSheet(
+            "color:#8a8f9c;font-size:11px;margin-left:2px;")
+        sec.body_add(self._pro_drives_hint)
+
+        def _collect():
+            """收集并归一化（和为 0 时回落默认）。"""
+            raw = {}
+            for key, _n, _d in self._DRIVE_SPECS:
+                raw[key] = max(0.0, min(1.0, sliders[key].value() / 100.0))
+            tot = sum(raw.values())
+            if tot <= 0:
+                return {"relatedness": 0.45, "curiosity": 0.30,
+                        "play": 0.15, "meaning": 0.10}
+            return {k: round(v / tot, 3) for k, v in raw.items()}
+
+        def _refresh():
+            """刷新实际生效的想念/社交/好奇（与 needs_engine 同算法）。"""
+            try:
+                d = _collect()
+                rel = d["relatedness"]
+                miss = rel * 0.625
+                social = rel * 0.375
+                curious = (d["curiosity"] + d["play"] + d["meaning"]) * 0.4
+                tot = miss + social + curious
+                if tot > 0:
+                    miss, social, curious = miss / tot, social / tot, curious / tot
+                _raw_sum = sum(max(0, sliders[k].value())
+                               for k, _n, _d in self._DRIVE_SPECS)
+                self._pro_drives_hint.setText(
+                    "实际生效：想念 %.0f%% · 社交 %.0f%% · 好奇 %.0f%%"
+                    "\n四个滑块是相对值（当前合计 %d%%），"
+                    "按比例折算成上面三项；调高一个等于相对压低其余三个。"
+                    % (miss * 100, social * 100, curious * 100, _raw_sum))
+            except Exception:
+                pass
+
+        def _on(_v):
+            for key, _n, _d in self._DRIVE_SPECS:
+                labels[key].setText("%d%%" % sliders[key].value())
+            self._pro_save({"drives": _collect()})
+            _refresh()
+
+        for key, _n, _d in self._DRIVE_SPECS:
+            sliders[key].valueChanged.connect(_on)
+        _refresh()
+        return sliders
 
     def _pro_pct_row(self, sec, label, value, desc):
         """百分比滑块（0~100%）+ i 说明图标。用于 fire_prob 这类 0~1 的小数配置。"""

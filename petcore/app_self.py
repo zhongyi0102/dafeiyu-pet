@@ -89,8 +89,15 @@ class SelfDomain:
         self._self_turn_count = 0
 
     def self_on_turn(self):
-        """每轮对话结束后调用。到点就在后台跑一次反思。"""
+        """每轮对话结束后调用。到点就在后台跑一次反思。
+
+        受「功能 → 自我反思」开关控制（features.self_reflect）。
+        关闭时完全不调用模型，避免静默消耗 token。
+        """
         try:
+            # 开关：关闭就直接返回，连计数都不累加
+            if not bool((self.cfg.get("features") or {}).get("self_reflect")):
+                return
             self._self_turn_count += 1
             if self._self_turn_count < REFLECT_EVERY:
                 return

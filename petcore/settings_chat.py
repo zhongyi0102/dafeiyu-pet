@@ -136,9 +136,18 @@ class ChatSettingsPage:
         self._chat_save_btn.clicked.connect(self._save_chat_cfg)
         _cbtn.addWidget(self._chat_save_btn)
         self._chat_test_btn = self._settings_runtime['QPushButton']("测试")
-        self._chat_test_btn.setToolTip("识别服务商并验证可用的聊天模型")
+        self._chat_test_btn.setToolTip(
+            "识别服务商并验证可用的聊天模型\n"
+            "（会发一次 chat/completions 验证，消耗少量 token）")
         self._chat_test_btn.clicked.connect(self._test_chat)
         _cbtn.addWidget(self._chat_test_btn)
+        # 只列模型：只调 /models 和 /models/{id}（都免费），不验证、不消耗 token
+        self._chat_list_btn = self._settings_runtime['QPushButton']("只列模型")
+        self._chat_list_btn.setToolTip(
+            "只读取服务商的模型列表，不验证\n"
+            "（/models 接口免费，不消耗 token）")
+        self._chat_list_btn.clicked.connect(self._list_chat_models)
+        _cbtn.addWidget(self._chat_list_btn)
         self._chat_cancel_btn = self._settings_runtime['QPushButton']("取消")
         self._chat_cancel_btn.clicked.connect(self._cancel_chat_test)
         self._chat_cancel_btn.hide()
@@ -752,6 +761,9 @@ class ChatSettingsPage:
         self._chat_token = getattr(self, "_chat_token", 0) + 1
         try:
             self._chat_test_btn.setEnabled(True)
+            _lb = getattr(self, "_chat_list_btn", None)
+            if _lb is not None:
+                _lb.setEnabled(True)
             self._chat_cancel_btn.hide()
         except Exception as ex:
             self._settings_runtime['log']("[设置] 复位聊天识别 UI 失败: %s: %s"
@@ -762,8 +774,85 @@ class ChatSettingsPage:
         self._reset_chat_test_ui()
         self._set_chat_status("已取消识别", "info")
 
+    def _list_chat_models(self):
+        """只列模型，不验证：仅调 /models 和 /models/{id}（都免费，0 token）。
+
+        与 _test_chat 的区别：不发 chat/completions。
+        适合「先看看服务商有哪些模型」的场景。
+        """
+        if getattr(self, "_chat_testing", False):
+            return
+        key = (self.chat_key.text() or "").strip()
+        if not key:
+            self._set_chat_status("✗ 请先填写聊天 Key", "err")
+            return
+        _cur = (self.chat_base.text() or "").strip()
+        if not _cur:
+            self._set_chat_status(
+                "✗ 请先填写接口地址再测试（不自动探测服务商）", "err")
+            return
+
+        self._chat_testing = True
+        self._chat_token = getattr(self, "_chat_token", 0) + 1
+        token = self._chat_token
+        self._chat_list_btn.setEnabled(False)
+        self._chat_test_btn.setEnabled(False)
+        self._set_chat_status("读取模型列表…（不验证，0 token）", "info")
+
+        def stale():
+            return getattr(self, "_chat_token", 0) != token
+
+        def log2(m):
+            self._settings_runtime['log']("[只列模型] " + str(m))
+
+        def work():
+            from petcore import vision as V
+            try:
+                base = _cur
+                ok, models, err2 = V.list_models(base, key, timeout=4)
+                if stale():
+                    return
+                if not ok:
+                    _why = str(err2 or "").strip()[:90]
+                    self._cbus.test_done.emit(
+                        stale, False,
+                        _why or "取不到模型列表（检查接口地址和 Key）",
+                        base, [], 0)
+                    return
+
+                EXCLUDE = ("embed", "rerank", "whisper", "tts", "asr", "audio",
+                           "moderation", "dall", "flux", "video", "image",
+                           "speech", "transcri")
+                cand = [m for m in (models or [])
+                        if not any(w in m.lower() for w in EXCLUDE)]
+                try:
+                    cand = V.filter_and_rank(cand, for_chat=True)
+                except Exception:
+                    pass
+
+                if not cand:
+                    self._cbus.test_done.emit(
+                        stale, False, "服务商没返回可用的聊天模型",
+                        base, [], 0)
+                    return
+
+                _show_max = self._settings_runtime.get('CHAT_META_SHOW_MAX', 8)
+                ranked = cand[:_show_max]
+                log2("共 %d 个候选，展示前 %d 个（未验证）：%s"
+                     % (len(cand), len(ranked), ", ".join(ranked)))
+                if stale():
+                    return
+                self._cbus.test_done.emit(
+                    stale, True, "", base, ranked, len(ranked))
+            except Exception as ex:
+                self._cbus.test_done.emit(
+                    stale, False, str(ex)[:80], "", [], None)
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+
     def _test_chat(self):
-        """点「测试」才识别：服务商/地址 + 可用模型（子线程，硬性总超时 60 秒）。"""
+        """点「测试」才识别：服务商/地址 + 可用模型（子线程，硬性总超时 30 秒）。"""
         if getattr(self, "_chat_testing", False):
             return
         key = (self.chat_key.text() or "").strip()
@@ -773,6 +862,9 @@ class ChatSettingsPage:
         self._chat_testing = True
         self._chat_token = getattr(self, "_chat_token", 0) + 1
         token = self._chat_token
+        # 记住用户当前选中的模型：测试只验证它一个（每个模型验证都要发一次
+        # 真实 chat/completions 请求，遍历全部候选会烧掉十几次额度）
+        keep_model = (self.chat_model.currentText() or "").strip()
         # 记开始时间，测完算耗时
         try:
             import time as _t
@@ -781,7 +873,7 @@ class ChatSettingsPage:
             self._chat_test_t0 = 0
         self._chat_test_btn.setEnabled(False)
         self._chat_cancel_btn.show()
-        self._set_chat_status("识别中…（正在探测服务商）", "info")
+        self._set_chat_status("识别中…（正在取模型列表）", "info")
 
         def stale():
             return getattr(self, "_chat_token", 0) != token
@@ -791,7 +883,7 @@ class ChatSettingsPage:
         self._chat_deadline_timer.setSingleShot(True)
         self._chat_deadline_timer.timeout.connect(
             lambda t=token: self._on_chat_timeout(t))
-        self._chat_deadline_timer.start(60000)
+        self._chat_deadline_timer.start(30000)
 
         def log2(m):
             self._settings_runtime['log']("[聊天识别] " + str(m))
@@ -801,21 +893,20 @@ class ChatSettingsPage:
             t0 = _t.time()
             from petcore import vision as V
             try:
-                # 用户已填地址 -> 直接用，跳过服务商探测（支持中转站）
+                # 必须已填接口地址：不自动探测服务商（探测会连发多次请求，
+                # 且容易撞到不认识的中转站）。让用户明确填好再测。
                 _cur = (self.chat_base.text() or "").strip()
-                if _cur:
-                    base = _cur
-                    provider = V._provider_name(_cur)
-                    err = ""
-                    log2("使用已填地址：%s（服务商：%s，跳过探测）"
-                         % (_cur, provider or "未知"))
-                else:
-                    base, provider, err = V.detect_provider(key, log=log2)
-                if stale():
+                if not _cur:
+                    self._cbus.test_done.emit(
+                        stale, False,
+                        "请先填写接口地址再测试（不自动探测服务商）",
+                        "", [], 0)
                     return
-                if not base:
-                    self._cbus.test_done.emit(stale, False, err or "无法识别服务商",
-                                              "", [], None)
+                base = _cur
+                provider = V._provider_name(_cur)
+                log2("使用已填地址：%s（服务商：%s）"
+                     % (_cur, provider or "未知"))
+                if stale():
                     return
                 self._cbus.base_found.emit(base, provider, stale)
                 if _t.time() - t0 > 60 or stale():
@@ -848,7 +939,25 @@ class ChatSettingsPage:
                 except Exception as ex:
                     self._settings_runtime['log']("[聊天识别] 排序失败: %s: %s"
                         % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
-                cand = cand[:12]
+
+                # 测试只验证用户已选中的那一个（省额度）：每个验证都要发一次
+                # 真实 chat/completions。未选中就直接提示，不自动挑、不遍历。
+                if not keep_model:
+                    self._cbus.test_done.emit(
+                        stale, False,
+                        "请先在「模型」下拉里选中一个再测试"
+                        "（不自动挑选，避免消耗额度）",
+                        base, [], 0)
+                    return
+                if cand and keep_model not in cand:
+                    self._cbus.test_done.emit(
+                        stale, False,
+                        "选中的模型 %s 不在服务商返回的列表里，无法验证"
+                        "（可用：%s）" % (keep_model, ", ".join(cand[:5])),
+                        base, [], 0)
+                    return
+                cand = [keep_model]
+                log2("只验证选中的模型：%s（跳过其余候选）" % keep_model)
                 if not cand:
                     self._cbus.test_done.emit(stale, False,
                                               "没有可验证的对话模型", base, [], 0)
@@ -878,7 +987,7 @@ class ChatSettingsPage:
                                          "Content-Type": "application/json"},
                                 json={"model": m,
                                       "messages": [{"role": "user",
-                                                    "content": "回复 ok"}],
+                                                    "content": "ok"}],
                                       "max_tokens": 16},
                                 timeout=40)
                             if r.status_code != 200:
@@ -920,7 +1029,10 @@ class ChatSettingsPage:
                             continue
 
                 import threading as _th
-                ths = [_th.Thread(target=worker, daemon=True) for _ in range(4)]
+                # 线程数按候选数决定：只测 1-2 个模型时开 4 个线程纯属空转
+                _n_worker = max(1, min(len(q), 4))
+                ths = [_th.Thread(target=worker, daemon=True)
+                       for _ in range(_n_worker)]
                 for th in ths:
                     th.start()
                 for th in ths:
@@ -952,7 +1064,7 @@ class ChatSettingsPage:
                 self._settings_runtime['log']("[聊天识别] 超时后保存失败: %s: %s"
                     % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
         else:
-            self._set_chat_status("✗ 识别超时（60 秒），未找到可用模型", "err")
+            self._set_chat_status("✗ 识别超时（30 秒），未找到可用模型", "err")
         self._settings_runtime['log']("[聊天识别] 硬性总超时，保留 %d 个已找到的模型" % len(found))
 
     def _on_chat_base_found(self, base, provider, stale):
@@ -960,9 +1072,9 @@ class ChatSettingsPage:
             return
         self.chat_base.setText(base)
         self._set_chat_status("识别中…（服务商：%s，正在取模型列表）" % provider, "info")
-        # 探测完成 → 验证阶段重新计 60 秒
+        # 取列表完成 → 验证阶段重新计 30 秒
         try:
-            self._chat_deadline_timer.start(60000)
+            self._chat_deadline_timer.start(30000)
         except Exception as ex:
             self._settings_runtime['log']("[聊天识别] 重启超时定时器失败: %s: %s"
                 % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)

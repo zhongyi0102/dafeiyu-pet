@@ -726,9 +726,10 @@ class SidebarDragHandle(QWidget):
 
 
 class ChatTopBar(QWidget):
-    """聊天顶部栏：标题 + 在线状态。标题双击可改名。"""
+    """聊天顶部栏：标题 + 在线状态 + 回复形式切换。标题双击可改名。"""
 
     name_changed = Signal(str)      # 用户改了显示名
+    reply_mode_changed = Signal(bool)   # 回复形式切换：True=语音 False=文字
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -750,8 +751,54 @@ class ChatTopBar(QWidget):
         lay.addWidget(self.sub)
         lay.addStretch(1)
 
+        # 回复形式切换：文字 💬 / 语音 🗣（二选一）
+        self._voice_reply = False
+        self.mode_btn = QPushButton(self)
+        self.mode_btn.setObjectName("ReplyModeBtn")
+        self.mode_btn.setFixedHeight(26)
+        self.mode_btn.setFixedWidth(88)
+        self.mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mode_btn.setToolTip(
+            "回复形式：语音=只出语音条；文字=只出文字气泡。\n"
+            "「唱/念」等明确要求不受影响。")
+        self.mode_btn.clicked.connect(self._toggle_reply_mode)
+        lay.addWidget(self.mode_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._sync_mode_btn()
+
         # 双击时临时替换成输入框
         self._edit = None
+
+    # ---- 回复形式切换 ----
+    def set_reply_mode(self, voice: bool):
+        """外部（配置加载）设置回复形式，不触发信号。"""
+        self._voice_reply = bool(voice)
+        self._sync_mode_btn()
+
+    def _toggle_reply_mode(self):
+        self._voice_reply = not self._voice_reply
+        self._sync_mode_btn()
+        self.reply_mode_changed.emit(self._voice_reply)
+
+    def _sync_mode_btn(self):
+        try:
+            if self._voice_reply:
+                self.mode_btn.setText("🗣 语音")
+                self.mode_btn.setToolTip(
+                    "当前：语音回复（只出语音条）。点击切换为文字回复。")
+                self.mode_btn.setProperty("modeVoice", True)
+                self.mode_btn.setProperty("modeText", False)
+            else:
+                self.mode_btn.setText("💬 文字")
+                self.mode_btn.setToolTip(
+                    "当前：文字回复（只出文字气泡）。点击切换为语音回复。")
+                self.mode_btn.setProperty("modeVoice", False)
+                self.mode_btn.setProperty("modeText", True)
+            self.mode_btn.style().unpolish(self.mode_btn)
+            self.mode_btn.style().polish(self.mode_btn)
+            self.mode_btn.update()
+        except Exception as ex:
+            log("[聊天] 刷新回复形式按钮失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
 
     # ---- 改名 ----
     def set_name(self, name):
@@ -1357,6 +1404,99 @@ class ChatBubble(VoiceCardMixin, QFrame):
         # 语音气泡：从正文提取「🎵 歌名」修正歌名行（避免显示路径）
         self._refresh_song_label()
 
+    def show_voice_pending(self, hint="正在生成…"):
+        """把气泡显示成「语音生成中」形态（仿 QQ 语音条布局）。
+
+        灰播放钮 + 占位波形 + 00:00 + 「正在生成…」，不可播放。
+        纯 UI 过渡态：真实语音完成后由调用方删掉这个气泡换成正式语音条。
+        不改任何音频链路。
+        """
+        try:
+            from PySide6.QtWidgets import QPushButton
+            self._voice_pending = True
+            self._voice_path = None
+            self._voice_sec = 0.0
+            _t = _CHAT_THEME
+
+            self.voice_ctrl = QWidget()
+            self.voice_ctrl.setObjectName("VoiceCard")
+            self.voice_ctrl.setMinimumWidth(300)
+            _vh = QHBoxLayout(self.voice_ctrl)
+            _vh.setContentsMargins(14, 10, 14, 10)
+            _vh.setSpacing(9)
+
+            # 播放钮（灰显，不可点）
+            self.voice_pause_btn = QPushButton("⋯")
+            self.voice_pause_btn.setObjectName("VoicePlayBtn")
+            self.voice_pause_btn.setFixedSize(34, 34)
+            self.voice_pause_btn.setEnabled(False)
+            self.voice_pause_btn.setToolTip("正在生成语音…")
+            self.voice_pause_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            _vh.addWidget(self.voice_pause_btn, 0)
+
+            # 波形：空 peaks → 全部画成最低高度，视觉上「还没长出来」
+            self.wave_bar = WaveBar(None, 1.0)
+            self.wave_bar.setMinimumWidth(110)
+            self.wave_bar.setFixedHeight(22)
+            self.wave_bar.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            self.wave_bar.setEnabled(False)
+            try:
+                # 低矮但有起伏的占位波形（纯装饰，表示「等待中」）
+                _ph = [0.12, 0.20, 0.14, 0.26, 0.16, 0.22, 0.11, 0.18,
+                       0.24, 0.13, 0.19, 0.15, 0.27, 0.12, 0.21, 0.17,
+                       0.14, 0.23, 0.16, 0.20, 0.12, 0.25, 0.15, 0.18,
+                       0.22, 0.13, 0.19, 0.24, 0.11, 0.21, 0.16, 0.14]
+                self.wave_bar._peaks = _ph
+                self.wave_bar.update()
+            except Exception:
+                pass
+            _vh.addWidget(self.wave_bar, 1)
+
+            # 时长
+            self.voice_pos_label = QLabel("00:00")
+            self.voice_pos_label.setObjectName("VoiceTimeLabel")
+            self.voice_pos_label.setStyleSheet(
+                "color:%s;font-size:11.5px;background:transparent;"
+                % _t.get("sub", "#8a8f9c"))
+            _vh.addWidget(self.voice_pos_label, 0)
+
+            # 提示
+            self.voice_hint_label = QLabel(hint)
+            self.voice_hint_label.setObjectName("VoicePendingHint")
+            self.voice_hint_label.setStyleSheet(
+                "color:%s;font-size:11.5px;background:transparent;"
+                % _t.get("sub", "#8a8f9c"))
+            _vh.addWidget(self.voice_hint_label, 0)
+
+            self.layout().addWidget(self.voice_ctrl)
+            try:
+                self.label.hide()
+            except Exception:
+                pass
+            # 关键：空文本气泡会被 set_text 压成 ~26px 宽（文字宽度 + 26），
+            # 必须解除宽度限制，否则语音卡片被挤成一条空白。
+            try:
+                self.setMinimumWidth(0)
+                self.setMaximumWidth(16777215)      # QWIDGETSIZE_MAX
+                self.label.setMinimumWidth(0)
+                self.label.setMaximumWidth(16777215)
+                self.voice_ctrl.show()
+                self.voice_ctrl.adjustSize()
+                self.layout().activate()
+                self.adjustSize()
+                self.updateGeometry()
+            except Exception:
+                pass
+            self._refresh_voice_theme()
+        except Exception as ex:
+            log("[聊天] 生成中卡片渲染失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+            try:
+                self.set_text("🎵 " + hint)
+            except Exception:
+                pass
+
     def mark_error(self):
         if self.role != "error":
             self.role = "error"
@@ -1732,6 +1872,13 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self.top_bar = ChatTopBar(right)
         self.top_bar.set_name(pet_name_from_cfg(app.cfg))
         self.top_bar.name_changed.connect(self._on_pet_name_changed)
+        # 回复形式开关：初始值来自 voice.chat_voice_reply，切换即保存
+        try:
+            self.top_bar.set_reply_mode(
+                bool(app.voice_cfg().get("chat_voice_reply")))
+        except Exception:
+            pass
+        self.top_bar.reply_mode_changed.connect(self._on_reply_mode_changed)
         rlay.addWidget(self.top_bar)
 
         # 消息区容器（保留原有内边距）
@@ -2026,6 +2173,15 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             log("[聊天] 显示名改为：%s" % n)
         except Exception as ex:
             log("[聊天] 保存显示名失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+
+    def _on_reply_mode_changed(self, voice: bool):
+        """顶栏切换回复形式：写进 voice 配置并持久化。"""
+        try:
+            self.pet.save_voice_cfg({"chat_voice_reply": bool(voice)})
+            log("[聊天] 回复形式切换为：%s" % ("语音" if voice else "文字"))
+        except Exception as ex:
+            log("[聊天] 保存回复形式失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
 
     def _cfg_with_semantic(self):
