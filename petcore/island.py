@@ -29,6 +29,7 @@ from petcore import todo_render
 from petcore import todo_text
 from petcore.todo_model import reminder_entries
 from petcore.weather_service import FRESH_SECONDS
+from petcore import ui_style
 from petcore.bluetooth_service import BluetoothService, MAX_DEVICES
 
 
@@ -346,7 +347,7 @@ class IslandWindow(QWidget):
         self.alert_scroll.setWidgetResizable(False)
         self.alert_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.alert_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.alert_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.alert_scroll.setStyleSheet(ui_style.SCROLL_FLAT)
         self.alert_scroll.setAccessibleName("提醒正文，可滚动阅读完整内容")
         self.alert_scroll.setWidget(self.alert_text)
         self.alert_scroll.viewport().setAutoFillBackground(False)
@@ -549,7 +550,7 @@ class IslandWindow(QWidget):
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setWidgetResizable(True)
-        self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.scroll.setStyleSheet(ui_style.SCROLL_FLAT)
         self.scroll.setWidget(self.body)
         self.scroll.viewport().installEventFilter(self)
         for bar in (self.scroll.horizontalScrollBar(), self.scroll.verticalScrollBar()):

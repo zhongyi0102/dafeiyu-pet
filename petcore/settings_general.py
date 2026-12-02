@@ -4,6 +4,8 @@
 原模块全局通过宿主引用读取，保留主题更新与测试替换入口；不反向导入宿主。
 """
 
+from petcore import ui_style
+
 
 class GeneralSettingsPage:
 
@@ -19,7 +21,7 @@ class GeneralSettingsPage:
         self._birthday_btn.clicked.connect(self._toggle_birthday_editor)
         _r1.addWidget(self._birthday_btn)
         self._birthday_state_lab = self._settings_runtime['QLabel']("")
-        self._birthday_state_lab.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        self._birthday_state_lab.setStyleSheet(ui_style.HINT)
         _r1.addWidget(self._birthday_state_lab)
         _r1.addStretch(1)
         lay.addLayout(_r1)
@@ -72,7 +74,7 @@ class GeneralSettingsPage:
         b2.clicked.connect(self._open_city_dialog)
         _r2.addWidget(b2)
         self._city_state_lab = self._settings_runtime['QLabel']("")
-        self._city_state_lab.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        self._city_state_lab.setStyleSheet(ui_style.HINT)
         _r2.addWidget(self._city_state_lab)
         _r2.addStretch(1)
         lay.addLayout(_r2)
@@ -96,14 +98,14 @@ class GeneralSettingsPage:
         self._update_btn.clicked.connect(self._check_update)
         _r4.addWidget(self._update_btn)
         self._version_lab = self._settings_runtime['QLabel']("")
-        self._version_lab.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        self._version_lab.setStyleSheet(ui_style.HINT)
         _r4.addWidget(self._version_lab)
         _r4.addStretch(1)
         lay.addLayout(_r4)
         # 结果显示在按钮下方一行
         self._update_result = self._settings_runtime['QLabel']("")
         self._update_result.setWordWrap(True)
-        self._update_result.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        self._update_result.setStyleSheet(ui_style.HINT)
         lay.addWidget(self._update_result)
         # 「前往下载」链接（默认隐藏，有新版本时才显示）
         self._update_link = self._settings_runtime['QLabel']("")
@@ -222,7 +224,7 @@ class GeneralSettingsPage:
         self._update_btn.setEnabled(False)
         self._update_btn.setText("检查中…")
         self._update_result.setText("")
-        self._update_result.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        self._update_result.setStyleSheet(ui_style.HINT)
 
         def work():
             tag = page = err = ""
@@ -261,18 +263,18 @@ class GeneralSettingsPage:
         self._update_link.hide()
         if err or not tag:
             self._update_result.setText("检查失败，请稍后再试")
-            self._update_result.setStyleSheet("color:#d93025;font-size:11px;")
+            self._update_result.setStyleSheet(ui_style.ERROR)
             return
         if self._version_newer(tag, self._settings_runtime['APP_VERSION']):
             self._update_result.setText("发现新版本 %s" % tag)
-            self._update_result.setStyleSheet("color:#1a7f37;font-size:11px;")
+            self._update_result.setStyleSheet(ui_style.OK)
             self._update_url = page or self._settings_runtime['UPDATE_RELEASES_PAGE']
             self._update_link.setText(
                 '<a href="%s">前往下载</a>' % self._update_url)
             self._update_link.show()
         else:
             self._update_result.setText("已是最新版本")
-            self._update_result.setStyleSheet("color:#8a8f9c;font-size:11px;")
+            self._update_result.setStyleSheet(ui_style.HINT)
 
     def _on_update_link(self, url):
         """点「前往下载」：用默认浏览器打开发布页。"""

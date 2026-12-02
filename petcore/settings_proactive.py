@@ -4,6 +4,8 @@
 原模块全局通过宿主引用读取，保留主题更新与测试替换入口；不反向导入宿主。
 """
 
+from petcore import ui_style
+
 
 class ProactiveSettingsPage:
 
@@ -37,7 +39,7 @@ class ProactiveSettingsPage:
             lambda on: self._pro_save({"enabled": bool(on)}))
         _top.addWidget(self._pro_enable_box)
         self._pro_status = self._settings_runtime['QLabel']("")
-        self._pro_status.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        self._pro_status.setStyleSheet(ui_style.HINT)
         _top.addWidget(self._pro_status)
         _top.addStretch(1)
         lay.addLayout(_top)
@@ -319,7 +321,7 @@ class ProactiveSettingsPage:
 
         # 状态摘要
         self._sw_status = self._settings_runtime['QLabel']("")
-        self._sw_status.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        self._sw_status.setStyleSheet(ui_style.HINT)
         _sec.body_add(self._sw_status)
         self._sw_refresh_status()
 
@@ -351,7 +353,7 @@ class ProactiveSettingsPage:
             st = getattr(self.app, "_sw_state", None)
             if not cfg.get("enabled"):
                 self._sw_status.setText("已关闭")
-                self._sw_status.setStyleSheet("color:#8a8f9c;font-size:11px;")
+                self._sw_status.setStyleSheet(ui_style.HINT)
                 return
             used = int(getattr(st, "used_today", 0) or 0)
             mx = int(cfg.get("daily_cap") or 0)
@@ -359,10 +361,10 @@ class ProactiveSettingsPage:
             _mname = {"passive": "被动", "active": "主动", "quiet": "安静"}.get(mode, mode)
             if mode == "quiet":
                 self._sw_status.setText("安静模式 · 不会自动看屏")
-                self._sw_status.setStyleSheet("color:#8a8f9c;font-size:11px;")
+                self._sw_status.setStyleSheet(ui_style.HINT)
                 return
             self._sw_status.setText("模式：%s · 今日 %d/%d 次" % (_mname, used, mx))
-            self._sw_status.setStyleSheet("color:#1a7f37;font-size:11px;")
+            self._sw_status.setStyleSheet(ui_style.OK)
         except Exception:
             pass
 
@@ -589,7 +591,7 @@ class ProactiveSettingsPage:
             lab.setFixedWidth(44)
             lab.setAlignment(self._settings_runtime['Qt'].AlignmentFlag.AlignRight
                              | self._settings_runtime['Qt'].AlignmentFlag.AlignVCenter)
-            lab.setStyleSheet("color:#5686fe;font-size:12px;")
+            lab.setStyleSheet(ui_style.LINK)
             h.addWidget(s, 1)
             h.addWidget(lab, 0)
             sec.body_add(self._pro_form_row(name, wrap, desc))
@@ -662,7 +664,7 @@ class ProactiveSettingsPage:
         lab.setFixedWidth(44)
         lab.setAlignment(self._settings_runtime['Qt'].AlignmentFlag.AlignRight
                          | self._settings_runtime['Qt'].AlignmentFlag.AlignVCenter)
-        lab.setStyleSheet("color:#5686fe;font-size:12px;")
+        lab.setStyleSheet(ui_style.LINK)
         self._pro_fire_prob_label = lab
         h.addWidget(s, 1)
         h.addWidget(lab, 0)
@@ -788,11 +790,11 @@ class ProactiveSettingsPage:
             tip = self._settings_runtime['QLabel'](oob[1])
             tip.setFixedWidth(46)
             if oob[0] == "cross":
-                tip.setStyleSheet("color:#8a8f9c;font-size:11px;")
+                tip.setStyleSheet(ui_style.HINT)
             elif oob[0] == "equal":
-                tip.setStyleSheet("color:#d93025;font-size:11px;")
+                tip.setStyleSheet(ui_style.ERROR)
             else:
-                tip.setStyleSheet("color:#8a8f9c;font-size:11px;")
+                tip.setStyleSheet(ui_style.HINT)
             h.addWidget(tip)
             if oob[0] == "equal":
                 for w2 in (st, en):
@@ -1107,7 +1109,7 @@ class ProactiveSettingsPage:
             cfg = self.app.proactive_cfg()
             if not cfg.get("enabled"):
                 self._pro_status.setText("已关闭")
-                self._pro_status.setStyleSheet("color:#8a8f9c;font-size:11px;")
+                self._pro_status.setStyleSheet(ui_style.HINT)
                 return
             inside = False
             try:
@@ -1117,12 +1119,12 @@ class ProactiveSettingsPage:
                 pass
             if not inside:
                 self._pro_status.setText("当前不在工作时间段")
-                self._pro_status.setStyleSheet("color:#8a8f9c;font-size:11px;")
+                self._pro_status.setStyleSheet(ui_style.HINT)
                 return
             st = getattr(self.app, "_pro_state", None)
             used = int(getattr(st, "used", 0) or 0)
             mx = int(cfg.get("daily_max") or 0)
             self._pro_status.setText("工作时间内 · 今日 %d/%d 次" % (used, mx))
-            self._pro_status.setStyleSheet("color:#1a7f37;font-size:11px;")
+            self._pro_status.setStyleSheet(ui_style.OK)
         except Exception:
             pass

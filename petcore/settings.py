@@ -35,6 +35,7 @@ from petcore.form_layout import form_sizing_qss
 import petcore.proactive_screen as PS   # noqa: F401  主动看屏配置（设置页要用）
 import petcore.vision_services as VS    # noqa: F401  多服务多 Key（设置页要用）
 import petcore.llm_services as LS       # noqa: F401  通用多服务（聊天侧要用）
+from petcore import ui_style
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
                             _FRAME_CACHE, _CHAT_THEME, _CHAT_CODE_RE,
@@ -384,7 +385,7 @@ class _FieldDialog(QDialog):
 
         self._err = QLabel("")
         self._err.setWordWrap(True)
-        self._err.setStyleSheet("color:#d93025;font-size:11px;")
+        self._err.setStyleSheet(ui_style.ERROR)
         self._err.hide()
         outer.addWidget(self._err)
 
@@ -1864,7 +1865,7 @@ class PersonaLinesDialog(QDialog):
             "这里显示当前人设已生成的台词池。人设为空或某池未生成时，"
             "该池使用中性台词。修改后点「保存修改」写入缓存。")
         tip.setWordWrap(True)
-        tip.setStyleSheet("color:#777;font-size:11px;")
+        tip.setStyleSheet(ui_style.NOTE)
         lay.addWidget(tip)
 
         row = QHBoxLayout()
@@ -1882,7 +1883,7 @@ class PersonaLinesDialog(QDialog):
         # 失败池原因（选中失败池时显示）
         self.fail_tip = QLabel("")
         self.fail_tip.setWordWrap(True)
-        self.fail_tip.setStyleSheet("color:#d93025;font-size:11px;")
+        self.fail_tip.setStyleSheet(ui_style.ERROR)
         self.fail_tip.hide()
         lay.addWidget(self.fail_tip)
 

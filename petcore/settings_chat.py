@@ -4,6 +4,8 @@
 原模块全局通过宿主引用读取，保留主题更新与测试替换入口；不反向导入宿主。
 """
 
+from petcore import ui_style
+
 
 class ChatSettingsPage:
 
@@ -126,7 +128,7 @@ class ChatSettingsPage:
         # Key 格式提示（明显问题即时提示，不判断真假）
         self._chat_key_hint = self._settings_runtime['QLabel']("")
         self._chat_key_hint.setWordWrap(True)
-        self._chat_key_hint.setStyleSheet("color:#d08a00;font-size:11px;")
+        self._chat_key_hint.setStyleSheet(ui_style.WARN)
         self._chat_key_hint.setVisible(False)
         _cf.addRow("", self._chat_key_hint)
 
@@ -311,7 +313,7 @@ class ChatSettingsPage:
 
         self._chat_svc_hint = RT['QLabel']("")
         self._chat_svc_hint.setWordWrap(True)
-        self._chat_svc_hint.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        self._chat_svc_hint.setStyleSheet(ui_style.HINT)
         body.addWidget(self._chat_svc_hint)
 
         self._chat_services_refresh(services, active_id)
@@ -636,7 +638,7 @@ class ChatSettingsPage:
                 issues.append("点号太多，可能粘错了内容")
             if issues:
                 lab.setText("⚠ " + "；".join(issues))
-                lab.setStyleSheet("color:#d08a00;font-size:11px;")
+                lab.setStyleSheet(ui_style.WARN)
                 lab.setVisible(True)
             else:
                 lab.setText("")
@@ -1130,7 +1132,7 @@ class ChatSettingsPage:
             lab = getattr(self, "_chat_last_check", None)
             if lab is None:
                 lab = self._settings_runtime['QLabel']("")
-                lab.setStyleSheet("color:#8a8f9c;font-size:11px;")
+                lab.setStyleSheet(ui_style.HINT)
                 lab.setWordWrap(True)
                 self._chat_last_check = lab
                 try:

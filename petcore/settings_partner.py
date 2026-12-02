@@ -15,6 +15,8 @@
 设计依据：openclaw-soul 的四层建造法 + 四层人格模型的「宪法保护方向」。
 """
 
+from petcore import ui_style
+
 
 class PartnerSettingsPage:
     """伙伴页（mixin 到 SettingsWindow）。"""
@@ -95,7 +97,7 @@ class PartnerSettingsPage:
         _srow.setContentsMargins(0, 0, 0, 0)
         _srow.setSpacing(8)
         self._pt_self_status = R['QLabel']("")
-        self._pt_self_status.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        self._pt_self_status.setStyleSheet(ui_style.HINT)
         _srow.addWidget(self._pt_self_status, 1)
         _rb = R['QPushButton']("回滚一条")
         _rb.setFixedWidth(88)
@@ -114,7 +116,7 @@ class PartnerSettingsPage:
         _foot = R['QHBoxLayout']()
         _foot.setSpacing(8)
         self._pt_stats = R['QLabel']("")
-        self._pt_stats.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        self._pt_stats.setStyleSheet(ui_style.HINT)
         _foot.addWidget(self._pt_stats, 1)
         _lines = R['QPushButton']("台词…")
         _lines.setFixedWidth(80)
@@ -138,7 +140,7 @@ class PartnerSettingsPage:
         if desc:
             d = R['QLabel'](desc)
             d.setWordWrap(True)
-            d.setStyleSheet("color:#8a8f9c;font-size:11px;")
+            d.setStyleSheet(ui_style.HINT)
             sec.body_add(d)
         return sec
 

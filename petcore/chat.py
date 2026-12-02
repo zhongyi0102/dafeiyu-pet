@@ -50,6 +50,7 @@ from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa:
 # 兼容原导入入口；存储与后台请求不再依赖窗口。
 from petcore.memory_store import MemoryStore  # noqa: F401
 from petcore.chat_workers import ChatWorker, SummaryWorker  # noqa: F401
+from petcore import ui_style
 from petcore.chat_voice_card import VoiceCardMixin, WaveBar  # noqa: F401
 
 
@@ -224,7 +225,7 @@ class LinesDialog(QDialog):
             "这里显示当前伙伴已生成的台词池。某池未生成时，"
             "该池使用中性台词。修改后点「保存修改」写入缓存。")
         tip.setWordWrap(True)
-        tip.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        tip.setStyleSheet(ui_style.HINT)
         v.addWidget(tip)
 
         row = QHBoxLayout()
@@ -259,7 +260,7 @@ class LinesDialog(QDialog):
 
         self._lines_hint = QLabel("")
         self._lines_hint.setWordWrap(True)
-        self._lines_hint.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        self._lines_hint.setStyleSheet(ui_style.HINT)
         v.addWidget(self._lines_hint)
 
         self._fill_pools()
@@ -1609,7 +1610,7 @@ class ColorSwatchRow(QWidget):
         self.pct.setFixedWidth(44)
         self.pct.setAlignment(Qt.AlignmentFlag.AlignRight
                               | Qt.AlignmentFlag.AlignVCenter)
-        self.pct.setStyleSheet("color:#8a8f9c;font-size:11px;")
+        self.pct.setStyleSheet(ui_style.HINT)
         h.addWidget(self.pct)
 
         for w in (sw, self.code):
@@ -3540,7 +3541,7 @@ class MemoryDialog(QDialog):
             "[手动] 记忆永不淡化。\n"
             "标为 ★核心 的记忆每轮都会带上，不看相关性、不淡化。")
         tip.setWordWrap(True)
-        tip.setStyleSheet("color:#777;font-size:11px;")
+        tip.setStyleSheet(ui_style.NOTE)
         lay.addWidget(tip)
         self.list = QListWidget(self)
         self.list.setWordWrap(True)
