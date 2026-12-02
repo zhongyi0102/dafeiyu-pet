@@ -36,10 +36,11 @@ class VoiceCoordinator:
             return False
         return self.app.cfg["voice"]
 
-    def make_voice_file(self, text):
+    def make_voice_file(self, text, emotion=""):
         """生成语音文件供聊天里的语音条播放。返回 (path, 秒数, err)。
 
         与 speak_voice 的区别：不自动播放，只落盘，由用户点语音条播放。
+        emotion：情绪名（happy/sad/...），空则服务端按文本自动猜。
         """
         try:
             cfg = self.app.voice_cfg()
@@ -52,7 +53,7 @@ class VoiceCoordinator:
             if len(t) > 2000:
                 t = t[:2000]
             # 按引擎合成（voxcpm 很慢，synthesize 内部已放宽超时）
-            wav, err = self.voice.synthesize(cfg, t)
+            wav, err = self.voice.synthesize(cfg, t, emotion=emotion)
             if err or not wav:
                 # 服务没启动时自动拉起一次再重试（QQ 式无感体验）
                 if ("refused" in (err or "") or "ConnectionError" in (err or "")
@@ -72,7 +73,7 @@ class VoiceCoordinator:
                             cfg.get("url") or "http://127.0.0.1:9880",
                             wait=45)
                     if ok:
-                        wav, err = self.voice.synthesize(cfg, t)
+                        wav, err = self.voice.synthesize(cfg, t, emotion=emotion)
                 if err or not wav:
                     return "", 0.0, err or "空音频"
             import os as _os
@@ -103,13 +104,13 @@ class VoiceCoordinator:
                 logging.WARNING)
             return "", 0.0, str(ex)
 
-    def speak_voice(self, text):
+    def speak_voice(self, text, emotion=""):
         """让宠物把这句话说出来（语音服务不可用时静默）。"""
         try:
             p = getattr(self.app, "_voice_player", None)
             if p is None:
                 return False
-            return p.speak(text)
+            return p.speak(text, emotion=emotion)
         except Exception as ex:
             log("[语音] 说话失败: %s: %s" % (type(ex).__name__, ex),
                 logging.WARNING)

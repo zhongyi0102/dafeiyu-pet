@@ -47,6 +47,17 @@ DEFAULT_VOICE_CFG = {
     "gpt_url": "http://127.0.0.1:9882",    # GPT-SoVITS 服务（yin1 音色）
     "vox_steps": 24,                       # VoxCPM 推理步数（少=快）
     "vox_control": "",                     # 空=用服务端默认音色描述
+    # SoVITS 音色模型（决定音色，服务端读）。相对路径按项目根解析。
+    # 融合模型：voice-server\refs\voice-models-blend\blend_a50.pth
+    #   a00=纯yin1  a25/a50/a75=渐变  a100=纯清秋
+    "sovits_path": "",
+    # 流式播放：边合成边播，首音更快（仅 engine=yin1 生效）
+    "stream": True,
+    # 聊天回复形式（聊天窗口顶栏开关切换）：
+    #   True  = 语音：回复只出语音条，不出文字气泡
+    #   False = 文字：只出文字气泡，不出声
+    # 「唱/念」等明确要求仍走语音，不受此开关限制
+    "chat_voice_reply": False,
     "timeout": 20,
     "volume": 80,              # 0~100
 }
@@ -69,6 +80,12 @@ def normalize_voice_cfg(raw):
         d["engine"] = eng
     if isinstance(raw.get("vox_control"), str):
         d["vox_control"] = raw["vox_control"]
+    if isinstance(raw.get("sovits_path"), str):
+        d["sovits_path"] = raw["sovits_path"].strip()
+    if isinstance(raw.get("stream"), bool):
+        d["stream"] = raw["stream"]
+    if isinstance(raw.get("chat_voice_reply"), bool):
+        d["chat_voice_reply"] = raw["chat_voice_reply"]
     for k in ("timeout", "volume", "vox_steps"):
         try:
             d[k] = int(raw.get(k, d[k]))
@@ -519,20 +536,24 @@ def start_gpt_server(url="http://127.0.0.1:9882", wait=60):
     return False, "启动超时（%d 秒），看 tools/gptsovits_server.log" % wait
 
 
-def gptsovits_tts(gpt_url, text, timeout=300):
+def gptsovits_tts(gpt_url, text, timeout=300, emotion=""):
     """GPT-SoVITS 直出语音（文本 → 音色，不经 Edge-TTS）。返回 (wav_bytes, err)。
 
     CPU 下耗时约为音频时长的 1.5 倍，长句要给足超时。
+    emotion：情绪名（happy/sad/...）；空则由服务端按文本自动猜。
     """
     import requests
     text = (text or "").strip()
     if not text:
         return None, "空文本"
+    body = {"text": text}
+    if emotion:
+        body["emotion"] = emotion
     try:
         s = requests.Session()
         s.trust_env = False          # 本机服务，绕过系统代理直连
         r = s.post((gpt_url or "").rstrip("/") + "/tts",
-                   json={"text": text}, timeout=timeout)
+                   json=body, timeout=timeout)
     except Exception as ex:
         msg = "%s: %s" % (type(ex).__name__, str(ex)[:80])
         if "ConnectionError" in type(ex).__name__ or "refused" in str(ex):
@@ -624,8 +645,85 @@ def voxcpm_tts(vox_url, text, control="", steps=0, timeout=600):
     if not r.content or len(r.content) < 100:
         return None, "空音频"
     return r.content, ""
-def synthesize(cfg, text):
-    """按配置的引擎合成语音。返回 (wav_bytes, err)。"""
+def gptsovits_tts_stream(gpt_url, text, timeout=300, on_chunk=None, emotion=""):
+    """GPT-SoVITS 流式合成：边生成边回调，返回 (pcm_bytes, sample_rate, err)。
+
+    服务端 /tts_stream 返回裸 PCM（audio/L16, 32kHz, mono, 16bit LE）。
+    on_chunk(chunk_bytes, sr) 每收到一块就调用一次，便于边收边播。
+    全部收完后把完整 PCM 一起返回，方便调用方存盘/复用。
+    emotion：情绪名；空则由服务端按文本自动猜。
+
+    与一次性 /tts 的差别：首音延迟从「整句合成完」降到「第一片段合成完」。
+    """
+    import requests
+    text = (text or "").strip()
+    if not text:
+        return None, 0, "空文本"
+
+    chunks = []
+    sr = 32000
+    body = {"text": text}
+    if emotion:
+        body["emotion"] = emotion
+    try:
+        s = requests.Session()
+        s.trust_env = False          # 本机服务，绕过系统代理
+        r = s.post((gpt_url or "").rstrip("/") + "/tts_stream",
+                   json=body, timeout=timeout, stream=True)
+        if r.status_code != 200:
+            try:
+                msg = r.json().get("detail", "")
+            except Exception:
+                msg = r.text[:100]
+            return None, 0, "HTTP %s: %s" % (r.status_code, msg)
+
+        # 服务端用响应头告知格式
+        try:
+            sr = int(r.headers.get("X-Sample-Rate") or 32000)
+        except Exception:
+            sr = 32000
+
+        for data in r.iter_content(chunk_size=8192):
+            if not data:
+                continue
+            chunks.append(data)
+            if on_chunk is not None:
+                try:
+                    on_chunk(data, sr)
+                except Exception as ex:
+                    log("[语音] on_chunk 回调失败: %s" % ex, logging.WARNING)
+    except Exception as ex:
+        msg = "%s: %s" % (type(ex).__name__, str(ex)[:80])
+        if "ConnectionError" in type(ex).__name__ or "refused" in str(ex):
+            msg += "（GPT-SoVITS 服务没启动？点「启动语音服务」）"
+        return None, 0, msg
+
+    if not chunks:
+        return None, 0, "空音频"
+    pcm = b"".join(chunks)
+    if len(pcm) < 100:
+        return None, 0, "空音频"
+    return pcm, sr, ""
+
+
+def pcm_to_wav(pcm_bytes, sample_rate=32000):
+    """裸 PCM（16bit LE mono）→ WAV 字节。"""
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(int(sample_rate))
+        w.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+def synthesize(cfg, text, emotion=""):
+    """按配置的引擎合成语音。返回 (wav_bytes, err)。
+
+    emotion：情绪名（happy/sad/...）；空则由服务端按文本自动猜。
+    仅 yin1（GPT-SoVITS）引擎支持情绪切换。
+    """
     eng = (cfg or {}).get("engine") or "edge"
     if eng == "voxcpm":
         return voxcpm_tts(
@@ -638,14 +736,83 @@ def synthesize(cfg, text):
         base = max(180, int(cfg.get("timeout", 120) or 120) * 4)
         return gptsovits_tts(
             cfg.get("gpt_url"), text,
-            timeout=max(base, 60 + len(text) * 4))
+            timeout=max(base, 60 + len(text) * 4),
+            emotion=emotion)
     # 默认 edge + rvc
     return tts_rvc(cfg.get("url"), text,
                    timeout=max(120, int(cfg.get("timeout", 120) or 120)))
 
 
+def _stream_and_play(player_obj, cfg, text, emotion=""):
+    """流式合成 + 边收边播。
+
+    做法：把收到的 PCM 分块写成递增的 WAV 文件，每凑够一段就让播放器
+    切到最新的完整 WAV 接着播。比等整句合成完再播，首音快 2~4 秒。
+
+    注意：QMediaPlayer 不支持真流式，这里用「分块落盘 + 顺序播放」近似。
+    每块都要重新 setSource，所以块不能太小（否则播放器反复重载反而卡）。
+    """
+    import threading
+
+    seg_seconds = 1.2          # 每段攒够 1.2 秒就播
+    sr_ref = [32000]
+    pcm_buf = []
+    total_bytes = [0]
+    played_bytes = [0]
+    lock = threading.Lock()
+    done_flag = threading.Event()
+    err_box = []
+
+    seg_path = os.path.join(tempfile.gettempdir(), "dfy_voice_stream.wav")
+
+    def flush_segment(force=False):
+        """把缓冲区里攒够的 PCM 写成 WAV 并交给播放器。"""
+        with lock:
+            need = int(sr_ref[0] * seg_seconds) * 2
+            if not pcm_buf:
+                return
+            avail = sum(len(b) for b in pcm_buf)
+            if not force and avail < need:
+                return
+            data = b"".join(pcm_buf)
+            pcm_buf.clear()
+        if not data:
+            return
+        try:
+            wav = pcm_to_wav(data, sr_ref[0])
+            with open(seg_path, "wb") as f:
+                f.write(wav)
+            played_bytes[0] += len(data)
+            player_obj._play_bytes(wav, cfg.get("volume", 80))
+        except Exception as ex:
+            log("[语音] 流式播放段失败: %s" % ex, logging.WARNING)
+
+    def on_chunk(chunk, sr):
+        sr_ref[0] = sr
+        with lock:
+            pcm_buf.append(chunk)
+            total_bytes[0] += len(chunk)
+        flush_segment(force=False)
+
+    pcm, sr, err = gptsovits_tts_stream(
+        cfg.get("gpt_url"), text,
+        timeout=max(180, int(cfg.get("timeout", 120) or 120) * 4),
+        on_chunk=on_chunk, emotion=emotion)
+
+    if err:
+        # 已经播过一部分就当作成功（不打断），否则记失败
+        if played_bytes[0] == 0:
+            log("[语音] 流式生成失败（静默）：%s" % err)
+        return
+
+    # 收尾：把剩下的播掉
+    flush_segment(force=True)
+    if played_bytes[0] > 0:
+        player_obj._last_ok_ts = time.time()
+        log("[语音] 流式完成 %d 字节 / %d Hz" % (total_bytes[0], sr_ref[0]))
+
+
 class VoicePlayer:
-    """管理播放器（QMediaPlayer 延迟创建，线程安全）。"""
 
     def __init__(self, cfg_getter):
         self._cfg_getter = cfg_getter   # 返回 normalize 后的 voice 配置
@@ -714,7 +881,7 @@ class VoicePlayer:
         return self._player
 
     # ---- 对外 ----
-    def speak(self, text):
+    def speak(self, text, emotion=""):
         """把一句话变成语音播放（网络+播放都在子线程做，绝不卡 UI）。
 
         超长文本会截断（不是拒绝）；被跳过时都记日志，方便排查。
@@ -741,8 +908,13 @@ class VoicePlayer:
 
         import threading
 
+        use_stream = bool(cfg.get("stream")) and cfg.get("engine") == "yin1"
+
         def work():
-            wav, err = synthesize(cfg, text)
+            if use_stream:
+                _stream_and_play(self, cfg, text, emotion=emotion)
+                return
+            wav, err = synthesize(cfg, text, emotion=emotion)
             if err or not wav:
                 log("[语音] 生成失败（静默）：%s" % err)
                 return
