@@ -296,17 +296,47 @@ class VisionLookMixin(object):
           - 预处理图片（小选区放大）
           - 非聊天场景做 OCR，结果作为【参考文字】给视觉模型
           - 组装给聊天模型的消息（含上次看屏 + 避免重复的角度）
+
+        分四段：前置校验 → 图片转换 → 启动后台线程 → 线程主体。
         """
         request = request or self._new_look_request()
         if request is None or not self._look_current(request) or request["running"]:
             return False
         request["running"] = True
-        base, key, model = self._vision_cfg()
-        _side, _quality, _timeout = self._vision_limits()
-        _suffix, vis_tokens = self._vision_style_cfg()
+        cfg = self._look_screen_cfg()
         self._look_phase(request, "正在处理选区并识别画面；原菜单可取消。")
 
-        # QImage → PIL.Image（只在内存）
+        holder = self._look_convert_image(image, request)
+        if holder is None:
+            return False
+
+        try:
+            self._app_runtime['threading'].Thread(
+                target=lambda: self._look_screen_worker(request, holder, cfg),
+                daemon=True).start()
+            return True
+        except Exception:
+            holder["pil"] = None
+            self._look_request = None
+            self.say_main("看屏任务启动失败；请重试。")
+            return False
+
+    def _look_screen_cfg(self):
+        """一次性取齐本次看屏需要的配置。"""
+        base, key, model = self._vision_cfg()
+        _side, _quality, timeout = self._vision_limits()
+        _suffix, vis_tokens = self._vision_style_cfg()
+        # 用户自定义视觉提示词（空则 None，交给场景提示词）
+        _rule = (self.cfg.get("look_screen") or {}).get("vision_system") or ""
+        override = None
+        if _rule.strip() and not self._app_runtime['is_default_vision_system'](_rule):
+            override = _rule.strip()
+        return {"base": base, "key": key, "model": model,
+                "timeout": timeout, "vis_tokens": vis_tokens,
+                "override": override}
+
+    def _look_convert_image(self, image, request):
+        """QImage → PIL.Image（只在内存）。失败返回 None 并提示用户。"""
         holder = {"pil": None, "fg": getattr(self, "_look_fg_info", ("", "")),
                   "shot_path": ""}
         try:
@@ -315,28 +345,77 @@ class VisionLookMixin(object):
             image.save(buf, "PNG")          # 无损转出，后面由 SV 统一压 JPEG
             raw_png = bytes(buf.data())
             buf.close()
-            image = None
             from PIL import Image as _PILImage
-            holder["pil"] = _PILImage.open(self._app_runtime['io'].BytesIO(raw_png)).convert("RGB")
+            holder["pil"] = _PILImage.open(
+                self._app_runtime['io'].BytesIO(raw_png)).convert("RGB")
             # 缓存与可选截图保存延后到主线程接受结果，取消不能留下本次结果。
+            return holder
         except Exception as ex:
             self._app_runtime['log']("[看看屏幕] 图片转换失败: %s: %s"
                 % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
             self.say_main("截图处理失败了呢……")
             self._look_request = None
-            return False
+            return None
 
-        # 用户自定义视觉提示词（空则 None，交给场景提示词）
-        _rule = (self.cfg.get("look_screen") or {}).get("vision_system") or ""
-        _override = None
-        if _rule.strip() and not self._app_runtime['is_default_vision_system'](_rule):
-            _override = _rule.strip()
+    def _look_screen_worker(self, request, holder, cfg):
+        """后台线程主体：调 analyze_screen → 交聊天模型。"""
+        try:
+            pil = holder["pil"]
+            fg = holder["fg"]
+            if pil is None:
+                return
+            if request["cancel"].is_set():
+                return
+            vision_call = self._make_vision_call(request, cfg)
+            chat_msg, scene, state = self._app_runtime['SV'].analyze_screen(
+                pil, fg, self._screen_memory, vision_call,
+                is_selection=True,
+                vision_system_override=cfg["override"])
+            if request["cancel"].is_set():
+                return
+            self._app_runtime['log']("[看看屏幕] 场景=%s 状态=%s"
+                                     % (scene, (state or "")[:30]))
+            if not chat_msg:
+                self._look_report_empty(request, scene, state)
+                return
+            self._look_screen_to_chat_desc(
+                chat_msg, scene, state,
+                request=request, pil=pil)
+        except Exception as ex:
+            if request["cancel"].is_set():
+                return
+            self._app_runtime['log']("[看看屏幕] analyze_screen 失败: %s: %s"
+                % (type(ex).__name__, self._app_runtime['mask_secrets'](str(ex))),
+                self._app_runtime['logging'].WARNING)
+            self._look_event.emit((request, "error",
+                                   "画面识别失败；请检查视觉服务后重试。"))
+        finally:
+            holder["pil"] = None
+            self._look_event.emit((request, "ended", None))
+
+    def _look_report_empty(self, request, scene, state):
+        """区分两种空消息：去重跳过（正常）vs 真没识别出（要提示重试）。"""
+        #   ① 去重跳过 —— analyze_screen 返回 ("", "", 原因)，
+        #      这是正常行为（同一屏不必重复看），不该报错
+        #   ② 真的没识别出东西 —— 才提示用户重试
+        if not scene and state:
+            self._app_runtime['log']("[看看屏幕] 跳过：%s" % state)
+            self._look_event.emit((request, "skipped", state))
+        else:
+            self._look_event.emit((request, "error",
+                                   "未得到画面识别结果；请重新框选。"))
+
+    def _make_vision_call(self, request, cfg):
+        """构造视觉请求函数（OpenAI 兼容 messages → 字符串）。temperature=0.2。"""
+        base, key = cfg["base"], cfg["key"]
+        model, timeout = cfg["model"], cfg["timeout"]
+        vis_tokens = cfg["vis_tokens"]
 
         def vision_call(messages):
-            """视觉请求（OpenAI 兼容 messages），返回字符串。temperature=0.2。"""
             if request["cancel"].is_set():
                 raise InterruptedError("看屏已取消")
-            self._look_event.emit((request, "phase", "正在请求视觉识别；原菜单可取消。"))
+            self._look_event.emit(
+                (request, "phase", "正在请求视觉识别；原菜单可取消。"))
             payload = {
                 "model": model,
                 "messages": messages,
@@ -348,81 +427,43 @@ class VisionLookMixin(object):
                 self._app_runtime['vision_join'](base, "chat/completions"),
                 headers={"Authorization": "Bearer " + key,
                          "Content-Type": "application/json"},
-                json=payload, timeout=_timeout)
+                json=payload, timeout=timeout)
             if request["cancel"].is_set():
                 raise InterruptedError("看屏已取消")
             if r.status_code != 200:
-                raise RuntimeError(self._app_runtime['_http_error_message'](r.status_code, r.text,
-                                                      kind="vision"))
+                raise RuntimeError(
+                    self._app_runtime['_http_error_message'](
+                        r.status_code, r.text, kind="vision"))
             d = r.json()
             ch = (d.get("choices") or [{}])[0]
             msg = ch.get("message") or {}
             txt = (msg.get("content") or "").strip()
             if not txt and ch.get("finish_reason") == "length":
                 # token 不够，加大重试一次
-                payload["max_tokens"] = min(self._app_runtime['VISION_TOKENS_MAX'], vis_tokens * 2)
-                if request["cancel"].is_set():
-                    raise InterruptedError("看屏已取消")
-                r2 = self._app_runtime['requests'].post(
-                    self._app_runtime['vision_join'](base, "chat/completions"),
-                    headers={"Authorization": "Bearer " + key,
-                             "Content-Type": "application/json"},
-                    json=payload, timeout=_timeout)
-                if request["cancel"].is_set():
-                    raise InterruptedError("看屏已取消")
-                if r2.status_code == 200:
-                    m2 = (r2.json().get("choices") or [{}])[0].get("message") or {}
-                    txt = (m2.get("content") or "").strip()
+                txt = self._vision_retry_bigger(
+                    request, payload, base, key, timeout, vis_tokens)
             if not txt:
                 reason = (msg.get("reasoning_content") or "").strip()
                 if reason:
                     txt = reason.split(chr(10))[-1].strip()[:80]
             return txt
 
-        def run():
-            try:
-                pil = holder["pil"]
-                fg = holder["fg"]
-                if pil is None:
-                    return
-                if request["cancel"].is_set():
-                    return
-                chat_msg, scene, state = self._app_runtime['SV'].analyze_screen(
-                    pil, fg, self._screen_memory, vision_call,
-                    is_selection=True,
-                    vision_system_override=_override)
-                if request["cancel"].is_set():
-                    return
-                self._app_runtime['log']("[看看屏幕] 场景=%s 状态=%s" % (scene, (state or "")[:30]))
-                if not chat_msg:
-                    # 区分两种空消息：
-                    #   ① 去重跳过 —— analyze_screen 返回 ("", "", 原因)，
-                    #      这是正常行为（同一屏不必重复看），不该报错
-                    #   ② 真的没识别出东西 —— 才提示用户重试
-                    if not scene and state:
-                        self._app_runtime['log']("[看看屏幕] 跳过：%s" % state)
-                        self._look_event.emit((request, "skipped", state))
-                    else:
-                        self._look_event.emit((request, "error", "未得到画面识别结果；请重新框选。"))
-                    return
-                self._look_screen_to_chat_desc(
-                    chat_msg, scene, state,
-                    request=request, pil=pil)
-            except Exception as ex:
-                if request["cancel"].is_set():
-                    return
-                self._app_runtime['log']("[看看屏幕] analyze_screen 失败: %s: %s"
-                    % (type(ex).__name__, self._app_runtime['mask_secrets'](str(ex))), self._app_runtime['logging'].WARNING)
-                self._look_event.emit((request, "error", "画面识别失败；请检查视觉服务后重试。"))
-            finally:
-                holder["pil"] = None
-                self._look_event.emit((request, "ended", None))
+        return vision_call
 
-        try:
-            self._app_runtime['threading'].Thread(target=run, daemon=True).start()
-            return True
-        except Exception:
-            holder["pil"] = None
-            self._look_request = None
-            self.say_main("看屏任务启动失败；请重试。")
-            return False
+    def _vision_retry_bigger(self, request, payload, base, key, timeout, vis_tokens):
+        """finish_reason=length 时加大 max_tokens 重试一次。"""
+        payload["max_tokens"] = min(
+            self._app_runtime['VISION_TOKENS_MAX'], vis_tokens * 2)
+        if request["cancel"].is_set():
+            raise InterruptedError("看屏已取消")
+        r2 = self._app_runtime['requests'].post(
+            self._app_runtime['vision_join'](base, "chat/completions"),
+            headers={"Authorization": "Bearer " + key,
+                     "Content-Type": "application/json"},
+            json=payload, timeout=timeout)
+        if request["cancel"].is_set():
+            raise InterruptedError("看屏已取消")
+        if r2.status_code == 200:
+            m2 = (r2.json().get("choices") or [{}])[0].get("message") or {}
+            return (m2.get("content") or "").strip()
+        return ""
