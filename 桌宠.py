@@ -408,6 +408,21 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         self._app_runtime = globals()
         self.cfg, migrated = load_config_safe()
         super().__init__()
+        self._init_services()
+        self._init_state_domains()
+        self._init_screen_memory()
+        self._init_migrations()
+        self._init_look_signals()
+        self._init_voice_player()
+        self._init_proactive_state()
+        self._init_misc_state()
+        self._init_pets(migrated)
+        self._init_timers()
+        self._init_tray_and_services()
+        self._init_island()
+
+    def _init_services(self):
+        """持有状态与协作对象（todo / 提醒状态 / 聊天历史 / 配置事务 / 余额 / 语音）。"""
         self.state = AppState(self)
         self._todo_commands = TodoCommands(self)
         self._reminder_status_reader = ReminderStatusReader(self)
@@ -416,10 +431,15 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         self._balance_coordinator = BalanceCoordinator(
             self, lambda *args, **kwargs: BalanceWorker(*args, **kwargs))
         self._voice_coordinator = VoiceCoordinator(self, lambda: VOICE, APP_DIR)
-        # 旧信号暂留给未迁移代码；统一在这里转成分领域只读快照。
+
+    def _init_state_domains(self):
+        """旧信号转成分领域只读快照。"""
         self.reminder_state_changed.connect(self._publish_reminder_domains)
         self.pet_state_changed.connect(self._publish_pet_state)
         self.pets = []
+
+    def _init_screen_memory(self):
+        """看屏记忆（放用户数据目录，不放项目目录）+ OCR 后台预热。"""
         # 看屏记忆（放用户数据目录，不放项目目录）
         try:
             self._screen_memory = SV.ScreenMemory(
@@ -439,6 +459,8 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
             log("[看看屏幕] OCR 预热失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
 
+    def _init_migrations(self):
+        """旧配置迁移 + 清除过期的默认规则副本。"""
         # 旧配置迁移（一次性写入 chat_base / chat_model，运行时不再回落）
         try:
             self._migrate_chat_cfg()
@@ -448,8 +470,11 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         try:
             self._purge_default_vision_system()
         except Exception as ex:
-            log("[视觉] 清除默认规则副本失败: %s: %s" % (type(ex).__name__, ex), logging.WARNING)
-        # 看看屏幕结果回主线程写聊天（worker 线程只 emit）
+            log("[视觉] 清除默认规则副本失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+
+    def _init_look_signals(self):
+        """看看屏幕结果回主线程写聊天（worker 线程只 emit）。"""
         self.look_to_chat.connect(self._on_look_to_chat)
         self._look_event.connect(self._on_look_event)
         self._look_request = None
@@ -458,7 +483,8 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         self.weather_done.connect(self._on_weather_done)
         self.pro_active_say.connect(self._on_proactive_say)
 
-        # 语音播放器（外部 RVC 服务，未启用时不请求）
+    def _init_voice_player(self):
+        """语音播放器（外部 RVC 服务，未启用时不请求）+ 后端自检。"""
         try:
             self._voice_player = VOICE.VoicePlayer(self.voice_cfg)
             # 启动自检：QtMultimedia 是否可用、找到哪些后端插件
@@ -474,7 +500,10 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         except Exception as ex:
             log("[语音] 初始化失败: %s: %s" % (type(ex).__name__, ex),
                 logging.WARNING)
-            self._voice_player = None        # 气泡点击 → 主动搭话反馈（在 PetWindow 里判断是否点中气泡）
+            self._voice_player = None
+
+    def _init_proactive_state(self):
+        """主动搭话 + 主动关心引擎 + 提醒节流状态。"""
         self.main_pet = None
         self.chat_window = None
         self.memory_dialog = None
@@ -483,7 +512,6 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         self._install_remind_key_filter()
         self._chat_paused = False
         self._capture_hidden = False
-        # 主动陪伴状态
         # ---- 主动搭话 ----
         self._pro_tracker = PRO.StateTracker()
         self._pro_inside = False
@@ -496,7 +524,8 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         except Exception as ex:
             log("[主动] 初始化状态失败: %s: %s" % (type(ex).__name__, ex),
                 logging.WARNING)
-            self._pro_state = PRO.RuntimeState(os.path.join(APP_DIR, "_pro_tmp.json"))
+            self._pro_state = PRO.RuntimeState(
+                os.path.join(APP_DIR, "_pro_tmp.json"))
         # 主动关心引擎（阶段①：冷却/上限/优先级/互斥）
         try:
             self._care = CareState(
@@ -520,7 +549,9 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         self._remind_firing = False
         self._remind_spacing_pet = None
         self._remind_gap_until = 0.0
-        # 余额查询 / 时节特效状态
+
+    def _init_misc_state(self):
+        """余额 / 工作态 / 特效 / 托盘图标 / 记忆 / 睡眠整合 / 日记。"""
         self.balance_workers = []      # 同时查询多个服务商
         self._balance_results = {}     # provider -> (ok, amount/meta/err)
         self._balance_pending = 0
@@ -543,7 +574,8 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         except Exception:
             pass
 
-        # 日记（自动写）：启动补写昨天，跨天写当天；清理每天最多一次。失败只记日志，不影响启动
+        # 日记（自动写）：启动补写昨天，跨天写当天；清理每天最多一次。
+        # 失败只记日志，不影响启动
         try:
             self._diary = DIARY.Diary(APP_DIR)
         except Exception as _dex:
@@ -558,6 +590,8 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         self._diary_timer.start(30 * 60 * 1000)          # 半小时看一次日期是否变了
         QTimer.singleShot(4000, self._diary_tick)        # 启动补写（挪后 4s，不拖慢启动）
 
+    def _init_pets(self, migrated):
+        """配置迁移落盘 + 创建全部宠物窗口 + 选主宠。"""
         if migrated:
             self.save_cfg()
 
@@ -567,6 +601,8 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
             self.pets.append(w)
         self.main_pet = self.get_pet("main") or self.pets[0]
 
+    def _init_timers(self):
+        """提醒 / 主动搭话 / 主动看屏 / 自省 / 节日 / 截屏 / 特效 七组定时器。"""
         # 提醒（功能关闭时定时器不启动，不占资源）
         self._reset_reminder_clock()
         self._rem_timer = QTimer()
@@ -610,9 +646,6 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         if self.is_enabled("capture_hide"):
             self._capture_timer.start(450)
 
-        # 托盘
-        # 余额：已移除自动查询与轮询，只在用户点「立即查询」时联网。
-
         # 时节特效：启动按日期触发一次，之后每 10 分钟看一次（带冷却）
         self._fx_timer = QTimer()
         self._fx_timer.timeout.connect(self._fx_auto_tick)
@@ -620,6 +653,8 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
             QTimer.singleShot(1500, self._fx_startup_say)
             self._fx_timer.start(10 * 60 * 1000)
 
+    def _init_tray_and_services(self):
+        """托盘 + 本地取字服务 + 天气服务。"""
         self.tray = QSystemTrayIcon(self.icon)
         self.tray.setContextMenu(self.build_tray_menu())
         self.tray.activated.connect(self._on_tray_activated)
@@ -635,6 +670,9 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         self._weather_service = WeatherService(APP_DIR, self, TEST_MODE)
         QApplication.instance().aboutToQuit.connect(self._weather_service.stop)
         self._weather_service.changed.connect(self._publish_weather_state)
+
+    def _init_island(self):
+        """发布初始状态快照 + 建灵动岛。"""
         self._publish_pet_state()
         self._publish_reminder_domains()
         self._publish_weather_state()
