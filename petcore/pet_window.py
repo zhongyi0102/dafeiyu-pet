@@ -110,9 +110,23 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         # 提醒气泡期间需要接键盘（Enter = 知道了），因此允许获取焦点
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setWindowTitle("大肥鱼桌宠" if self.pet_id == "main" else "大肥鱼桌宠-%s" % self.pet_id)
+        self.setWindowTitle("大肥鱼桌宠" if self.pet_id == "main"
+                            else "大肥鱼桌宠-%s" % self.pet_id)
 
-        # 精灵加载
+        self._load_sprites()
+        self._init_anim_state()
+        self._init_physics_state()
+        self._init_frame_state()
+        self._init_turn_state()
+        self._init_schedule_state()
+        self._init_fx_and_bubble_state()
+        self._init_remind_state()
+        self._init_interaction_state()
+        self._init_timers()
+        self._place_initial(initially_hidden)
+
+    def _load_sprites(self):
+        """按尺寸档位加载三视图精灵，并算窗口尺寸。"""
         self.sprites = {}
         for label, mult in SIZE_LEVELS.items():
             h = int(340 * mult)
@@ -127,10 +141,13 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
 
         self.cur_h = int(340 * self.pet["size"])
         self.win_mx = int(self.cur_h * 0.062) + 6
-        self.win_w = max(p.width() for k, p in self.sprites.items() if k[1] == self.cur_h) + self.win_mx * 2
-        self.setFixedSize(self.win_w, self.cur_h + self._bubble_area_h() + MARGIN * 2 + 10)
+        self.win_w = max(p.width() for k, p in self.sprites.items()
+                         if k[1] == self.cur_h) + self.win_mx * 2
+        self.setFixedSize(self.win_w, self.cur_h + self._bubble_area_h()
+                          + MARGIN * 2 + 10)
 
-        # 状态
+    def _init_anim_state(self):
+        """移动 / 朝向 / 动作 / 动画链状态。"""
         self.mode = self.pet["mode"] if self.pet["mode"] in VALID_MODES else "wander"
         self.dir = "down"
         self.facing = 1
@@ -154,7 +171,9 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         self._squash_pending = False
         self._sys_anim_cache = None
         self.last_click_action = None
-        # 物理状态：拖拽弹簧 / 甩抛体 / 速度采样 / 形变弹簧
+
+    def _init_physics_state(self):
+        """物理状态：拖拽弹簧 / 甩抛体 / 速度采样 / 形变弹簧 / 撞飞。"""
         self.body = PhysicsBody(0, 0)
         self.spring = SpringFollower()
         self.tracker = VelocityTracker()
@@ -164,7 +183,9 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         # 撞飞彩蛋：头部跟随速度方向旋转
         self._smash_spin = 0.0
         self._smash_until = 0.0
-        # 帧序列动画状态
+
+    def _init_frame_state(self):
+        """帧序列动画状态。"""
         self._frame_action = None
         self._frame_index = 0
         self._frame_elapsed = 0.0
@@ -173,7 +194,9 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         self._frame_hold = True
         self._cam_ref_cache = {}
         self._camera_fix = True      # 镜头推近补偿（素材带特写时按比例缩小）
-        # 转身过程状态
+
+    def _init_turn_state(self):
+        """转身过程状态。"""
         self._turn_t = 0.0
         self._turn_total = 0.0
         self._turn_target_dir = self.dir if hasattr(self, "dir") else "down"
@@ -182,7 +205,9 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         self._turn_w_comp = 1.0
         self._turn_frame_action = None
         self._turn_frame_mirror = False
-        # 待机调度状态
+
+    def _init_schedule_state(self):
+        """待机调度状态：tier / 动作历史 / 连招。"""
         self._tier_last = {}          # tier -> 上次出现的时间(秒)
         self._action_last = {}        # 动作 -> 上次播放时间(秒)
         self._action_history = []     # 最近播放的动作（调试用，最多 20 条）
@@ -191,7 +216,9 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         self._combo = None            # 正在播放的连招
         self._combo_step = 0
         self._combo_t = 0.0
-        # 时节特效（该宠物自己屏幕上叠加绘制）
+
+    def _init_fx_and_bubble_state(self):
+        """时节特效 + 普通气泡 + 短回话锁。"""
         self._fx = None
         self.bubble_text = ""
         self.bubble_until = 0
@@ -199,7 +226,9 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         self._short_line_lock_until = 0.0
         # 回位期间禁止转身台词，避免盖掉短回话
         self._suppress_turn_lines = False
-        # 提醒气泡状态（加大版，带图标和按钮）
+
+    def _init_remind_state(self):
+        """提醒气泡 + 提醒走动 + 出现/淡出动画状态。"""
         self.remind_text = ""
         self.remind_icon = ""
         self.remind_kind = ""
@@ -224,6 +253,9 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         # 气泡显示时临时扩宽窗口（0 = 未扩宽）
         self._remind_widen_orig = 0
         self._remind_widen_h = 0
+
+    def _init_interaction_state(self):
+        """气泡文本 / 拖拽 / 触摸手势状态。"""
         self.bubble_inner = False
         self.last_speak_tick = 0
         self.t = 0
@@ -242,7 +274,8 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         self._poke_pending = False
         self._touch_cd = 0.0
 
-        # 面板
+    def _init_timers(self):
+        """面板 + 四个定时器 + 字体。"""
         self.food_panel = FoodPanel(self.on_food)
         # 单击延迟判定（等双击）：单击=回嘴，双击=喂食
         self._click_timer = QTimer(self)
@@ -266,6 +299,8 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         self.remind_font = QFont("Microsoft YaHei UI", 0)
         self.remind_font.setPixelSize(int(15 * REMIND_BUBBLE_SCALE))
 
+    def _place_initial(self, initially_hidden):
+        """首次定位 + 按配置显示 + 吸附屏内 + 穿透。"""
         x, y = self.pet.get("x"), self.pet.get("y")
         if x is None or y is None:
             screen = QApplication.primaryScreen().availableGeometry()
@@ -275,7 +310,7 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         if self.pet.get("display", True) and not TEST_MODE and not initially_hidden:
             self.show()
         self.snap_into_screen()
-        if app.cfg.get("passthrough", False):
+        if self.app.cfg.get("passthrough", False):
             self._apply_passthrough(True)
 
     # ---------- 时节特效 ----------
