@@ -2099,21 +2099,44 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         return self.REMIND_THEMES.get(k, self.REMIND_THEMES["_neutral"])
 
     def _paint_remind_bubble(self, p):
-        """画提醒气泡：主题色卡片 + 左侧圆形图标 + 标题/正文/按钮行。"""
+        """画提醒气泡：主题色卡片 + 左侧圆形图标 + 标题/正文/按钮行。
+
+        分六段：几何与配色 → 变换/投影/卡片/尾巴 → 图标 → 文字 → 按钮 →
+        计数。绘制顺序与拆分前逐行一致（后画的盖住先画的）。
+        """
         if not self._remind_active():
             return
-        bubble, r1, r2, lines, line_h, title_h, r3 = self._remind_rects()
-        pad = 12.0
-        gap = 10.0
-        icon_d = REMIND_ICON_DIAMETER
-        kind = self.remind_kind or "water"
+        g = self._remind_geom()
+        self._paint_remind_card(p, g)
+        self._paint_remind_icon(p, g)
+        self._paint_remind_text(p, g)
+        self._paint_remind_buttons(p, g)
+        self._paint_remind_count(p, g)
 
-        # ---- 主题配色 ----
+    def _remind_geom(self):
+        """算出这一帧提醒气泡的几何与配色，打包成 dict 供各绘制段使用。"""
+        bubble, r1, r2, lines, line_h, title_h, r3 = self._remind_rects()
+        kind = self.remind_kind or "water"
         (bg_top, bg_bot, border, title_fg,
          pri_bg, pri_bd, pri_fg) = self._remind_theme()
-        fg = QColor(70, 74, 82)                 # 正文深灰
-        sub_fg = QColor(150, 152, 158)
-        shadow = QColor(90, 90, 100, 34)
+        return {
+            "bubble": bubble, "r1": r1, "r2": r2, "r3": r3,
+            "lines": lines, "line_h": line_h, "title_h": title_h,
+            "kind": kind,
+            "pad": 12.0, "gap": 10.0, "icon_d": REMIND_ICON_DIAMETER,
+            "bg_top": bg_top, "bg_bot": bg_bot, "border": border,
+            "title_fg": title_fg, "pri_bg": pri_bg, "pri_bd": pri_bd,
+            "pri_fg": pri_fg,
+            "fg": QColor(70, 74, 82),               # 正文深灰
+            "sub_fg": QColor(150, 152, 158),
+            "shadow": QColor(90, 90, 100, 34),
+        }
+
+    def _paint_remind_card(self, p, g):
+        """变换 / 投影 / 卡片 / 尾巴（同时把画布变换 push 进栈）。"""
+        bubble = g["bubble"]
+        bg_top, bg_bot, border = g["bg_top"], g["bg_bot"], g["border"]
+        shadow = g["shadow"]
 
         # ---- 出现动画（150ms 从尾巴缩放）+ 淡出（150ms）----
         scale = self._remind_pop_scale()
@@ -2162,7 +2185,9 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         p.drawLine(QPointF(tail_cx - 9, tail_y), QPointF(tail_cx, tail_y + 11))
         p.drawLine(QPointF(tail_cx + 9, tail_y), QPointF(tail_cx, tail_y + 11))
 
-        # ---- 左侧圆形图标（气泡内部、垂直居中，绝不越界）----
+    def _paint_remind_icon(self, p, g):
+        """左侧圆形图标（气泡内部、垂直居中，绝不越界）。"""
+        bubble, pad, icon_d, kind = g["bubble"], g["pad"], g["icon_d"], g["kind"]
         content_h = bubble.height() - pad * 2
         icon_cy = bubble.top() + pad + content_h / 2.0
         icon_cx = bubble.left() + pad + icon_d / 2.0
@@ -2179,34 +2204,41 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         p.setPen(QColor(255, 255, 255))
         p.drawText(circle, Qt.AlignmentFlag.AlignCenter, emoji)
 
-        # ---- 右侧：标题（14px 加粗主题色）----
+    def _paint_remind_text(self, p, g):
+        """右侧标题（14px 加粗主题色）+ 正文（13px 深灰，不限行数）。"""
+        bubble, pad, gap = g["bubble"], g["pad"], g["gap"]
+        icon_d, title_h, lines = g["icon_d"], g["title_h"], g["lines"]
+        line_h, kind = g["line_h"], g["kind"]
+
         text_x = bubble.left() + pad + icon_d + gap
         text_w = bubble.right() - pad - text_x
         title = REMIND_TITLES.get(kind, REMIND_TITLES["water"])
         if getattr(self, "remind_test", False):
             title = "测试 · " + title
         p.setFont(getattr(self, "_remind_title_font", self.remind_font))
-        p.setPen(title_fg)
+        p.setPen(g["title_fg"])
         p.drawText(QRectF(text_x, bubble.top() + pad, text_w, title_h),
                    int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                    title)
 
-        # ---- 右侧：正文（13px 深灰，不限行数，绝不截断）----
         body_y = bubble.top() + pad + title_h + 4
         p.setFont(getattr(self, "_remind_body_font", self.remind_font))
-        p.setPen(fg)
+        p.setPen(g["fg"])
         for i, line in enumerate(lines):
             p.drawText(QRectF(text_x, body_y + i * line_h, text_w, line_h),
                        int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                        line)
 
-        # ---- 按钮（等宽等高；主实心 / 次描边；内边距 ≥8px）----
+    def _paint_remind_buttons(self, p, g):
+        """按钮行（等宽等高；主实心 / 次描边；内边距 ≥8px）。"""
+        border, title_fg = g["border"], g["title_fg"]
+        pri_bg, pri_bd, pri_fg = g["pri_bg"], g["pri_bd"], g["pri_fg"]
         btn_font = QFont(self.remind_font)
         btn_font.setPixelSize(12)
         label1, label2, label3 = self._remind_button_labels
-        btns = [(r1, label1, True), (r2, label2, False)]
-        if r3 is not None:
-            btns.append((r3, label3, False))
+        btns = [(g["r1"], label1, True), (g["r2"], label2, False)]
+        if g["r3"] is not None:
+            btns.append((g["r3"], label3, False))
         for rect, label, primary in btns:
             if primary:
                 bg, bd, tf2 = pri_bg, pri_bd, pri_fg
@@ -2223,13 +2255,15 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
             p.setPen(tf2)
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
 
-        # ---- 计数：按钮行右侧灰字 ----
+    def _paint_remind_count(self, p, g):
+        """计数（按钮行右侧灰字）+ 收尾：恢复画布、记下按钮命中区。"""
+        bubble, pad, r2, r3 = g["bubble"], g["pad"], g["r2"], g["r3"]
         cnt = self._remind_count_text()
         if cnt:
             cf = QFont(self.remind_font)
             cf.setPixelSize(max(9, int(self.remind_font.pixelSize() * 0.70)))
             p.setFont(cf)
-            p.setPen(sub_fg)
+            p.setPen(g["sub_fg"])
             _last = r3 if r3 is not None else r2
             cnt_rect = QRectF(_last.right() + 6, _last.top(),
                               bubble.right() - pad - _last.right() - 6,
@@ -2237,7 +2271,7 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
             p.drawText(cnt_rect, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), cnt)
 
         p.restore()
-        self._remind_btn_rects = {"know": r1, "snooze": r2}
+        self._remind_btn_rects = {"know": g["r1"], "snooze": r2}
         if r3 is not None:
             self._remind_btn_rects["mute"] = r3
 
