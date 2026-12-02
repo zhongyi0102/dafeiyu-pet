@@ -241,25 +241,42 @@ class ProactiveSettingsPage:
     # ---------- 主动看屏 ----------
 
     def _build_screen_watch_section(self, lay):
-        """主动看屏：让她自己看一眼你的屏幕。默认关闭。"""
+        """主动看屏 + 她现在的状态。
+
+        控件创建顺序与拆分前逐行一致：
+          ① _build_sw_toggle  开关 + 说明
+          ② _build_sw_mode    感知模式
+          ③ _build_sw_limits  频控四项
+          ④ _build_sw_whitelist 窗口白名单 + 黑名单展示
+          ⑤ _build_sw_status  状态摘要
+          ⑥ _build_mood_panel 她现在的状态（参考信息，非配置项）
+        """
         try:
             cfg = self.app.screen_watch_cfg()
         except Exception:
             cfg = self._settings_runtime['PS'].normalize_cfg(None)
 
         _sec = self._pro_section(lay, "主动看屏", expanded=False)
+        self._build_sw_toggle(_sec, cfg)
+        self._build_sw_mode(_sec, cfg)
+        self._build_sw_limits(_sec, cfg)
+        self._build_sw_whitelist(_sec, cfg)
+        self._build_sw_status(_sec)
+        self._build_mood_panel(lay)
 
-        # 开关
+    def _build_sw_toggle(self, sec, cfg):
+        """① 启用开关 + 说明。"""
         self._sw_enable = self._settings_runtime['QCheckBox']("启用主动看屏")
         self._sw_enable.setChecked(bool(cfg.get("enabled")))
         self._sw_enable.toggled.connect(
             lambda on: self._sw_save({"enabled": bool(on)}))
-        _sec.body_add(self._sw_enable)
-        _sec.body_add(self._sub_hint(
+        sec.body_add(self._sw_enable)
+        sec.body_add(self._sub_hint(
             "默认关闭。开启后她会在你停手时自己看一眼屏幕，"
             "变化够大才说话。会消耗视觉模型 token（每天上限封顶）。"))
 
-        # 感知模式
+    def _build_sw_mode(self, sec, cfg):
+        """② 感知模式：被动 / 主动 / 安静 + 两条说明。"""
         _mrow = self._settings_runtime['QHBoxLayout']()
         _mrow.setSpacing(8)
         _mrow.addWidget(self._settings_runtime['QLabel']("感知模式"))
@@ -274,33 +291,35 @@ class ProactiveSettingsPage:
             lambda _i: self._sw_save({"mode": self._sw_mode.currentData()}))
         _mrow.addWidget(self._sw_mode)
         _mrow.addStretch(1)
-        _sec.body_add_layout(_mrow)
-        _sec.body_add(self._sub_hint(
+        sec.body_add_layout(_mrow)
+        sec.body_add(self._sub_hint(
             "被动：截图先存着，不自动触发（等主动搭话取用）；"
             "主动：检测到变化就自动看并说话；安静：完全不看，只记录历史。"))
         # 视觉模型配置在「视觉」页，这里只做说明，避免用户到处找
-        _sec.body_add(self._sub_hint(
+        sec.body_add(self._sub_hint(
             "看屏用的视觉模型 / Key / 地址取「视觉」页的配置；"
             "这里只管「什么时候看」。"))
 
-        # 频控
+    def _build_sw_limits(self, sec, cfg):
+        """③ 频控四项：冷却 / 每日上限 / 停留门限 / 闲置门限。"""
         self._sw_cool = self._pro_spin_row(
-            _sec, "冷却时间", int(cfg.get("cooldown_sec", 300) // 60), 1, 120, "分钟",
+            sec, "冷却时间", int(cfg.get("cooldown_sec", 300) // 60), 1, 120, "分钟",
             "两次自动看屏之间至少隔多久", "cooldown_sec_min")
         self._sw_daily = self._pro_spin_row(
-            _sec, "每日上限", int(cfg.get("daily_cap", 15)), 1, 100, "次",
+            sec, "每日上限", int(cfg.get("daily_cap", 15)), 1, 100, "次",
             "一天最多自动看几次，跨天自动重置", "daily_cap")
         self._sw_dwell = self._pro_spin_row(
-            _sec, "停留门限", int(cfg.get("dwell_sec", 60)), 5, 600, "秒",
+            sec, "停留门限", int(cfg.get("dwell_sec", 60)), 5, 600, "秒",
             "同一个窗口连续停留多久才看（切窗口太频繁不看）", "dwell_sec")
         self._sw_idle = self._pro_spin_row(
-            _sec, "闲置门限", int(cfg.get("min_idle_sec", 30)), 5, 600, "秒",
+            sec, "闲置门限", int(cfg.get("min_idle_sec", 30)), 5, 600, "秒",
             "你多久没动键鼠才看（正在打字时别打扰）", "min_idle_sec")
-        _sec.body_add(self._sub_hint(
+        sec.body_add(self._sub_hint(
             "注意：以上是「主动看屏」独立的频控，与上方「主动搭话」的"
             "冷却/每日上限互不影响。"))
 
-        # 窗口白名单
+    def _build_sw_whitelist(self, sec, cfg):
+        """④ 窗口白名单输入 + 黑名单只读展示。"""
         _wlrow = self._settings_runtime['QHBoxLayout']()
         _wlrow.setSpacing(8)
         _wlrow.addWidget(self._settings_runtime['QLabel']("只看这些窗口"))
@@ -309,23 +328,25 @@ class ProactiveSettingsPage:
         self._sw_white.setPlaceholderText("留空 = 不限制；例如 code.exe, *bilibili*")
         self._sw_white.editingFinished.connect(self._sw_save_whitelist)
         _wlrow.addWidget(self._sw_white, 1)
-        _sec.body_add_layout(_wlrow)
-        _sec.body_add(self._sub_hint(
+        sec.body_add_layout(_wlrow)
+        sec.body_add(self._sub_hint(
             "逗号分隔。支持通配符 * 和 ?；写「标题:关键词」可只匹配窗口标题。"))
 
         # 黑名单（只读展示，敏感词不建议用户改掉）
         _bl = cfg.get("blacklist") or []
         if _bl:
-            _sec.body_add(self._sub_hint(
+            sec.body_add(self._sub_hint(
                 "已自动跳过这些窗口：" + "、".join(str(x) for x in _bl[:8])))
 
-        # 状态摘要
+    def _build_sw_status(self, sec):
+        """⑤ 状态摘要行。"""
         self._sw_status = self._settings_runtime['QLabel']("")
         self._sw_status.setStyleSheet(ui_style.HINT)
-        _sec.body_add(self._sw_status)
+        sec.body_add(self._sw_status)
         self._sw_refresh_status()
 
-        # ================= 她现在的状态（放最后：参考信息，非配置项） =================
+    def _build_mood_panel(self, lay):
+        """⑥ 她现在的状态（放最后：参考信息，非配置项）。"""
         self._pro_line(lay)
         _msec = self._pro_section(lay, "她现在的状态", expanded=False)
         _msec.body_add(self._sub_hint("仅展示当前状态，不可修改。"))
