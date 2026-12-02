@@ -8,10 +8,27 @@
 class ProactiveSettingsPage:
 
     def _build_proactive_page(self, lay):
+        """主动搭话设置页。
+
+        按职责分六段，控件创建顺序与拆分前逐行一致：
+          ① _build_pro_top      开关 + 状态摘要
+          ② _build_pro_sessions 工作时间段
+          ③ _build_pro_freq     触发与频率（含降频/静默/驱动权重）
+          ④ _build_pro_content  内容标签页（提示词 / 欢迎语）
+          ⑤ _build_pro_privacy  隐私与过滤
+          ⑥ _build_pro_test     测试区 + 状态刷新 + 主动看屏
+        """
         self._title(lay, "主动搭话")
         cfg = self.app.proactive_cfg()
+        self._build_pro_top(lay, cfg)
+        self._build_pro_sessions(lay, cfg)
+        self._build_pro_freq(lay, cfg)
+        self._build_pro_content(lay, cfg)
+        self._build_pro_privacy(lay, cfg)
+        self._build_pro_test(lay, cfg)
 
-        # ================= 顶部：开关 + 状态摘要 =================
+    def _build_pro_top(self, lay, cfg):
+        """① 顶部：开关 + 状态摘要。"""
         _top = self._settings_runtime['QHBoxLayout']()
         _top.setSpacing(10)
         self._pro_enable_box = self._settings_runtime['QCheckBox']("启用主动搭话")
@@ -28,7 +45,8 @@ class ProactiveSettingsPage:
             "工作时间段内发现你发呆，宠物会主动说一句。"
             "关闭后不检测、不调用模型"))
 
-        # ================= 工作时间段 =================
+    def _build_pro_sessions(self, lay, cfg):
+        """② 工作时间段：多段可加，只在选中星期与时段内检测。"""
         self._pro_line(lay)
         _sec = self._pro_section(lay, "工作时间段", expanded=True)
         self._pro_sessions_host = self._settings_runtime['QWidget']()
@@ -43,7 +61,8 @@ class ProactiveSettingsPage:
         _sec.body_add(self._sub_hint(
             "只在选中的星期、选中的时段内才检测。可加多段。"))
 
-        # ================= 触发与频率 =================
+    def _build_pro_freq(self, lay, cfg):
+        """③ 触发与频率：阈值 / 冷却 / 上限 / 掷骰 / 降频静默 / 驱动权重。"""
         self._pro_line(lay)
         _sec2 = self._pro_section(lay, "触发与频率", expanded=True)
         self._pro_idle, self._pro_away = self._pro_threshold_pair(_sec2, cfg)
@@ -77,13 +96,18 @@ class ProactiveSettingsPage:
         self._pro_drives = self._pro_drives_editor(
             _sec2, cfg.get("drives") or {})
 
-        # ================= 内容（三个标签页）=================
+    def _build_pro_content(self, lay, cfg):
+        """④ 内容：搭话提示词 / 回来打招呼 两个标签页。"""
         self._pro_line(lay)
         _sec3 = self._pro_section(lay, "内容", expanded=False)
         _tabs = self._settings_runtime['QTabWidget']()
         _tabs.setDocumentMode(True)
+        _tabs.addTab(self._build_pro_prompt_tab(cfg), "搭话提示词")
+        _tabs.addTab(self._build_pro_welcome_tab(cfg), "回来打招呼")
+        _sec3.body_add(_tabs)
 
-        # ① 搭话提示词
+    def _build_pro_prompt_tab(self, cfg):
+        """④-1 搭话提示词页。"""
         _p1 = self._settings_runtime['QWidget']()
         _l1 = self._settings_runtime['QVBoxLayout'](_p1)
         _l1.setContentsMargins(8, 8, 8, 8)
@@ -102,9 +126,10 @@ class ProactiveSettingsPage:
         _prow.addStretch(1)
         _l1.addLayout(_prow)
         _l1.addStretch(1)
-        _tabs.addTab(_p1, "搭话提示词")
+        return _p1
 
-        # ② 回来打招呼
+    def _build_pro_welcome_tab(self, cfg):
+        """④-2 回来打招呼页。"""
         _p2 = self._settings_runtime['QWidget']()
         _l2 = self._settings_runtime['QVBoxLayout'](_p2)
         _l2.setContentsMargins(8, 8, 8, 8)
@@ -131,13 +156,14 @@ class ProactiveSettingsPage:
         _wrow.addStretch(1)
         _l2.addLayout(_wrow)
         _l2.addStretch(1)
-        _tabs.addTab(_p2, "回来打招呼")
+        return _p2
 
-        _sec3.body_add(_tabs)
+    def _build_pro_privacy(self, lay, cfg):
+        """⑤ 隐私与过滤（提到顶层）。
 
-        # ================= 隐私与过滤（提到顶层）=================
-        # 从「内容 → 隐私与过滤」标签页提出：窗口标题外发和隐私黑名单
-        # 属于敏感配置，藏在两层折叠里用户很难发现。
+        从「内容 → 隐私与过滤」标签页提出：窗口标题外发和隐私黑名单
+        属于敏感配置，藏在两层折叠里用户很难发现。
+        """
         self._pro_line(lay)
         _sec_priv = self._pro_section(lay, "隐私与过滤", expanded=False)
         _l3 = _sec_priv.body_layout
@@ -160,7 +186,8 @@ class ProactiveSettingsPage:
         _rst.clicked.connect(self._pro_reset_skip)
         _l3.addWidget(_rst)
 
-        # ================= 测试（默认折叠，页面最底）=================
+    def _build_pro_test(self, lay, cfg):
+        """⑥ 测试区（默认折叠）+ 状态刷新 + 主动看屏。"""
         self._pro_line(lay)
         _sec4 = self._pro_section(lay, "测试", expanded=False)
         _sec4.body_add(self._sub_hint(
