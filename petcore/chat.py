@@ -1721,6 +1721,22 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         super().__init__(None)
         global _CHAT_THEME
         self.pet = app
+        self._bind_signals()
+        self.setObjectName("ChatRoot")
+        # 窗口标题跟随宠物显示名（顶栏双击改名后同步）
+        self.setWindowTitle("%s · 聊天" % pet_name_from_cfg(app.cfg))
+        self.setMinimumSize(CHAT_MIN_WIDTH, 460)
+        self._init_state()
+        _CHAT_THEME = chat_detect_theme()
+        self.setStyleSheet(chat_qss(_CHAT_THEME))
+        self._avatar_pix = self._load_avatar()
+        self._avatar_small = self._round_icon(self._avatar_pix, CHAT_AVATAR_SIZE)
+        self._build_layout()
+        self._init_timers()
+        self._after_build()
+
+    def _bind_signals(self):
+        """把跨线程信号接到本窗口的处理函数。"""
         try:
             self._voice_ready.connect(self._on_voice_ready)
             self._cover_ready.connect(self._on_cover_ready)
@@ -1729,10 +1745,9 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             self._cover_progress.connect(self._on_cover_progress)
         except Exception:
             pass
-        self.setObjectName("ChatRoot")
-        # 窗口标题跟随宠物显示名（顶栏双击改名后同步）
-        self.setWindowTitle("%s · 聊天" % pet_name_from_cfg(app.cfg))
-        self.setMinimumSize(CHAT_MIN_WIDTH, 460)
+
+    def _init_state(self):
+        """运行期状态字段：工作线程 / 记忆 / 会话 / 打字节奏 / 滚动 / 多选。"""
         self.worker = None
         self.summary_worker = None
 
@@ -1779,17 +1794,19 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         # 多选批量删除模式（Memoh #1305 的做法）
         self._multi_select = False
 
-        _CHAT_THEME = chat_detect_theme()
-        self.setStyleSheet(chat_qss(_CHAT_THEME))
-
-        self._avatar_pix = self._load_avatar()
-        self._avatar_small = self._round_icon(self._avatar_pix, CHAT_AVATAR_SIZE)
-
+    def _build_layout(self):
+        """整体布局：左栏（会话列表）+ 收起窄条 + 右栏（消息区 + 输入区）。"""
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
+        self._build_sidebar(root)
+        right = self._build_right_pane()
+        # 兼容旧代码里的"生成中禁用"引用（清空按钮已移到设置菜单，这里用动作代替）
+        self.clear_btn = None
+        root.addWidget(right, 1)
 
-        # ===== 左栏：新对话 + 会话列表 + 底部小按钮 =====
+    def _build_sidebar(self, root):
+        """左栏：新对话 + 会话列表 + 底部小按钮 + 收起后的窄条。"""
         self.sidebar = QWidget(self)
         self.sidebar.setObjectName("ChatSidebar")
         _side_w = int(self.pet.cfg.get("chat_sidebar_width",
@@ -1801,6 +1818,19 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         side.setContentsMargins(8, 9, 8, 8)
         side.setSpacing(7)
 
+        self._build_sidebar_head(side)
+        self._build_session_list(side)
+        self._build_sidebar_foot(side)
+        root.addWidget(self.sidebar)
+
+        # 侧栏右边缘拖拽条：拖动调整宽度
+        self.drag_handle = SidebarDragHandle(
+            self.sidebar, self._save_sidebar_width)
+        root.addWidget(self.drag_handle)
+        self._build_sidebar_mini(root)
+
+    def _build_sidebar_head(self, side):
+        """左栏顶部：新对话按钮 + 收起按钮。"""
         head = QHBoxLayout()
         head.setSpacing(4)
         self.new_btn = QPushButton("＋ 新对话")
@@ -1815,6 +1845,8 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         head.addWidget(self.collapse_btn)
         side.addLayout(head)
 
+    def _build_session_list(self, side):
+        """左栏中部：会话列表（右键菜单 + 选中联动）。"""
         self.session_list = QListWidget(self.sidebar)
         self.session_list.setObjectName("SessionList")
         self.session_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -1823,7 +1855,8 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self.session_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         side.addWidget(self.session_list, 1)
 
-        # 底部：一个「设置」文字按钮，菜单里含记忆入口
+    def _build_sidebar_foot(self, side):
+        """左栏底部：「设置」文字按钮 + 下拉菜单（记忆 / 人设 / 参数 / 清空）。"""
         foot = QHBoxLayout()
         foot.setSpacing(6)
         foot.setContentsMargins(4, 6, 4, 4)
@@ -1847,7 +1880,20 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self.settings_menu.addSeparator()
         self.settings_menu.addAction("打开完整设置…",
                                      lambda: self.pet.open_settings())
-        # 菜单阴影（QSS 不支持 box-shadow，用 QGraphicsDropShadowEffect）
+        self._apply_menu_shadow()
+        self.settings_menu.aboutToShow.connect(self._refresh_settings_menu)
+        # 展开时按钮保持高亮：换 objectName，收起后还原
+        self.settings_menu.aboutToShow.connect(
+            lambda: self.settings_btn.setObjectName("SideTextBtnActive"))
+        self.settings_menu.aboutToHide.connect(self._restore_settings_btn_style)
+        # 不用 setMenu 自动弹（会自动溢出窗口），改手动控制位置
+        self.settings_btn.clicked.connect(self._show_settings_menu)
+        foot.addWidget(self.settings_btn, 0)
+        foot.addStretch(1)
+        side.addLayout(foot)
+
+    def _apply_menu_shadow(self):
+        """菜单阴影（QSS 不支持 box-shadow，用 QGraphicsDropShadowEffect）。"""
         try:
             from PySide6.QtWidgets import QGraphicsDropShadowEffect
             from PySide6.QtGui import QColor as _QC
@@ -1859,24 +1905,9 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             self.settings_menu.setGraphicsEffect(_sh)
         except Exception:
             pass
-        self.settings_menu.aboutToShow.connect(self._refresh_settings_menu)
-        # 展开时按钮保持高亮：换 objectName，收起后还原
-        self.settings_menu.aboutToShow.connect(
-            lambda: self.settings_btn.setObjectName("SideTextBtnActive"))
-        self.settings_menu.aboutToHide.connect(self._restore_settings_btn_style)
-        # 不用 setMenu 自动弹（会自动溢出窗口），改手动控制位置
-        self.settings_btn.clicked.connect(self._show_settings_menu)
-        foot.addWidget(self.settings_btn, 0)
-        foot.addStretch(1)
-        side.addLayout(foot)
-        root.addWidget(self.sidebar)
 
-        # 侧栏右边缘拖拽条：拖动调整宽度
-        self.drag_handle = SidebarDragHandle(
-            self.sidebar, self._save_sidebar_width)
-        root.addWidget(self.drag_handle)
-
-        # 收起后的窄条（只留一个展开按钮）
+    def _build_sidebar_mini(self, root):
+        """收起后的窄条（只留一个展开按钮）。"""
         self.sidebar_mini = QWidget(self)
         self.sidebar_mini.setObjectName("ChatSidebarCollapsed")
         self.sidebar_mini.setFixedWidth(CHAT_LEFT_COLLAPSED)
@@ -1892,26 +1923,37 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self.sidebar_mini.hide()
         root.addWidget(self.sidebar_mini)
 
-        # ===== 右栏：消息区 + 输入区 =====
+    def _build_right_pane(self):
+        """右栏：顶栏 + 消息区 + 输入卡片 + 用量行。返回右栏容器。"""
         right = QWidget(self)
         right.setObjectName("ChatRoot")
         rlay = QVBoxLayout(right)
         rlay.setContentsMargins(0, 0, 0, 8)
         rlay.setSpacing(0)
+        self._build_top_bar(right, rlay)
+        _body = self._build_message_area(right, rlay)
+        self._build_input_card(right, rlay)
+        # 允许拖拽文件进窗口
+        self.setAcceptDrops(True)
+        self._build_usage_row(rlay)
+        return right
 
-        # 顶部栏：标题 + 在线状态（标题双击可改名）
+    def _build_top_bar(self, right, rlay):
+        """顶部栏：标题 + 在线状态（标题双击可改名）+ 回复形式开关。"""
         self.top_bar = ChatTopBar(right)
-        self.top_bar.set_name(pet_name_from_cfg(app.cfg))
+        self.top_bar.set_name(pet_name_from_cfg(self.pet.cfg))
         self.top_bar.name_changed.connect(self._on_pet_name_changed)
         # 回复形式开关：初始值来自 voice.chat_voice_reply，切换即保存
         try:
             self.top_bar.set_reply_mode(
-                bool(app.voice_cfg().get("chat_voice_reply")))
+                bool(self.pet.voice_cfg().get("chat_voice_reply")))
         except Exception:
             pass
         self.top_bar.reply_mode_changed.connect(self._on_reply_mode_changed)
         rlay.addWidget(self.top_bar)
 
+    def _build_message_area(self, right, rlay):
+        """消息区：滚动容器 + 气泡布局 + 回到底部按钮 + 空态 + 加载更早。"""
         # 消息区容器（保留原有内边距）
         _body = QWidget(right)
         _bd = QVBoxLayout(_body)
@@ -1945,7 +1987,10 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self.load_more_btn = QPushButton("加载更早消息")
         self.load_more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.load_more_btn.clicked.connect(self._load_earlier)
+        return _body
 
+    def _build_input_card(self, right, rlay):
+        """输入区：输入框 + 附件条 + 加号/模型/发送工具行。"""
         # 输入框：2 行起，随内容增高，最多 6 行
         self.input = QTextEdit(right)
         self.input.setObjectName("ChatInput")
@@ -1968,6 +2013,24 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self.attach_bar.hide()
         rlay.addWidget(self.attach_bar)
 
+        self._build_input_tool_row()
+
+        self.input_card = QFrame()
+        self.input_card.setObjectName("InputCard")
+        self.input_card.setProperty("focused", "false")   # 默认灰边，聚焦才蓝
+        _card = QVBoxLayout(self.input_card)
+        # P1-3：内边距用 SPACE Token（12 / 8 / 10 / 6，与原值一致）
+        _card.setContentsMargins(SPACE[3], SPACE[2], SPACE[2] + SPACE[0.5],
+                                 SPACE[1] + SPACE[0.5])
+        _card.setSpacing(SPACE[1])
+        _card.addWidget(self.attach_bar)
+        _card.addLayout(self._inrow)
+        _card.addLayout(self._botrow)
+        rlay.addWidget(self.input_card)
+        self._refresh_model_label()
+
+    def _build_input_tool_row(self):
+        """输入区工具行：加号 / 模型信息 / 发送。"""
         # 输入区卡片：附件条 + [加号 | 输入框 | 发送] 一行
         # 方案 A：加号嵌进输入框左侧，不再单独占一行
         self.attach_btn = QPushButton("+")
@@ -1984,44 +2047,28 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self.send_btn.clicked.connect(self._on_send_clicked)
 
         # ---- 第一行：输入框（全宽，DSH 结构）----
-        _inrow = QHBoxLayout()
-        _inrow.setSpacing(0)
-        _inrow.setContentsMargins(2, 0, 2, 0)
-        _inrow.addWidget(self.input, 1)
+        self._inrow = QHBoxLayout()
+        self._inrow.setSpacing(0)
+        self._inrow.setContentsMargins(2, 0, 2, 0)
+        self._inrow.addWidget(self.input, 1)
 
         # ---- 第二行：加号 + 模型名 + 发送（DSH 工具行）----
-        _botrow = QHBoxLayout()
-        _botrow.setSpacing(8)
-        _botrow.setContentsMargins(0, 0, 0, 0)
-        _botrow.addWidget(self.attach_btn, 0)
-        _botrow.addStretch(1)
+        self._botrow = QHBoxLayout()
+        self._botrow.setSpacing(8)
+        self._botrow.setContentsMargins(0, 0, 0, 0)
+        self._botrow.addWidget(self.attach_btn, 0)
+        self._botrow.addStretch(1)
         # 模型信息按钮：点击弹菜单切换模型 / 推理等级
         self.model_btn = QPushButton("")
         self.model_btn.setObjectName("ModelBtn")
         self.model_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.model_btn.setFlat(True)
         self.model_btn.clicked.connect(self._show_model_menu)
-        _botrow.addWidget(self.model_btn, 0)
-        _botrow.addWidget(self.send_btn, 0)
+        self._botrow.addWidget(self.model_btn, 0)
+        self._botrow.addWidget(self.send_btn, 0)
 
-        self.input_card = QFrame()
-        self.input_card.setObjectName("InputCard")
-        self.input_card.setProperty("focused", "false")   # 默认灰边，聚焦才蓝
-        _card = QVBoxLayout(self.input_card)
-        # P1-3：内边距用 SPACE Token（12 / 8 / 10 / 6，与原值一致）
-        _card.setContentsMargins(SPACE[3], SPACE[2], SPACE[2] + SPACE[0.5],
-                                 SPACE[1] + SPACE[0.5])
-        _card.setSpacing(SPACE[1])
-        _card.addWidget(self.attach_bar)
-        _card.addLayout(_inrow)
-        _card.addLayout(_botrow)
-        rlay.addWidget(self.input_card)
-        self._refresh_model_label()
-
-        # 允许拖拽文件进窗口
-        self.setAcceptDrops(True)
-
-        # 底部行：用量文字（独立一行，参考图样式）
+    def _build_usage_row(self, rlay):
+        """底部用量行（无数据时整行隐藏）。"""
         # 截图问题：字号小、颜色淡、贴窗口边缘。这里给最小高度 + 左右留白，
         # 颜色在 QSS 的 #UsageLabel 里用主题 sub 色（不再用更淡的 fg_disabled）。
         self.token_label = QLabel("")
@@ -2040,14 +2087,14 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         _ulrow.addWidget(self.token_label)
         rlay.addLayout(_ulrow)
 
-        # 兼容旧代码里的"生成中禁用"引用（清空按钮已移到设置菜单，这里用动作代替）
-        self.clear_btn = None
-        root.addWidget(right, 1)
-
+    def _init_timers(self):
+        """打字点动画定时器。"""
         self._typing_timer = QTimer(self)
         self._typing_timer.setInterval(420)
         self._typing_timer.timeout.connect(self._tick_typing)
 
+    def _after_build(self):
+        """构造收尾：恢复几何、加载历史、刷新各区块、订阅主题变化。"""
         self._restore_geometry()
         self.load_history()
         self._after_load_cleanup()
