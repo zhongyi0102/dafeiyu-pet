@@ -87,6 +87,9 @@ class VisionToolsMixin:
         """执行一个视觉工具。返回 (成功, 文字, 附图路径或空)。
 
         只做计算，UI 交给调用方（可在后台线程调用）。
+
+        按 intent 分派到各自的处理方法，公共准备（模块导入 / 截图 /
+        输出目录）在这里做一次。
         """
         try:
             from petcore import vision_tools as VT
@@ -98,98 +101,129 @@ class VisionToolsMixin:
         if pil is None:
             return False, "拿不到屏幕截图呢……", ""
 
-        out_dir = self._app_runtime['os'].path.join(self._app_runtime['APP_DIR'], "vision_out")
-        try:
-            self._app_runtime['os'].makedirs(out_dir, exist_ok=True)
-        except Exception:
-            out_dir = self._app_runtime['APP_DIR']
+        out_dir = self._vision_out_dir()
+
+        handler = {
+            "colors": self._vt_colors,
+            "diff": self._vt_diff,
+            "long_ocr": self._vt_long_ocr,
+            "foreground": self._vt_foreground,
+            "ground": self._vt_ground,
+            "detect": self._vt_detect,
+        }.get(intent)
+        if handler is None:
+            return False, "不认识的视觉任务。", ""
 
         try:
-            if intent == "colors":
-                cols = VT.dominant_colors(pil, top=8)
-                if not cols:
-                    return False, "没看出什么颜色。", ""
-                lines = ["这块区域的主色："]
-                for c in cols[:6]:
-                    lines.append("  %s  占 %.0f%%" % (c["hex"],
-                                                     c["ratio"] * 100))
-                return True, chr(10).join(lines), ""
-
-            if intent == "diff":
-                other = getattr(self, "_prev_shot_pil", None)
-                if other is None:
-                    self._prev_shot_pil = pil.copy()
-                    return False, "这是第一张，再截一张我才能对比。", ""
-                hp = self._app_runtime['os'].path.join(out_dir, "diff_%d.png" % int(self._app_runtime['time'].time()))
-                r = VT.pixel_diff(other, pil, heatmap_path=hp)
-                self._prev_shot_pil = pil.copy()
-                txt = "两张图有 %.1f%% 的像素不一样。" % (r["ratio"] * 100)
-                if r["regions"]:
-                    b = r["regions"][0]["box"]
-                    txt += (chr(10) + "最明显的区域在 (%d,%d)-(%d,%d)。"
-                            % (b[0], b[1], b[2], b[3]))
-                return True, txt, (r["heatmap"] or "")
-
-            if intent == "long_ocr":
-                r = VT.long_screenshot_ocr(pil, chunk_h=1200, overlap=100)
-                if not r["markdown"]:
-                    return False, "这张图里没读出文字。", ""
-                return True, ("读到了（%d 段）：" % r["count"]) + chr(10) \
-                    + r["markdown"][:1500], ""
-
-            if intent == "foreground":
-                p = self._app_runtime['os'].path.join(out_dir, "cut_%d.png" % int(self._app_runtime['time'].time()))
-                r = VT.extract_foreground(pil, tolerance=40, out_path=p)
-                if not r["path"]:
-                    return False, "抠图失败了……", ""
-                return True, "抠好了，去掉了 %.0f%% 的背景。" % (
-                    r["removed_ratio"] * 100), r["path"]
-
-            if intent in ("ground", "detect"):
-                vc = self._vision_tool_call()
-                if vc is None:
-                    return False, "视觉模型没配置好呢……", ""
-                if intent == "ground":
-                    if not target:
-                        return False, "要找什么呀？说清楚点。", ""
-                    r = VL.ground_element(pil, target, vc)
-                    if not r["found"]:
-                        msg = "没找到「%s」。" % target
-                        if r["err"]:
-                            msg += "（%s）" % r["err"]
-                        return False, msg, ""
-                    b = r["box"]
-                    p = self._app_runtime['os'].path.join(out_dir, "box_%d.png" % int(self._app_runtime['time'].time()))
-                    try:
-                        VL.draw_boxes(pil, [b]).save(p, "PNG")
-                    except Exception:
-                        p = ""
-                    txt = "找到了「%s」：(%d,%d)-(%d,%d)" % (
-                        target, b[0], b[1], b[2], b[3])
-                    if r["label"]:
-                        txt += chr(10) + "看起来是：%s" % r["label"]
-                    return True, txt, p
-                r = VL.detect_elements(pil, target or "按钮", vc)
-                els = r["elements"]
-                if not els:
-                    msg = "没找到%s。" % (target or "可点击的元素")
-                    if r["err"]:
-                        msg += "（%s）" % r["err"]
-                    return False, msg, ""
-                lines = ["找到 %d 个%s：" % (len(els), target or "元素")]
-                for e in els[:12]:
-                    b = e["box"]
-                    lines.append("  #%d %s (%d,%d)-(%d,%d)" % (
-                        e["id"], e["name"] or "未命名",
-                        b[0], b[1], b[2], b[3]))
-                p = self._app_runtime['os'].path.join(out_dir, "det_%d.png" % int(self._app_runtime['time'].time()))
-                try:
-                    VL.draw_boxes(pil, els).save(p, "PNG")
-                except Exception:
-                    p = ""
-                return True, chr(10).join(lines), p
+            return handler(pil, target, out_dir, VT, VL)
         except Exception as ex:
             self._app_runtime['log']("[视觉工具] %s 执行失败: %s: %s"
                 % (intent, type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
             return False, "出错了：%s" % str(ex)[:60], ""
-        return False, "不认识的视觉任务。", ""
+
+    def _vision_out_dir(self):
+        """视觉工具输出目录（建不出来就退回 APP_DIR）。"""
+        out_dir = self._app_runtime['os'].path.join(
+            self._app_runtime['APP_DIR'], "vision_out")
+        try:
+            self._app_runtime['os'].makedirs(out_dir, exist_ok=True)
+        except Exception:
+            out_dir = self._app_runtime['APP_DIR']
+        return out_dir
+
+    def _vt_stamp_path(self, out_dir, prefix, ext="png"):
+        """生成带时间戳的输出文件路径。"""
+        return self._app_runtime['os'].path.join(
+            out_dir, "%s_%d.%s" % (prefix, int(self._app_runtime['time'].time()), ext))
+
+    def _vt_colors(self, pil, target, out_dir, VT, VL):
+        """主色提取（纯本地）。"""
+        cols = VT.dominant_colors(pil, top=8)
+        if not cols:
+            return False, "没看出什么颜色。", ""
+        lines = ["这块区域的主色："]
+        for c in cols[:6]:
+            lines.append("  %s  占 %.0f%%" % (c["hex"], c["ratio"] * 100))
+        return True, chr(10).join(lines), ""
+
+    def _vt_diff(self, pil, target, out_dir, VT, VL):
+        """像素对比（纯本地）。第一次调用只存底图。"""
+        other = getattr(self, "_prev_shot_pil", None)
+        if other is None:
+            self._prev_shot_pil = pil.copy()
+            return False, "这是第一张，再截一张我才能对比。", ""
+        hp = self._vt_stamp_path(out_dir, "diff")
+        r = VT.pixel_diff(other, pil, heatmap_path=hp)
+        self._prev_shot_pil = pil.copy()
+        txt = "两张图有 %.1f%% 的像素不一样。" % (r["ratio"] * 100)
+        if r["regions"]:
+            b = r["regions"][0]["box"]
+            txt += (chr(10) + "最明显的区域在 (%d,%d)-(%d,%d)。"
+                    % (b[0], b[1], b[2], b[3]))
+        return True, txt, (r["heatmap"] or "")
+
+    def _vt_long_ocr(self, pil, target, out_dir, VT, VL):
+        """长截图分块 OCR（纯本地）。"""
+        r = VT.long_screenshot_ocr(pil, chunk_h=1200, overlap=100)
+        if not r["markdown"]:
+            return False, "这张图里没读出文字。", ""
+        return True, ("读到了（%d 段）：" % r["count"]) + chr(10) \
+            + r["markdown"][:1500], ""
+
+    def _vt_foreground(self, pil, target, out_dir, VT, VL):
+        """前景抠图（纯本地）。"""
+        p = self._vt_stamp_path(out_dir, "cut")
+        r = VT.extract_foreground(pil, tolerance=40, out_path=p)
+        if not r["path"]:
+            return False, "抠图失败了……", ""
+        return True, "抠好了，去掉了 %.0f%% 的背景。" % (
+            r["removed_ratio"] * 100), r["path"]
+
+    def _vt_ground(self, pil, target, out_dir, VT, VL):
+        """元素定位（要视觉模型）。"""
+        vc = self._vision_tool_call()
+        if vc is None:
+            return False, "视觉模型没配置好呢……", ""
+        if not target:
+            return False, "要找什么呀？说清楚点。", ""
+        r = VL.ground_element(pil, target, vc)
+        if not r["found"]:
+            msg = "没找到「%s」。" % target
+            if r["err"]:
+                msg += "（%s）" % r["err"]
+            return False, msg, ""
+        b = r["box"]
+        p = self._vt_stamp_path(out_dir, "box")
+        try:
+            VL.draw_boxes(pil, [b]).save(p, "PNG")
+        except Exception:
+            p = ""
+        txt = "找到了「%s」：(%d,%d)-(%d,%d)" % (target, b[0], b[1], b[2], b[3])
+        if r["label"]:
+            txt += chr(10) + "看起来是：%s" % r["label"]
+        return True, txt, p
+
+    def _vt_detect(self, pil, target, out_dir, VT, VL):
+        """元素清单（要视觉模型）。"""
+        vc = self._vision_tool_call()
+        if vc is None:
+            return False, "视觉模型没配置好呢……", ""
+        r = VL.detect_elements(pil, target or "按钮", vc)
+        els = r["elements"]
+        if not els:
+            msg = "没找到%s。" % (target or "可点击的元素")
+            if r["err"]:
+                msg += "（%s）" % r["err"]
+            return False, msg, ""
+        lines = ["找到 %d 个%s：" % (len(els), target or "元素")]
+        for e in els[:12]:
+            b = e["box"]
+            lines.append("  #%d %s (%d,%d)-(%d,%d)" % (
+                e["id"], e["name"] or "未命名",
+                b[0], b[1], b[2], b[3]))
+        p = self._vt_stamp_path(out_dir, "det")
+        try:
+            VL.draw_boxes(pil, els).save(p, "PNG")
+        except Exception:
+            p = ""
+        return True, chr(10).join(lines), p
