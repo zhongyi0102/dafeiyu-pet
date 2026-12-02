@@ -862,34 +862,46 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
                 self._clear_action_transition()
 
     def _paint_character(self, p, transition=True):
-        """角色层独立绘制，正常播放不额外生成画布。"""
+        """角色层独立绘制，正常播放不额外生成画布。
+
+        分四段：交叉淡入 → 动作变形量 → 按帧/三视图绘制。
+        """
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         if transition and self._action_outgoing is not None and self._action_fade > 0 and self._anim_enabled():
-            canvas = self._character_canvas()
-            painter = QPainter(canvas)
-            try:
-                self._paint_character(painter, transition=False)
-                # 在透明画布上按预乘 alpha 混合，避免半途透明度变暗。
-                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-                painter.fillRect(QRectF(0, 0, self.width(), self.height()),
-                                 QColor(0, 0, 0, round(255 * (1.0 - self._action_fade))))
-                # Qt 的 Plus + setOpacity 会退回 SourceOver；先给旧画面
-                # 乘 alpha，再以不透明画笔相加，重叠处才不会变透明。
-                outgoing = self._action_outgoing.copy()
-                outgoing_painter = QPainter(outgoing)
-                try:
-                    outgoing_painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-                    outgoing_painter.fillRect(QRectF(0, 0, self.width(), self.height()),
-                                              QColor(0, 0, 0, 255 - round(255 * (1.0 - self._action_fade))))
-                finally:
-                    outgoing_painter.end()
-                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
-                painter.drawPixmap(0, 0, outgoing)
-            finally:
-                painter.end()
-            p.drawPixmap(0, 0, canvas)
+            self._paint_cross_fade(p)
             return
+        ctx = self._character_transform_ctx()
+        self._draw_character_frame(p, ctx)
+
+    def _paint_cross_fade(self, p):
+        """动作切换的交叉淡入：两张画面按 alpha 相加，重叠处不变暗。"""
+        canvas = self._character_canvas()
+        painter = QPainter(canvas)
+        try:
+            self._paint_character(painter, transition=False)
+            # 在透明画布上按预乘 alpha 混合，避免半途透明度变暗。
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+            painter.fillRect(QRectF(0, 0, self.width(), self.height()),
+                             QColor(0, 0, 0, round(255 * (1.0 - self._action_fade))))
+            # Qt 的 Plus + setOpacity 会退回 SourceOver；先给旧画面
+            # 乘 alpha，再以不透明画笔相加，重叠处才不会变透明。
+            outgoing = self._action_outgoing.copy()
+            outgoing_painter = QPainter(outgoing)
+            try:
+                outgoing_painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+                outgoing_painter.fillRect(QRectF(0, 0, self.width(), self.height()),
+                                          QColor(0, 0, 0, 255 - round(255 * (1.0 - self._action_fade))))
+            finally:
+                outgoing_painter.end()
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+            painter.drawPixmap(0, 0, outgoing)
+        finally:
+            painter.end()
+        p.drawPixmap(0, 0, canvas)
+
+    def _character_transform_ctx(self):
+        """算出这一帧的位移/缩放/旋转参数，返回绘制上下文 dict。"""
         now = self.t * TICK / 1000.0
         cx = self.width() / 2
         moving = self.target is not None and not self.dragging
@@ -902,6 +914,28 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         breath = 1.0 + ACTION_STYLE["breath_amp"] * self._action_strength() * math.sin(now * 2.5)
         jump = -abs(math.sin(self.jump_t * 3.14159)) * 14 * self.jump_t if self.jump_t > 0 else 0
 
+        act_rot, act_sx, act_sy, act_dx, act_dy = self._action_deform()
+        sq_x, sq_y = self._squash_amount()
+        scale = breath
+        # 转身：横向压扁 + 轻微下蹲 + 结束小跳
+        t_sx, t_sy, t_hop = self._turn_scale()
+        sx = (1 + act_sx - sq_x) * t_sx
+        sy = (1 + act_sy + sq_y) * t_sy
+        if t_hop:
+            act_dy += t_hop
+        return {
+            "cx": cx, "sway": sway, "bob": bob, "jump": jump,
+            "scale": scale, "sx": sx, "sy": sy,
+            "act_rot": act_rot, "act_dx": act_dx, "act_dy": act_dy,
+            # 转身明暗系数（1=正常，越小越暗）
+            "shade_amt": self._turn_shade(),
+        }
+
+    def _action_deform(self):
+        """按当前动作算出 (rot, sx, sy, dx, dy) 变形量。
+
+        代码变形幅度 = ACTION_STYLE × 强度（默认 1.0，已整体放大约 2 倍）。
+        """
         act_rot = act_sx = act_sy = act_dx = act_dy = 0.0
         temp = self.action if self.action_t > 0 else None
         if temp is None and self.chain_action is not None:
@@ -910,7 +944,6 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
             max(0.0, min(1.0, self.chain_elapsed / max(0.001, self.chain_dur)))
             if self.chain_action else 0.0)
 
-        # 代码变形幅度：ACTION_STYLE × 强度（默认 1.0，已整体放大约 2 倍）
         AS = ACTION_STYLE
         ak = self._action_strength()
         if temp in ("sway",):
@@ -987,60 +1020,27 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
             act_dy = -abs(math.sin(prog * math.pi * 2)) * AS["jump_dy"] * ak
             act_dx = math.sin(prog * math.pi * 12) * 3.2 * ak * (1 - prog)
             act_rot = math.sin(prog * math.pi * 6) * 2.5 * ak * (1 - prog)
+        return act_rot, act_sx, act_sy, act_dx, act_dy
 
-        sq_x, sq_y = self._squash_amount()
-        scale = breath
-        # 转身：横向压扁 + 轻微下蹲 + 结束小跳
-        t_sx, t_sy, t_hop = self._turn_scale()
-        sx = (1 + act_sx - sq_x) * t_sx
-        sy = (1 + act_sy + sq_y) * t_sy
-        if t_hop:
-            act_dy += t_hop
+    def _draw_character_frame(self, p, ctx):
+        """按「帧序列优先 / 三视图交叉淡入 / 单帧」三种情况绘制角色。"""
+        cx, scale, sx, sy = ctx["cx"], ctx["scale"], ctx["sx"], ctx["sy"]
+        act_rot, act_dx = ctx["act_rot"], ctx["act_dx"]
+        sway, bob, jump = ctx["sway"], ctx["bob"], ctx["jump"]
+        act_dy, shade_amt = ctx["act_dy"], ctx["shade_amt"]
 
-        # 转身明暗系数（1=正常，越小越暗）
-        shade_amt = self._turn_shade()
-
-        def draw_pix(pix, facing, opacity):
-            """按脚底线绘制任意 pixmap（帧动画与三视图共用同一套对齐/镜像）。"""
-            if pix is None or pix.isNull():
-                return
-            ph = pix.height() * scale * sy
-            pw = pix.width() * scale * sx
-            feet = BUBBLE_H + MARGIN + self.cur_h
-            dx = cx - pw / 2 + act_dx
-            dy = feet - ph + jump + bob + act_dy
-            p.save()
-            p.setOpacity(opacity)
-            p.translate(cx, feet)
-            p.rotate(sway + act_rot + getattr(self, "_smash_spin", 0.0))
-            p.translate(-cx, -feet)
-            if facing < 0:
-                p.translate(cx, 0)
-                p.scale(-1, 1)
-                p.translate(-cx, 0)
-            p.drawPixmap(QRectF(dx, dy, pw, ph), pix,
-                         QRectF(0, 0, pix.width(), pix.height()))
-            # 转身最窄处叠一层暗色（模拟侧面受光），让朝向切换更不明显
-            shade = shade_amt
-            if shade < 0.999:
-                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
-                p.fillRect(QRectF(dx, dy, pw, ph),
-                           QColor(20, 24, 40, int(255 * (1.0 - shade))))
-            p.restore()
-
-        def draw_one(key, opacity, dir_key=None):
-            if key is None:
-                return
-            name, h, facing = key
-            pix = self.sprites.get((name, h))
-            if pix is None or pix.isNull():
-                return
+        def _place(pix):
+            """算出该 pixmap 的 (dx, dy, pw, ph)，脚底线为基准。"""
             ph = pix.height() * scale * sy
             pw = pix.width() * scale * sx
             # 脚底线为基准：无论缩放/镜像，脚底都贴着同一条线
             feet = BUBBLE_H + MARGIN + self.cur_h
             dx = cx - pw / 2 + act_dx
             dy = feet - ph + jump + bob + act_dy
+            return dx, dy, pw, ph, feet
+
+        def _transform(pix, dx, dy, pw, ph, feet, facing, opacity):
+            """统一的对齐 / 镜像 / 旋转 / 明暗。"""
             p.save()
             p.setOpacity(opacity)
             p.translate(cx, feet)
@@ -1051,13 +1051,31 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
                 p.translate(cx, 0)
                 p.scale(-1, 1)
                 p.translate(-cx, 0)
-            p.drawPixmap(QRectF(dx, dy, pw, ph), pix, QRectF(0, 0, pix.width(), pix.height()))
-            shade = shade_amt
-            if shade < 0.999:
+            p.drawPixmap(QRectF(dx, dy, pw, ph), pix,
+                         QRectF(0, 0, pix.width(), pix.height()))
+            # 转身最窄处叠一层暗色（模拟侧面受光），让朝向切换更不明显
+            if shade_amt < 0.999:
                 p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
                 p.fillRect(QRectF(dx, dy, pw, ph),
-                           QColor(20, 24, 40, int(255 * (1.0 - shade))))
+                           QColor(20, 24, 40, int(255 * (1.0 - shade_amt))))
             p.restore()
+
+        def draw_pix(pix, facing, opacity):
+            """按脚底线绘制任意 pixmap（帧动画与三视图共用同一套对齐/镜像）。"""
+            if pix is None or pix.isNull():
+                return
+            dx, dy, pw, ph, feet = _place(pix)
+            _transform(pix, dx, dy, pw, ph, feet, facing, opacity)
+
+        def draw_one(key, opacity, dir_key=None):
+            if key is None:
+                return
+            name, h, facing = key
+            pix = self.sprites.get((name, h))
+            if pix is None or pix.isNull():
+                return
+            dx, dy, pw, ph, feet = _place(pix)
+            _transform(pix, dx, dy, pw, ph, feet, facing, opacity)
 
         cur_key = self._sprite_key()
         # 朝向/动作切换：150ms 交叉淡入（减少动效时直接切）
