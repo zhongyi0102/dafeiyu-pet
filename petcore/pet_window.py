@@ -1436,6 +1436,15 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
 
     # ---------- 逻辑 ----------
     def tick(self):
+        """每帧主循环：计时 → 提醒走动 → 动作/动画推进 → 物理/移动。
+
+        拆成六段，各段之间用「提前 return」保持原语义：
+          ① _tick_timers          各类计时器递减
+          ② _tick_remind_bubble   提醒气泡倒计时/淡出
+          ③ 物理（拖拽 / 甩抛）优先级最高，命中即 return
+          ④ _tick_anim_chain      动画链推进
+          ⑤ _tick_move            跟随/散步移动
+        """
         # 隐藏时暂停：连 t 都不推进（行为完全冻结，省 CPU）
         if getattr(self, "_paused_for_hidden", False):
             return
@@ -1449,6 +1458,35 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
             self.update()
             return
 
+        self._tick_timers(dt)
+        self._tick_remind_bubble()
+        # 时节特效推进（不受 chat_paused 影响）
+        self._step_fx(dt)
+        self._tick_wobble(dt)
+
+        # 拖拽 / 甩抛：物理优先于动画链，命中即结束本帧
+        if self._tick_physics(dt):
+            return
+
+        # 动画链推进；命中说明本帧已处理完（可能起了连招）
+        if self._tick_anim_chain(dt):
+            self.update()
+            return
+
+        if self.app.chat_paused:
+            self.update()
+            return
+        if self.dragging:
+            self.update()
+            return
+        if self.action_t > 0:
+            self.update()
+            return
+
+        self._tick_move()
+
+    def _tick_timers(self, dt):
+        """① 各类计时器递减：撞飞旋转 / 跳跃 / 交叉淡入 / 挤压 / 动作倒计时。"""
         self._step_smash_spin()
         if self.jump_t > 0:
             self.jump_t = max(0.0, self.jump_t - 0.06)
@@ -1484,41 +1522,43 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
             self._step_combo(dt)
         self._update_idle_stage()
 
-        # 提醒气泡：悬停时冻结剩余时间，移开后继续倒计时
-        if self.remind_text:
-            now_s = self.t * TICK / 1000.0
-            # 淡出中：只推进透明度，不再处理倒计时
-            if self._remind_fade_t0 > 0:
-                self._step_remind_fade(now_s)
-            elif self.remind_hover:
-                # 每 tick 把截止时间整体后移，等效"暂停"（剩余时间不变）
-                if self._remind_last_tick is not None:
-                    self.remind_until += max(0.0, now_s - self._remind_last_tick)
-                self._remind_last_tick = now_s
-            else:
-                self._remind_last_tick = None
-                if now_s >= self.remind_until:
-                    # 先 150ms 淡出，淡出结束才回位
-                    self._remind_fade_out()
-                    try:
-                        self.app._return_pet_after_remind()
-                    except Exception:
-                        pass
+    def _tick_remind_bubble(self):
+        """② 提醒气泡：悬停时冻结剩余时间，移开后继续倒计时。"""
+        if not self.remind_text:
+            return
+        now_s = self.t * TICK / 1000.0
+        # 淡出中：只推进透明度，不再处理倒计时
+        if self._remind_fade_t0 > 0:
+            self._step_remind_fade(now_s)
+        elif self.remind_hover:
+            # 每 tick 把截止时间整体后移，等效"暂停"（剩余时间不变）
+            if self._remind_last_tick is not None:
+                self.remind_until += max(0.0, now_s - self._remind_last_tick)
+            self._remind_last_tick = now_s
+        else:
+            self._remind_last_tick = None
+            if now_s >= self.remind_until:
+                # 先 150ms 淡出，淡出结束才回位
+                self._remind_fade_out()
+                try:
+                    self.app._return_pet_after_remind()
+                except Exception:
+                    pass
 
-        # 时节特效推进（不受 chat_paused 影响）
-        self._step_fx(dt)
-
-        # 物理形变弹簧（落地/互撞的挤压）
+    def _tick_wobble(self, dt):
+        """物理形变弹簧（落地/互撞的挤压）。"""
         if self._anim_enabled():
             self.wobble.step(dt)
         else:
             self.wobble.reset()
 
+    def _tick_physics(self, dt):
+        """③ 拖拽 / 甩抛。返回 True 表示本帧已处理完，调用方应直接结束。"""
         # 拖拽：阻尼弹簧追随鼠标
         if self._dragging_physics:
             self._step_drag(dt)
             self.update()
-            return
+            return True
 
         # 甩抛中：重力/反弹/摩擦/跨屏，物理优先于动画链
         if not self.body.asleep:
@@ -1529,33 +1569,28 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
             # 甩抛落地（物理体刚睡着）→ 重新开始位置保存防抖
             if self.body.asleep:
                 self._schedule_pos_save()
-            return
+            return True
+        return False
 
+    def _tick_anim_chain(self, dt):
+        """④ 动画链推进。返回 True 表示本帧已处理完（起了连招）。"""
         # 提醒气泡显示期间：冻结动画链，让提醒动作完整播完且不进冷却
         if self.remind_text and self._remind_active():
             self.chain_elapsed = 0.0      # 不推进 → 不会切到别的动作
-        # 动画链推进：动作播完按权重选下一个（先看要不要放连招）
-        elif (self.action_t <= 0 and not self.dragging and not self._turn_frame_active()
-              and self._turn_t <= 0 and self._combo is None and self.chain_action is not None):
+            return False
+        # 动作播完按权重选下一个（先看要不要放连招）
+        if (self.action_t <= 0 and not self.dragging and not self._turn_frame_active()
+                and self._turn_t <= 0 and self._combo is None and self.chain_action is not None):
             self.chain_elapsed += dt
             if self.chain_elapsed >= self.chain_dur:
                 combo = self._pick_combo()
                 if combo and self._start_combo(combo):
-                    self.update()
-                    return
+                    return True
                 self._start_chain_action(self._pick_next_action())
+        return False
 
-        if self.app.chat_paused:
-            self.update()
-            return
-
-        if self.dragging:
-            self.update()
-            return
-        if self.action_t > 0:
-            self.update()
-            return
-
+    def _tick_move(self):
+        """⑤ 跟随 / 散步移动 + 速度平滑。"""
         if self.mode == "follow":
             cursor = self.cursor().pos()
             screen = QApplication.screenAt(cursor) or self.screen() or QApplication.primaryScreen()
