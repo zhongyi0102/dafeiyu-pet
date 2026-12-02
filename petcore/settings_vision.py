@@ -1058,12 +1058,16 @@ class VisionSettingsPage:
     def _reset_vision_test_ui(self):
         """复位识别中的界面状态（完成/失败/取消/隐藏/关闭都走这里）。"""
         self._vision_testing = False
-        try:
-            self._vision_deadline_timer.stop()
-        except Exception as ex:
-            self._settings_runtime['log']("[%s] %s 失败: %s: %s"
-                % (__name__, "_reset_vision_test_ui", type(ex).__name__, ex),
-                self._settings_runtime['logging'].WARNING)
+        # 定时器只在 _test_vision 里创建；窗口在测试前就被隐藏/关闭时
+        # 这个属性还不存在，用 getattr 取而不是直接访问。
+        _timer = getattr(self, "_vision_deadline_timer", None)
+        if _timer is not None:
+            try:
+                _timer.stop()
+            except Exception as ex:
+                self._settings_runtime['log']("[%s] %s 失败: %s: %s"
+                    % (__name__, "_reset_vision_test_ui", type(ex).__name__, ex),
+                    self._settings_runtime['logging'].WARNING)
         self._vision_token = getattr(self, "_vision_token", 0) + 1
         try:
             self._vision_test_btn.setEnabled(True)

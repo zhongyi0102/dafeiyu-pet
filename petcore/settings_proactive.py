@@ -385,8 +385,6 @@ class ProactiveSettingsPage:
         except Exception:
             pass
 
-        lay.addStretch(1)
-
     def _pro_refresh_mood(self):
         """刷新情绪状态面板（P2）。
 
