@@ -133,8 +133,7 @@ class VisionSettingsPage:
                 self._settings_runtime['VISION_TOKENS_MIN'], self._settings_runtime['VISION_TOKENS_MAX'], 50,
                 lambda v: self._on_vision_tokens_changed(int(v)), "")
         _af.addRow("单次上限", self._vision_tokens_field)
-        _af.addRow("", self._sub_hint(
-            "识别结果最多写多少字。太小会截断。"))
+        self._add_hint(_af, "识别结果最多写多少字。太小会截断。")
 
         # 6) 清晰度（三档，替代原来的「最长边 + 图片质量」两个滑块）
         #
@@ -155,9 +154,8 @@ class VisionSettingsPage:
             lambda _i: self._on_vision_tier_changed())
         _af.addRow("清晰度", self._vision_tier_combo)
 
-        self._vision_tier_hint = self._sub_hint(
-            self._settings_runtime['vision_tier_desc'](_tier))
-        _af.addRow("", self._vision_tier_hint)
+        self._vision_tier_hint = self._add_hint(
+            _af, self._settings_runtime['vision_tier_desc'](_tier))
 
         # 8) 请求超时（宽度与数字框一致）
         self.vision_timeout_spin = self._settings_runtime['QSpinBox']()
@@ -171,8 +169,7 @@ class VisionSettingsPage:
         self.vision_timeout_spin.valueChanged.connect(
             lambda v: self._on_vision_limit_changed("timeout", int(v)))
         _af.addRow("请求超时", self.vision_timeout_spin)
-        _af.addRow("", self._sub_hint(
-            "等多久没反应就放弃。慢模型可以调大。"))
+        self._add_hint(_af, "等多久没反应就放弃。慢模型可以调大。")
 
         self._advanced_section.body_add_layout(_af)
 
@@ -200,9 +197,9 @@ class VisionSettingsPage:
             "开启后聊天记录里会显示这次框选的截图（缩略图，点击可看大图）。")
 
 
-        # 高级设置加入页面（放在识别规则之后、按钮之前）
-        lay.addWidget(self._advanced_section)
-
+        # 高级设置先不加入页面：放到按钮之后（见下方）。
+        # 原因：高级设置展开时会把「保存/测试」等按钮挤到很下面，
+        # 用户得滚动才能找到。按钮必须紧跟主表单，始终可见。
 
         # 按钮：保存 / 测试 / 取消 / 清空
         # 加一条分隔线，让这排按钮明确「作用于整个视觉页」
@@ -212,15 +209,32 @@ class VisionSettingsPage:
             lay.addWidget(_btn_sep)
         except Exception:
             pass
+        # 第一行：常用操作（保存 / 测试 / 只列模型 / 试拍）
         vbtn_row = self._settings_runtime['QHBoxLayout']()
         vbtn_row.addSpacing(22)
         self._vision_save_btn = self._settings_runtime['QPushButton']("保存")
         self._vision_save_btn.clicked.connect(self._save_vision_cfg)
         vbtn_row.addWidget(self._vision_save_btn)
         self._vision_test_btn = self._settings_runtime['QPushButton']("测试")
-        self._vision_test_btn.setToolTip("识别服务商并验证可用的视觉模型")
+        self._vision_test_btn.setToolTip(
+            "识别服务商并验证选中的视觉模型\n"
+            "（会发一张 32×32 测试图给模型，消耗图片 token）")
         self._vision_test_btn.clicked.connect(self._test_vision)
         vbtn_row.addWidget(self._vision_test_btn)
+        # 只列模型：只调 /models 和 /models/{id}（都免费），不发图、不消耗 token
+        self._vision_list_btn = self._settings_runtime['QPushButton']("只列模型")
+        self._vision_list_btn.setToolTip(
+            "只读取服务商的模型列表，不验证、不发图\n"
+            "（/models 接口免费，不消耗 token）")
+        self._vision_list_btn.clicked.connect(self._list_vision_models)
+        vbtn_row.addWidget(self._vision_list_btn)
+        # 试拍：手动触发（原来测试成功后自动跑，静默消耗较多 token）
+        self._vision_real_btn = self._settings_runtime['QPushButton']("试拍")
+        self._vision_real_btn.setToolTip(
+            "用当前描述风格/上限/超时发一次真实视觉请求\n"
+            "报告耗时和 token 消耗（会消耗图片 token）")
+        self._vision_real_btn.clicked.connect(self._manual_vision_real_test)
+        vbtn_row.addWidget(self._vision_real_btn)
         self._vision_cancel_btn = self._settings_runtime['QPushButton']("取消")
         self._vision_cancel_btn.setToolTip("停止识别（已发出的请求无法中断，结果会被丢弃）")
         self._vision_cancel_btn.clicked.connect(self._cancel_vision_test)
@@ -253,6 +267,10 @@ class VisionSettingsPage:
         _keywarn.setStyleSheet(
             "color:#8a8f9c;font-size:11px;margin-left:22px;")
         lay.addWidget(_keywarn)
+
+        # 高级设置放最后：展开时只影响它自己下方的区域，
+        # 不会把上面的「保存/测试」按钮挤出可视区。
+        lay.addWidget(self._advanced_section)
 
     # ---------- 服务管理（多服务多 Key） ----------
 
@@ -1049,6 +1067,9 @@ class VisionSettingsPage:
         self._vision_token = getattr(self, "_vision_token", 0) + 1
         try:
             self._vision_test_btn.setEnabled(True)
+            _lb = getattr(self, "_vision_list_btn", None)
+            if _lb is not None:
+                _lb.setEnabled(True)
             self._vision_cancel_btn.hide()
         except Exception as ex:
             self._settings_runtime['log']("[%s] %s 失败: %s: %s"
@@ -1116,6 +1137,107 @@ class VisionSettingsPage:
             "✓ 高级设置与识别规则均已恢复默认（Key / 地址 / 模型保留）", "ok")
         return True
 
+    def _list_vision_models(self):
+        """只列模型，不验证：仅调 /models 和 /models/{id}（都免费，0 token）。
+
+        与 _test_vision 的区别：不发图、不发 chat/completions。
+        适合「先看看服务商有哪些模型」的场景。
+        """
+        if getattr(self, "_vision_testing", False):
+            return
+        key = (self.vision_key.text() or "").strip()
+        if not key:
+            self._set_vision_status("✗ 请先填写视觉 Key", "err")
+            return
+        _cur = (self.vision_base.text() or "").strip()
+        if not _cur:
+            self._set_vision_status(
+                "✗ 请先填写接口地址再测试（不自动探测服务商）", "err")
+            return
+
+        self._vision_testing = True
+        self._vision_token = getattr(self, "_vision_token", 0) + 1
+        token = self._vision_token
+        self._vision_list_btn.setEnabled(False)
+        self._vision_test_btn.setEnabled(False)
+        self._set_vision_status("读取模型列表…（不发图，0 token）", "info")
+
+        import threading
+
+        def stale():
+            return getattr(self, "_vision_token", 0) != token
+
+        def work():
+            from petcore import vision as V
+            try:
+                base = _cur
+                ok, models, err2 = V.list_models(base, key)
+                if stale():
+                    return
+                if not ok:
+                    _why = str(err2 or "").strip()[:90]
+                    self._vbus.test_done.emit(
+                        stale, False,
+                        _why or "取不到模型列表（检查接口地址和 Key）",
+                        base, [], None)
+                    return
+
+                # 读元数据判断能力（免费）
+                caps_models = []
+                try:
+                    cok, details, _ = V.list_model_details(base, key)
+                    if cok:
+                        caps_models = details
+                except Exception:
+                    pass
+
+                if caps_models:
+                    # 能看图的排前面，并带上能力标签
+                    vis, other = [], []
+                    caps_map = {}
+                    for _m in caps_models:
+                        _caps = V.model_caps(_m)
+                        _mid = _m.get("id") or ""
+                        if not _mid:
+                            continue
+                        caps_map[_mid] = V.caps_label(_m)
+                        if _caps["vision"]:
+                            vis.append(_mid)
+                        else:
+                            other.append(_mid)
+                    self._vision_caps = caps_map
+                    # 只列模型：能看图的优先，最多展示 VISION_CAPS_SHOW_MAX
+                    _show_max = self._settings_runtime.get(
+                        'VISION_CAPS_SHOW_MAX', 8)
+                    ranked = (vis + other)[:_show_max]
+                    self._settings_runtime['log'](
+                        "[只列模型] 共 %d 个（能看图 %d 个），展示 %d 个：%s"
+                        % (len(caps_models), len(vis), len(ranked),
+                           ", ".join(ranked)))
+                else:
+                    # 元数据不可用：退回纯列表
+                    ranked = V.filter_and_rank(models or [])
+                    self._vision_caps = {}
+                    self._settings_runtime['log'](
+                        "[只列模型] 元数据不可用，列出 %d 个（未验证）：%s"
+                        % (len(ranked), ", ".join(ranked[:8])))
+
+                if stale():
+                    return
+                if not ranked:
+                    self._vbus.test_done.emit(
+                        stale, False, "服务商没返回可用的视觉模型",
+                        base, [], None)
+                    return
+                # 标记为「未验证」：ok=False 但带 found，让下游仍填下拉框
+                self._vbus.test_done.emit(
+                    stale, True, "", base, ranked, len(ranked))
+            except Exception as ex:
+                self._vbus.test_done.emit(
+                    stale, False, str(ex)[:80], "", [], None)
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _test_vision(self):
         """识别：服务商 → 模型列表 → 真实图片验证（全程后台线程）。"""
         if getattr(self, "_vision_testing", False):
@@ -1136,12 +1258,13 @@ class VisionSettingsPage:
         self._vision_deadline_timer.setSingleShot(True)
         self._vision_deadline_timer.timeout.connect(
             lambda t=token: self._on_vision_timeout(t))
-        self._vision_deadline_timer.start(60000)
+        self._vision_deadline_timer.start(30000)
         self._vision_test_btn.setEnabled(False)
         self._vision_cancel_btn.show()
-        self.vision_base.clear()
+        # 注意：不清空接口地址 —— 测试要求「已填地址」才能开始（L1283 起），
+        # 清掉会让用户刚填的地址消失（自动探测时代的残留逻辑，已废弃）。
         self._fill_vision_models([])
-        self._set_vision_status("识别中…（正在试探服务商）", "info")
+        self._set_vision_status("识别中…（正在取模型列表）", "info")
         self._vision_models_found = []
 
         import threading
@@ -1158,21 +1281,21 @@ class VisionSettingsPage:
         def work():
             from petcore import vision as V
             self._settings_runtime['log']("===== 视觉识别开始（token=%s）=====" % token)
-            # 用户已填地址 -> 直接用，跳过服务商探测（支持中转站）
+            # 必须已填接口地址：不自动探测服务商（探测会连发多次请求，
+            # 且容易撞到不认识的中转站）。让用户明确填好再测。
             _cur = (self.vision_base.text() or "").strip()
-            if _cur:
-                base = _cur
-                provider = V._provider_name(_cur)
-                err = ""
-                self._settings_runtime['log']("使用已填地址：%s（服务商：%s，跳过探测）"
-                    % (_cur, provider or "未知"))
-            else:
-                base, provider, err = V.detect_provider(key, log=self._settings_runtime['log'])
+            if not _cur:
+                self._vbus.test_done.emit(
+                    stale, False,
+                    "请先填写接口地址再测试（不自动探测服务商）",
+                    "", [], None)
+                return
+            base = _cur
+            provider = V._provider_name(_cur)
+            self._settings_runtime['log']("使用已填地址：%s（服务商：%s）"
+                % (_cur, provider or "未知"))
             if stale():
                 self._settings_runtime['log']("识别已作废，丢弃结果（服务商阶段）")
-                return
-            if not base:
-                self._vbus.test_done.emit(stale, False, err, "", [], None)
                 return
             self._vbus.base_found.emit(base, provider, stale)
             ok, models, err2 = V.list_models(base, key)
@@ -1216,10 +1339,19 @@ class VisionSettingsPage:
             if caps_models:
                 names = [m["id"] for m in caps_models]
                 self._vision_caps = {m["id"]: V.caps_label(m) for m in caps_models}
-                ranked = names[:self._settings_runtime['VISION_MAX_VERIFY']]
+                # 元数据直判不发任何请求（0 成本），但下拉框塞几十个模型
+                # 会让用户选择困难。取前 VISION_CAPS_SHOW_MAX 个，
+                # 其余只记日志（用户仍可手动填名字）。
+                _show_max = self._settings_runtime.get('VISION_CAPS_SHOW_MAX', 8)
+                ranked = names[:_show_max]
                 self._settings_runtime['log'](
-                    "候选 %d 个（元数据直判，无需实发图）：%s"
-                    % (len(ranked), ", ".join(ranked[:8])))
+                    "候选 %d 个（元数据直判，无需实发图，展示前 %d 个）：%s%s"
+                    % (len(names), len(ranked), ", ".join(ranked[:8]),
+                       "…" if len(names) > len(ranked) else ""))
+                if len(names) > len(ranked):
+                    self._settings_runtime['log'](
+                        "另有 %d 个能看图的模型未展示（可手动填写模型名）"
+                        % (len(names) - len(ranked)))
                 if stale():
                     return
                 self._vbus.progress.emit(len(ranked), stale)
@@ -1229,24 +1361,65 @@ class VisionSettingsPage:
 
             self._vision_caps = {}
             ranked, from_known = V.suggest_models(provider, models)
-            ranked = ranked[:self._settings_runtime['VISION_MAX_VERIFY']]
             if from_known:
                 self._settings_runtime['log']("（/models 无可用视觉模型，改用内置已知列表：%s）" % provider)
             self._settings_runtime['log']("候选 %d 个（列出 %d）：%s" % (len(ranked), len(models), ", ".join(ranked[:8])))
-            if not ranked:
+
+            # 测试只验证用户已选中的那一个（省额度）：每个验证都要发一次
+            # 真实图片请求。未选中就直接提示，不自动挑、不遍历。
+            _picked = (keep or "").strip()
+            if not _picked:
+                self._vbus.test_done.emit(
+                    stale, False,
+                    "请先在「模型」下拉里选中一个再测试"
+                    "（不自动挑选，避免消耗额度）",
+                    base, [], None)
+                return
+            if ranked and _picked not in ranked:
+                self._vbus.test_done.emit(
+                    stale, False,
+                    "选中的模型 %s 不在服务商返回的列表里，无法验证"
+                    "（可用：%s）" % (_picked, ", ".join(ranked[:5])),
+                    base, [], None)
+                return
+            to_verify = [_picked]
+            self._settings_runtime['log'](
+                "只验证选中的模型：%s（跳过其余 %d 个候选）"
+                % (_picked, max(0, len(ranked) - 1)))
+
+            if not to_verify:
                 self._vbus.test_done.emit(
                     stale, False,
                     "没有可验证的视觉模型（%s）" % (err2 or "列表为空"),
                     base, [], None)
                 return
-            self._vbus.progress.emit(len(ranked), stale)
-            found, _stopped = V.verify_all(base, key, ranked,
+            self._vbus.progress.emit(len(to_verify), stale)
+            found, _stopped = V.verify_all(base, key, to_verify,
                                            on_found=on_found, log=self._settings_runtime['log'],
                                            should_stop=stale)
             if stale():
                 self._settings_runtime['log']("识别已作废，丢弃结果（验证阶段）")
                 return
-            self._vbus.test_done.emit(stale, True, "", base, found, len(ranked))
+            # 验证失败：只提示，不自动烧额度去试其他候选
+            if not found:
+                self._settings_runtime['log'](
+                    "未通过验证：%s（候选里还有 %d 个未测，不自动验证）"
+                    % (", ".join(to_verify), max(0, len(ranked) - len(to_verify))))
+                # 自动挑的模型失败时，文案不能说「选中的模型」（用户没选）
+                if _picked:
+                    _fail_msg = (
+                        "选中的模型 %s 未通过视觉验证"
+                        "（可用候选：%s，请改选后重测）"
+                        % (_picked, ", ".join(ranked[:5]) or "无"))
+                else:
+                    _fail_msg = (
+                        "自动测试的 %d 个模型都没通过视觉验证"
+                        "（候选：%s，请手动选一个再测）"
+                        % (len(to_verify), ", ".join(ranked[:5]) or "无"))
+                self._vbus.test_done.emit(
+                    stale, False, _fail_msg, base, [], len(to_verify))
+                return
+            self._vbus.test_done.emit(stale, True, "", base, found, len(to_verify))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1274,9 +1447,9 @@ class VisionSettingsPage:
             return
         self.vision_base.setText(base)
         self._set_vision_status("识别中…（服务商：%s，正在取模型列表）" % provider, "info")
-        # 探测完成 → 验证阶段重新计 60 秒
+        # 探测完成 → 验证阶段重新计 30 秒
         try:
-            self._vision_deadline_timer.start(60000)
+            self._vision_deadline_timer.start(30000)
         except Exception as ex:
             self._settings_runtime['log']("[视觉识别] 重启超时定时器失败: %s: %s"
                 % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
@@ -1349,10 +1522,43 @@ class VisionSettingsPage:
         # 自动保存（不管几个）
         if not self._save_vision_cfg():
             return  # 保存失败保留已识别模型草稿，不用旧Key/新模型继续试拍。
-        # 真实试拍：报告耗时 + 输入/输出 tokens
-        _vb, _vk, _vm = self.app._vision_cfg()
-        self._vision_real_test(base or _vb, _vk or "", chosen, stale)
-        self._settings_runtime['log']("===== 视觉识别完成：%d 个可用，已选 %s =====" % (n, chosen))
+        # 试拍改为手动：原来这里会自动发一次 64×64 图片 + 用户 max_tokens
+        # 的请求，属于静默消耗。现在只提示用户可手动点「试拍」。
+        self._settings_runtime['log'](
+            "===== 视觉识别完成：%d 个可用，已选 %s（试拍需手动点）====="
+            % (n, chosen))
+
+    def _manual_vision_real_test(self):
+        """手动试拍：用当前风格/上限/超时发一次真实视觉请求。
+
+        与自动试拍的区别：只在用户点按钮时执行，不静默消耗 token。
+        前置检查：Key、地址、模型都要有。
+        """
+        key = (self.vision_key.text() or "").strip()
+        if not key:
+            self._set_vision_status("✗ 请先填写视觉 Key", "err")
+            return
+        base = (self.vision_base.text() or "").strip()
+        if not base:
+            self._set_vision_status("✗ 请先填写接口地址", "err")
+            return
+        model = (self.vision_model.currentText() or "").strip()
+        if not model:
+            self._set_vision_status("✗ 请先在「模型」下拉里选中一个", "err")
+            return
+        mt = self._tokens_from_widget()
+        # 明确告知消耗
+        self._set_vision_status(
+            "试拍中…（发一次真实请求，上限 %d tokens，会消耗额度）" % mt,
+            "info")
+        self._vision_real_btn.setEnabled(False)
+        self._settings_runtime['log'](
+            "[试拍] 手动触发：model=%s max_tokens=%d" % (model, mt))
+
+        # 用一个「永不作废」的 stale：试拍结果不该被识别 token 影响
+        _rtoken = getattr(self, "_vision_rtoken", 0) + 1
+        self._vision_rtoken = _rtoken
+        self._vision_real_test(base, key, model, lambda: False)
 
     def _vision_real_test(self, base, key, model, stale):
         # 试拍用独立 token：_on_vision_test_done 已把识别 token +1，
@@ -1420,6 +1626,13 @@ class VisionSettingsPage:
                                finish=None, reason="", elapsed=None,
                                prompt_tokens=None, _rtoken=None):
         """真实试拍结果：报告耗时、输入/输出 tokens（取不到就只报耗时）。"""
+        # 恢复「试拍」按钮（手动触发后要能再点）
+        try:
+            _rb = getattr(self, "_vision_real_btn", None)
+            if _rb is not None:
+                _rb.setEnabled(True)
+        except Exception:
+            pass
         if _rtoken is not None and getattr(self, "_vision_rtoken", 0) != _rtoken:
             return
         if not ok:

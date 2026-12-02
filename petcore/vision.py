@@ -202,7 +202,8 @@ def model_caps(info):
     """
     caps = {"vision": False, "modalities": [], "reasoning": "",
             "context": 0, "cheap": False,
-            "vision_source": "none", "vision_unknown": False}
+            "vision_source": "none", "vision_unknown": False,
+            "modalities_out": [], "text_out": False}
     if not isinstance(info, dict):
         return caps
 
@@ -231,6 +232,29 @@ def model_caps(info):
         caps["modalities"] = [str(x) for x in _inp if x]
         caps["vision"] = "image" in caps["modalities"]
         caps["vision_source"] = "modalities"
+
+    # ---- 输出模态（判断「是不是对话模型」，聊天测试的免费快速路径用）----
+    # 各家字段名不同，与输入模态同样三种命名都要认
+    _out = None
+    _arch2 = info.get("architecture")
+    if isinstance(_arch2, dict):
+        v = _arch2.get("output_modalities")
+        if isinstance(v, list):
+            _out = v
+    if _out is None:
+        mod2 = info.get("modalities")
+        if isinstance(mod2, dict):
+            v = mod2.get("output")
+            if isinstance(v, list):
+                _out = v
+    if _out is not None:
+        caps["modalities_out"] = [str(x) for x in _out if x]
+        # 输出含 text → 能当对话模型用
+        caps["text_out"] = "text" in caps["modalities_out"]
+    else:
+        # 元数据没写输出模态：没法判，交给真实验证
+        caps["modalities_out"] = []
+        caps["text_out"] = False
 
     # LiteLLM 还有布尔位，字段缺失时也能判
     if caps["vision_source"] != "modalities" and info.get("supports_vision") is True:
@@ -518,6 +542,89 @@ def filter_and_rank(models, for_chat=False):
     # 档位 → 版本号（从新到旧）→ 偏好分（高到低）→ 名字
     out.sort(key=lambda x: (x[0], -x[1][0], -x[1][1], -x[2], x[3]))
     return [n for _t, _v, _s, n in out]
+
+
+# 未选中模型时优先自动挑这些厂商的（都是便宜/免费额度友好的）
+_AUTO_PICK_VENDORS = (
+    ("deepseek", ("deepseek",)),
+    ("gemini", ("gemini", "gemma")),
+)
+
+
+def pick_auto_models_any(models, log=None, max_n=2):
+    """未选模型时，从候选里挑前几个来验证（不限厂商、不限 flash）。
+
+    视觉场景专用：视觉模型命名五花八门（glm-4v、qwen-vl、internvl、
+    gpt-4o…），既不能限厂商也不能限 flash，否则一个都挑不出来。
+    直接按候选顺序取前 max_n 个。
+    返回 [(模型名, 来源标签), ...]。
+    """
+    cand = [m for m in (models or []) if m]
+    if not cand:
+        return []
+    picked = [(m, "auto:first") for m in cand[:max_n]]
+    if log:
+        for m, _s in picked:
+            log("未选中模型，自动挑：%s" % m)
+    return picked
+
+
+def pick_auto_models(models, log=None, max_n=2):
+    """未选模型时，从候选里挑「每个厂商各一个 flash 模型」来验证。
+
+    规则（严格）：只挑名字带 flash 的。
+      - deepseek 系 → 第一个 flash；没有 flash 就跳过该厂商
+      - gemini 系   → 第一个 flash；没有 flash 就跳过该厂商
+    两个厂商都没有 flash 时返回空列表（调用方应提示用户手动选，
+    不要自动退回去测别的模型，免得白烧额度）。
+
+    返回 [(模型名, 来源标签), ...]。
+    """
+    cand = [m for m in (models or []) if m]
+    if not cand:
+        return []
+    picked = []
+    seen = set()
+    for label, keys in _AUTO_PICK_VENDORS:
+        vendor_flash = [m for m in cand
+                        if any(k in m.lower() for k in keys)
+                        and "flash" in m.lower()]
+        if not vendor_flash:
+            if log:
+                log("未选中模型：%s 系没有 flash 模型，跳过" % label)
+            continue
+        chosen = vendor_flash[0]
+        if chosen in seen:
+            continue
+        picked.append((chosen, "auto:%s" % label))
+        seen.add(chosen)
+        if log:
+            log("未选中模型，自动挑 %s 的 flash：%s" % (label, chosen))
+        if len(picked) >= max_n:
+            break
+    return picked
+
+
+def auto_pick_hint(models):
+    """自动挑选失败时给用户的提示（列出各厂商有哪些非 flash 模型可选）。"""
+    cand = [m for m in (models or []) if m]
+    if not cand:
+        return "服务商没返回可用的模型"
+    parts = []
+    for label, keys in _AUTO_PICK_VENDORS:
+        vs = [m for m in cand if any(k in m.lower() for k in keys)]
+        if vs:
+            parts.append("%s：%s" % (label, ", ".join(vs[:4])))
+    tail = ("（可选：%s）" % "；".join(parts)) if parts else ""
+    return ("没有可自动测试的 flash 模型，请手动选中一个再测试" + tail)
+
+
+def pick_auto_model(models, log=None):
+    """兼容旧调用：只返回第一个自动挑选的模型。"""
+    r = pick_auto_models(models, log=log, max_n=1)
+    if not r:
+        return "", "候选为空"
+    return r[0][0], r[0][1]
 
 
 def verify_model(base, key, model, timeout=None):

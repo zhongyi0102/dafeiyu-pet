@@ -114,12 +114,66 @@ class ScreenWatchDomain:
                     self._app_runtime['logging'].DEBUG)
                 return
 
+            # 隐私守卫：主动看屏必须遵循「隐私与过滤」里的规则。
+            # 之前这里只查 proactive_screen 自带的 blacklist，用户在
+            # 「隐私与过滤」里加的 private_words / skip_words 完全不生效，
+            # 导致被拉黑的窗口仍会被截图送给视觉模型。
+            ok2, why2 = self._screen_watch_privacy_gate(proc, title)
+            if not ok2:
+                self._app_runtime['log']("[主动看屏] 隐私跳过：%s" % why2,
+                    self._app_runtime['logging'].DEBUG)
+                try:
+                    st.mark_skipped()
+                except Exception:
+                    pass
+                return
+
             # 通过漏斗 → 截图（主线程，因为要 QPixmap）
             self._screen_watch_capture(cfg, st, title, proc, idle)
 
         except Exception as ex:
             self._app_runtime['log']("[主动看屏] tick 异常: %s: %s"
                 % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
+
+    # ── 隐私守卫 ──────────────────────────────────────────────
+    def _screen_watch_privacy_gate(self, proc, title):
+        """检查「隐私与过滤」里的规则，返回 (ok, reason)。
+
+        主动看屏和主动搭话共用同一套隐私配置：
+          private_words  隐私黑名单 → 窗口标题/进程命中就完全不看
+          skip_words     跳过关键词 → 命中就不看
+        这两个词表之前只对主动搭话生效，看屏完全绕过了，属于隐私漏洞。
+        用与 app_proactive 相同的 PRO._hit() 判定，保证两处规则一致。
+        """
+        try:
+            pc = self._app_runtime['P'].normalize_cfg(
+                self.cfg.get("proactive") or {})
+        except Exception:
+            return True, ""
+        blob = "%s %s" % (proc or "", title or "")
+        if not blob.strip():
+            return True, ""
+        # _hit 定义在 proactive.py（与主动搭话共用同一套匹配规则）
+        _hit = getattr(self._app_runtime.get('P'), "_hit", None)
+        for key, label in (("private_words", "隐私黑名单"),
+                           ("skip_words", "跳过关键词")):
+            words = pc.get(key) or []
+            if not words:
+                continue
+            if _hit is not None:
+                try:
+                    if _hit(blob, words):
+                        return False, "窗口命中%s" % label
+                except Exception:
+                    pass
+            else:
+                # 没有 _hit 时退回大小写不敏感的子串匹配
+                low = blob.lower()
+                for w in words:
+                    w = str(w or "").strip().lower()
+                    if w and w in low:
+                        return False, "窗口命中%s「%s」" % (label, w)
+        return True, ""
 
     # ── 截图与分流 ────────────────────────────────────────────
     def _screen_watch_capture(self, cfg, st, title, proc, idle):
@@ -147,16 +201,26 @@ class ScreenWatchDomain:
 
             mode = cfg.get("mode", "passive")
 
+            # 隐私：「把前台窗口标题发给模型」开关（send_title）同样约束看屏。
+            # 关闭时只留进程名，标题一律不外发。
+            try:
+                _pc = self._app_runtime['P'].normalize_cfg(
+                    self.cfg.get("proactive") or {})
+                _send_title = bool(_pc.get("send_title"))
+            except Exception:
+                _send_title = True
+            _title_out = title if _send_title else ""
+
             if mode == "passive":
                 # 被动：存着不触发，等主动搭话取用
-                st.put_pending(pil, (title, proc))
+                st.put_pending(pil, (_title_out, proc))
                 self._app_runtime['log']("[主动看屏] 已存 pending（被动模式）",
                     self._app_runtime['logging'].DEBUG)
                 return
 
             # active：真看。复用主动搭话链路（它内部含视觉观察 + 聊天 + 气泡）
             st.mark_fired()
-            info = {"title": title, "proc": proc}
+            info = {"title": _title_out, "proc": proc}
             try:
                 self._pro_fire(cfg, info, idle, welcome=False, shot_img=pil)
             except Exception as ex:
