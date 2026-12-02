@@ -496,6 +496,11 @@ class ChatRequestDomain:
             return False
 
     def _on_done(self, full, usage):
+        """一轮回复结束：分语音/文字两条收尾路径。
+
+        流程：打字节奏挂起 → 文本预处理（剥情绪标签/判唱歌）→
+        语音分支 或 文字分支（含分条）→ 收尾记账。
+        """
         _turn_user = self._turn_user_text or ""
         self.pet.set_work_state("success")
         if not self.busy:
@@ -507,13 +512,31 @@ class ChatRequestDomain:
             self._pace_hold(full or "", replace=True)
             return
         self._hide_typing()
+
+        prepared = self._done_prepare_text(full, _turn_user)
+        full = prepared["full"]
+        turn_emotion = prepared["emotion"]
+        is_sing = prepared["is_sing"]
+        voice_reply_mode = prepared["voice_reply_mode"]
+
+        if is_sing or voice_reply_mode:
+            self._done_voice_branch(full, usage, _turn_user, is_sing,
+                                    voice_reply_mode, turn_emotion)
+            return
+
+        parts = self._done_humanize(full)
+        self._done_text_branch(full, usage, _turn_user, parts)
+        self._done_tail(full, usage, _turn_user)
+
+    def _done_prepare_text(self, full, turn_user):
+        """剥情绪标签、兜底空文本、判是否唱歌、读回复形式开关。"""
         full = (full or "").strip()
         # 情绪标签：[emo:happy] 这类标记只用于合成语音，不显示给用户。
         # 在一切文本处理之前先剥掉，避免它进入气泡/历史/记忆。
-        _turn_emotion = ""
+        turn_emotion = ""
         try:
             from petcore.consts import split_emotion_tag as _split_emo
-            full, _turn_emotion = _split_emo(full)
+            full, turn_emotion = _split_emo(full)
         except Exception:
             pass
         if not full:
@@ -521,94 +544,105 @@ class ChatRequestDomain:
 
         # 唱歌/念台词：语音没就绪前**不显示文字回复**，等语音条好了
         # 再一起显示（"先用语音回复，然后才是文字"）
-        _is_sing = False
+        is_sing = False
         try:
             import pet_voice as _V
-            _is_sing = _V.is_sing_request(_turn_user)
+            is_sing = _V.is_sing_request(turn_user)
         except Exception:
             pass
         # 供 _on_chunk 判断：本轮是明确要求（唱/念）还是纯语音模式
-        self._turn_is_sing = _is_sing
+        self._turn_is_sing = is_sing
 
         # 顶栏回复形式开关（语音/文字二选一）：
         #   开（chat_voice_reply=True）→ 日常回复也走语音条，不出文字气泡
         #   关 → 只出文字气泡
         # 「唱/念」等明确要求不受开关限制，永远走语音。
-        _voice_reply_mode = False
+        voice_reply_mode = False
         try:
-            _voice_reply_mode = bool(
+            voice_reply_mode = bool(
                 self.pet.voice_cfg().get("chat_voice_reply"))
         except Exception:
             pass
-        _want_voice = _is_sing or _voice_reply_mode
+        return {"full": full, "emotion": turn_emotion, "is_sing": is_sing,
+                "voice_reply_mode": voice_reply_mode}
 
-        if _want_voice:
-            self._chat_runtime['log'](
-                "[语音] 进入语音分支: full=%d字 is_sing=%s mode=%s current_text=%d字"
-                % (len(full), _is_sing, _voice_reply_mode,
-                   len(self.current_text or "")))
-            # 暂存文字，等语音条就绪后再处理
-            self._pending_voice_text = full
-            self._pending_voice_user = _turn_user
-            self._pending_voice_usage = usage
-            # 记录是「明确要求」还是「开关开的语音模式」：
-            # 决定语音条就绪后要不要补文字气泡
-            self._pending_voice_is_sing = _is_sing
-            self._turn_user_bubble = None
-            self._turn_user_text = ""
-            # 流式期间若已建过文字气泡，记下它（收尾时按模式决定删/留）。
-            # 语音模式下 _on_chunk 不会建气泡，这里通常是 None。
-            self._stream_bubble_for_sing = self.current_bubble
-            self.current_bubble = None
-            self.current_text = ""
-            self._n_chunk = 0
-            self._finish_busy()
-            # 唱歌：走完整翻唱流水线（有旋律）
-            _q = getattr(self, "_sing_query", "") or ""
-            if _q:
-                self._gen_voice_bubble(full, sing_query=_q)
-            else:
-                # 情绪标签来自模型回复（[emo:xxx]），决定 TTS 用哪套参考音频
-                self._gen_voice_bubble(full, emotion=_turn_emotion)
-            return
+    def _done_voice_branch(self, full, usage, turn_user, is_sing,
+                           voice_reply_mode, turn_emotion):
+        """语音分支：暂存文字，等语音条就绪后由 _on_voice_ready 收尾。"""
+        self._chat_runtime['log'](
+            "[语音] 进入语音分支: full=%d字 is_sing=%s mode=%s current_text=%d字"
+            % (len(full), is_sing, voice_reply_mode,
+               len(self.current_text or "")))
+        # 暂存文字，等语音条就绪后再处理
+        self._pending_voice_text = full
+        self._pending_voice_user = turn_user
+        self._pending_voice_usage = usage
+        # 记录是「明确要求」还是「开关开的语音模式」：
+        # 决定语音条就绪后要不要补文字气泡
+        self._pending_voice_is_sing = is_sing
+        self._turn_user_bubble = None
+        self._turn_user_text = ""
+        # 流式期间若已建过文字气泡，记下它（收尾时按模式决定删/留）。
+        # 语音模式下 _on_chunk 不会建气泡，这里通常是 None。
+        self._stream_bubble_for_sing = self.current_bubble
+        self.current_bubble = None
+        self.current_text = ""
+        self._n_chunk = 0
+        self._finish_busy()
+        # 唱歌：走完整翻唱流水线（有旋律）
+        _q = getattr(self, "_sing_query", "") or ""
+        if _q:
+            self._gen_voice_bubble(full, sing_query=_q)
+        else:
+            # 情绪标签来自模型回复（[emo:xxx]），决定 TTS 用哪套参考音频
+            self._gen_voice_bubble(full, emotion=turn_emotion)
 
-        # ── 拟人化：去 AI 标记 + 填充音规整 + 分条发送 ──
-        # 对比 Lowkey / dsh-huoren / characteristic-voice 的做法。
-        # 分条发送走 QTimer 逐条上屏，最后一条才记账（history/usage）。
-        _parts = [(full, 0)]
+    def _done_humanize(self, full):
+        """拟人化：去 AI 标记 + 填充音规整 + 分条。
+
+        对比 Lowkey / dsh-huoren / characteristic-voice 的做法。
+        返回 [(文本, 延迟秒), ...]，至少一条。
+        """
+        parts = [(full, 0)]
         try:
             from petcore import humanize as _HZ
-            _parts, _info = _HZ.humanize_reply(full)
-            if not _parts:
-                _parts = [(full, 0)]
-            if _info.get("tells") or _info.get("parts", 1) > 1:
+            parts, info = _HZ.humanize_reply(full)
+            if not parts:
+                parts = [(full, 0)]
+            if info.get("tells") or info.get("parts", 1) > 1:
                 self._chat_runtime['log'](
-                    "[拟人化] 去标记=%s 分%d条" % (_info.get("tells"), len(_parts)))
+                    "[拟人化] 去标记=%s 分%d条" % (info.get("tells"), len(parts)))
         except Exception as _hz_ex:
             self._chat_runtime['log']("[拟人化] 处理失败，按原文显示: %s: %s"
                 % (type(_hz_ex).__name__, _hz_ex),
                 self._chat_runtime['logging'].WARNING)
-            _parts = [(full, 0)]
+            parts = [(full, 0)]
+        return parts
 
-        if len(_parts) <= 1:
+    def _done_text_branch(self, full, usage, turn_user, parts):
+        """文字分支：单条直接上屏，多条先上第一条再用定时器追加。"""
+        if len(parts) <= 1:
             # 单条：保持原逻辑
             if self.current_bubble is None:
-                self.current_bubble = self._add_bubble("assistant", _parts[0][0])
+                self.current_bubble = self._add_bubble("assistant", parts[0][0])
             else:
-                self.current_bubble.set_text(_parts[0][0])
+                self.current_bubble.set_text(parts[0][0])
+            return
+        # 多条：先显示第一条，其余用定时器逐条追加
+        self._burst_parts = list(parts[1:])
+        self._burst_full = full
+        self._burst_usage = usage
+        self._burst_user = turn_user
+        if self.current_bubble is None:
+            self.current_bubble = self._add_bubble("assistant", parts[0][0])
         else:
-            # 多条：先显示第一条，其余用定时器逐条追加
-            self._burst_parts = list(_parts[1:])
-            self._burst_full = full
-            self._burst_usage = usage
-            self._burst_user = _turn_user
-            if self.current_bubble is None:
-                self.current_bubble = self._add_bubble("assistant", _parts[0][0])
-            else:
-                self.current_bubble.set_text(_parts[0][0])
-            self._burst_next()
+            self.current_bubble.set_text(parts[0][0])
+        self._burst_next()
 
-        self.messages.append({"role": "assistant", "content": full, "ts": self._chat_runtime['time'].time()})
+    def _done_tail(self, full, usage, turn_user):
+        """收尾：记历史、清轮次态、更新用量、说首句、情绪动作、自省。"""
+        self.messages.append({"role": "assistant", "content": full,
+                              "ts": self._chat_runtime['time'].time()})
         self._turn_user_bubble = None
         self._turn_user_text = ""
         self.save_history()
@@ -621,7 +655,7 @@ class ChatRequestDomain:
         # （_mood_action 内部会停掉 work_hold_timer 并重置 work_state，
         #   所以能覆盖掉 work_ok）
         try:
-            self.pet._mood_action(_turn_user, full)
+            self.pet._mood_action(turn_user, full)
         except Exception:
             pass
         # 自我认知：每 N 轮在后台跑一次反思（不阻塞对话）
