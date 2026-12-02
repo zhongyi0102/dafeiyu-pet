@@ -10,11 +10,23 @@ from petcore import ui_style
 class GeneralSettingsPage:
 
     def _build_general_page(self, lay):
+        """通用页：生日、城市、开机自启、检查更新。
+
+        控件创建顺序与拆分前逐行一致。
+        """
         self._title(lay, "通用", "生日、城市、开机自启与版本更新。")
+        self._build_general_birthday(lay)
+        self._build_general_city(lay)
+        lay.addWidget(self._hsep())
+        self._build_general_autostart(lay)
+        lay.addWidget(self._hsep())
+        self._build_general_update(lay)
+        lay.addStretch(1)
+        self._refresh_general_values()
 
+    def _build_general_birthday(self, lay):
+        """① 生日：按钮行 + 内联编辑区（月/日/保存/取消）。"""
         _BTN_W = 100
-
-        # ① 设置生日（页内内联编辑）
         _r1 = self._settings_runtime['QHBoxLayout']()
         self._birthday_btn = self._settings_runtime['QPushButton']("设置生日")
         self._birthday_btn.setFixedWidth(_BTN_W)
@@ -67,7 +79,9 @@ class GeneralSettingsPage:
         self._bd_day.lineEdit().returnPressed.connect(self._save_birthday_inline)
         lay.addWidget(self._birthday_editor)
 
-        # ② 设置城市
+    def _build_general_city(self, lay):
+        """② 城市：按钮 + 状态标签。"""
+        _BTN_W = 100
         _r2 = self._settings_runtime['QHBoxLayout']()
         b2 = self._settings_runtime['QPushButton']("设置城市")
         b2.setFixedWidth(_BTN_W)
@@ -79,19 +93,16 @@ class GeneralSettingsPage:
         _r2.addStretch(1)
         lay.addLayout(_r2)
 
-        # ---- 分隔线 ----
-        lay.addWidget(self._hsep())
-
-        # ③ 开机自启
+    def _build_general_autostart(self, lay):
+        """③ 开机自启开关。"""
         cfg = self.app.cfg
         self._check(lay, "开机自启", bool(cfg.get("autostart", False)),
                     lambda on: self.app.set_autostart(on),
                     failure_message=lambda: getattr(self.app, "_autostart_error", ""))
 
-        # ---- 分隔线 ----
-        lay.addWidget(self._hsep())
-
-        # ④ 检查更新
+    def _build_general_update(self, lay):
+        """④ 检查更新：按钮 + 版本号 + 结果行 + 下载链接。"""
+        _BTN_W = 100
         _r4 = self._settings_runtime['QHBoxLayout']()
         self._update_btn = self._settings_runtime['QPushButton']("检查更新")
         self._update_btn.setFixedWidth(_BTN_W)
@@ -114,9 +125,6 @@ class GeneralSettingsPage:
         self._update_link.linkActivated.connect(self._on_update_link)
         self._update_link.hide()
         lay.addWidget(self._update_link)
-
-        lay.addStretch(1)
-        self._refresh_general_values()
 
     def _toggle_birthday_editor(self):
         """展开/收起生日编辑区，展开时用当前值填好并聚焦月。"""
