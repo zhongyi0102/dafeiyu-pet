@@ -544,8 +544,41 @@ class ReminderDomain:
     def _fire_reminder(self, kind, text=None, title=None, icon=None, todo_id=None,
                        schedule_id=None, on_shown=None, test=False, on_result=None,
                        todo_delivery=None, todo_batch=None):
-        """开始提醒流程；True 只表示已接收，记账由气泡成功后的 on_shown 完成。"""
-        # ===== 诊断：记录调用栈（定位重复触发来源，稳定后移除）=====
+        """开始提醒流程；True 只表示已接收，记账由气泡成功后的 on_shown 完成。
+
+        流程分四段：调用栈诊断 → 门控 → 台词准备 → 灵动岛承接 → 宠物气泡。
+        """
+        self._fire_reminder_diag(kind)
+        if not self._fire_gate(kind):
+            return False
+        self._remind_firing = True
+        self._app_runtime['log']("[诊断] %s 通过防叠加检查，_remind_firing 置 True" % kind)
+
+        try:
+            text, icon = self._fire_prepare_line(kind, text, icon, test)
+        except Exception as ex:
+            self._remind_firing = False
+            self._app_runtime['log']("[提醒] 台词准备失败: %s" % ex,
+                                     self._app_runtime['logging'].WARNING)
+            return False
+
+        # 内置岛只承接已选种类；不移动宠物、不同时显示第二份气泡。
+        # 仍在原队列里记账，失败不能消耗 due / 冷却 / 每日次数。
+        island = getattr(self, "_island", None)
+        if island is not None and not self._app_runtime['TEST_MODE'] and kind in ("todo", "water", "stand", "eyes"):
+            handled, delivered = self._fire_via_island(
+                island, kind, text, icon, todo_id, schedule_id,
+                todo_delivery, todo_batch, on_shown, test, on_result)
+            if handled:
+                return delivered
+            # 岛已关闭：解除接收锁，继续下方原宠物气泡流程。
+
+        return self._fire_via_pet(
+            kind, text, icon, todo_id, schedule_id, todo_delivery,
+            todo_batch, on_shown, test, on_result)
+
+    def _fire_reminder_diag(self, kind):
+        """记录调用栈（定位重复触发来源）。"""
         try:
             import traceback as _tb
             _st = _tb.extract_stack()
@@ -554,11 +587,15 @@ class ReminderDomain:
             for _f in _st[:-1]:
                 if "dafeiyu-pet" in (_f.filename or ""):
                     _frames.append("%s:%d %s" % (
-                        self._app_runtime['os'].path.basename(_f.filename), _f.lineno, _f.name))
+                        self._app_runtime['os'].path.basename(_f.filename),
+                        _f.lineno, _f.name))
             self._app_runtime['log']("[诊断] _fire_reminder(%s) 调用栈: %s"
                 % (kind, " <- ".join(reversed(_frames[-6:])) or "(空)"))
         except Exception:
             pass
+
+    def _fire_gate(self, kind):
+        """门控：功能开关 / 免打扰 / 间隔 / 防叠加。返回 True 表示可以发。"""
         if not self.is_enabled("reminders"):
             self._app_runtime['log']("[提醒] %s 被跳过（功能关闭）" % kind)
             return False
@@ -581,69 +618,73 @@ class ReminderDomain:
                 return False
         except Exception:
             pass
-        self._remind_firing = True
-        self._app_runtime['log']("[诊断] %s 通过防叠加检查，_remind_firing 置 True" % kind)
+        return True
 
-        def _unfire():
-            """解除「触发中」标志（所有提前返回路径都要调）。"""
-            self._remind_firing = False
+    def _fire_prepare_line(self, kind, text, icon, test):
+        """准备台词与图标。返回 (text, icon)。"""
+        if text is None:
+            # 先试实时生成；失败/超时/超限仍沿用原有固定台词回落。
+            text = None if test else self._care_live_line(kind)
+            if not text:
+                pool = self._app_runtime['REMIND_LINES'].get(kind) or ["该休息一下了。"]
+                text = self._pick_line(pool, "remind_" + kind,
+                                       pool_name="%s_LINES" % kind.upper())
+        icon = icon or self._app_runtime['REMIND_ICONS'].get(
+            kind, self._app_runtime['REMIND_ICON_CLOCK'])
+        self._app_runtime['log']("[提醒] %s -> %s"
+            % (self._app_runtime['REMINDERS'].get(kind, kind), text))
+        return text, icon
 
+    def _fire_via_island(self, island, kind, text, icon, todo_id, schedule_id,
+                         todo_delivery, todo_batch, on_shown, test, on_result):
+        """让灵动岛承接。返回 (handled, delivered)。
+
+        handled=False 表示岛已关闭，调用方应继续走宠物气泡。
+        """
+        ctx = {"text": text, "icon": icon, "kind": kind,
+               "todo_id": todo_id, "schedule_id": schedule_id,
+               "todo_delivery": todo_delivery,
+               "todo_batch": todo_batch,
+               "sound": self.reminder_sound_enabled(kind, todo_id),
+               "on_shown": on_shown, "test": test, "on_result": on_result}
+        self._remind_pending = ctx
+        delivered = False
         try:
-            if text is None:
-                # 先试实时生成；失败/超时/超限仍沿用原有固定台词回落。
-                text = None if test else self._care_live_line(kind)
-                if not text:
-                    pool = self._app_runtime['REMIND_LINES'].get(kind) or ["该休息一下了。"]
-                    text = self._pick_line(pool, "remind_" + kind,
-                                           pool_name="%s_LINES" % kind.upper())
-        except Exception as ex:
-            _unfire()
-            self._app_runtime['log']("[提醒] 台词准备失败: %s" % ex, self._app_runtime['logging'].WARNING)
-            return False
-        icon = icon or self._app_runtime['REMIND_ICONS'].get(kind, self._app_runtime['REMIND_ICON_CLOCK'])
-        self._app_runtime['log']("[提醒] %s -> %s" % (self._app_runtime['REMINDERS'].get(kind, kind), text))
-
-        # 内置岛只承接已选种类；不移动宠物、不同时显示第二份气泡。
-        # 仍在原队列里记账，失败不能消耗 due / 冷却 / 每日次数。
-        island = getattr(self, "_island", None)
-        if island is not None and not self._app_runtime['TEST_MODE'] and kind in ("todo", "water", "stand", "eyes"):
-            ctx = {"text": text, "icon": icon, "kind": kind,
-                   "todo_id": todo_id, "schedule_id": schedule_id,
-                   "todo_delivery": todo_delivery,
-                   "todo_batch": todo_batch,
-                   "sound": self.reminder_sound_enabled(kind, todo_id),
-                   "on_shown": on_shown, "test": test, "on_result": on_result}
-            self._remind_pending = ctx
-            delivered = False
-            try:
-                blocked, _reason = self._remind_blocked()
-                result = False if blocked or not self._event_delivery_valid(todo_batch) else island.deliver(ctx)
-                if result is not None:
-                    delivered = bool(result)
-                    if delivered and not test:
-                        self._care_last_kind = kind
-                        self._care_last_ts = self._app_runtime['time'].time()
-                        self._care_last_acked = False
-                        if callable(on_shown):
-                            on_shown()
-                    self._finish_reminder_delivery(ctx, shown=delivered)
-                    return delivered
-                # 岛已关闭：解除接收锁，继续下方原宠物气泡流程。
-                self._remind_pending = None
-            except Exception as ex:
+            blocked, _reason = self._remind_blocked()
+            result = (False if blocked or not self._event_delivery_valid(todo_batch)
+                      else island.deliver(ctx))
+            if result is not None:
+                delivered = bool(result)
+                if delivered and not test:
+                    self._care_last_kind = kind
+                    self._care_last_ts = self._app_runtime['time'].time()
+                    self._care_last_acked = False
+                    if callable(on_shown):
+                        on_shown()
                 self._finish_reminder_delivery(ctx, shown=delivered)
-                self._app_runtime['log']("[灵动岛] 提醒承接失败: %s" % self._app_runtime['mask_secrets'](str(ex)), self._app_runtime['logging'].WARNING)
-                return delivered
+                return True, delivered
+            # 岛已关闭：解除接收锁，交给调用方继续。
+            self._remind_pending = None
+            return False, False
+        except Exception as ex:
+            self._finish_reminder_delivery(ctx, shown=delivered)
+            self._app_runtime['log']("[灵动岛] 提醒承接失败: %s"
+                % self._app_runtime['mask_secrets'](str(ex)),
+                self._app_runtime['logging'].WARNING)
+            return True, delivered
 
+    def _fire_via_pet(self, kind, text, icon, todo_id, schedule_id,
+                      todo_delivery, todo_batch, on_shown, test, on_result):
+        """原宠物气泡路径。返回 True 表示已接收。"""
         pet = self.main_pet
         if pet is None:
-            _unfire()
+            self._remind_firing = False
             return False
 
         # 全屏 / 演示模式：不移动、不弹气泡，跳过本轮
         if self._notification_paused():
             self._app_runtime['log']("[提醒] %s 全屏/演示模式 → 跳过" % kind)
-            _unfire()
+            self._remind_firing = False
             return False
 
         # ---- 记录回位原点（所有拦截判断之后，被拦时不留残留）----
@@ -664,7 +705,8 @@ class ReminderDomain:
         self._remind_pending = ctx
         try:
             # 走动被拖拽打断或隐藏冻结时，不能永久占住触发锁。
-            self._app_runtime['QTimer'].singleShot(10000, lambda c=ctx: self._finish_reminder_delivery(c))
+            self._app_runtime['QTimer'].singleShot(
+                10000, lambda c=ctx: self._finish_reminder_delivery(c))
             # 被拖拽中：不移动，直接就地提醒
             if getattr(pet, "dragging", False):
                 self._begin_remind_at_pet(pet, ctx)
@@ -676,14 +718,16 @@ class ReminderDomain:
                     pet.show()
                     pet.raise_()
             except Exception as ex:
-                self._app_runtime['log']("[提醒] 显示宠物失败: %s" % ex, self._app_runtime['logging'].WARNING)
+                self._app_runtime['log']("[提醒] 显示宠物失败: %s" % ex,
+                                         self._app_runtime['logging'].WARNING)
 
             # 原地提醒，动作照常播；旧配置的中央移动开关不再参与。
             self._begin_remind_at_pet(pet, ctx, animate=True)
             return True
         except Exception as ex:
             self._finish_reminder_delivery(ctx)
-            self._app_runtime['log']("[提醒] 触发流程失败: %s" % ex, self._app_runtime['logging'].WARNING)
+            self._app_runtime['log']("[提醒] 触发流程失败: %s" % ex,
+                                     self._app_runtime['logging'].WARNING)
             return False
 
     def _finish_reminder_delivery(self, ctx, shown=False):
