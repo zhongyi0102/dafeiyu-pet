@@ -454,58 +454,167 @@ def generate_all(persona, chat_cfg, app_dir, on_progress=None,
       {"ok": bool, "status": "ok"|"partial"|"fail"|"empty"|"nokey",
        "reason": str, "total": N, "done": x, "failed_pools": [...],
        "pools": {name: [lines]}}
+
+    流程分四步：准备 → 逐批生成 → 累计失败次数 → 落盘并组装结果。
     """
+    prepared = _prepare_generation(persona, chat_cfg, only_pools)
+    if prepared.get("early"):
+        return prepared["early"]
+
+    run = _GenerationRun(
+        persona=prepared["persona"],
+        base=prepared["chat_cfg"][0],
+        key=prepared["chat_cfg"][1],
+        model=prepared["chat_cfg"][2],
+        total=prepared["total"],
+        on_progress=on_progress,
+        cancel_check=cancel_check,
+    )
+    run.execute(prepared["batches"])
+
+    failed = _finalize_fail_counts(run.failed_map, app_dir, run.persona)
+    return _finish_result(app_dir, run.persona, run.got, failed,
+                          run.total, run.done, run.last_err)
+
+
+def _prepare_generation(persona, chat_cfg, only_pools):
+    """校验人设与 Key，算出要生成的池与分批。返回 dict（early 表示直接返回）。"""
     p = (persona or "").strip()
     if not p:
-        return {"ok": False, "status": "empty", "reason": "人设为空",
-                "total": 0, "done": 0, "failed_pools": [], "pools": {}}
+        return {"early": {"ok": False, "status": "empty", "reason": "人设为空",
+                          "total": 0, "done": 0, "failed_pools": [], "pools": {}}}
     base, key, model = chat_cfg or ("", "", "")
     if not (base and key and model):
-        return {"ok": False, "status": "nokey",
-                "reason": "未配置聊天模型 Key，请先到「聊天模型」填写",
-                "total": 0, "done": 0, "failed_pools": [], "pools": {}}
+        return {"early": {"ok": False, "status": "nokey",
+                          "reason": "未配置聊天模型 Key，请先到「聊天模型」填写",
+                          "total": 0, "done": 0, "failed_pools": [], "pools": {}}}
 
-    from petcore import http_client
     names = list(only_pools) if only_pools else list(POOL_SPECS.keys())
     names = [n for n in names if n in POOL_SPECS]
     total = len(names)
     if not total:
-        return {"ok": False, "status": "fail", "reason": "没有要生成的池",
-                "total": 0, "done": 0, "failed_pools": [], "pools": {}}
+        return {"early": {"ok": False, "status": "fail", "reason": "没有要生成的池",
+                          "total": 0, "done": 0, "failed_pools": [], "pools": {}}}
 
-    batches = [names[i:i + BATCH_POOLS] for i in range(0, total, BATCH_POOLS)]
-    got = {}
-    failed = []          # [{pool, reason_code, detail, fail_count}]
-    failed_map = {}      # pool -> 失败项（便于累加 fail_count）
-    done = 0
-    last_err = ""
+    return {
+        "persona": p,
+        "chat_cfg": (base, key, model),
+        "names": names,
+        "total": total,
+        "batches": [names[i:i + BATCH_POOLS] for i in range(0, total, BATCH_POOLS)],
+    }
 
-    def _cancelled():
-        try:
-            return bool(cancel_check and cancel_check())
-        except Exception:
-            return False
 
-    def _mark_fail(pool, code, detail=None):
-        """记录一个池的失败（同一池多次失败只保留最后一条）。"""
-        failed_map[pool] = {"pool": pool, "reason_code": code,
-                            "detail": detail or {}}
+class _GenerationRun:
+    """一次生成的累积状态 + 逐批推进。
 
-    def _request(batch):
+    原先这些状态散在 generate_all 的局部变量与三个嵌套闭包里；
+    收进一个对象后，各步骤方法不必层层传参。
+    """
+
+    def __init__(self, persona, base, key, model, total,
+                 on_progress=None, cancel_check=None):
+        self.persona = persona
+        self.base = base
+        self.key = key
+        self.model = model
+        self.total = total
+        self.on_progress = on_progress
+        self.cancel_check = cancel_check
+        self.got = {}
+        self.failed_map = {}      # pool -> 失败项（便于累加 fail_count）
+        self.done = 0
+        self.last_err = ""
+        self.cancelled = False
+
+    # ---- 对外 ----
+
+    def execute(self, batches):
+        """逐批请求并解析。"""
+        for bi, batch in enumerate(batches):
+            if self._cancelled():
+                self.cancelled = True
+                return
+            self._notify("正在生成第 %d/%d 批…" % (bi + 1, len(batches)))
+            text, err_code, err_detail = self._request(batch)
+            if err_code:
+                self.last_err = err_code
+                for name in batch:
+                    self._mark_fail(name, err_code, err_detail)
+                continue
+            self._consume(text, batch)
+
+    # ---- 单批处理 ----
+
+    def _consume(self, text, batch):
+        """解析一批结果；整批失败则降级为逐池重试。"""
+        pools = _parse_pools(text)
+        if not pools:
+            # 整批解析失败 ≠ 整批都该死。降级为逐池单独请求，
+            # 谁能救回来就救谁，救不回的才标 batch_parse_failed。
+            raw_head = re.sub(r"\s+", " ", (text or ""))[:200]
+            _log_pool_failures(batch, "batch_parse_failed",
+                               {"n": len(batch)}, raw_head)
+            self._notify("整批解析失败，改为逐个重试…")
+            self._consume_one_by_one(batch)
+            return
+
+        raw_head = re.sub(r"\s+", " ", (text or ""))[:200]
+        for name in batch:
+            raw_lines = pools.get(name)
+            if not raw_lines:
+                self._mark_fail(name, "not_returned", {})
+                _log_pool_failures([name], "not_returned", {}, raw_head)
+                continue
+            self._accept(name, raw_lines, raw_head)
+        self._notify("已生成 %d/%d 个池" % (self.done, self.total))
+
+    def _consume_one_by_one(self, batch):
+        """整批解析失败后的降级路径：逐池单独请求。"""
+        for name in batch:
+            if self._cancelled():
+                self._mark_fail(name, "batch_parse_failed", {"n": 1})
+                continue
+            stext, serr, _sd = self._request([name])
+            if serr or not stext:
+                self._mark_fail(name, serr or "batch_parse_failed", {"n": 1})
+                continue
+            spools = _parse_pools(stext)
+            raw_lines = spools.get(name)
+            if not raw_lines:
+                self._mark_fail(name, "not_returned", {})
+                continue
+            self._accept(name, raw_lines, "")
+            self._notify("已生成 %d/%d 个池" % (self.done, self.total))
+
+    def _accept(self, name, raw_lines, raw_head):
+        """诊断并接纳一个池；不合格则记失败。"""
+        code, detail, clean = _diagnose_pool(name, raw_lines)
+        if code:
+            self._mark_fail(name, code, detail)
+            _log_pool_failures([name], code, detail, raw_head)
+        else:
+            self.got[name] = clean
+            self.done += 1
+
+    # ---- 请求 ----
+
+    def _request(self, batch):
         """发一次请求，返回 (text, err_code, err_detail)。失败重试 1 次。"""
         prompt = GEN_PROMPT.format(
-            persona=p[:2000], n=LINES_PER_POOL,
+            persona=self.persona[:2000], n=LINES_PER_POOL,
             min_len=MIN_LEN, max_len=MAX_LEN,
             pool_specs=_build_pool_specs(batch))
+        from petcore import http_client
         last_code, last_detail = "timeout", {}
         for attempt in range(REQUEST_RETRY + 1):
             try:
                 r = http_client.post_json(
-                    (base or "").rstrip("/") + "/chat/completions",
-                    {"model": model,
+                    (self.base or "").rstrip("/") + "/chat/completions",
+                    {"model": self.model,
                      "messages": [{"role": "user", "content": prompt}],
                      "temperature": 0.8, "max_tokens": 2000},
-                    key=key, timeout=REQUEST_TIMEOUT)
+                    key=self.key, timeout=REQUEST_TIMEOUT)
                 if r.status_code != 200:
                     if r.status_code in (401, 402, 403):
                         return "", "auth_rejected", {}
@@ -528,105 +637,52 @@ def generate_all(persona, chat_cfg, app_dir, on_progress=None,
                 continue
         return "", last_code, last_detail
 
-    for bi, batch in enumerate(batches):
-        if _cancelled():
-            return {"ok": False, "status": "fail", "reason": "已被新的保存取消",
-                    "total": total, "done": done, "failed_pools": failed,
-                    "pools": got}
-        if on_progress:
-            try:
-                on_progress(done, total, "正在生成第 %d/%d 批…"
-                            % (bi + 1, len(batches)))
-            except Exception:
-                pass
-        text, err_code, err_detail = _request(batch)
-        if err_code:
-            last_err = err_code
-            for name in batch:
-                _mark_fail(name, err_code, err_detail)
-            continue
+    # ---- 小工具 ----
 
-        pools = _parse_pools(text)
-        if not pools:
-            # 整批解析失败 ≠ 整批都该死。降级为逐池单独请求，
-            # 谁能救回来就救谁，救不回的才标 batch_parse_failed。
-            raw_head = re.sub(r"\s+", " ", (text or ""))[:200]
-            _log_pool_failures(batch, "batch_parse_failed",
-                               {"n": len(batch)}, raw_head)
-            if on_progress:
-                try:
-                    on_progress(done, total, "整批解析失败，改为逐个重试…")
-                except Exception:
-                    pass
-            for name in batch:
-                if _cancelled():
-                    _mark_fail(name, "batch_parse_failed", {"n": 1})
-                    continue
-                single = [name]
-                stext, serr, _sd = _request(single)
-                if serr or not stext:
-                    _mark_fail(name, serr or "batch_parse_failed", {"n": 1})
-                    continue
-                spools = _parse_pools(stext)
-                raw_lines = spools.get(name)
-                if not raw_lines:
-                    _mark_fail(name, "not_returned", {})
-                    continue
-                code, detail, clean = _diagnose_pool(name, raw_lines)
-                if code:
-                    _mark_fail(name, code, detail)
-                    _log_pool_failures([name], code, detail, "")
-                else:
-                    got[name] = clean
-                    done += 1
-                if on_progress:
-                    try:
-                        on_progress(done, total, "已生成 %d/%d 个池"
-                                    % (done, total))
-                    except Exception:
-                        pass
-            continue
+    def _cancelled(self):
+        try:
+            return bool(self.cancel_check and self.cancel_check())
+        except Exception:
+            return False
 
-        raw_head = re.sub(r"\s+", " ", (text or ""))[:200]
-        for name in batch:
-            raw_lines = pools.get(name)
-            if not raw_lines:
-                _mark_fail(name, "not_returned", {})
-                _log_pool_failures([name], "not_returned", {}, raw_head)
-                continue
-            code, detail, clean = _diagnose_pool(name, raw_lines)
-            if code:
-                _mark_fail(name, code, detail)
-                _log_pool_failures([name], code, detail, raw_head)
-            else:
-                got[name] = clean
-                done += 1
-        if on_progress:
-            try:
-                on_progress(done, total, "已生成 %d/%d 个池" % (done, total))
-            except Exception:
-                pass
+    def _mark_fail(self, pool, code, detail=None):
+        """记录一个池的失败（同一池多次失败只保留最后一条）。"""
+        self.failed_map[pool] = {"pool": pool, "reason_code": code,
+                                 "detail": detail or {}}
 
-    # 累计 fail_count（连续失败次数）
-    prev = _load_fail_counts(app_dir, p)
+    def _notify(self, message):
+        if not self.on_progress:
+            return
+        try:
+            self.on_progress(self.done, self.total, message)
+        except Exception:
+            pass
+
+
+def _finalize_fail_counts(failed_map, app_dir, persona):
+    """累计 fail_count（连续失败次数），返回失败列表。"""
+    prev = _load_fail_counts(app_dir, persona)
     for name, f in failed_map.items():
         f["fail_count"] = int(prev.get(name) or 0) + 1
-    failed = [failed_map[k] for k in failed_map]
+    return [failed_map[k] for k in failed_map]
 
+
+def _finish_result(app_dir, persona, got, failed, total, done, last_err):
+    """落盘并组装返回结果。全部失败时不清旧缓存。"""
     if not got:
         # 全部失败：不清旧缓存
         status = "nokey" if last_err == "auth_rejected" else "fail"
         reason = (reason_text("auth_rejected") if last_err == "auth_rejected"
                   else _reason_text(last_err))
         # 仍要把失败明细持久化，便于「查看原因」
-        save_persona_pools(app_dir, p, {}, failed_pools=failed,
+        save_persona_pools(app_dir, persona, {}, failed_pools=failed,
                            total=total, done=0)
         return {"ok": False, "status": status, "reason": reason,
                 "total": total, "done": 0, "failed_pools": failed,
                 "pools": {}}
 
     # 合并进该人设的缓存（只覆盖这次成功的池，其余保留）
-    save_persona_pools(app_dir, p, got, failed_pools=failed,
+    save_persona_pools(app_dir, persona, got, failed_pools=failed,
                        total=total, done=done)
 
     if failed:
