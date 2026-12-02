@@ -63,12 +63,39 @@ class ChatSettingsPage:
             done([], 0, 0.0)
 
     def _build_chat_page(self, lay):
-        self._title(lay, "聊天", "选模型、写人设、配视觉。人设决定说话风格。四组可点标题展开。")
+        """聊天设置页。
 
-        # ================= ① 聊天模型（默认展开）=================
+        按职责分五段，控件创建顺序与拆分前逐行一致：
+          ① _build_chat_group   分组容器 + 服务选择行
+          ② _build_chat_fields  Key / 地址 / 模型 三行
+          ③ _build_chat_buttons 保存 / 测试 / 只列模型 / 取消 / 清空
+          ④ _build_chat_tokens  状态行 + 缓存提示 + 单次输出上限
+          ⑤ 收尾：入布局 + 刷新提示
+        """
+        self._title(lay, "聊天", "选模型、写人设、配视觉。人设决定说话风格。四组可点标题展开。")
+        self._build_chat_group()
+        self._build_chat_fields()
+        self._build_chat_buttons()
+        self._build_chat_tokens()
+        lay.addWidget(self._chat_section)
+        # 长期记忆入口已移到聊天窗口的「设置」菜单
+        # 视觉已拆成独立导航页（见 _build_vision_page）
+        # 人设保留在聊天页（已有聊天窗口的「人设…」弹窗做快捷入口）
+        lay.addStretch(1)
+        self._refresh_chat_hint()
+
+    def _build_chat_group(self):
+        """① 聊天模型分组 + 服务选择行。"""
         self._chat_section = self._settings_runtime['_ChatModelGroup'](app=self.app)
         _body = self._chat_section.body_layout
+        self._chat_body = _body
 
+        # 0) 聊天服务（多服务多 Key）—— 与视觉侧同一套模型
+        self._build_chat_service_row(_body)
+
+    def _build_chat_fields(self):
+        """② Key / 接口地址 / 聊天模型 三行（含 Key 格式提示）。"""
+        _body = self._chat_body
         _rowh = 30
         _cf = self._settings_runtime['QFormLayout']()
         _cf.setLabelAlignment(self._settings_runtime['Qt'].AlignmentFlag.AlignRight | self._settings_runtime['Qt'].AlignmentFlag.AlignVCenter)
@@ -77,9 +104,6 @@ class ChatSettingsPage:
         _cf.setHorizontalSpacing(10)
         _cf.setVerticalSpacing(6)
         _cf.setContentsMargins(22, 0, 0, 0)
-
-        # 0) 聊天服务（多服务多 Key）—— 与视觉侧同一套模型
-        self._build_chat_service_row(_body)
 
         # 1) 聊天 Key（密码 + 显示/隐藏）
         self.chat_key = self._settings_runtime['QLineEdit']()
@@ -129,7 +153,9 @@ class ChatSettingsPage:
 
         _body.addLayout(_cf)
 
-        # 按钮：保存 / 测试 / 取消 / 清空
+    def _build_chat_buttons(self):
+        """③ 按钮行：保存 / 测试 / 只列模型 / 取消 / 清空。"""
+        _body = self._chat_body
         _cbtn = self._settings_runtime['QHBoxLayout']()
         _cbtn.addSpacing(22)
         self._chat_save_btn = self._settings_runtime['QPushButton']("保存")
@@ -158,6 +184,10 @@ class ChatSettingsPage:
         _cbtn.addWidget(self._chat_clear_btn)
         _cbtn.addStretch(1)
         _body.addLayout(_cbtn)
+
+    def _build_chat_tokens(self):
+        """④ 状态行 + 缓存提示 + 单次输出上限。"""
+        _body = self._chat_body
 
         # 状态行
         self._chat_status = self._settings_runtime['QLabel']("")
@@ -195,15 +225,6 @@ class ChatSettingsPage:
         # 余额查询已移除（用户要求：设置页不显示余额）。
         # _set_balance_provider / _on_balance_click 等方法保留，
         # 但不再创建 UI 控件 —— 主界面状态行仍会显示余额。
-
-        lay.addWidget(self._chat_section)
-
-        # 长期记忆入口已移到聊天窗口的「设置」菜单
-        # 视觉已拆成独立导航页（见 _build_vision_page）
-        # 人设保留在聊天页（已有聊天窗口的「人设…」弹窗做快捷入口）
-
-        lay.addStretch(1)
-        self._refresh_chat_hint()
 
     # ---------- 视觉页（从聊天页拆出） ----------
 
