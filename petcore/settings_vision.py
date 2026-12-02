@@ -8,15 +8,34 @@
 class VisionSettingsPage:
 
     def _build_vision_into(self, lay):
-        """把原「视觉」页的全部控件原样填进给定布局（聊天页第 ④ 组）。"""
+        """把原「视觉」页的全部控件原样填进给定布局（聊天页第 ④ 组）。
 
-        _rowh = 30
+        按职责分五段，**控件创建顺序与拆分前逐行一致**（Qt 布局对插入
+        顺序敏感，重排会改外观）：
+          ① _build_vision_services  服务管理（多服务多 Key）
+          ② _build_vision_form      基础表单（Key / 地址 / 模型 / 风格）
+          ③ _build_vision_rule      识别规则（创建但不入布局）
+          ④ _build_vision_advanced  高级设置（上限 / 清晰度 / 超时 / 存图）
+          ⑤ _build_vision_actions   分隔线 + 按钮行 + 状态栏 + 明文 Key 提示
+        """
+        self._build_vision_services(lay)
+        self._build_vision_form(lay)
+        self._build_vision_rule()
+        self._build_vision_advanced()
+        self._build_vision_actions(lay)
 
-        # ================= 服务管理（多服务多 Key）=================
-        # 设计来源：API Key Manager（MIT）——同一供应商可挂多个 Key，
-        # 按服务分组，切换服务不用重填。这里放在原有三字段之前，
-        # 选服务会自动填充下面的 Key / 地址 / 模型。
+    def _build_vision_services(self, lay):
+        """① 服务管理（多服务多 Key）。
+
+        设计来源：API Key Manager（MIT）——同一供应商可挂多个 Key，
+        按服务分组，切换服务不用重填。放在原有三字段之前，
+        选服务会自动填充下面的 Key / 地址 / 模型。
+        """
         self._build_service_picker(lay)
+
+    def _build_vision_form(self, lay):
+        """② 基础表单：视觉 Key / 接口地址 / 视觉模型 / 描述风格。"""
+        _rowh = 30
 
         # 全部基础字段放进同一个 QFormLayout
         form = self._settings_runtime['QFormLayout']()
@@ -82,20 +101,22 @@ class VisionSettingsPage:
         # 描述风格说明：改为可点击图标（内容动态生成）
         self._vision_style_hint = self._info_btn("描述风格", "…")
 
-        # ---- 识别规则：**已从界面移除**（用户要求）----
-        #
-        # 为什么移除：
-        #   原逻辑是 `system = vision_system_override or scene_prompt` ——
-        #   用户一填自定义规则，就会**完全替换**掉按场景自动选的提示词，
-        #   代价是丢掉各场景的专业优化，尤其：
-        #     · music 场景 732 字，专门要求 歌名/歌手/歌词/播放状态/意境
-        #     · chat 场景 151 字，含「严禁转述聊天内容/人名/群名」的隐私保护
-        #   而通用默认规则（693 字）没有这些字段。
-        #   这个功能当前配置值为空（没人用），一用却有实质风险，所以删掉。
-        #
-        # 做法：控件仍然创建（避免 40+ 处引用报 AttributeError），
-        #      但**不加入任何布局**，所以界面上看不见。
-        #      look_screen.vision_system 字段保留，老配置不炸。
+    def _build_vision_rule(self):
+        """③ 识别规则：控件仍创建，但**不加入任何布局**，界面上看不见。
+
+        为什么移除：
+          原逻辑是 `system = vision_system_override or scene_prompt` ——
+          用户一填自定义规则，就会**完全替换**掉按场景自动选的提示词，
+          代价是丢掉各场景的专业优化，尤其：
+            · music 场景 732 字，专门要求 歌名/歌手/歌词/播放状态/意境
+            · chat 场景 151 字，含「严禁转述聊天内容/人名/群名」的隐私保护
+          而通用默认规则（693 字）没有这些字段。
+          这个功能当前配置值为空（没人用），一用却有实质风险，所以删掉。
+
+        做法：控件仍然创建（避免 40+ 处引用报 AttributeError），
+             但**不加入任何布局**，所以界面上看不见。
+             look_screen.vision_system 字段保留，老配置不炸。
+        """
         self._rule_section = self._settings_runtime['CollapsibleSection'](
             "识别规则", expanded=False, state_key="vision_rule", app=self.app)
 
@@ -110,7 +131,8 @@ class VisionSettingsPage:
         # 注意：这里**故意不** lay.addWidget(self._rule_section)
         self._refresh_rule_state()
 
-        # ---- 高级设置（可收缩，默认收起）----
+    def _build_vision_advanced(self):
+        """④ 高级设置（可收缩）：单次上限 / 清晰度 / 请求超时 / 存图开关。"""
         _a_exp = bool((self.app.cfg.get("ui_sections") or {}).get("vision_advanced", False))
         self._advanced_section = self._settings_runtime['CollapsibleSection']("高级设置", expanded=_a_exp, state_key="vision_advanced", app=self.app)
         self._advanced_section.toggled.connect(
@@ -125,21 +147,35 @@ class VisionSettingsPage:
         _af.setVerticalSpacing(8)
         _af.setContentsMargins(22, 0, 0, 0)
 
-        # 5) 单次上限
+        self._build_vision_limits(_af)
+        self._build_vision_tier(_af)
+        self._build_vision_timeout(_af)
+        self._advanced_section.body_add_layout(_af)
+
+        self._build_vision_save_toggles()
+
+        # 高级设置先不加入页面：放到按钮之后（见 _build_vision_actions）。
+        # 原因：高级设置展开时会把「保存/测试」等按钮挤到很下面，
+        # 用户得滚动才能找到。按钮必须紧跟主表单，始终可见。
+
+    def _build_vision_limits(self, form):
+        """⑤ 单次上限（识别结果最多写多少字）。"""
         self._vision_tokens_field, self.vision_tokens_slider, self.vision_tokens_spin = \
             self._tokens_field(
                 int(self.app.cfg.get("look_screen", {}).get("max_tokens")
                     or self._settings_runtime['VISION_TOKENS_DEFAULT']),
                 self._settings_runtime['VISION_TOKENS_MIN'], self._settings_runtime['VISION_TOKENS_MAX'], 50,
                 lambda v: self._on_vision_tokens_changed(int(v)), "")
-        _af.addRow("单次上限", self._vision_tokens_field)
-        self._add_hint(_af, "识别结果最多写多少字。太小会截断。")
+        form.addRow("单次上限", self._vision_tokens_field)
+        self._add_hint(form, "识别结果最多写多少字。太小会截断。")
 
-        # 6) 清晰度（三档，替代原来的「最长边 + 图片质量」两个滑块）
-        #
-        # 依据 pixelbudget / webrain：
-        #   token 按像素格计费，max_side 决定 token，quality 只影响上传体积。
-        #   用户调 quality 没有收益感，所以打包成三档。
+    def _build_vision_tier(self, form):
+        """⑥ 清晰度（三档，替代原来的「最长边 + 图片质量」两个滑块）。
+
+        依据 pixelbudget / webrain：
+          token 按像素格计费，max_side 决定 token，quality 只影响上传体积。
+          用户调 quality 没有收益感，所以打包成三档。
+        """
         _ls = self.app.cfg.get("look_screen") or {}
         _tier = self._settings_runtime['vision_tier_of'](
             _ls.get("max_side"), _ls.get("quality"))
@@ -152,12 +188,13 @@ class VisionSettingsPage:
         self._vision_tier_combo.setMinimumHeight(26)
         self._vision_tier_combo.currentIndexChanged.connect(
             lambda _i: self._on_vision_tier_changed())
-        _af.addRow("清晰度", self._vision_tier_combo)
+        form.addRow("清晰度", self._vision_tier_combo)
 
         self._vision_tier_hint = self._add_hint(
-            _af, self._settings_runtime['vision_tier_desc'](_tier))
+            form, self._settings_runtime['vision_tier_desc'](_tier))
 
-        # 8) 请求超时（宽度与数字框一致）
+    def _build_vision_timeout(self, form):
+        """⑧ 请求超时（宽度与数字框一致）。"""
         self.vision_timeout_spin = self._settings_runtime['QSpinBox']()
         self.vision_timeout_spin.setRange(self._settings_runtime['LOOK_SCREEN_TIMEOUT_MIN'], self._settings_runtime['LOOK_SCREEN_TIMEOUT_MAX'])
         self.vision_timeout_spin.setSingleStep(5)
@@ -168,11 +205,11 @@ class VisionSettingsPage:
                 or self._settings_runtime['LOOK_SCREEN_TIMEOUT_DEFAULT']))
         self.vision_timeout_spin.valueChanged.connect(
             lambda v: self._on_vision_limit_changed("timeout", int(v)))
-        _af.addRow("请求超时", self.vision_timeout_spin)
-        self._add_hint(_af, "等多久没反应就放弃。慢模型可以调大。")
+        form.addRow("请求超时", self.vision_timeout_spin)
+        self._add_hint(form, "等多久没反应就放弃。慢模型可以调大。")
 
-        self._advanced_section.body_add_layout(_af)
-
+    def _build_vision_save_toggles(self):
+        """高级设置底部：是否把描述/截图写进聊天记录。"""
         # ── 保存到聊天记录（小标题，让这两个复选框有归属）──
         _save_title = self._settings_runtime['QLabel']("保存到聊天记录")
         _save_title.setStyleSheet(
@@ -196,11 +233,8 @@ class VisionSettingsPage:
             lambda on: self._set_vision_save_shot(bool(on)),
             "开启后聊天记录里会显示这次框选的截图（缩略图，点击可看大图）。")
 
-
-        # 高级设置先不加入页面：放到按钮之后（见下方）。
-        # 原因：高级设置展开时会把「保存/测试」等按钮挤到很下面，
-        # 用户得滚动才能找到。按钮必须紧跟主表单，始终可见。
-
+    def _build_vision_actions(self, lay):
+        """⑤ 分隔线 + 按钮行 + 状态栏 + 明文 Key 提示 + 高级设置归位。"""
         # 按钮：保存 / 测试 / 取消 / 清空
         # 加一条分隔线，让这排按钮明确「作用于整个视觉页」
         try:
