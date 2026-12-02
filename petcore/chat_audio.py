@@ -329,52 +329,25 @@ class ChatAudioDomain:
 
         唱歌场景的顺序要求：语音条先出现（点了才播，不自动播放），
         文字回复随后补上——语音没就绪前不显示文字。
+
+        分四段：清理占位与会话归属 → 失败补文字 / 成功插语音条 →
+        按模式补文字 → 切回用户会话。
         """
         pending = getattr(self, "_pending_voice_text", "")
         self._pending_voice_text = ""
-        _usage = getattr(self, "_pending_voice_usage", None)
+        usage = getattr(self, "_pending_voice_usage", None)
         self._pending_voice_usage = None
         # 先撤掉「正在生成」占位卡片（不论成功失败都要撤）
         self._drop_voice_pending_bubble()
         # 写回发起语音的会话（期间用户可能切走）
-        _origin = getattr(self, "_voice_session_id", None)
-        _user_now = self.current_id
-        _switched = False
-        if _origin and _origin != _user_now and self._find_session(_origin):
-            self._sync_session(touch=False)
-            self._activate_session(_origin)
-            _switched = True
+        origin = getattr(self, "_voice_session_id", None)
+        user_now = self.current_id
+        switched = self._voice_switch_to_origin(origin, user_now)
 
         if err or not path:
-            self._chat_runtime['log']("[语音] 语音条生成失败：%s" % (err or "空路径"))
-            # 失败也要把文字回复补上，不能什么都不显示。
-            # 复用流式气泡（已在屏上显示同一段文字），没有才新建，
-            # 否则同一句回复会出现两条气泡。
-            if pending:
-                try:
-                    reuse = getattr(self, "_stream_bubble_for_sing", None)
-                    if reuse is not None:
-                        try:
-                            import shiboken6 as _sb
-                            if not _sb.isValid(reuse):
-                                reuse = None
-                        except Exception:
-                            reuse = None
-                    if reuse is not None:
-                        reuse.set_text(pending)
-                    else:
-                        self._add_bubble("assistant", pending)
-                    self.messages.append({"role": "assistant",
-                                          "content": pending,
-                                          "ts": self._chat_runtime['time'].time()})
-                    self.save_history()
-                    first = self._first_sentence(pending)
-                    if first:
-                        self.pet.say(first)
-                except Exception as ex:
-                    self._chat_runtime['log']("[语音] 补文字失败: %s" % ex, self._chat_runtime['logging'].WARNING)
-            self._stream_bubble_for_sing = None
+            self._voice_fail_fallback(pending, err)
             return
+
         try:
             # 1) 先插语音条（不自动播放，用户点了才播）
             self.append_external("assistant", "\U0001F3B5 唱给你听",
@@ -384,124 +357,179 @@ class ChatAudioDomain:
             #    明确要求（唱/念）→ 语音条+文字都要（老行为）
             #    顶栏开关切到语音 → 只出语音条（互斥，文字点语音条上的
             #    Aa 按钮可以看），不出文字气泡
-            _show_text = True
-            try:
-                _sing_req = bool(getattr(self, "_pending_voice_is_sing", False))
-                if not _sing_req:
-                    _show_text = not bool(
-                        self.pet.voice_cfg().get("chat_voice_reply"))
-            except Exception:
-                _show_text = True
+            show_text, sing_req = self._voice_show_text_decision()
             self._chat_runtime['log'](
                 "[语音] 收尾判定: pending=%d字 is_sing=%s show_text=%s"
-                % (len(pending or ""), _sing_req, _show_text))
-            if pending and _show_text:
-                reuse = getattr(self, "_stream_bubble_for_sing", None)
-                if reuse is not None:
-                    try:
-                        import shiboken6 as _sb
-                        if not _sb.isValid(reuse):
-                            reuse = None
-                    except Exception:
-                        reuse = None
-                if reuse is not None:
-                    reuse.set_text(pending)
-                else:
-                    self._add_bubble("assistant", pending)
-                self.messages.append({"role": "assistant",
-                                      "content": pending,
-                                      "ts": self._chat_runtime['time'].time()})
-                self.save_history()
-                first = self._first_sentence(pending)
-                if first:
-                    self.pet.say(first)
-                if _usage:
-                    self._update_usage(_usage, pending)
-            elif pending and not _show_text:
-                # 语音模式：文字不进气泡，但仍要进历史和记账（否则模型
-                # 下一轮看不到自己说过什么；用户点 Aa 也能看到文字）
-                self._chat_runtime['log'](
-                    "[语音] 语音模式：只保留语音条，移除文字气泡（pending=%d字）"
-                    % len(pending))
-                self.messages.append({"role": "assistant",
-                                      "content": pending,
-                                      "ts": self._chat_runtime['time'].time()})
-                self.save_history()
-                first = self._first_sentence(pending)
-                if first:
-                    self.pet.say(first)
-                if _usage:
-                    self._update_usage(_usage, pending)
-                # 流式期间已上屏的文字气泡撤掉（互斥：只留语音条）
-                reuse = getattr(self, "_stream_bubble_for_sing", None)
-                self._chat_runtime['log'](
-                    "[语音] 流式气泡引用: %s" % ("有" if reuse is not None else "无"))
-                if reuse is not None:
-                    try:
-                        import shiboken6 as _sb
-                        if _sb.isValid(reuse):
-                            # 只删文字气泡：确认它不是刚插入的语音条
-                            _is_voice_card = bool(
-                                getattr(reuse, "_voice_path", None))
-                            _txt = ""
-                            try:
-                                _txt = (reuse.plain_text() or "")[:20]
-                            except Exception:
-                                pass
-                            self._chat_runtime['log'](
-                                "[语音] 待删对象: type=%s is_voice=%s text=%r"
-                                % (type(reuse).__name__, _is_voice_card, _txt))
-                            if _is_voice_card:
-                                self._chat_runtime['log'](
-                                    "[语音] 引用是语音条，跳过移除（避免误删）")
-                            else:
-                                reuse.deleteLater()
-                                self._chat_runtime['log']("[语音] 文字气泡已移除")
-                        else:
-                            self._chat_runtime['log']("[语音] 流式气泡已失效，跳过移除")
-                    except Exception as ex:
-                        self._chat_runtime['log']("[语音] 移除文字气泡失败: %s" % ex)
-                # 兜底：统计当前会话里 assistant 气泡数量，确认语音条还在
-                try:
-                    n_voice = 0
-                    n_text = 0
-                    for _i in range(self.msg_layout.count()):
-                        _it = self.msg_layout.itemAt(_i)
-                        _w = _it.widget() if _it is not None else None
-                        if _w is None:
-                            continue
-                        # msg_layout 里放的是 wrap(QWidget)，ChatBubble 在
-                        # wrap 的 layout 里；直接按类型名找
-                        _b = None
-                        try:
-                            _lay = _w.layout()
-                            if _lay is not None:
-                                for _j in range(_lay.count()):
-                                    _c = _lay.itemAt(_j).widget()
-                                    if _c is not None and type(_c).__name__ == "ChatBubble":
-                                        _b = _c
-                                        break
-                        except Exception:
-                            pass
-                        if _b is None:
-                            continue
-                        if getattr(_b, "_voice_path", None):
-                            n_voice += 1
-                        elif hasattr(_b, "plain_text"):
-                            n_text += 1
-                    self._chat_runtime['log'](
-                        "[语音] 收尾校验: 语音条=%d 文字气泡=%d" % (n_voice, n_text))
-                except Exception as _ex:
-                    self._chat_runtime['log']("[语音] 校验统计失败: %s" % _ex)
+                % (len(pending or ""), sing_req, show_text))
+            if pending and show_text:
+                self._voice_append_text(pending, usage)
+            elif pending and not show_text:
+                self._voice_text_mode_only(pending, usage)
             self._stream_bubble_for_sing = None
         except Exception as ex:
             self._chat_runtime['log']("[语音] 插入语音条失败: %s: %s"
                 % (type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
-        # 写完了：切回用户所在的会话
-        if _switched:
+        finally:
+            # 写完了：切回用户所在的会话
+            self._voice_restore_user_session(switched, user_now)
+
+    def _voice_switch_to_origin(self, origin, user_now):
+        """切到发起语音的会话。返回是否切过（供事后切回）。"""
+        if not (origin and origin != user_now and self._find_session(origin)):
+            return False
+        try:
+            self._sync_session(touch=False)
+            self._activate_session(origin)
+            return True
+        except Exception:
+            return False
+
+    def _voice_restore_user_session(self, switched, user_now):
+        """切回用户原本所在的会话并重绘。"""
+        if not switched:
+            return
+        try:
+            self._sync_session(touch=False)
+            self._activate_session(user_now)
+            self._render_current_session()
+        except Exception:
+            pass
+
+    def _voice_fail_fallback(self, pending, err):
+        """语音生成失败：把文字回复补上，不能什么都不显示。"""
+        self._chat_runtime['log']("[语音] 语音条生成失败：%s" % (err or "空路径"))
+        # 复用流式气泡（已在屏上显示同一段文字），没有才新建，
+        # 否则同一句回复会出现两条气泡。
+        if pending:
             try:
-                self._sync_session(touch=False)
-                self._activate_session(_user_now)
-                self._render_current_session()
+                self._voice_append_text(pending, None)
+            except Exception as ex:
+                self._chat_runtime['log']("[语音] 补文字失败: %s" % ex,
+                                          self._chat_runtime['logging'].WARNING)
+        self._stream_bubble_for_sing = None
+
+    def _voice_show_text_decision(self):
+        """文字是否要出气泡。返回 (show_text, sing_req)。"""
+        try:
+            sing_req = bool(getattr(self, "_pending_voice_is_sing", False))
+            if sing_req:
+                return True, sing_req
+            return (not bool(self.pet.voice_cfg().get("chat_voice_reply")),
+                    sing_req)
+        except Exception:
+            return True, False
+
+    def _voice_reusable_bubble(self):
+        """取可复用的流式气泡；已销毁或不是气泡则返回 None。"""
+        reuse = getattr(self, "_stream_bubble_for_sing", None)
+        if reuse is None:
+            return None
+        try:
+            import shiboken6 as _sb
+            if not _sb.isValid(reuse):
+                return None
+        except Exception:
+            return None
+        return reuse
+
+    def _voice_append_text(self, pending, usage):
+        """把文字回复并进气泡/历史/记账（失败与成功两条路径共用）。"""
+        reuse = self._voice_reusable_bubble()
+        if reuse is not None:
+            reuse.set_text(pending)
+        else:
+            self._add_bubble("assistant", pending)
+        self.messages.append({"role": "assistant",
+                              "content": pending,
+                              "ts": self._chat_runtime['time'].time()})
+        self.save_history()
+        first = self._first_sentence(pending)
+        if first:
+            self.pet.say(first)
+        if usage:
+            self._update_usage(usage, pending)
+
+    def _voice_text_mode_only(self, pending, usage):
+        """语音模式：文字不进气泡，但仍要进历史和记账。
+
+        否则模型下一轮看不到自己说过什么；用户点 Aa 也能看到文字。
+        """
+        self._chat_runtime['log'](
+            "[语音] 语音模式：只保留语音条，移除文字气泡（pending=%d字）"
+            % len(pending))
+        self.messages.append({"role": "assistant",
+                              "content": pending,
+                              "ts": self._chat_runtime['time'].time()})
+        self.save_history()
+        first = self._first_sentence(pending)
+        if first:
+            self.pet.say(first)
+        if usage:
+            self._update_usage(usage, pending)
+        # 流式期间已上屏的文字气泡撤掉（互斥：只留语音条）
+        self._voice_drop_stream_bubble()
+        self._voice_count_bubbles()
+
+    def _voice_drop_stream_bubble(self):
+        """撤掉流式期间上屏的文字气泡（确认它不是语音条，避免误删）。"""
+        reuse = getattr(self, "_stream_bubble_for_sing", None)
+        self._chat_runtime['log'](
+            "[语音] 流式气泡引用: %s" % ("有" if reuse is not None else "无"))
+        if reuse is None:
+            return
+        try:
+            import shiboken6 as _sb
+            if not _sb.isValid(reuse):
+                self._chat_runtime['log']("[语音] 流式气泡已失效，跳过移除")
+                return
+            # 只删文字气泡：确认它不是刚插入的语音条
+            is_voice_card = bool(getattr(reuse, "_voice_path", None))
+            _txt = ""
+            try:
+                _txt = (reuse.plain_text() or "")[:20]
             except Exception:
                 pass
+            self._chat_runtime['log'](
+                "[语音] 待删对象: type=%s is_voice=%s text=%r"
+                % (type(reuse).__name__, is_voice_card, _txt))
+            if is_voice_card:
+                self._chat_runtime['log']("[语音] 引用是语音条，跳过移除（避免误删）")
+            else:
+                reuse.deleteLater()
+                self._chat_runtime['log']("[语音] 文字气泡已移除")
+        except Exception as ex:
+            self._chat_runtime['log']("[语音] 移除文字气泡失败: %s" % ex)
+
+    def _voice_count_bubbles(self):
+        """兜底统计：确认语音条还在、文字气泡已清。"""
+        try:
+            n_voice = 0
+            n_text = 0
+            for _i in range(self.msg_layout.count()):
+                _it = self.msg_layout.itemAt(_i)
+                _w = _it.widget() if _it is not None else None
+                if _w is None:
+                    continue
+                # msg_layout 里放的是 wrap(QWidget)，ChatBubble 在
+                # wrap 的 layout 里；直接按类型名找
+                _b = None
+                try:
+                    _lay = _w.layout()
+                    if _lay is not None:
+                        for _j in range(_lay.count()):
+                            _c = _lay.itemAt(_j).widget()
+                            if _c is not None and type(_c).__name__ == "ChatBubble":
+                                _b = _c
+                                break
+                except Exception:
+                    pass
+                if _b is None:
+                    continue
+                if getattr(_b, "_voice_path", None):
+                    n_voice += 1
+                elif hasattr(_b, "plain_text"):
+                    n_text += 1
+            self._chat_runtime['log'](
+                "[语音] 收尾校验: 语音条=%d 文字气泡=%d" % (n_voice, n_text))
+        except Exception as _ex:
+            self._chat_runtime['log']("[语音] 校验统计失败: %s" % _ex)
