@@ -1180,6 +1180,8 @@ class VisionSettingsPage:
 
         与 _test_vision 的区别：不发图、不发 chat/completions。
         适合「先看看服务商有哪些模型」的场景。
+
+        分四段：前置检查 → 置态 → 线程主体（取列表 / 排序 / 汇报）。
         """
         if getattr(self, "_vision_testing", False):
             return
@@ -1187,94 +1189,106 @@ class VisionSettingsPage:
         if not key:
             self._set_vision_status("✗ 请先填写视觉 Key", "err")
             return
-        _cur = (self.vision_base.text() or "").strip()
-        if not _cur:
+        base = (self.vision_base.text() or "").strip()
+        if not base:
             self._set_vision_status(
                 "✗ 请先填写接口地址再测试（不自动探测服务商）", "err")
             return
 
+        token = self._vision_list_begin()
+        import threading
+        threading.Thread(
+            target=lambda: self._vision_list_work(base, key, token),
+            daemon=True).start()
+
+    def _vision_list_begin(self):
+        """置测试态并返回本次 token。"""
         self._vision_testing = True
         self._vision_token = getattr(self, "_vision_token", 0) + 1
         token = self._vision_token
         self._vision_list_btn.setEnabled(False)
         self._vision_test_btn.setEnabled(False)
         self._set_vision_status("读取模型列表…（不发图，0 token）", "info")
+        return token
 
-        import threading
+    def _vision_list_work(self, base, key, token):
+        """线程主体：取列表 → 排序 → 汇报。"""
+        from petcore import vision as V
 
         def stale():
             return getattr(self, "_vision_token", 0) != token
 
-        def work():
-            from petcore import vision as V
-            try:
-                base = _cur
-                ok, models, err2 = V.list_models(base, key)
-                if stale():
-                    return
-                if not ok:
-                    _why = str(err2 or "").strip()[:90]
-                    self._vbus.test_done.emit(
-                        stale, False,
-                        _why or "取不到模型列表（检查接口地址和 Key）",
-                        base, [], None)
-                    return
-
-                # 读元数据判断能力（免费）
-                caps_models = []
-                try:
-                    cok, details, _ = V.list_model_details(base, key)
-                    if cok:
-                        caps_models = details
-                except Exception:
-                    pass
-
-                if caps_models:
-                    # 能看图的排前面，并带上能力标签
-                    vis, other = [], []
-                    caps_map = {}
-                    for _m in caps_models:
-                        _caps = V.model_caps(_m)
-                        _mid = _m.get("id") or ""
-                        if not _mid:
-                            continue
-                        caps_map[_mid] = V.caps_label(_m)
-                        if _caps["vision"]:
-                            vis.append(_mid)
-                        else:
-                            other.append(_mid)
-                    self._vision_caps = caps_map
-                    # 只列模型：能看图的优先，最多展示 VISION_CAPS_SHOW_MAX
-                    _show_max = self._settings_runtime.get(
-                        'VISION_CAPS_SHOW_MAX', 8)
-                    ranked = (vis + other)[:_show_max]
-                    self._settings_runtime['log'](
-                        "[只列模型] 共 %d 个（能看图 %d 个），展示 %d 个：%s"
-                        % (len(caps_models), len(vis), len(ranked),
-                           ", ".join(ranked)))
-                else:
-                    # 元数据不可用：退回纯列表
-                    ranked = V.filter_and_rank(models or [])
-                    self._vision_caps = {}
-                    self._settings_runtime['log'](
-                        "[只列模型] 元数据不可用，列出 %d 个（未验证）：%s"
-                        % (len(ranked), ", ".join(ranked[:8])))
-
-                if stale():
-                    return
-                if not ranked:
-                    self._vbus.test_done.emit(
-                        stale, False, "服务商没返回可用的视觉模型",
-                        base, [], None)
-                    return
-                # 标记为「未验证」：ok=False 但带 found，让下游仍填下拉框
+        try:
+            ok, models, err2 = V.list_models(base, key)
+            if stale():
+                return
+            if not ok:
+                _why = str(err2 or "").strip()[:90]
                 self._vbus.test_done.emit(
-                    stale, True, "", base, ranked, len(ranked))
-            except Exception as ex:
-                self._vbus.test_done.emit(
-                    stale, False, str(ex)[:80], "", [], None)
+                    stale, False,
+                    _why or "取不到模型列表（检查接口地址和 Key）",
+                    base, [], None)
+                return
 
-        threading.Thread(target=work, daemon=True).start()
+            caps_models = self._vision_list_caps(base, key, V)
+            ranked = self._vision_list_rank(caps_models, models, V)
+            if stale():
+                return
+            if not ranked:
+                self._vbus.test_done.emit(
+                    stale, False, "服务商没返回可用的视觉模型",
+                    base, [], None)
+                return
+            # 标记为「未验证」：ok=False 但带 found，让下游仍填下拉框
+            self._vbus.test_done.emit(
+                stale, True, "", base, ranked, len(ranked))
+        except Exception as ex:
+            self._vbus.test_done.emit(
+                stale, False, str(ex)[:80], "", [], None)
+
+    def _vision_list_caps(self, base, key, V):
+        """读模型元数据（免费）。失败返回空列表。"""
+        caps_models = []
+        try:
+            cok, details, _ = V.list_model_details(base, key)
+            if cok:
+                caps_models = details
+        except Exception:
+            pass
+        return caps_models
+
+    def _vision_list_rank(self, caps_models, models, V):
+        """排序：能看图的排前面并带能力标签；元数据不可用则退回纯列表。"""
+        if not caps_models:
+            # 元数据不可用：退回纯列表
+            ranked = V.filter_and_rank(models or [])
+            self._vision_caps = {}
+            self._settings_runtime['log'](
+                "[只列模型] 元数据不可用，列出 %d 个（未验证）：%s"
+                % (len(ranked), ", ".join(ranked[:8])))
+            return ranked
+
+        # 能看图的排前面，并带上能力标签
+        vis, other = [], []
+        caps_map = {}
+        for _m in caps_models:
+            _caps = V.model_caps(_m)
+            _mid = _m.get("id") or ""
+            if not _mid:
+                continue
+            caps_map[_mid] = V.caps_label(_m)
+            if _caps["vision"]:
+                vis.append(_mid)
+            else:
+                other.append(_mid)
+        self._vision_caps = caps_map
+        # 只列模型：能看图的优先，最多展示 VISION_CAPS_SHOW_MAX
+        _show_max = self._settings_runtime.get('VISION_CAPS_SHOW_MAX', 8)
+        ranked = (vis + other)[:_show_max]
+        self._settings_runtime['log'](
+            "[只列模型] 共 %d 个（能看图 %d 个），展示 %d 个：%s"
+            % (len(caps_models), len(vis), len(ranked), ", ".join(ranked)))
+        return ranked
 
     def _test_vision(self):
         """识别：服务商 → 模型列表 → 真实图片验证（全程后台线程）。
