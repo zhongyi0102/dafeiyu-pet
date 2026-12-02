@@ -1392,8 +1392,27 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
     # ---------- 物理·动画页 ----------
     def _build_motion_page(self, lay):
+        """物理 · 动画设置页。
+
+        按职责分六段，控件创建顺序与拆分前逐行一致：
+          ① _build_motion_physics   物理滑块 + 恢复默认
+          ② _build_motion_anim      动画权重 / 减少动效 / 播放速率 / 气泡文字
+          ③ _build_motion_frame     帧序列动画（可收缩）
+          ④ _build_motion_strength  转向 / 代码动作强度
+          ⑤ _build_motion_tiers     待机 tier 概率
+          ⑥ _build_motion_debug     当前状态面板 + 定时器 + 收尾刷新
+        """
         self._title(lay, "物理 · 动画", "物理：拖拽手感和反弹。动画：动作频率和帧素材。改完立即生效。\n"
                     "「顶部反弹 / 宠物互撞 / 隐藏时暂停动画 / 撞飞彩蛋」在「宠物」页。")
+        self._build_motion_physics(lay)
+        self._build_motion_anim(lay)
+        self._build_motion_frame(lay)
+        self._build_motion_strength(lay)
+        self._build_motion_tiers(lay)
+        self._build_motion_debug(lay)
+
+    def _build_motion_physics(self, lay):
+        """① 物理滑块：重力 / 弹性 / 摩擦 / 总力度 / 弹簧刚度 / 弹簧阻尼。"""
         ph = self.app._physics_cfg()
         self._physics_sliders = {}
         specs = [
@@ -1416,7 +1435,8 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         btn.clicked.connect(self._reset_physics)
         lay.addWidget(btn)
 
-        # ==== 动画部分 ====
+    def _build_motion_anim(self, lay):
+        """② 动画：待机/转向/移动权重 + 减少动效 + 播放速率 + 气泡文字。"""
         lay.addWidget(self._sep_line())
         self._anim_sliders = {}
         weights = self.app.cfg.get("animation_weights") or {}
@@ -1452,7 +1472,8 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
         # 主动搭话已独立成页（见「主动搭话」）
 
-        # ---- 帧序列动画（可收缩）----
+    def _build_motion_frame(self, lay):
+        """③ 帧序列动画（可收缩）：开关 + 重新扫描 / 释放缓存。"""
         lay.addWidget(self._sep_line())
         fa = self.app.cfg.get("frame_anim")
         if not isinstance(fa, dict):
@@ -1488,7 +1509,8 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
         lay.addWidget(self._frame_section)
 
-        # ---- 强度 ----
+    def _build_motion_strength(self, lay):
+        """④ 强度：转向强度 + 代码动作强度。"""
         lay.addWidget(self._sep_line())
         self._combo_row(
             lay, "转向强度",
@@ -1501,7 +1523,8 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             self.app.cfg.get("action_strength", ACTION_STRENGTH_DEFAULT),
             lambda v: self._set_strength("action_strength", v))
 
-        # ---- 待机 tier 概率 ----
+    def _build_motion_tiers(self, lay):
+        """⑤ 待机 tier 概率：小 / 中 / 大动作。"""
         lay.addWidget(self._sep_line())
         tiers = self.app.cfg.get("animation_tiers") or {}
         self._tier_sliders = {}
@@ -1512,7 +1535,8 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
                 lay, tier_labels[key], cur, 0, 100, 5, None,
                 lambda v, k=key: self._set_tier_weight(k, v), "%")
 
-        # ---- 当前状态（折叠组，默认收起，展开时自动刷新）----
+    def _build_motion_debug(self, lay):
+        """⑥ 当前状态（折叠组）+ 自动刷新定时器 + 恢复默认 + 首次刷新。"""
         lay.addWidget(self._sep_line())
         self._debug_section = CollapsibleSection(
             "当前状态", expanded=False, state_key="sec_debug", app=self.app)
