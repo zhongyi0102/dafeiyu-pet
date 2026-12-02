@@ -240,11 +240,22 @@ class IslandWindow(QWidget):
                          | Qt.WindowType.WindowStaysOnTopHint)
         self.owner = owner
         self.theme = THEMES[theme_key(owner.state.data.get("theme"))]
+        self._init_window()
+        self._init_state()
+        self._build_ui()
+        self.resize(280, 44)
+        self.place()
+
+    def _init_window(self):
+        """窗口级外观：标题、透明与置顶属性、字体、主题样式表。"""
         self.setWindowTitle("大肥鱼灵动岛")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFont(QFont(CHAT_FONT_FAMILY, 10))
         self.setStyleSheet(theme_stylesheet(self.theme, CHAT_FONT_FAMILY))
+
+    def _init_state(self):
+        """运行期状态字段；全部在 _build_ui 之前就位，供控件回调读取。"""
         self.expanded = False
         self.avoiding = False
         self.remind_text = ""  # 与原队列的“实际显示结束”接口兼容
@@ -267,10 +278,24 @@ class IslandWindow(QWidget):
         self._position_hold.setTimerType(Qt.TimerType.PreciseTimer)
         self._position_hold.setInterval(POSITION_HOLD_MS)
         self._position_hold.timeout.connect(self._arm_position_gesture)
+
+    def _build_ui(self):
+        """构建整棵控件树：头部 + 待办/健康/天气/蓝牙四页 + 滚动区 + 淡入动画。
+
+        只建控件与连接，不做定位与尺寸计算 —— 那是 place() 的职责。
+        """
         root = QVBoxLayout(self)
         root.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         root.setContentsMargins(16, 0, 16, 0)
         root.setSpacing(8)
+        self._build_header(root)
+        self._build_body(root)
+        self._build_scroll(root)
+        self._build_fade()
+        self._capture_scale_baseline(root)
+
+    def _build_header(self, root):
+        """顶部按钮：点击展开/收起，长按后沿边拖动。"""
         self.header = QPushButton("大肥鱼 · 提醒与日常")
         self.header.setObjectName("IslandHeader")
         self.header.setFixedHeight(44)
@@ -280,6 +305,8 @@ class IslandWindow(QWidget):
         self.installEventFilter(self)
         root.addWidget(self.header)
 
+    def _build_body(self, root):
+        """提醒卡 + 四个页面容器。"""
         self.body = QWidget()
         self.body.setMinimumWidth(0)
         content = QVBoxLayout(self.body)
@@ -287,6 +314,21 @@ class IslandWindow(QWidget):
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(8)
         content.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self._build_alert(content)
+        self.tabs = QTabWidget()
+        self.tabs.setStyleSheet("QStackedWidget { background: transparent; }")
+        self.tabs.setMinimumWidth(0)
+        self.tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        content.addWidget(self.tabs)
+        self._build_todo_page()
+        self._build_health_page()
+        self._build_weather_page()
+        self._build_bluetooth_page()
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+
+    def _build_alert(self, content):
+        """提醒卡：标题 + 可滚动正文 + 知道了/稍后再提醒。"""
+        owner = self.owner
         self.alert = QFrame()
         self.alert.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         alert_layout = QVBoxLayout(self.alert)
@@ -317,11 +359,9 @@ class IslandWindow(QWidget):
         content.addWidget(self.alert)
         self.alert.hide()
 
-        self.tabs = QTabWidget()
-        self.tabs.setStyleSheet("QStackedWidget { background: transparent; }")
-        self.tabs.setMinimumWidth(0)
-        self.tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
-        content.addWidget(self.tabs)
+    def _build_todo_page(self):
+        """待办页：表格 + 添加/全部待办按钮 + 空态提示。"""
+        owner = self.owner
         self.todos = IslandTodoTable(self.theme)
         self.todo_delegate = self.todos.delegate
         self.todo_page, layout = self.page("待办")
@@ -346,6 +386,10 @@ class IslandWindow(QWidget):
         self.todos.setToolTip("单击事项或用方向键选择后按 Enter，在桌宠中编辑。")
         self.todos.itemClicked.connect(owner.edit_todo)
         self.todos.itemActivated.connect(owner.edit_todo)
+
+    def _build_health_page(self):
+        """健康页：喝水/起身/护眼三行 + 共同暂停原因 + 提醒设置入口。"""
+        owner = self.owner
         self.health_page, layout = self.page("健康")
         self.health_reason = self.hint("", layout)
         self.health_reason.setProperty("islandTone", "accent")
@@ -378,6 +422,10 @@ class IslandWindow(QWidget):
             layout.addWidget(row)
         self.health_settings = self.button("提醒设置", lambda: owner.app.open_settings("reminder"), layout)
         self.health_settings.setToolTip("在桌宠设置中调整喝水、起身、护眼提醒与免打扰。")
+
+    def _build_weather_page(self):
+        """天气页：当前天气 + 7 行预建预报 + 刷新/城市设置。"""
+        owner = self.owner
         self.weather_page, layout = self.page("天气")
         current = QHBoxLayout()
         description = QVBoxLayout()
@@ -454,6 +502,10 @@ class IslandWindow(QWidget):
         self.weather_message.setProperty("islandSmall", True)
         self.weather_message.setProperty("islandTone", "accent")
         self.weather_message.hide()
+
+    def _build_bluetooth_page(self):
+        """蓝牙页：预建设备行 + 刷新/蓝牙设置。"""
+        owner = self.owner
         self.bluetooth_page, layout = self.page("蓝牙")
         self.bluetooth_count = self.hint("已连接设备", layout)
         self.bluetooth_count.setProperty("islandTone", "primary")
@@ -491,7 +543,9 @@ class IslandWindow(QWidget):
         self.bluetooth_settings = self.button("蓝牙设置", owner.open_bluetooth_settings, actions)
         self.bluetooth_settings.setToolTip("打开 Windows 蓝牙设置；配对和连接由系统负责。")
         layout.addLayout(actions)
-        self.tabs.currentChanged.connect(self._on_tab_changed)
+
+    def _build_scroll(self, root):
+        """页面滚动容器：滚动位置记忆 + 岛内控件事件观察。"""
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setWidgetResizable(True)
@@ -506,15 +560,20 @@ class IslandWindow(QWidget):
         self.body.setAutoFillBackground(False)
         self.scroll.viewport().setAutoFillBackground(False)
         root.addWidget(self.scroll)
-        self.fade = QVariantAnimation(self)
-        self.fade.setDuration(200)
-        self.fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.fade.valueChanged.connect(self._animate_open)
         self.scroll.hide()
         # 仅观察岛内原控件；提醒按钮不算转去操作其他功能，不劫持输入。
         for widget in self.body.findChildren(QWidget):
             widget.installEventFilter(self)
-        # 从100%样式/布局取基准，反复缩放或切主题不累计误差。
+
+    def _build_fade(self):
+        """展开/收起的淡入动画。"""
+        self.fade = QVariantAnimation(self)
+        self.fade.setDuration(200)
+        self.fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.fade.valueChanged.connect(self._animate_open)
+
+    def _capture_scale_baseline(self, root):
+        """从 100% 样式/布局取缩放基准，反复缩放或切主题不累计误差。"""
         self._base_qss = self.styleSheet()
         self._base_styles = [(widget, widget.styleSheet()) for widget in self.findChildren(QWidget)
                              if "px" in widget.styleSheet()]
@@ -525,8 +584,6 @@ class IslandWindow(QWidget):
             margins = layout.contentsMargins()
             self._base_layouts.append((layout, (margins.left(), margins.top(), margins.right(), margins.bottom()),
                                        layout.spacing()))
-        self.resize(280, 44)
-        self.place()
 
     @staticmethod
     def button(text, callback, layout):
