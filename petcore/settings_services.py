@@ -8,28 +8,51 @@
 class ServiceSettingsPages:
 
     def _build_reminder_page(self, lay):
-        ex = self.app._rem_extras()
+        """提醒设置页。
 
+        按职责分五段，控件创建顺序与拆分前逐行一致：
+          ① _build_rem_header   标题 + 送达状态行 + 面板样式
+          ② _build_rem_health   健康提醒（三行间隔 + 统一间隔按钮）
+          ③ _build_rem_todo     待办与定时（两个标签页）
+          ④ _build_rem_dnd      免打扰时段
+          ⑤ _build_rem_tail     保存提示 + 列表刷新 + 页面样式
+        """
+        ex = self.app._rem_extras()
+        self._build_rem_header(lay)
+        self._build_rem_health(lay)
+        self._build_rem_todo(lay)
+        self._build_rem_dnd(lay, ex)
+        self._build_rem_tail(lay)
+
+    def _rem_panel(self, section):
+        """提醒页所有折叠面板共用的内边距/间距/标题字号。"""
+        section.setObjectName("ReminderPanel")
+        section.setAttribute(
+            self._settings_runtime['Qt'].WidgetAttribute.WA_StyledBackground, True)
+        section.layout().setContentsMargins(
+            self._settings_runtime['SPACE'][3], self._settings_runtime['SPACE'][2],
+            self._settings_runtime['SPACE'][3], self._settings_runtime['SPACE'][3])
+        section.body_layout.setSpacing(self._settings_runtime['SPACE'][2])
+        heading_font = self._settings_runtime['QFont']()
+        heading_font.setPixelSize(self._settings_runtime['FONT_SIZE']["md"])
+        heading_font.setBold(True)
+        section._title_lab.setFont(heading_font)
+
+    def _build_rem_header(self, lay):
+        """① 标题 + 送达状态行。"""
         self._title(lay, "提醒")
         self._rem_delivery = self._settings_runtime['QLabel']()
         self._rem_delivery.setObjectName("ReminderStatus")
         self._rem_delivery.setWordWrap(True)
-        self._rem_delivery.setTextFormat(self._settings_runtime['Qt'].TextFormat.PlainText)
+        self._rem_delivery.setTextFormat(
+            self._settings_runtime['Qt'].TextFormat.PlainText)
         lay.addWidget(self._rem_delivery)
 
-        def panel(section):
-            section.setObjectName("ReminderPanel")
-            section.setAttribute(self._settings_runtime['Qt'].WidgetAttribute.WA_StyledBackground, True)
-            section.layout().setContentsMargins(self._settings_runtime['SPACE'][3], self._settings_runtime['SPACE'][2], self._settings_runtime['SPACE'][3], self._settings_runtime['SPACE'][3])
-            section.body_layout.setSpacing(self._settings_runtime['SPACE'][2])
-            heading_font = self._settings_runtime['QFont']()
-            heading_font.setPixelSize(self._settings_runtime['FONT_SIZE']["md"])
-            heading_font.setBold(True)
-            section._title_lab.setFont(heading_font)
-
-        # ================= ① 健康提醒 =================
-        self._health_section = self._settings_runtime['CollapsibleSection']("健康提醒", expanded=True, state_key="sec_health", app=self.app)
-        panel(self._health_section)
+    def _build_rem_health(self, lay):
+        """② 健康提醒：喝水 / 起身 / 护眼 三行开关 + 间隔。"""
+        self._health_section = self._settings_runtime['CollapsibleSection'](
+            "健康提醒", expanded=True, state_key="sec_health", app=self.app)
+        self._rem_panel(self._health_section)
         _hbody = self._health_section.body_layout
 
         _uni = self._settings_runtime['QPushButton']("统一间隔…")
@@ -51,44 +74,56 @@ class ServiceSettingsPages:
         # 桌宠只调整规则；统计与运行状态由灵动岛展示。
         self._rem_boxes = {}
         self._rem_spins = {}
-        for index, (kind, label) in enumerate(self._settings_runtime['REMINDERS'].items()):
-            line = index + 1
-            cb = self._settings_runtime['QCheckBox'](label)
-            cb.setChecked(self.app._rem_on(kind))
-            cb.setToolTip("开启 / 关闭%s" % label)
-            cb.setAccessibleName(label + "开关")
-            cb.toggled.connect(lambda on, k=kind: self._on_rem_on_changed(k, on))
-            grid.addWidget(cb, line, 0)
-            sp = self._settings_runtime['QSpinBox']()
-            sp.setRange(1, 600)
-            sp.setKeyboardTracking(False)
-            sp.setAccessibleName(label + "间隔分钟")
-            sp.setValue(self.app._rem_minutes(kind))
-            sp.setSuffix(" 分钟")
-            sp.setFixedWidth(110)       # 保证「120 分钟」不被截断
-            sp.setAlignment(self._settings_runtime['Qt'].AlignmentFlag.AlignRight
-                            | self._settings_runtime['Qt'].AlignmentFlag.AlignVCenter)
-            sp.valueChanged.connect(
-                lambda v, k=kind: self._on_rem_min_changed(k, int(v)))
-            sp.editingFinished.connect(lambda k=kind: self._sync_reminder_interval(k))
-            sp.setToolTip("间隔修改后自动保存；仍遵守免打扰和每日上限。")
-            grid.addWidget(sp, line, 1)
-
-            self._rem_boxes[kind] = cb
-            self._rem_spins[kind] = sp
+        for index, (kind, label) in enumerate(
+                self._settings_runtime['REMINDERS'].items()):
+            self._build_rem_health_row(grid, index + 1, kind, label)
 
         lay.addWidget(self._health_section)
 
-        # ================= ② 待办与定时（标签页）=================
-        self._todo_section = self._settings_runtime['CollapsibleSection']("待办与定时", expanded=True, state_key="sec_todo", app=self.app)
-        panel(self._todo_section)
+    def _build_rem_health_row(self, grid, line, kind, label):
+        """健康提醒的一行：开关（左列）+ 间隔（右列）。"""
+        cb = self._settings_runtime['QCheckBox'](label)
+        cb.setChecked(self.app._rem_on(kind))
+        cb.setToolTip("开启 / 关闭%s" % label)
+        cb.setAccessibleName(label + "开关")
+        cb.toggled.connect(lambda on, k=kind: self._on_rem_on_changed(k, on))
+        grid.addWidget(cb, line, 0)
+        sp = self._settings_runtime['QSpinBox']()
+        sp.setRange(1, 600)
+        sp.setKeyboardTracking(False)
+        sp.setAccessibleName(label + "间隔分钟")
+        sp.setValue(self.app._rem_minutes(kind))
+        sp.setSuffix(" 分钟")
+        sp.setFixedWidth(110)       # 保证「120 分钟」不被截断
+        sp.setAlignment(self._settings_runtime['Qt'].AlignmentFlag.AlignRight
+                        | self._settings_runtime['Qt'].AlignmentFlag.AlignVCenter)
+        sp.valueChanged.connect(
+            lambda v, k=kind: self._on_rem_min_changed(k, int(v)))
+        sp.editingFinished.connect(lambda k=kind: self._sync_reminder_interval(k))
+        sp.setToolTip("间隔修改后自动保存；仍遵守免打扰和每日上限。")
+        grid.addWidget(sp, line, 1)
+
+        self._rem_boxes[kind] = cb
+        self._rem_spins[kind] = sp
+
+    def _build_rem_todo(self, lay):
+        """③ 待办与定时：两个标签页，各带开关与管理入口。"""
+        self._todo_section = self._settings_runtime['CollapsibleSection'](
+            "待办与定时", expanded=True, state_key="sec_todo", app=self.app)
+        self._rem_panel(self._todo_section)
         _tbody = self._todo_section.body_layout
 
         self._rem_tabs = self._settings_runtime['ReminderTabs']()
         self._rem_tabs.setObjectName("ReminderSettingsTabs")
         self._rem_tabs.setDocumentMode(True)
+        self._rem_tabs.addTab(self._build_rem_todo_tab(), "待办")
+        self._rem_tabs.addTab(self._build_rem_schedule_tab(), "定时")
 
-        # ---- 标签「待办」----
+        _tbody.addWidget(self._rem_tabs)
+        lay.addWidget(self._todo_section)
+
+    def _build_rem_todo_tab(self):
+        """③-1 「待办」标签页。"""
         _todo_page = self._settings_runtime['QWidget']()
         _tl = self._settings_runtime['QVBoxLayout'](_todo_page)
         _tl.setContentsMargins(8, 8, 8, 8)
@@ -102,13 +137,16 @@ class ServiceSettingsPages:
         _trow.addWidget(self._feature_boxes["remind_todo"])
         _trow.addStretch(1)
         self._open_todos_btn = self._settings_runtime['QPushButton']("管理待办")
-        self._open_todos_btn.setToolTip("直接管理待办，不必启用灵动岛；不改变待办提醒开关")
-        self._open_todos_btn.clicked.connect(lambda _=False: self.app._island.open_todo_manager())
+        self._open_todos_btn.setToolTip(
+            "直接管理待办，不必启用灵动岛；不改变待办提醒开关")
+        self._open_todos_btn.clicked.connect(
+            lambda _=False: self.app._island.open_todo_manager())
         _trow.addWidget(self._open_todos_btn)
         _tl.addLayout(_trow)
-        self._rem_tabs.addTab(_todo_page, "待办")
+        return _todo_page
 
-        # ---- 标签「定时」----
+    def _build_rem_schedule_tab(self):
+        """③-2 「定时」标签页。"""
         _sch_page = self._settings_runtime['QWidget']()
         _sl = self._settings_runtime['QVBoxLayout'](_sch_page)
         _sl.setContentsMargins(8, 8, 8, 8)
@@ -122,19 +160,19 @@ class ServiceSettingsPages:
         _srow.addWidget(self._feature_boxes["remind_schedule"])
         _srow.addStretch(1)
         self._open_schedules_btn = self._settings_runtime['QPushButton']("管理定时")
-        self._open_schedules_btn.setToolTip("复用待办管理中的定时分类；不改变原定时开关与气泡提醒")
+        self._open_schedules_btn.setToolTip(
+            "复用待办管理中的定时分类；不改变原定时开关与气泡提醒")
         self._open_schedules_btn.clicked.connect(
             lambda _=False: self.app._island.open_todo_manager(kind="schedule"))
         _srow.addWidget(self._open_schedules_btn)
         _sl.addLayout(_srow)
-        self._rem_tabs.addTab(_sch_page, "定时")
+        return _sch_page
 
-        _tbody.addWidget(self._rem_tabs)
-        lay.addWidget(self._todo_section)
-
-        # ================= ③ 提醒规则 =================
-        self._rule_rem_section = self._settings_runtime['CollapsibleSection']("免打扰", expanded=True, state_key="sec_rule_rem", app=self.app)
-        panel(self._rule_rem_section)
+    def _build_rem_dnd(self, lay, ex):
+        """④ 免打扰时段：开关 + 起止时刻 + 概览。"""
+        self._rule_rem_section = self._settings_runtime['CollapsibleSection'](
+            "免打扰", expanded=True, state_key="sec_rule_rem", app=self.app)
+        self._rem_panel(self._rule_rem_section)
         _rbody = self._rule_rem_section.body_layout
 
         dnd = ex.get("dnd") or {}
@@ -166,10 +204,14 @@ class ServiceSettingsPages:
         _rbody.addLayout(_dnd_row)
         self._dnd_overview = self._settings_runtime['QLabel']()
         self._dnd_overview.setWordWrap(True)
-        self._dnd_overview.setTextFormat(self._settings_runtime['Qt'].TextFormat.PlainText)
+        self._dnd_overview.setTextFormat(
+            self._settings_runtime['Qt'].TextFormat.PlainText)
         _rbody.addWidget(self._dnd_overview)
 
         lay.addWidget(self._rule_rem_section)
+
+    def _build_rem_tail(self, lay):
+        """⑤ 保存提示 + 列表刷新 + 页面样式 + 底部留白。"""
         self._rem_save_hint = self._sub_hint("")
         self._rem_save_hint.setWordWrap(True)
         lay.addWidget(self._rem_save_hint)
