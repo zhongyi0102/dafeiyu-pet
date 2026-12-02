@@ -689,16 +689,40 @@ class ServiceSettingsPages:
             self._ocr_hotkey_edit.setFocus()
 
     def _build_voice_page(self, lay):
+        """语音设置页。
+
+        按职责分六段，控件创建顺序与拆分前逐行一致：
+          ① _build_voice_enable  启用开关
+          ② _build_voice_engine  合成引擎下拉 + 说明
+          ③ _build_voice_urls    服务地址 / GPT 地址
+          ④ _build_voice_volume  音量滑块 + 数字框（双向同步）
+          ⑤ _build_voice_actions 启动/测试按钮 + 状态行
+          ⑥ 收尾：测试完成信号接线
+        """
         self._title(lay, "语音", "叫它唱歌或念出来时才会出声，日常聊天不出声。\n"
                     "使用前双击 tools\\启动语音服务.bat，看到 Uvicorn running 即就绪。")
         cfg = self.app.voice_cfg()
+        self._build_voice_enable(lay, cfg)
+        self._build_voice_engine(lay, cfg)
+        self._build_voice_urls(lay, cfg)
+        self._build_voice_volume(lay, cfg)
+        self._build_voice_actions(lay)
+        lay.addStretch(1)
+        # 测试结果从子线程切回主线程
+        try:
+            self._voice_test_done.connect(self._on_voice_test_done)
+        except Exception:
+            pass
 
+    def _build_voice_enable(self, lay, cfg):
+        """① 启用语音开关。"""
         self._voice_enabled = self._check(
             lay, "启用语音", bool(cfg.get("enabled")),
             lambda on: self._set_voice({"enabled": bool(on)}),
             "关闭时完全不请求语音服务，只显示气泡。")
 
-        # 引擎选择
+    def _build_voice_engine(self, lay, cfg):
+        """② 合成引擎选择（Edge / VoxCPM2 / GPT-SoVITS）。"""
         erow = self._settings_runtime['QHBoxLayout']()
         erow.setContentsMargins(22, 0, 0, 0)
         elab = self._settings_runtime['QLabel']("合成引擎")
@@ -729,7 +753,8 @@ class ServiceSettingsPages:
             "GPT-SoVITS(yin1) 离线直出、音色稳定，CPU 下约为音频时长的 1.5 倍，"
             "不需要 Edge-TTS 也不联网。"))
 
-        # 服务地址
+    def _build_voice_urls(self, lay, cfg):
+        """③ 服务地址（RVC）与 GPT 地址（GPT-SoVITS 专用）。"""
         row = self._settings_runtime['QHBoxLayout']()
         row.setContentsMargins(22, 0, 0, 0)
         lab = self._settings_runtime['QLabel']("服务地址")
@@ -761,7 +786,8 @@ class ServiceSettingsPages:
             "默认 127.0.0.1:9882。GPT-SoVITS 专用。"
             "只在引擎选它时生效；本机离线推理，不需要 Edge-TTS。"))
 
-        # 音量
+    def _build_voice_volume(self, lay, cfg):
+        """④ 音量：滑块与数字框双向同步。"""
         vrow = self._settings_runtime['QHBoxLayout']()
         vrow.setContentsMargins(22, 0, 0, 0)
         vlab = self._settings_runtime['QLabel']("音量")
@@ -797,7 +823,8 @@ class ServiceSettingsPages:
         self._voice_vol.valueChanged.connect(from_slider)
         self._voice_vol_box.valueChanged.connect(from_box)
 
-        # 服务管理 + 测试
+    def _build_voice_actions(self, lay):
+        """⑤ 启动服务 / 测试语音 按钮 + 状态行。"""
         lay.addSpacing(8)
         trow = self._settings_runtime['QHBoxLayout']()
         trow.setContentsMargins(22, 0, 0, 0)
@@ -822,12 +849,6 @@ class ServiceSettingsPages:
             "color:#8a8f9c;font-size:11px;margin-left:22px;")
         lay.addWidget(self._voice_status)
         self._refresh_voice_status()
-        lay.addStretch(1)
-        # 测试结果从子线程切回主线程
-        try:
-            self._voice_test_done.connect(self._on_voice_test_done)
-        except Exception:
-            pass
 
     def _set_voice(self, patch):
         try:
