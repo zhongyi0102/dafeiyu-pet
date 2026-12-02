@@ -1016,6 +1016,224 @@ class ChatBubble(VoiceCardMixin, QFrame):
         self.attachments = list(attachments or [])
         self.setObjectName("Bubble")
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Minimum)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(*CHAT_BUBBLE_PAD)
+        lay.setSpacing(0)
+        self._build_head(lay)
+        self._build_attachment_strip(lay)
+        self._build_image(image_path, lay)
+        self._build_voice_card(voice_path, voice_sec, voice_text, lay)
+        self._build_text_label(lay)
+        self._build_time_label(ts, voice_path, role, lay)
+        self._plain = ""
+        self._style()
+        self.set_text(text)
+
+    def _build_head(self, lay):
+        """顶部小灰标签（主动搭话等），默认隐藏。
+
+        P1-1：颜色改由 chat_bubble_qss 的 QLabel#HeadTag 规则提供（随主题）。
+        """
+        self.head_tag = QLabel("")
+        self.head_tag.setObjectName("HeadTag")
+        self.head_tag.setSizePolicy(QSizePolicy.Policy.Maximum,
+                                    QSizePolicy.Policy.Fixed)
+        self.head_tag.hide()
+        lay.addWidget(self.head_tag)
+
+    def _build_attachment_strip(self, lay):
+        """附件缩略条（图片 2×2 / 文本文件名卡片），在文字上方。"""
+        if not self.attachments:
+            return
+        try:
+            self._attachment_box = self._build_attachments()
+            lay.addWidget(self._attachment_box)
+            lay.addSpacing(6)
+        except Exception as ex:
+            log("[聊天] 附件渲染失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+
+    def _build_image(self, image_path, lay):
+        """截图缩略图（可选）：放在文字上方，点击放大。"""
+        self.image_label = None
+        if not image_path:
+            return
+        try:
+            pm = QPixmap(image_path)
+            if not pm.isNull():
+                thumb = pm.scaled(260, 180,
+                                  Qt.AspectRatioMode.KeepAspectRatio,
+                                  Qt.TransformationMode.SmoothTransformation)
+                self.image_label = QLabel()
+                self.image_label.setPixmap(thumb)
+                self.image_label.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.image_label.setToolTip("点击查看大图")
+                # P1-1：边框色由主题 input_border 提供（随主题）
+                self.image_label.setStyleSheet(
+                    "border-radius:%dpx;border:1px solid %s;"
+                    % (RADIUS["md"], _CHAT_THEME.get(
+                        "input_border", "#dfe3ec")))
+                self._full_image_path = image_path
+                self.image_label.mousePressEvent = (
+                    lambda e, p=image_path: self._show_full_image(p))
+                lay.addWidget(self.image_label)
+                lay.addSpacing(6)
+        except Exception as ex:
+            log("[聊天] 气泡图片加载失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+
+    def _build_voice_card(self, voice_path, voice_sec, voice_text, lay):
+        """QQ 风格语音条：单行播放条（▶ + 波形 + 时长）。"""
+        self.voice_btn = None   # 兼容别名，指向播放钮
+        if not voice_path:
+            return
+        try:
+            from PySide6.QtWidgets import QPushButton
+            import os as _os
+            self._voice_path = voice_path
+            self._voice_text = voice_text or ""
+            # 诊断：卡片创建时记录路径与文件状态
+            try:
+                log("[语音] 卡片创建: path=%r exists=%s sec=%s"
+                    % (voice_path, os.path.exists(voice_path or ""),
+                       voice_sec))
+            except Exception:
+                pass
+            sec = float(voice_sec or 0.0)
+            # 优先从 WAV 头读精确时长（估算公式对补齐/采样率会偏差）
+            exact = _wav_duration(voice_path)
+            if exact > 0.05:
+                sec = exact
+            elif sec <= 0:
+                try:
+                    sec = max(1.0, _os.path.getsize(voice_path) / 80000.0)
+                except Exception:
+                    sec = 1.0
+            self._voice_sec = sec
+            self._build_voice_row(voice_path, sec, QPushButton, lay)
+            # ===== 第二行：歌名（13px，单行省略号，悬停看全名）=====
+            self.voice_song_label = None
+            self._song_line_src = self._voice_text
+            self._playing_now = False
+            self._paused_now = False
+            # 卡片固定宽 min(340, 可用宽)：由 _apply_voice_card_width 控制
+            self._voice_card_max = 340
+            self._apply_voice_card_width()
+        except Exception as ex:
+            log("[聊天] 语音条创建失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+
+    def _build_voice_row(self, voice_path, sec, QPushButton, lay):
+        """语音卡片第一行：播放钮 + 波形 + 时间 + 倍速 + 转文字。"""
+        _t = _CHAT_THEME
+        self.voice_ctrl = QWidget()
+        self.voice_ctrl.setObjectName("VoiceCard")
+        _vh = QHBoxLayout(self.voice_ctrl)
+        _vh.setContentsMargins(16, 12, 16, 12)
+        _vh.setSpacing(10)
+        # 播放/暂停圆钮：32×32 圆形，固定尺寸不被压缩
+        self.voice_pause_btn = QPushButton("▶")
+        self.voice_pause_btn.setObjectName("VoicePlayBtn")
+        # 36x36：比设计稿稍大，点击更容易命中
+        self.voice_pause_btn.setFixedSize(36, 36)
+        self.voice_pause_btn.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.voice_pause_btn.setCursor(
+            Qt.CursorShape.PointingHandCursor)
+        self.voice_pause_btn.setToolTip("播放 / 暂停")
+        self.voice_pause_btn.setFocusPolicy(
+            Qt.FocusPolicy.NoFocus)
+        # 必须连 _play_voice（三态）：连错成只处理暂停/继续的函数时，
+        # 从未播放状态下点击无响应
+        self.voice_pause_btn.clicked.connect(self._play_voice)
+        _vh.addWidget(self.voice_pause_btn, 0)
+        # 波形进度条：可伸缩，占满剩余空间（min-width 0）
+        self.wave_bar = WaveBar(voice_path, sec)
+        self.wave_bar.setMinimumWidth(0)
+        self.wave_bar.setFixedHeight(24)
+        self.wave_bar.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.wave_bar.seekRequested.connect(self._seek_voice)
+        _vh.addWidget(self.wave_bar, 1)
+        # 时间：当前进度 / 总时长，固定不压缩
+        self.voice_time = QLabel(self._fmt_pos(0, sec))
+        self.voice_time.setObjectName("VoiceTime")
+        self.voice_time.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        _vh.addWidget(self.voice_time, 0)
+        # 倍速（循环切换），固定不压缩
+        self._voice_rates = (1.0, 1.25, 1.5, 2.0, 0.75)
+        self._voice_rate_i = 0
+        self.voice_rate_btn = QPushButton("1.0x")
+        self.voice_rate_btn.setObjectName("VoiceRateBtn")
+        self.voice_rate_btn.setFixedHeight(24)
+        self.voice_rate_btn.setMinimumWidth(40)
+        self.voice_rate_btn.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.voice_rate_btn.setCursor(
+            Qt.CursorShape.PointingHandCursor)
+        self.voice_rate_btn.setToolTip("播放倍速")
+        self.voice_rate_btn.setFocusPolicy(
+            Qt.FocusPolicy.NoFocus)
+        self.voice_rate_btn.clicked.connect(self._cycle_voice_rate)
+        _vh.addWidget(self.voice_rate_btn, 0)
+        # 转文字：24×24，固定不压缩
+        self.voice_text_btn = QPushButton("Aa")
+        self.voice_text_btn.setObjectName("VoiceTextBtn")
+        self.voice_text_btn.setFixedSize(26, 24)
+        self.voice_text_btn.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.voice_text_btn.setCursor(
+            Qt.CursorShape.PointingHandCursor)
+        self.voice_text_btn.setToolTip("显示文字内容")
+        self.voice_text_btn.setFocusPolicy(
+            Qt.FocusPolicy.NoFocus)
+        self.voice_text_btn.clicked.connect(self._toggle_voice_text)
+        _vh.addWidget(self.voice_text_btn, 0)
+        # 展开区：转文字内容（默认隐藏）
+        self.voice_text_area = None
+        self.voice_btn = self.voice_pause_btn  # 兼容别名
+        # 卡片样式（浅/深色由 _CHAT_THEME 决定）
+        self.voice_ctrl.setStyleSheet(self._voice_card_qss(_t))
+        lay.addWidget(self.voice_ctrl)
+
+    def _voice_card_qss(self, t):
+        """语音卡片样式表（配色来自主题令牌）。"""
+        return (
+            "QWidget#VoiceCard{"
+            "background:%(vc_card_bg)s;"
+            "border:1px solid %(vc_card_border)s;"
+            "border-radius:4px 16px 16px 16px;}"
+            "QPushButton#VoicePlayBtn{"
+            "background:%(vc_play_bg)s;color:%(vc_play_fg)s;"
+            "border:none;border-radius:16px;font-size:13px;}"
+            "QPushButton#VoicePlayBtn:hover{background:%(vc_play_bg)s;}"
+            "QLabel#VoiceTime{color:%(vc_time_fg)s;font-size:12px;}"
+            "QPushButton#VoiceRateBtn{"
+            "background:%(vc_rate_bg)s;color:%(vc_rate_fg)s;"
+            "border:1px solid %(vc_rate_border)s;"
+            "border-radius:12px;padding:0 8px;font-size:12px;}"
+            "QPushButton#VoiceRateBtn:hover{"
+            "background:%(vc_rate_bg)s;}"
+            "QPushButton#VoiceTextBtn{"
+            "background:%(vc_rate_bg)s;color:%(vc_rate_fg)s;"
+            "border:1px solid %(vc_rate_border)s;"
+            "border-radius:12px;font-size:10px;font-weight:bold;"
+            "padding:0;}"
+            "QPushButton#VoiceTextBtn:hover{"
+            "background:%(vc_rate_bg)s;}" % {
+                "vc_card_bg": t["vc_card_bg"],
+                "vc_card_border": t["vc_card_border"],
+                "vc_play_bg": t["vc_play_bg"],
+                "vc_play_fg": t["vc_play_fg"],
+                "vc_time_fg": t["vc_time_fg"],
+                "vc_rate_bg": t["vc_rate_bg"],
+                "vc_rate_fg": t["vc_rate_fg"],
+                "vc_rate_border": t["vc_rate_border"],
+            })
+
+    def _build_text_label(self, lay):
+        """正文标签：富文本 + 可选中 + 右键菜单。"""
         self.label = QLabel()
         self.label.setObjectName("BubbleText")
         self.label.setWordWrap(True)
@@ -1026,224 +1244,37 @@ class ChatBubble(VoiceCardMixin, QFrame):
         self.label.setContextMenuPolicy(
             Qt.ContextMenuPolicy.CustomContextMenu)
         self.label.customContextMenuRequested.connect(self._label_menu)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(*CHAT_BUBBLE_PAD)
-        lay.setSpacing(0)
-        # 顶部小灰标签（主动搭话等），默认隐藏
-        # P1-1：颜色改由 chat_bubble_qss 的 QLabel#HeadTag 规则提供（随主题）
-        self.head_tag = QLabel("")
-        self.head_tag.setObjectName("HeadTag")
-        self.head_tag.setSizePolicy(QSizePolicy.Policy.Maximum,
-                                    QSizePolicy.Policy.Fixed)
-        self.head_tag.hide()
-        lay.addWidget(self.head_tag)
-        # 附件缩略条（图片 2×2 / 文本文件名卡片），在文字上方
-        if self.attachments:
-            try:
-                self._attachment_box = self._build_attachments()
-                lay.addWidget(self._attachment_box)
-                lay.addSpacing(6)
-            except Exception as ex:
-                log("[聊天] 附件渲染失败: %s: %s"
-                    % (type(ex).__name__, ex), logging.WARNING)
-        # 截图缩略图（可选）：放在文字上方，点击放大
-        self.image_label = None
-        if image_path:
-            try:
-                pm = QPixmap(image_path)
-                if not pm.isNull():
-                    thumb = pm.scaled(260, 180,
-                                      Qt.AspectRatioMode.KeepAspectRatio,
-                                      Qt.TransformationMode.SmoothTransformation)
-                    self.image_label = QLabel()
-                    self.image_label.setPixmap(thumb)
-                    self.image_label.setCursor(Qt.CursorShape.PointingHandCursor)
-                    self.image_label.setToolTip("点击查看大图")
-                    # P1-1：边框色由主题 input_border 提供（随主题）
-                    self.image_label.setStyleSheet(
-                        "border-radius:%dpx;border:1px solid %s;"
-                        % (RADIUS["md"], _CHAT_THEME.get(
-                            "input_border", "#dfe3ec")))
-                    self._full_image_path = image_path
-                    self.image_label.mousePressEvent = (
-                        lambda e, p=image_path: self._show_full_image(p))
-                    lay.addWidget(self.image_label)
-                    lay.addSpacing(6)
-            except Exception as ex:
-                log("[聊天] 气泡图片加载失败: %s: %s"
-                    % (type(ex).__name__, ex), logging.WARNING)
-        # QQ 风格语音条：单行播放条（▶ + 波形 + 时长）
-        self.voice_btn = None   # 兼容别名，指向播放钮
-        if voice_path:
-            try:
-                from PySide6.QtWidgets import QPushButton
-                import os as _os
-                self._voice_path = voice_path
-                self._voice_text = voice_text or ""
-                # 诊断：卡片创建时记录路径与文件状态
-                try:
-                    log("[语音] 卡片创建: path=%r exists=%s sec=%s"
-                        % (voice_path, os.path.exists(voice_path or ""),
-                           voice_sec))
-                except Exception:
-                    pass
-                sec = float(voice_sec or 0.0)
-                # 优先从 WAV 头读精确时长（估算公式对补齐/采样率会偏差）
-                exact = _wav_duration(voice_path)
-                if exact > 0.05:
-                    sec = exact
-                elif sec <= 0:
-                    try:
-                        sec = max(1.0, _os.path.getsize(voice_path) / 80000.0)
-                    except Exception:
-                        sec = 1.0
-                self._voice_sec = sec
-                # ===== 音乐卡片：第一行 [▶] [波形] [00:12 / 03:58] [1.0x] [📝]
-                #      第二行 [歌名]；整卡固定宽 min(340, 可用宽)
-                _t = _CHAT_THEME
-                self.voice_ctrl = QWidget()
-                self.voice_ctrl.setObjectName("VoiceCard")
-                _vh = QHBoxLayout(self.voice_ctrl)
-                _vh.setContentsMargins(16, 12, 16, 12)
-                _vh.setSpacing(10)
-                # 播放/暂停圆钮：32×32 圆形，固定尺寸不被压缩
-                self.voice_pause_btn = QPushButton("▶")
-                self.voice_pause_btn.setObjectName("VoicePlayBtn")
-                # 36x36：比设计稿稍大，点击更容易命中
-                self.voice_pause_btn.setFixedSize(36, 36)
-                self.voice_pause_btn.setSizePolicy(
-                    QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-                self.voice_pause_btn.setCursor(
-                    Qt.CursorShape.PointingHandCursor)
-                self.voice_pause_btn.setToolTip("播放 / 暂停")
-                self.voice_pause_btn.setFocusPolicy(
-                    Qt.FocusPolicy.NoFocus)
-                # 必须连 _play_voice（三态）：连错成只处理暂停/继续的函数时，
-                # 从未播放状态下点击无响应
-                self.voice_pause_btn.clicked.connect(self._play_voice)
-                _vh.addWidget(self.voice_pause_btn, 0)
-                # 波形进度条：可伸缩，占满剩余空间（min-width 0）
-                self.wave_bar = WaveBar(voice_path, sec)
-                self.wave_bar.setMinimumWidth(0)
-                self.wave_bar.setFixedHeight(24)
-                self.wave_bar.setSizePolicy(
-                    QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-                self.wave_bar.seekRequested.connect(self._seek_voice)
-                _vh.addWidget(self.wave_bar, 1)
-                # 时间：当前进度 / 总时长，固定不压缩
-                self.voice_time = QLabel(self._fmt_pos(0, sec))
-                self.voice_time.setObjectName("VoiceTime")
-                self.voice_time.setSizePolicy(
-                    QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-                _vh.addWidget(self.voice_time, 0)
-                # 倍速（循环切换），固定不压缩
-                self._voice_rates = (1.0, 1.25, 1.5, 2.0, 0.75)
-                self._voice_rate_i = 0
-                self.voice_rate_btn = QPushButton("1.0x")
-                self.voice_rate_btn.setObjectName("VoiceRateBtn")
-                self.voice_rate_btn.setFixedHeight(24)
-                self.voice_rate_btn.setMinimumWidth(40)
-                self.voice_rate_btn.setSizePolicy(
-                    QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-                self.voice_rate_btn.setCursor(
-                    Qt.CursorShape.PointingHandCursor)
-                self.voice_rate_btn.setToolTip("播放倍速")
-                self.voice_rate_btn.setFocusPolicy(
-                    Qt.FocusPolicy.NoFocus)
-                self.voice_rate_btn.clicked.connect(self._cycle_voice_rate)
-                _vh.addWidget(self.voice_rate_btn, 0)
-                # 转文字：24×24，固定不压缩
-                self.voice_text_btn = QPushButton("Aa")
-                self.voice_text_btn.setObjectName("VoiceTextBtn")
-                self.voice_text_btn.setFixedSize(26, 24)
-                self.voice_text_btn.setSizePolicy(
-                    QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-                self.voice_text_btn.setCursor(
-                    Qt.CursorShape.PointingHandCursor)
-                self.voice_text_btn.setToolTip("显示文字内容")
-                self.voice_text_btn.setFocusPolicy(
-                    Qt.FocusPolicy.NoFocus)
-                self.voice_text_btn.clicked.connect(self._toggle_voice_text)
-                _vh.addWidget(self.voice_text_btn, 0)
-                # 展开区：转文字内容（默认隐藏）
-                self.voice_text_area = None
-                self.voice_btn = self.voice_pause_btn  # 兼容别名
-                # 卡片样式（浅/深色由 _CHAT_THEME 决定）
-                self.voice_ctrl.setStyleSheet(
-                    "QWidget#VoiceCard{"
-                    "background:%(vc_card_bg)s;"
-                    "border:1px solid %(vc_card_border)s;"
-                    "border-radius:4px 16px 16px 16px;}"
-                    "QPushButton#VoicePlayBtn{"
-                    "background:%(vc_play_bg)s;color:%(vc_play_fg)s;"
-                    "border:none;border-radius:16px;font-size:13px;}"
-                    "QPushButton#VoicePlayBtn:hover{background:%(vc_play_bg)s;}"
-                    "QLabel#VoiceTime{color:%(vc_time_fg)s;font-size:12px;}"
-                    "QPushButton#VoiceRateBtn{"
-                    "background:%(vc_rate_bg)s;color:%(vc_rate_fg)s;"
-                    "border:1px solid %(vc_rate_border)s;"
-                    "border-radius:12px;padding:0 8px;font-size:12px;}"
-                    "QPushButton#VoiceRateBtn:hover{"
-                    "background:%(vc_rate_bg)s;}"
-                    "QPushButton#VoiceTextBtn{"
-                    "background:%(vc_rate_bg)s;color:%(vc_rate_fg)s;"
-                    "border:1px solid %(vc_rate_border)s;"
-                    "border-radius:12px;font-size:10px;font-weight:bold;"
-                    "padding:0;}"
-                    "QPushButton#VoiceTextBtn:hover{"
-                    "background:%(vc_rate_bg)s;}" % {
-                        "vc_card_bg": _t["vc_card_bg"],
-                        "vc_card_border": _t["vc_card_border"],
-                        "vc_play_bg": _t["vc_play_bg"],
-                        "vc_play_fg": _t["vc_play_fg"],
-                        "vc_time_fg": _t["vc_time_fg"],
-                        "vc_rate_bg": _t["vc_rate_bg"],
-                        "vc_rate_fg": _t["vc_rate_fg"],
-                        "vc_rate_border": _t["vc_rate_border"],
-                    })
-                lay.addWidget(self.voice_ctrl)
-                # ===== 第二行：歌名（13px，单行省略号，悬停看全名）=====
-                self.voice_song_label = None
-                self._song_line_src = self._voice_text
-                self._playing_now = False
-                self._paused_now = False
-                # 卡片固定宽 min(340, 可用宽)：由 _apply_voice_card_width 控制
-                self._voice_card_max = 340
-                self._apply_voice_card_width()
-            except Exception as ex:
-                log("[聊天] 语音条创建失败: %s: %s"
-                    % (type(ex).__name__, ex), logging.WARNING)
         lay.addWidget(self.label)
-        # 消息时间戳（语音气泡：置底最右、更淡；普通气泡：右上）
+
+    def _build_time_label(self, ts, voice_path, role, lay):
+        """消息时间戳（语音气泡：置底最右、更淡；普通气泡：右上）。"""
         self.ts = ts
         self.time_label = None
-        if ts:
-            try:
-                self.time_label = QLabel(_fmt_time(ts))
-                self.time_label.setObjectName("BubbleTime")
-                if voice_path:
-                    # 语音气泡的时间戳：底部右对齐，留足右侧内边距
-                    # （原来只有 2px，贴边看起来像被截断）
-                    # P1-1：颜色由 chat_bubble_qss 的 QLabel#BubbleTime 提供
-                    self.time_label.setStyleSheet(
-                        "padding:%dpx %dpx 0 0;"
-                        % (SPACE[0.5], SPACE[2]))
+        if not ts:
+            return
+        try:
+            self.time_label = QLabel(_fmt_time(ts))
+            self.time_label.setObjectName("BubbleTime")
+            if voice_path:
+                # 语音气泡的时间戳：底部右对齐，留足右侧内边距
+                # （原来只有 2px，贴边看起来像被截断）
+                # P1-1：颜色由 chat_bubble_qss 的 QLabel#BubbleTime 提供
+                self.time_label.setStyleSheet(
+                    "padding:%dpx %dpx 0 0;"
+                    % (SPACE[0.5], SPACE[2]))
+                self.time_label.setAlignment(
+                    Qt.AlignmentFlag.AlignRight)
+            else:
+                # P1-1：颜色由 chat_bubble_qss 提供，这里只留内边距
+                self.time_label.setStyleSheet(
+                    "padding:%dpx %dpx 0 0;"
+                    % (SPACE[0.5], SPACE[0.5]))
+                if role == "user":
                     self.time_label.setAlignment(
                         Qt.AlignmentFlag.AlignRight)
-                else:
-                    # P1-1：颜色由 chat_bubble_qss 提供，这里只留内边距
-                    self.time_label.setStyleSheet(
-                        "padding:%dpx %dpx 0 0;"
-                        % (SPACE[0.5], SPACE[0.5]))
-                    if role == "user":
-                        self.time_label.setAlignment(
-                            Qt.AlignmentFlag.AlignRight)
-                lay.addWidget(self.time_label)
-            except Exception:
-                self.time_label = None
-        self._plain = ""
-        self._style()
-        self.set_text(text)
+            lay.addWidget(self.time_label)
+        except Exception:
+            self.time_label = None
 
     def _style(self, theme=None):
         """应用气泡底色。theme 显式传入时用它（主题切换），
