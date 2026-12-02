@@ -9,6 +9,7 @@ import logging
 import os
 import time
 
+from petcore import json_store
 from petcore.consts import log
 
 
@@ -53,10 +54,7 @@ class ChatHistoryFiles:
                          "ts": time.time()})
                     s["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
                     break
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                _json.dump(d, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.path)
+            json_store.save(self.path, d)
         except Exception as ex:
             log("[记忆] 直接写会话失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
@@ -112,10 +110,7 @@ class ChatHistoryFiles:
             stamp = time.strftime("%Y-%m-%d %H:%M:%S")
             sess["updated"] = stamp
             data["updated"] = stamp
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.path)
+            json_store.save(self.path, data)
             return True
         except Exception as ex:
             log("[看看屏幕] 写聊天记录失败: %s" % ex, logging.WARNING)
@@ -145,10 +140,7 @@ class ChatHistoryFiles:
             stamp = time.strftime("%Y-%m-%d %H:%M:%S")
             sess["updated"] = stamp
             data["updated"] = stamp
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.path)
+            json_store.save(self.path, data)
             return True
         except Exception as ex:
             log("[看看屏幕] 写聊天记录失败: %s" % ex, logging.WARNING)

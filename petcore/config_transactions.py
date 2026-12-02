@@ -4,10 +4,10 @@
 配置与窗口仍由PetApp持有，路径显式注入；保留原字段替换、可见坐标
 捕获和宠物引用同步顺序，兼容方法继续由PetApp提供。
 """
-import json
 import logging
 import os
 
+from petcore import json_store
 from petcore.consts import log, mask_secrets
 
 
@@ -26,10 +26,8 @@ class ConfigTransactions:
                 for pet in data["pets"]:
                     if pet.get("id") in positions:
                         pet["x"], pet["y"] = positions[pet["id"]]
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=4)
-            os.replace(tmp, self.path)
+            if not json_store.save(self.path, data, indent=4):
+                raise OSError("写入 %s 失败" % os.path.basename(self.path))
             for original, saved in zip(self.app.cfg.get("pets", []), data["pets"]):
                 for key in ("x", "y"):
                     if key in saved:

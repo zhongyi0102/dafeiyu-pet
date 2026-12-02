@@ -5,6 +5,7 @@ import subprocess
 import threading
 
 from PySide6.QtCore import QObject, QTimer, Signal
+from petcore import json_store
 from petcore.ocr_hotkey import DEFAULT_HOTKEY, EXIT_HOTKEY, normalize_hotkey
 PROTOCOL_PREFIX = "DFY_OCR:"
 LEGACY_SCRIPT = r"E:\_Data\Tools\ocr-tool\ocr_translate.py"
@@ -73,10 +74,7 @@ class OcrService(QObject):
 
     def _save_enabled(self, enabled):
         os.makedirs(self.data_dir, exist_ok=True)
-        tmp = self.enabled_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"enabled": enabled}, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.enabled_path)
+        json_store.save(self.enabled_path, {"enabled": enabled})
 
     def set_enabled(self, enabled):
         enabled = bool(enabled)
@@ -141,10 +139,7 @@ class OcrService(QObject):
             except (OSError, ValueError):
                 pass
         os.makedirs(self.data_dir, exist_ok=True)
-        tmp = self.config_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.config_path)
+        json_store.save(self.config_path, cfg)
 
     def legacy_running(self):
         if self.test_mode:
@@ -253,10 +248,7 @@ class OcrService(QObject):
                 if not isinstance(cfg, dict):
                     raise ValueError("invalid config")
                 cfg["hotkey"] = key
-                tmp = self.config_path + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(cfg, f, ensure_ascii=False, indent=2)
-                os.replace(tmp, self.config_path)
+                json_store.save(self.config_path, cfg)
             except (OSError, ValueError, TypeError):
                 self.hotkey_result.emit(False, self.config()["hotkey"], "快捷键保存失败；原快捷键保持。")
                 return False

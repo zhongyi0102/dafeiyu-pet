@@ -7,6 +7,7 @@ import re
 import shutil
 import time
 
+from petcore import json_store
 from petcore.consts import log
 
 
@@ -158,16 +159,13 @@ class MemoryStore:
             log("memory.json 原文件尚未备份，跳过保存", logging.ERROR)
             return
         try:
-            tmp = self.path + ".tmp"
             data = {
                 "memories": self.sorted_items(),
                 "next_id": self.next_id,
                 "version": 2,
                 "updated": self.now_str(),
             }
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.path)
+            json_store.save(self.path, data)
         except Exception as ex:
             log("保存 memory.json 失败: %s" % ex, logging.ERROR)
         self.invalidate_block()

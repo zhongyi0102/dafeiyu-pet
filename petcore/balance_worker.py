@@ -3,8 +3,13 @@
 import requests
 from PySide6.QtCore import QThread, Signal
 
+from petcore import http_client
 from petcore.api_errors import http_error_message as _http_error_message
 from petcore.consts import BALANCE_URL, BALANCE_URL_ZHIPU
+
+# 余额接口只认 Authorization 与 Accept；走 http_client 后额外带上的
+# Content-Type / 浏览器 UA 对这两家都无副作用（UA 还能避开 Cloudflare 拦截）。
+_BALANCE_HEADERS = {"Accept": "application/json"}
 
 
 def _safe_float(v, default=0.0):
@@ -26,9 +31,8 @@ class BalanceWorker(QThread):
 
     # ---------- DeepSeek ----------
     def _query_deepseek(self):
-        headers = {"Authorization": "Bearer " + self.api_key,
-                   "Accept": "application/json"}
-        r = requests.get(BALANCE_URL, headers=headers, timeout=15)
+        r = http_client.get_json(BALANCE_URL, key=self.api_key, timeout=15,
+                                 extra_headers=_BALANCE_HEADERS)
         if r.status_code != 200:
             self.failed.emit(_http_error_message(r.status_code, r.text))
             return
@@ -65,9 +69,8 @@ class BalanceWorker(QThread):
 
     # ---------- 智谱 ----------
     def _query_zhipu(self):
-        headers = {"Authorization": "Bearer " + self.api_key,
-                   "Accept": "application/json"}
-        r = requests.get(BALANCE_URL_ZHIPU, headers=headers, timeout=15)
+        r = http_client.get_json(BALANCE_URL_ZHIPU, key=self.api_key, timeout=15,
+                                 extra_headers=_BALANCE_HEADERS)
         if r.status_code != 200:
             self.failed.emit(_http_error_message(r.status_code, r.text))
             return

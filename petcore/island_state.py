@@ -3,6 +3,7 @@ import datetime
 import json
 import os
 
+from petcore import json_store
 from petcore.island_layout import display_options
 from petcore.island_avoidance import avoidance_options
 from petcore.island_theme import theme_key
@@ -27,11 +28,7 @@ class IslandState:
             pass
 
     def save(self):
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        temporary = self.path + ".tmp"
-        with open(temporary, "w", encoding="utf-8") as stream:
-            json.dump(self.data, stream, ensure_ascii=False, indent=2)
-        os.replace(temporary, self.path)
+        json_store.save(self.path, self.data)
 
     def set_enabled(self, enabled):
         previous = self.data["enabled"]

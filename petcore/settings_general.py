@@ -227,12 +227,13 @@ class GeneralSettingsPage:
         def work():
             tag = page = err = ""
             try:
-                import requests
-                r = requests.get(
+                from petcore import http_client
+                # 检查更新用 GitHub 专用 UA（非浏览器），故覆盖 http_client 默认 UA。
+                r = http_client.get_json(
                     self._settings_runtime['UPDATE_LATEST_API'],
-                    headers={"User-Agent": "dafeiyu-pet/%s" % self._settings_runtime['APP_VERSION'],
-                             "Accept": "application/vnd.github+json"},
-                    timeout=self._settings_runtime['UPDATE_TIMEOUT_SEC'])
+                    timeout=self._settings_runtime['UPDATE_TIMEOUT_SEC'],
+                    extra_headers={"User-Agent": "dafeiyu-pet/%s" % self._settings_runtime['APP_VERSION'],
+                                   "Accept": "application/vnd.github+json"})
                 if r.status_code == 200:
                     d = r.json() or {}
                     tag = (d.get("tag_name") or "").strip()

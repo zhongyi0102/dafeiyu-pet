@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 import os
+from petcore import json_store
 import time
 
 _log = logging.getLogger(__name__)
@@ -50,11 +51,8 @@ def _load(app_dir):
 
 
 def _save(app_dir, data):
-    try:
-        with open(_path(app_dir), "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-    except Exception as ex:
-        _log.debug("保存校验状态失败: %s: %s", type(ex).__name__, ex)
+    if not json_store.save(_path(app_dir), data):
+        _log.debug("保存校验状态失败")
 
 
 def record(app_dir, kind, key, ok, elapsed_ms=0, models=0, err=""):

@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import os
+from petcore import json_store
 import re
 
 _log = logging.getLogger(__name__)
@@ -70,13 +71,11 @@ def load_state(app_dir):
 
 def save_state(app_dir, state):
     try:
-        p = cache_path(app_dir)
-        with open(p, "w", encoding="utf-8") as f:
-            json.dump({
-                "items": list(state.get("items") or [])[:MAX_ITEMS],
-                "history": list(state.get("history") or [])[-MAX_HISTORY:],
-                "seen": dict(state.get("seen") or {}),
-            }, f, ensure_ascii=False, indent=2)
+        json_store.save(cache_path(app_dir), {
+            "items": list(state.get("items") or [])[:MAX_ITEMS],
+            "history": list(state.get("history") or [])[-MAX_HISTORY:],
+            "seen": dict(state.get("seen") or {}),
+        })
     except Exception as ex:
         _log.warning("保存自我认知失败: %s: %s", type(ex).__name__, ex)
 

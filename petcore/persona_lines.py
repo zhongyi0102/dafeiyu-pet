@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import os
+from petcore import json_store
 import re
 
 _logger = logging.getLogger("dafeiyu")
@@ -168,10 +169,7 @@ def save_cache(app_dir, data):
         d = os.path.dirname(os.path.abspath(p))
         if d and not os.path.isdir(d):
             os.makedirs(d, exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, p)
+        json_store.save(p, data, indent=1)
         return True
     except Exception as ex:
         _logger.error("[台词] 写缓存失败: %s: %s", type(ex).__name__, ex)

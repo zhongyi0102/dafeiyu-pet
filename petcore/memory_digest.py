@@ -18,6 +18,7 @@ import json
 import logging
 import os
 
+from petcore import json_store
 from petcore.consts import log
 
 CACHE_NAME = "memory_digest.json"
@@ -63,10 +64,7 @@ def load(app_dir):
 def save(app_dir, data):
     p = cache_path(app_dir)
     try:
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, p)
+        json_store.save(p, data, indent=1)
         return True
     except Exception as ex:
         log("[摘要] 保存失败: %s" % ex, logging.WARNING)

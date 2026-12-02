@@ -744,9 +744,9 @@ def call_chat(base_url, api_key, model, system, user, timeout=60,
     否则用 system/user 组装两条消息。
     """
     try:
-        import requests
+        from petcore import http_client
     except Exception as ex:
-        return "", "requests 不可用: %s" % ex
+        return "", "http_client 不可用: %s" % ex
     url = (base_url or "").rstrip("/") + "/chat/completions"
     if messages:
         msgs = messages
@@ -761,10 +761,7 @@ def call_chat(base_url, api_key, model, system, user, timeout=60,
         "top_p": top_p,
     }
     try:
-        r = requests.post(url,
-                          headers={"Authorization": "Bearer " + (api_key or ""),
-                                   "Content-Type": "application/json"},
-                          json=payload, timeout=timeout)
+        r = http_client.post_json(url, payload, key=api_key or "", timeout=timeout)
         if r.status_code != 200:
             return "", "HTTP %s" % r.status_code
         d = r.json()
@@ -854,23 +851,23 @@ class RuntimeState:
 
     def save(self):
         try:
-            with open(self.path, "w", encoding="utf-8") as f:
-                json.dump({
-                    "day": self.day, "used": self.used,
-                    "last_fire_ts": self.last_fire_ts,
-                    "ignored_streak": self.ignored_streak,
-                    "interval_mult": self.interval_mult,
-                    "blocked_today": self.blocked_today,
-                    "recent": self.recent[-10:],
-                    "last_user_act_ts": self.last_user_act_ts,
-                    "desire": round(self.desire, 4),
-                    "shown": self.shown,
-                    "clicked": self.clicked,
-                    "ignored_by_kind": dict(self.ignored_by_kind),
-                    "ignored_marked_for": self.ignored_marked_for,
-                    "unanswered_total_by_kind": dict(
-                        getattr(self, "unanswered_total_by_kind", {}) or {}),
-                }, f, ensure_ascii=False)
+            from petcore import json_store
+            json_store.save(self.path, {
+                "day": self.day, "used": self.used,
+                "last_fire_ts": self.last_fire_ts,
+                "ignored_streak": self.ignored_streak,
+                "interval_mult": self.interval_mult,
+                "blocked_today": self.blocked_today,
+                "recent": self.recent[-10:],
+                "last_user_act_ts": self.last_user_act_ts,
+                "desire": round(self.desire, 4),
+                "shown": self.shown,
+                "clicked": self.clicked,
+                "ignored_by_kind": dict(self.ignored_by_kind),
+                "ignored_marked_for": self.ignored_marked_for,
+                "unanswered_total_by_kind": dict(
+                    getattr(self, "unanswered_total_by_kind", {}) or {}),
+            })
         except Exception:
             pass
 

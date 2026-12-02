@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 import requests
 from PySide6.QtCore import QObject, Signal
+from petcore import json_store
 from petcore.consts import log, mask_secrets
 from weather_cn import weather_cn
 
@@ -228,12 +229,7 @@ class WeatherService(QObject):
             self._failed.discard(city)
             self.cache[city] = snapshot
             self.cache = dict(sorted(self.cache.items(), key=lambda item: item[1]["fetched_at"], reverse=True)[:5])
-            try:
-                temporary = self.path + ".tmp"
-                with open(temporary, "w", encoding="utf-8") as stream:
-                    json.dump(self.cache, stream, ensure_ascii=False, indent=2)
-                os.replace(temporary, self.path)
-            except OSError:
+            if not json_store.save(self.path, self.cache):
                 error = "已查询，但离线缓存保存失败"
         else:
             self._failed.add(city)

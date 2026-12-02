@@ -23,6 +23,8 @@ import os
 import shutil
 import time
 
+from petcore import json_store
+
 _logger = logging.getLogger("dafeiyu")
 
 
@@ -210,11 +212,8 @@ class CareState:
         self.live_gen_used = 0
 
     def save(self):
-        """原子写：写 .tmp 再 os.replace。"""
+        """原子写：写 .tmp 再 os.replace（由 json_store 统一实现）。"""
         try:
-            d = os.path.dirname(os.path.abspath(self.path))
-            if d and not os.path.isdir(d):
-                os.makedirs(d, exist_ok=True)
             data = {
                 "version": 1,
                 "day": self.day,
@@ -236,10 +235,8 @@ class CareState:
                 "live_gen_used": int(self.live_gen_used),
                 "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
             }
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.path)
+            if not json_store.save(self.path, data):
+                raise OSError("写入失败")
             return True
         except Exception as ex:
             _log("[关心] 保存 care_state.json 失败: %s: %s"
