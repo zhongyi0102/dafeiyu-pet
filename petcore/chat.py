@@ -263,14 +263,29 @@ class DialogParamsDialog(QDialog):
         self.setWindowTitle("对话参数")
         self.setModal(True)
         self.setMinimumWidth(420)
-        # Esc 关闭
+        self._install_esc_shortcut()
+        self.setStyleSheet(self._params_qss())
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 14)
+        lay.setSpacing(4)
+        self._build_history_row(lay)
+        self._build_temp_row(lay)
+        self._build_topp_row(lay)
+        self._build_stream_row(lay)
+        # 关闭用窗口右上角 × 或 Esc，不再放底部按钮
+
+    def _install_esc_shortcut(self):
+        """Esc 关闭对话框。"""
         try:
             from PySide6.QtGui import QShortcut, QKeySequence
             _sc = QShortcut(QKeySequence("Esc"), self)
             _sc.activated.connect(self.accept)
         except Exception:
             pass
-        self.setStyleSheet("""
+
+    def _params_qss(self):
+        """对话框整体样式（浅色卡片风格）。"""
+        return """
             QDialog { background: #ffffff; }
             QLabel#DlgLabel {
                 font-size: 12.5px; color: #2c3040; background: transparent;
@@ -314,35 +329,33 @@ class DialogParamsDialog(QDialog):
             QPushButton#DialogInfoBtn:pressed {
                 background: #3f6fe8; border-color: #3f6fe8;
             }
-        """)
+        """
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(18, 16, 18, 14)
-        lay.setSpacing(4)
+    def _row(self, lay, label, tip, widget):
+        """一行「标签 + i 图标 + 控件」，右对齐。"""
+        bar = QHBoxLayout()
+        bar.setContentsMargins(0, 6, 0, 6)
+        bar.setSpacing(6)
+        lb = QLabel(label)
+        lb.setObjectName("DlgLabel")
+        bar.addWidget(lb)
+        if tip:
+            ic = QPushButton("i")
+            ic.setObjectName("DialogInfoBtn")
+            ic.setFixedSize(18, 18)
+            ic.setCursor(Qt.CursorShape.PointingHandCursor)
+            ic.setToolTip(tip)
+            ic.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            ic.clicked.connect(
+                lambda _=False, t=tip, n=label:
+                QMessageBox.information(self, n, t))
+            bar.addWidget(ic)
+        bar.addStretch(1)
+        bar.addWidget(widget, 0)
+        lay.addLayout(bar)
 
-        def _row(label, tip, widget):
-            bar = QHBoxLayout()
-            bar.setContentsMargins(0, 6, 0, 6)
-            bar.setSpacing(6)
-            lb = QLabel(label)
-            lb.setObjectName("DlgLabel")
-            bar.addWidget(lb)
-            if tip:
-                ic = QPushButton("i")
-                ic.setObjectName("DialogInfoBtn")
-                ic.setFixedSize(18, 18)
-                ic.setCursor(Qt.CursorShape.PointingHandCursor)
-                ic.setToolTip(tip)
-                ic.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                ic.clicked.connect(
-                    lambda _=False, t=tip, n=label:
-                    QMessageBox.information(self, n, t))
-                bar.addWidget(ic)
-            bar.addStretch(1)
-            bar.addWidget(widget, 0)
-            lay.addLayout(bar)
-
-        # 1) 上下文条数
+    def _build_history_row(self, lay):
+        """① 上下文条数：数字框 + 联动滑块。"""
         self.history_spin = QSpinBox()
         self.history_spin.setRange(HISTORY_MSG_MIN, HISTORY_MSG_MAX)
         self.history_spin.setValue(int(self.pet.cfg.get(
@@ -351,8 +364,8 @@ class DialogParamsDialog(QDialog):
         self.history_spin.setAlignment(Qt.AlignmentFlag.AlignRight
                                        | Qt.AlignmentFlag.AlignVCenter)
         self.history_spin.valueChanged.connect(self._set_history)
-        _row("上下文的消息数量上限", "每次请求最多携带多少条历史消息",
-             self.history_spin)
+        self._row(lay, "上下文的消息数量上限", "每次请求最多携带多少条历史消息",
+                  self.history_spin)
 
         self.history_slider = QSlider(Qt.Orientation.Horizontal)
         self.history_slider.setRange(HISTORY_MSG_MIN, HISTORY_MSG_MAX)
@@ -364,7 +377,8 @@ class DialogParamsDialog(QDialog):
         _sl.addWidget(self.history_slider, 1)
         lay.addLayout(_sl)
 
-        # 2) 温度
+    def _build_temp_row(self, lay):
+        """② 温度（-1 表示未设置）。"""
         self.temp_spin = QDoubleSpinBox()
         self.temp_spin.setRange(-1.0, 2.0)
         self.temp_spin.setDecimals(1)
@@ -376,10 +390,11 @@ class DialogParamsDialog(QDialog):
         _ct = self.pet.cfg.get("temperature")
         self.temp_spin.setValue(-1.0 if _ct is None else float(_ct))
         self.temp_spin.valueChanged.connect(self._set_temp)
-        _row("温度", "越高越随机，越低越稳定。不设置则用 API 默认",
-             self.temp_spin)
+        self._row(lay, "温度", "越高越随机，越低越稳定。不设置则用 API 默认",
+                  self.temp_spin)
 
-        # 3) Top P
+    def _build_topp_row(self, lay):
+        """③ Top P（-1 表示未设置）。"""
         self.topp_spin = QDoubleSpinBox()
         self.topp_spin.setRange(-1.0, 1.0)
         self.topp_spin.setDecimals(2)
@@ -391,15 +406,15 @@ class DialogParamsDialog(QDialog):
         _cp = self.pet.cfg.get("top_p")
         self.topp_spin.setValue(-1.0 if _cp is None else float(_cp))
         self.topp_spin.valueChanged.connect(self._set_topp)
-        _row("Top P", "核采样。不设置则用 API 默认", self.topp_spin)
+        self._row(lay, "Top P", "核采样。不设置则用 API 默认", self.topp_spin)
 
-        # 4) 流式输出
+    def _build_stream_row(self, lay):
+        """④ 流式输出开关。"""
         self.stream_sw = QCheckBox()
         self.stream_sw.setChecked(bool(self.pet.cfg.get("stream_output", True)))
         self.stream_sw.toggled.connect(self._set_stream)
-        _row("流式输出", "关闭后要等整段回复生成完才显示", self.stream_sw)
-
-        # 关闭用窗口右上角 × 或 Esc，不再放底部按钮
+        self._row(lay, "流式输出", "关闭后要等整段回复生成完才显示",
+                  self.stream_sw)
 
     def _set_history(self, v):
         try:
