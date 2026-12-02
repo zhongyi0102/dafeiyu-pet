@@ -170,11 +170,28 @@ class ProactiveDomain:
             return 0.0
 
     def _proactive_tick(self):
-        """定时轮询（只在工作时间段内真正工作，段外直接返回）。"""
-        from petcore.needs_engine import should_speak as _should_speak
+        """定时轮询（只在工作时间段内真正工作，段外直接返回）。
+
+        三段式：门控（_pro_tick_gate）→ 决策（_pro_tick_decide）→ 执行。
+        任何一段判否都直接返回，后续段不再执行。
+        """
         cfg = self.proactive_cfg()
         if not cfg.get("enabled"):
             return
+        if not self._pro_tick_gate(cfg):
+            return
+        state, idle_sec, info = self._pro_tick_track(cfg)
+        if state is None:
+            return
+        if not self._pro_tick_decide(cfg, state, info):
+            return
+        self._pro_tick_fire(cfg, info, idle_sec, state)
+
+    def _pro_tick_gate(self, cfg):
+        """⓪①② 门控：启动宽限 / 时间段 / 暂停条件 / 宠物可见。
+
+        返回 True 表示可以继续往下走。
+        """
         # ⓪ 启动宽限期：刚开机不主动，避免一启动就凑上来（P0-2）
         try:
             _grace = int(cfg.get("startup_grace_min") or 0)
@@ -185,11 +202,31 @@ class ProactiveDomain:
                     _t0 = _t.time()
                     self._pro_start_ts = _t0
                 if _t.time() - _t0 < _grace * 60:
-                    return
+                    return False
         except Exception:
             pass
 
         # ① 时间段门控：段外完全不轮询
+        if not self._pro_tick_session(cfg):
+            return False
+
+        # ② 其他暂停条件：统一走 _care_busy（阶段⑤）
+        # 但「空闲/离开」不适用——主动搭话正是要捕捉发呆状态，
+        # 所以这里只取 busy 的非空闲类原因。
+        try:
+            _busy, _why = self._care_busy()
+            if _busy and _why != "空闲/离开":
+                return False
+        except Exception:
+            if self.chat_paused or self._in_dnd():
+                return False
+        pet = self.main_pet
+        if pet is None or not pet.isVisible():
+            return False
+        return True
+
+    def _pro_tick_session(self, cfg):
+        """① 工作时间段进出处理：进段清零计时，出段作废计时。"""
         inside, _seg = self._app_runtime['PRO'].in_work_session(cfg)
         if not inside:
             if getattr(self, "_pro_inside", False):
@@ -198,7 +235,7 @@ class ProactiveDomain:
                 if getattr(self, "_pro_tracker", None) is not None:
                     self._pro_tracker.reset()
                 self._app_runtime['log']("[主动] 离开工作时间段，计时作废")
-            return
+            return False
         if not getattr(self, "_pro_inside", False):
             # 刚进入时间段：计时清零
             self._pro_inside = True
@@ -207,22 +244,14 @@ class ProactiveDomain:
             else:
                 self._pro_tracker.reset()
             self._app_runtime['log']("[主动] 进入工作时间段，计时清零")
+        return True
 
-        # ② 其他暂停条件：统一走 _care_busy（阶段⑤）
-        # 但「空闲/离开」不适用——主动搭话正是要捕捉发呆状态，
-        # 所以这里只取 busy 的非空闲类原因。
-        try:
-            _busy, _why = self._care_busy()
-            if _busy and _why != "空闲/离开":
-                return
-        except Exception:
-            if self.chat_paused or self._in_dnd():
-                return
-        pet = self.main_pet
-        if pet is None or not pet.isVisible():
-            return
+    def _pro_tick_track(self, cfg):
+        """③ 更新空闲追踪；④ 回来打招呼。
 
-        # ③ 更新状态
+        返回 (state, idle_sec, info)；state 为 None 表示本轮已处理完
+        （打过招呼），调用方应直接返回。
+        """
         tracker = self._pro_tracker
         state, idle_sec, info = tracker.tick(
             cfg["idle_min"], cfg["away_min"], self._proactive_own_hwnds())
@@ -235,16 +264,36 @@ class ProactiveDomain:
             if self._pro_can_welcome(cfg):
                 _, pil = self._pro_grab_fullscreen_jpg()
                 self._pro_fire(cfg, info, 0, welcome=True, shot_img=pil)
-                return
+                return None, 0, info
 
         if state != self._app_runtime['PRO'].IDLE:
-            return
+            return None, idle_sec, info
         if not tracker.can_fire():
-            return          # 这次发呆已经搭过话
+            return None, idle_sec, info      # 这次发呆已经搭过话
+        return state, idle_sec, info
 
-        # ⑤ 本地过滤（命中就不调模型）
-        ready, base, key, model = self._proactive_chat_ready()
+    def _pro_tick_decide(self, cfg, state, info):
+        """⑤ 本地过滤 → 未回应静默 → 冲动引擎 → 掷骰。
+
+        返回 True 表示「可以真的调模型了」。
+        """
+        from petcore.needs_engine import should_speak as _should_speak
+        tracker = self._pro_tracker
         st = self._pro_state
+
+        if not self._pro_filter(cfg, info, st):
+            return False
+        if not self._pro_respect_silence(cfg, st, tracker):
+            return False
+        if not self._pro_impulse_ok(cfg, st, tracker, _should_speak):
+            return False
+        if not self._pro_roll_dice(cfg, st, tracker):
+            return False
+        return True
+
+    def _pro_filter(self, cfg, info, st):
+        """⑤ 本地过滤（命中就不调模型）+ 计数归日。"""
+        ready, base, key, model = self._proactive_chat_ready()
         st.roll_day()
         # 计数以引擎为准：把引擎的今日次数传给 local_filter
         reason = self._app_runtime['PRO'].local_filter(
@@ -253,13 +302,15 @@ class ProactiveDomain:
             ready)
         if reason:
             self._app_runtime['log']("[主动] 跳过：%s" % reason)
-            return
+            return False
+        return True
 
-        # ⑤.2 未回应静默（whalepal 13.3）
-        # 上次主动之后主人一直没互动 → 保持安静，直到主人先开口。
-        # 这一条独立于冷却：冷却过了也不发。
-        # 注：它同时覆盖「防独白」——两者判断的是同一件事（上次主动后用户有没有互动），
-        # 所以不需要单独的门控。
+    def _pro_respect_silence(self, cfg, st, tracker):
+        """⑤.2 未回应静默：上次主动后主人一直没互动就保持安静。
+
+        这一条独立于冷却：冷却过了也不发。它同时覆盖「防独白」——
+        两者判断的是同一件事，所以不需要单独的门控。
+        """
         try:
             _mu = cfg.get("max_unanswered")
             if st.awaiting_reply(max_unanswered=_mu):
@@ -279,44 +330,53 @@ class ProactiveDomain:
                         pass
                 self._app_runtime['log']("[主动] 上次主动后主人未回应，保持安静")
                 tracker.mark_skipped()
-                return
+                return False
         except Exception:
             pass
+        return True
 
-        # ⑤.4 冲动引擎：决定「此刻她有多想开口」
-        # 与 ⑤.5 的掷骰是两个独立过滤，任一不过就不请求模型。
-        # 注意：这里只是「软触发」，care.pick_next 的七层保护已在上一步
-        # （local_filter 里的 cooldown/每日上限）走过，不重复也不绕过。
+    def _pro_impulse_ok(self, cfg, st, tracker, should_speak):
+        """⑤.4 冲动引擎：决定「此刻她有多想开口」。
+
+        与 ⑤.5 的掷骰是两个独立过滤，任一不过就不请求模型。
+        注意：这里只是「软触发」，care.pick_next 的七层保护已在上一步
+        （local_filter 里的 cooldown/每日上限）走过，不重复也不绕过。
+        """
         impulse = self._pro_impulse(cfg)
         # P2：记下本轮冲动值，供设置页「她现在的状态」面板读取
         try:
             self._pro_last_impulse = impulse
         except Exception:
             pass
-        if impulse is not None:
-            # 阈值现在已在 normalize_cfg 白名单里，直接从 cfg 读即可。
-            # 0 表示「用 needs_engine 的默认阈值」。
+        if impulse is None:
+            return True
+        # 阈值现在已在 normalize_cfg 白名单里，直接从 cfg 读即可。
+        # 0 表示「用 needs_engine 的默认阈值」。
+        _th = None
+        try:
+            _raw_th = float(cfg.get("impulse_threshold") or 0.0)
+            _th = _raw_th if _raw_th > 0 else None
+        except Exception:
             _th = None
-            try:
-                _raw_th = float(cfg.get("impulse_threshold") or 0.0)
-                _th = _raw_th if _raw_th > 0 else None
-            except Exception:
-                _th = None
-            if not _should_speak(impulse, _th):
-                self._app_runtime['log'](
-                    "[主动] 冲动不足（%.2f < %s），本轮不请求模型"
-                    % (impulse, _th if _th is not None else "默认阈值"))
-                tracker.mark_skipped()   # 本次发呆不再重试
-                return
-            self._app_runtime['log']("[主动] 冲动足够（%.2f），继续" % impulse)
+        if not should_speak(impulse, _th):
+            self._app_runtime['log'](
+                "[主动] 冲动不足（%.2f < %s），本轮不请求模型"
+                % (impulse, _th if _th is not None else "默认阈值"))
+            tracker.mark_skipped()   # 本次发呆不再重试
+            return False
+        self._app_runtime['log']("[主动] 冲动足够（%.2f），继续" % impulse)
+        return True
 
-        # ⑤.5 本地掷骰：决定这次要不要真的问模型（0 token）
-        # 借鉴 dsh-speak-up 的做法——先掷骰，不中直接放弃，
-        # 避免「每次都请求、模型说 SKIP」白花 token。
-        #
-        # 渴望度（revive-companion）：每次「考虑但放弃」就累加，
-        # 最终概率取 max(fire_prob, desire)。憋得越久越容易开口，
-        # 真的开口后清零。
+    def _pro_roll_dice(self, cfg, st, tracker):
+        """⑤.5 本地掷骰：决定这次要不要真的问模型（0 token）。
+
+        借鉴 dsh-speak-up 的做法——先掷骰，不中直接放弃，
+        避免「每次都请求、模型说 SKIP」白花 token。
+
+        渴望度（revive-companion）：每次「考虑但放弃」就累加，
+        最终概率取 max(fire_prob, desire)。憋得越久越容易开口，
+        真的开口后清零。
+        """
         try:
             _p = float(cfg.get("fire_prob", self._app_runtime['PRO'].DEFAULT_FIRE_PROB))
         except Exception:
@@ -332,25 +392,29 @@ class ProactiveDomain:
                     "[主动] 未回应降频 ×%.2f → %.0f%%" % (_pen, _p_eff * 100))
         except Exception:
             pass
-        if _p_eff < 1.0:
-            import random as _rnd
-            _roll = _rnd.random()
-            if _roll >= _p_eff:
-                self._app_runtime['log'](
-                    "[主动] 掷骰未中（%.0f%% < %.0f%%＝基础%.0f%%/渴望%.0f%%），本轮不请求模型"
-                    % (_roll * 100, _p_eff * 100, _p * 100, (st.desire or 0) * 100))
-                # 考虑了但放弃 → 渴望度 +1 步
-                try:
-                    st.bump_desire()
-                except Exception:
-                    pass
-                tracker.mark_skipped()   # 本次发呆不再重试
-                return
+        if _p_eff >= 1.0:
+            return True
+        import random as _rnd
+        _roll = _rnd.random()
+        if _roll >= _p_eff:
             self._app_runtime['log'](
-                "[主动] 掷骰命中（%.0f%% < %.0f%%＝基础%.0f%%/渴望%.0f%%），继续"
+                "[主动] 掷骰未中（%.0f%% < %.0f%%＝基础%.0f%%/渴望%.0f%%），本轮不请求模型"
                 % (_roll * 100, _p_eff * 100, _p * 100, (st.desire or 0) * 100))
+            # 考虑了但放弃 → 渴望度 +1 步
+            try:
+                st.bump_desire()
+            except Exception:
+                pass
+            tracker.mark_skipped()   # 本次发呆不再重试
+            return False
+        self._app_runtime['log'](
+            "[主动] 掷骰命中（%.0f%% < %.0f%%＝基础%.0f%%/渴望%.0f%%），继续"
+            % (_roll * 100, _p_eff * 100, _p * 100, (st.desire or 0) * 100))
+        return True
 
-        # ⑥ 调模型（先在主线程截全屏，发给视觉模型观察）
+    def _pro_tick_fire(self, cfg, info, idle_sec, state):
+        """⑥ 调模型（先在主线程截全屏，发给视觉模型观察）。"""
+        tracker = self._pro_tracker
         tracker.mark_fired()
         # 计数记入关心引擎（唯一事实来源）
         try:
@@ -533,10 +597,30 @@ class ProactiveDomain:
 
         shot_img: PIL.Image（主线程截好的全屏图）。None 则不发截图。
         流程：视觉模型先「看」→ 把观察结果并进聊天消息 → 聊天模型说话。
+
+        三段式：组装请求（_pro_fire_compose）→ 后台线程（_pro_fire_work）
+        → 主线程弹气泡（_on_proactive_say，原有）。
         """
         ready, base, key, model = self._proactive_chat_ready()
         if not ready:
             return
+        ctx = self._pro_fire_compose(cfg, info, idle_sec, welcome, shot_img,
+                                     base, key, model)
+        if ctx is None:
+            return
+        self._pro_req_id = getattr(self, "_pro_req_id", 0) + 1
+        rid = self._pro_req_id
+
+        import threading
+        threading.Thread(
+            target=lambda: self._pro_fire_work(rid, ctx, welcome), daemon=True).start()
+
+    def _pro_fire_compose(self, cfg, info, idle_sec, welcome, shot_img,
+                          base, key, model):
+        """组装本次请求：system/user 消息 + 截图观察消息。
+
+        返回 dict 上下文；返回 None 表示无需请求。
+        """
         st = self._pro_state
         recent = list(getattr(st, "recent", []) or [])
         # 伙伴层：主动搭话也要知道自己是谁（身份/底线/性格/声音）
@@ -553,160 +637,178 @@ class ProactiveDomain:
                 memories=self._pro_core_memories(),
                 partner=_pt)
 
-        # 截图观察（聊天场景/黑名单在 _proactive_tick 的本地过滤已拦，
-        # 这里再兜底一次：微信/QQ 等聊天进程不发截图）
-        observe_msgs = None
-        vbase, vkey, vmodel = "", "", ""
-        try:
-            proc_low = (info.get("proc") or "").lower()
-            private_hit = self._app_runtime['PRO']._hit("%s %s" % (info.get("proc") or "",
-                                              info.get("title") or ""),
-                                   cfg.get("private_words") or [])
-            if shot_img is not None and not private_hit and \
-                    not any(k in proc_low for k in
-                            ("wechat", "weixin", "qq", "telegram",
-                             "dingtalk", "feishu", "lark", "discord")):
-                _ls = self.cfg.get("look_screen") or {}
-                vbase = (vbase or (_ls.get("vision_base") or "")).strip()
-                vkey = (vkey or (_ls.get("vision_key") or "")).strip()
-                vmodel = (vmodel or (_ls.get("vision_model") or "")).strip()
-                if vbase and vkey and vmodel:
-                    from petcore.consts import LOOK_SCREEN_QUALITY_DEFAULT
-                    data_url = self._app_runtime['PRO'].shrink_for_vision(
-                        shot_img, max_side=1024,
-                        quality=int(_ls.get("quality")
-                                    or LOOK_SCREEN_QUALITY_DEFAULT))
-                    observe_msgs = self._app_runtime['PRO'].build_observe_messages(info, data_url)
-        except Exception as ex:
-            self._app_runtime['log']("[主动] 组装截图观察失败: %s: %s"
-                % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
-            observe_msgs = None
-
+        observe_msgs = self._pro_build_observe(cfg, info, shot_img)
         timeout = 45
         vtimeout = min(45, int((self.cfg.get("look_screen") or {})
                                .get("timeout") or 30))
-        self._pro_req_id = getattr(self, "_pro_req_id", 0) + 1
-        rid = self._pro_req_id
+        vbase, vkey, vmodel = self._pro_vision_target()
+        return {
+            "cfg": cfg, "info": info, "idle_sec": idle_sec, "welcome": welcome,
+            "system": system, "user": user, "observe_msgs": observe_msgs,
+            "base": base, "key": key, "model": model,
+            "vbase": vbase, "vkey": vkey, "vmodel": vmodel,
+            "timeout": timeout, "vtimeout": vtimeout,
+        }
 
-        def work():
-            # ── 一次调用完成「看 + 说」──
-            # 原来：视觉模型观察（1-3s）→ 聊天模型说话（1-3s），总 2-6s。
-            # 现在：把图片直接放进聊天请求的 messages，一次搞定。
-            # 只有「聊天模型支持看图」时才走合并，否则直接两步流程 ——
-            # 不做无谓的失败尝试（纯文本模型必然 400，白等一轮超时）。
-            _merged_ok = False
-            text, err = "", ""
-            # 幻觉检测要用的「实际发出去的 user 文本」。
-            # 必须在两个分支都有定义 —— 否则合并成功时这里会 NameError。
-            user2 = user
-            if observe_msgs and self._chat_supports_vision(model):
-                try:
-                    _merged = self._merge_observe_into_chat(
-                        system, user, observe_msgs)
-                    text, err = self._app_runtime['PRO'].call_chat(
-                        base, key, model, system, user,
-                        timeout=max(timeout, vtimeout),
-                        messages=_merged)
-                    if not err:
-                        _merged_ok = True
-                        self._app_runtime['log']("[主动] 一次调用完成（看图+说话）")
-                    else:
-                        self._app_runtime['log'](
-                            "[主动] 合并调用失败（%s），退回两步流程" % err)
-                except Exception as ex:
-                    self._app_runtime['log']("[主动] 合并调用异常（%s），退回两步流程"
-                        % type(ex).__name__)
-            elif observe_msgs:
+    def _pro_vision_target(self):
+        """取视觉模型连接参数（base/key/model）。缺失时返回空串。"""
+        _ls = self.cfg.get("look_screen") or {}
+        return ((_ls.get("vision_base") or "").strip(),
+                (_ls.get("vision_key") or "").strip(),
+                (_ls.get("vision_model") or "").strip())
+
+    def _pro_build_observe(self, cfg, info, shot_img):
+        """截图观察消息（聊天场景/黑名单再兜底一次：微信/QQ 等不发截图）。
+
+        _proactive_tick 的本地过滤已拦过一遍，这里是第二道闸。
+        """
+        if shot_img is None:
+            return None
+        try:
+            proc_low = (info.get("proc") or "").lower()
+            private_hit = self._app_runtime['PRO']._hit(
+                "%s %s" % (info.get("proc") or "", info.get("title") or ""),
+                cfg.get("private_words") or [])
+            if private_hit or any(k in proc_low for k in
+                                  ("wechat", "weixin", "qq", "telegram",
+                                   "dingtalk", "feishu", "lark", "discord")):
+                return None
+            vbase, vkey, vmodel = self._pro_vision_target()
+            if not (vbase and vkey and vmodel):
+                return None
+            from petcore.consts import LOOK_SCREEN_QUALITY_DEFAULT
+            _ls = self.cfg.get("look_screen") or {}
+            data_url = self._app_runtime['PRO'].shrink_for_vision(
+                shot_img, max_side=1024,
+                quality=int(_ls.get("quality") or LOOK_SCREEN_QUALITY_DEFAULT))
+            return self._app_runtime['PRO'].build_observe_messages(info, data_url)
+        except Exception as ex:
+            self._app_runtime['log']("[主动] 组装截图观察失败: %s: %s"
+                % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
+            return None
+
+    def _pro_fire_work(self, rid, ctx, welcome):
+        """后台线程主体：看图 + 说话（能合并就合并，否则两步）。"""
+        text, err, user2, merged_ok = self._pro_call_model(ctx)
+        if err:
+            # 请求失败/超时 → 从兜底池抽一句（仍计入次数与冷却，
+            # 计数在 _proactive_tick 里已经 mark_fired 了）
+            self._app_runtime['log']("[主动] 调用失败，改用兜底池：%s" % err)
+            line = self._pro_fallback_line(welcome)
+            if line:
+                self.pro_active_say.emit(line, bool(welcome))
+            else:
+                # 兜底池也空 → 这次什么都不说。
+                # qq-bridge 的取舍：主动轮失败**不弹错误提示**，
+                # 因为根本没人问过她，那句「出错了」只是噪音。
+                self._pro_mark_fire_silent()
+            return
+        line = self._app_runtime['PRO'].clean_reply(text)
+        if not line:
+            # 判 SKIP：一个字都不发，但**照样消耗这次机会**
+            # （qq-bridge 的教训：不扣的话 SKIP 会变成「再来一次」，
+            #   每次检查都重新掷骰，开口频率直接失控）
+            self._app_runtime['log']("[主动] 模型返回 SKIP（静默，本次机会已消耗）")
+            self._pro_mark_fire_silent()
+            return
+        line = self._pro_fix_hallucination(ctx, line, user2)
+        if not line:
+            return
+        if rid != getattr(self, "_pro_req_id", 0):
+            return
+        self.pro_active_say.emit(line, bool(welcome))
+
+    def _pro_call_model(self, ctx):
+        """一次调用完成「看 + 说」，不支持看图则退回两步。
+
+        原来：视觉模型观察（1-3s）→ 聊天模型说话（1-3s），总 2-6s。
+        现在：把图片直接放进聊天请求的 messages，一次搞定。
+        只有「聊天模型支持看图」时才走合并，否则直接两步流程 ——
+        不做无谓的失败尝试（纯文本模型必然 400，白等一轮超时）。
+
+        返回 (text, err, user2, merged_ok)。
+        """
+        system, user = ctx["system"], ctx["user"]
+        observe_msgs = ctx["observe_msgs"]
+        base, key, model = ctx["base"], ctx["key"], ctx["model"]
+        timeout, vtimeout = ctx["timeout"], ctx["vtimeout"]
+        vbase, vkey, vmodel = ctx["vbase"], ctx["vkey"], ctx["vmodel"]
+
+        # 幻觉检测要用的「实际发出去的 user 文本」。
+        # 必须在两个分支都有定义 —— 否则合并成功时这里会 NameError。
+        user2 = user
+        if observe_msgs and self._chat_supports_vision(model):
+            try:
+                _merged = self._merge_observe_into_chat(system, user, observe_msgs)
+                text, err = self._app_runtime['PRO'].call_chat(
+                    base, key, model, system, user,
+                    timeout=max(timeout, vtimeout), messages=_merged)
+                if not err:
+                    self._app_runtime['log']("[主动] 一次调用完成（看图+说话）")
+                    return text, err, user2, True
                 self._app_runtime['log'](
-                    "[主动] 聊天模型 %s 不支持看图，直接走两步流程" % model)
+                    "[主动] 合并调用失败（%s），退回两步流程" % err)
+            except Exception as ex:
+                self._app_runtime['log']("[主动] 合并调用异常（%s），退回两步流程"
+                    % type(ex).__name__)
+        elif observe_msgs:
+            self._app_runtime['log'](
+                "[主动] 聊天模型 %s 不支持看图，直接走两步流程" % model)
 
-            if not _merged_ok:
-                # 退回原来的两步：先观察，再说话
-                observe_text = ""
-                if observe_msgs:
-                    obs, oerr = self._app_runtime['PRO'].call_chat(vbase, vkey, vmodel, "", "",
-                                              timeout=vtimeout, max_tokens=200,
-                                              temperature=0.2, top_p=1.0,
-                                              messages=observe_msgs)
-                    if obs:
-                        observe_text = obs.strip()
-                    elif oerr:
-                        self._app_runtime['log']("[主动] 截图观察失败（降级为无观察继续）：%s" % oerr)
-                # 把观察并进聊天 user 消息
-                user2 = user
-                if observe_text:
-                    user2 = user + "\n\n【屏幕观察】\n" + observe_text
-                text, err = self._app_runtime['PRO'].call_chat(base, key, model, system, user2,
-                                          timeout=timeout)
-                # 后续幻觉检测要用实际发出去的 user 文本
-                user = user2
+        # 退回原来的两步：先观察，再说话
+        observe_text = ""
+        if observe_msgs:
+            obs, oerr = self._app_runtime['PRO'].call_chat(
+                vbase, vkey, vmodel, "", "",
+                timeout=vtimeout, max_tokens=200,
+                temperature=0.2, top_p=1.0, messages=observe_msgs)
+            if obs:
+                observe_text = obs.strip()
+            elif oerr:
+                self._app_runtime['log']("[主动] 截图观察失败（降级为无观察继续）：%s" % oerr)
+        # 把观察并进聊天 user 消息
+        if observe_text:
+            user2 = user + "\n\n【屏幕观察】\n" + observe_text
+        text, err = self._app_runtime['PRO'].call_chat(
+            base, key, model, system, user2, timeout=timeout)
+        return text, err, user2, False
 
-            if err:
-                # 请求失败/超时 → 从兜底池抽一句（仍计入次数与冷却，
-                # 计数在 _proactive_tick 里已经 mark_fired 了）
-                self._app_runtime['log']("[主动] 调用失败，改用兜底池：%s" % err)
-                line = self._pro_fallback_line(welcome)
-                if line:
-                    self.pro_active_say.emit(line, bool(welcome))
-                else:
-                    # 兜底池也空 → 这次什么都不说。
-                    # qq-bridge 的取舍：主动轮失败**不弹错误提示**，
-                    # 因为根本没人问过她，那句「出错了」只是噪音。
-                    try:
-                        self._pro_state.mark_fire("")
-                    except Exception:
-                        pass
-                return
-            line = self._app_runtime['PRO'].clean_reply(text)
-            if not line:
-                # 判 SKIP：一个字都不发，但**照样消耗这次机会**
-                # （qq-bridge 的教训：不扣的话 SKIP 会变成「再来一次」，
-                #   每次检查都重新掷骰，开口频率直接失控）
-                self._app_runtime['log']("[主动] 模型返回 SKIP（静默，本次机会已消耗）")
-                try:
-                    self._pro_state.mark_fire("")
-                except Exception:
-                    pass
-                return
-            # 防幻觉：书名号里的专有名词若不在观察/窗口信息里，重生成一次
-            bad, words = self._app_runtime['PRO'].looks_hallucinated(line, user2)
-            if bad:
-                self._app_runtime['log']("[主动] 疑似幻觉（%s），重生成一次" % "、".join(words[:3]))
-                retry_hint = ("\n\n【重要】上一次你提到了"
-                              + "、".join(words[:3])
-                              + "，但提供的画面信息里没有这些。"
-                              "不要编造作品名/歌名/游戏名，只用上面出现过的内容，"
-                              "或者只描述你确实看到的部分。")
-                text2, err2 = self._app_runtime['PRO'].call_chat(base, key, model, system,
-                                            user2 + retry_hint, timeout=timeout)
-                if not err2:
-                    line2 = self._app_runtime['PRO'].clean_reply(text2)
-                    if line2:
-                        bad2, _w2 = self._app_runtime['PRO'].looks_hallucinated(line2, user2)
-                        if not bad2:
-                            line = line2        # 重试干净就采用
-                        else:
-                            # 还编：把可疑书名号换成中性词
-                            line = self._app_runtime['PRO'].strip_hallucinated(line2, _w2)
-                            self._app_runtime['log']("[主动] 重试仍有幻觉，已做中性化处理")
-                    else:
-                        self._app_runtime['log']("[主动] 重试返回 SKIP，本次不搭话（机会已消耗）")
-                        try:
-                            self._pro_state.mark_fire("")
-                        except Exception:
-                            pass
-                        return
-                else:
-                    # 重试失败：保留原回复并中性化
-                    line = self._app_runtime['PRO'].strip_hallucinated(line, words)
-            if not line:
-                return
-            if rid != getattr(self, "_pro_req_id", 0):
-                return
-            self.pro_active_say.emit(line, bool(welcome))
+    def _pro_fix_hallucination(self, ctx, line, user2):
+        """防幻觉：书名号里的专有名词若不在观察/窗口信息里，重生成一次。"""
+        base, key, model = ctx["base"], ctx["key"], ctx["model"]
+        system, timeout = ctx["system"], ctx["timeout"]
+        bad, words = self._app_runtime['PRO'].looks_hallucinated(line, user2)
+        if not bad:
+            return line
+        self._app_runtime['log']("[主动] 疑似幻觉（%s），重生成一次" % "、".join(words[:3]))
+        retry_hint = ("\n\n【重要】上一次你提到了"
+                      + "、".join(words[:3])
+                      + "，但提供的画面信息里没有这些。"
+                      "不要编造作品名/歌名/游戏名，只用上面出现过的内容，"
+                      "或者只描述你确实看到的部分。")
+        text2, err2 = self._app_runtime['PRO'].call_chat(
+            base, key, model, system, user2 + retry_hint, timeout=timeout)
+        if err2:
+            # 重试失败：保留原回复并中性化
+            return self._app_runtime['PRO'].strip_hallucinated(line, words)
+        line2 = self._app_runtime['PRO'].clean_reply(text2)
+        if not line2:
+            self._app_runtime['log']("[主动] 重试返回 SKIP，本次不搭话（机会已消耗）")
+            self._pro_mark_fire_silent()
+            return ""
+        bad2, _w2 = self._app_runtime['PRO'].looks_hallucinated(line2, user2)
+        if not bad2:
+            return line2        # 重试干净就采用
+        # 还编：把可疑书名号换成中性词
+        self._app_runtime['log']("[主动] 重试仍有幻觉，已做中性化处理")
+        return self._app_runtime['PRO'].strip_hallucinated(line2, _w2)
 
-        import threading
-        threading.Thread(target=work, daemon=True).start()
+    def _pro_mark_fire_silent(self):
+        """静默消耗一次机会（SKIP / 兜底池为空时用）。"""
+        try:
+            self._pro_state.mark_fire("")
+        except Exception:
+            pass
 
     def _on_proactive_say(self, line, welcome):
         """主线程：显示气泡 + 记录。"""
