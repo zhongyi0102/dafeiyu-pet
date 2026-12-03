@@ -12,18 +12,25 @@ class PersonaSettingsPage:
 
         人设编辑框已随「人设」入口一起移除：风格唯一来源是伙伴页的
         声音层。本类只保留台词池生成能力，供伙伴页「台词…」调用。
+
+        这些标签此刻还没进任何布局，**必须显式给 parent 并保持隐藏**：
+        无父控件的 QLabel 是顶层窗口，一旦 setVisible(True) 就会以
+        带标题栏的迷你窗口弹到桌面上（_chat_last_check 曾因此出过）。
         """
-        self._persona_hint = self._settings_runtime['QLabel']("")
+        R = self._settings_runtime
+        self._persona_hint = R['QLabel']("", self)
         self._persona_hint.setWordWrap(True)
         self._persona_hint.setStyleSheet(
             "color:#d08a00;font-size:11px;margin-left:2px;")
+        self._persona_hint.hide()
 
-        self._persona_lines_status = self._settings_runtime['QLabel']("")
+        self._persona_lines_status = R['QLabel']("", self)
         self._persona_lines_status.setWordWrap(True)
         self._persona_lines_status.setStyleSheet(
             "color:#8a8f9c;font-size:11px;")
+        self._persona_lines_status.hide()
 
-        self._persona_reasons = self._settings_runtime['QLabel']("")
+        self._persona_reasons = R['QLabel']("", self)
         self._persona_reasons.setWordWrap(True)
         self._persona_reasons.setStyleSheet(
             "color:#8a8f9c;font-size:11px;background:#f7f8fa;"

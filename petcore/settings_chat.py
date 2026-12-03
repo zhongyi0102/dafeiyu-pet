@@ -1174,14 +1174,21 @@ class ChatSettingsPage:
             # 用 info 色显示，不覆盖「当前：…」那行
             lab = getattr(self, "_chat_last_check", None)
             if lab is None:
+                # 必须给 parent：无父控件的 QLabel 是顶层窗口，
+                # setVisible(True) 后会以带标题栏的迷你窗口弹到桌面上。
                 lab = self._settings_runtime['QLabel']("")
                 lab.setStyleSheet(ui_style.HINT)
                 lab.setWordWrap(True)
+                lab.hide()
                 self._chat_last_check = lab
                 try:
-                    self._chat_section.body_add(lab)
+                    # _ChatModelGroup 只有 body_layout（没有 body_add）；
+                    # 原先这里调 body_add 一直失败被吞，标签就一直是
+                    # 无 parent 的游离窗口，每次打开设置都会弹出来。
+                    self._chat_section.body_layout.addWidget(lab)
                 except Exception:
-                    pass
+                    self._chat_last_check = None
+                    return
             lab.setText(line)
             lab.setVisible(True)
         except Exception:
