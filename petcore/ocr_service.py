@@ -1,11 +1,14 @@
 """管理独立 Tkinter 取字服务；不导入看屏 OCR，不复用其运行环境。"""
 import json
+import logging
 import os
+import shutil
 import subprocess
 import threading
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from petcore import json_store
+from petcore.consts import log
 from petcore.ocr_hotkey import DEFAULT_HOTKEY, normalize_hotkey
 from petcore.timeouts import PROC_SHORT
 PROTOCOL_PREFIX = "DFY_OCR:"
@@ -28,7 +31,10 @@ class OcrService(QObject):
         super().__init__(parent)
         self.app_dir = os.path.abspath(app_dir)
         self.bundle_dir = os.path.abspath(bundle_dir)
-        self.data_dir = os.path.join(self.app_dir, "ocr_data")
+        # 配置与日志统一放 data\ocr\（与 chat/memory/state 等同级）。
+        # 旧版放在 APP_DIR\ocr_data，下面 _migrate_legacy_dir() 会搬过来。
+        self.data_dir = os.path.join(self.app_dir, "data", "ocr")
+        self._migrate_legacy_dir()
         self.config_path = os.path.join(self.data_dir, "config.json")
         # 独立保存，原 Tkinter 结果窗口不会覆盖启用状态。
         self.enabled_path = os.path.join(self.data_dir, "service.json")
@@ -60,6 +66,45 @@ class OcrService(QObject):
         self._restart_timer = QTimer(self)
         self._restart_timer.setSingleShot(True)
         self._restart_timer.timeout.connect(self._do_auto_restart)
+
+    def _migrate_legacy_dir(self):
+        """把旧版 APP_DIR\\ocr_data 里的文件搬到 data\\ocr\\。
+
+        只搬不删：搬完留一份原文件在旧目录，用户想回退随时能拿。
+        每个文件独立 try，一个失败不影响其他（比如日志被占用写不进去）。
+        """
+        legacy = os.path.join(self.app_dir, "ocr_data")
+        if os.path.abspath(legacy) == os.path.abspath(self.data_dir):
+            return
+        if not os.path.isdir(legacy):
+            return
+        try:
+            names = os.listdir(legacy)
+        except OSError:
+            return
+        if not names:
+            return
+        moved = []
+        try:
+            os.makedirs(self.data_dir, exist_ok=True)
+        except OSError:
+            return
+        for name in names:
+            src = os.path.join(legacy, name)
+            dst = os.path.join(self.data_dir, name)
+            if not os.path.isfile(src) or os.path.exists(dst):
+                continue        # 目录/已存在的不动，避免覆盖新数据
+            try:
+                shutil.copy2(src, dst)
+                moved.append(name)
+            except OSError:
+                continue
+        if moved:
+            try:
+                log("[取字] 已把旧目录 ocr_data 的 %d 个文件迁到 data/ocr（原件保留）"
+                    % len(moved), logging.INFO)
+            except Exception:
+                pass
 
     def config(self):
         cfg = {"auto_copy": True, "hotkey": DEFAULT_HOTKEY, "enabled": self.enabled}

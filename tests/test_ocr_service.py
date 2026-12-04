@@ -141,6 +141,73 @@ class TestStopIsFinal:
 
 
 # ============================================================
+# 2.5 数据目录：统一在 data\ocr 下 + 旧目录自动迁移
+# ============================================================
+
+class TestDataDir:
+    """OCR 配置与日志统一放 data\\ocr\\，旧版 APP_DIR\\ocr_data 自动搬过来。"""
+
+    def test_数据目录在data下(self, qapp, tmp_path):
+        from petcore import ocr_service as OS
+        s = OS.OcrService(app_dir=str(tmp_path), bundle_dir=BASE, test_mode=True)
+        assert s.data_dir == os.path.join(str(tmp_path), "data", "ocr")
+
+    def test_配置与日志都在该目录(self, qapp, tmp_path):
+        from petcore import ocr_service as OS
+        s = OS.OcrService(app_dir=str(tmp_path), bundle_dir=BASE, test_mode=True)
+        for p in (s.config_path, s.enabled_path):
+            assert os.path.dirname(p) == s.data_dir
+
+    def test_旧目录文件被搬到新目录(self, qapp, tmp_path):
+        """旧版把配置放 APP_DIR\\ocr_data，升级后要能用上原设置。"""
+        legacy = tmp_path / "ocr_data"
+        legacy.mkdir()
+        (legacy / "config.json").write_text(
+            '{"auto_copy": false, "hotkey": "ctrl+shift+o"}', encoding="utf-8")
+        (legacy / "service.json").write_text('{"enabled": false}', encoding="utf-8")
+        (legacy / "ocr.log").write_text("旧日志", encoding="utf-8")
+
+        from petcore import ocr_service as OS
+        s = OS.OcrService(app_dir=str(tmp_path), bundle_dir=BASE, test_mode=True)
+        assert os.path.isfile(os.path.join(s.data_dir, "config.json"))
+        assert os.path.isfile(os.path.join(s.data_dir, "service.json"))
+        assert os.path.isfile(os.path.join(s.data_dir, "ocr.log"))
+        # 设置也要跟着过来，不能退回默认值
+        cfg = s.config()
+        assert cfg["auto_copy"] is False
+        assert cfg["hotkey"].lower() == "ctrl+shift+o"
+        assert s.enabled is False
+
+    def test_迁移保留原件(self, qapp, tmp_path):
+        """只搬不删：用户想回退随时能拿。"""
+        legacy = tmp_path / "ocr_data"
+        legacy.mkdir()
+        (legacy / "config.json").write_text('{"auto_copy": true}', encoding="utf-8")
+        from petcore import ocr_service as OS
+        OS.OcrService(app_dir=str(tmp_path), bundle_dir=BASE, test_mode=True)
+        assert (legacy / "config.json").is_file(), "旧文件被删了"
+
+    def test_新目录已有文件不覆盖(self, qapp, tmp_path):
+        """新数据优先，迁移不能盖掉它。"""
+        new = tmp_path / "data" / "ocr"
+        new.mkdir(parents=True)
+        (new / "config.json").write_text('{"hotkey": "f2"}', encoding="utf-8")
+        legacy = tmp_path / "ocr_data"
+        legacy.mkdir()
+        (legacy / "config.json").write_text('{"hotkey": "ctrl+f2"}', encoding="utf-8")
+
+        from petcore import ocr_service as OS
+        s = OS.OcrService(app_dir=str(tmp_path), bundle_dir=BASE, test_mode=True)
+        cfg = s.config()
+        assert cfg["hotkey"].lower() == "f2", "新目录的配置被旧文件覆盖了"
+
+    def test_没有旧目录时正常(self, qapp, tmp_path):
+        from petcore import ocr_service as OS
+        s = OS.OcrService(app_dir=str(tmp_path), bundle_dir=BASE, test_mode=True)
+        assert s.config()["hotkey"]  # 有默认值，不崩
+
+
+# ============================================================
 # 3. 托盘状态文案
 # ============================================================
 
