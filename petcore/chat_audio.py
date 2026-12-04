@@ -315,12 +315,17 @@ class ChatAudioDomain:
             except Exception as ex:
                 self._chat_runtime['log']("[翻唱] 写回发起会话 %s 失败: %s: %s"
                     % (origin_sid, type(ex).__name__, ex), self._chat_runtime['logging'].ERROR)
-                # 尽力回到用户原会话，避免界面卡在错误状态
+                # 尽力回到用户原会话，避免界面卡在错误状态。
+                # 这一步再失败就真的卡住了——必须留日志，否则用户
+                # 看到「界面停在错误会话」但日志里查不到任何原因。
                 try:
                     self._activate_session(user_sid)
                     self._render_current_session()
-                except Exception:
-                    pass
+                except Exception as ex2:
+                    self._chat_runtime['log'](
+                        "[翻唱] 回退到用户会话 %s 也失败，界面可能停留在错误会话: "
+                        "%s: %s" % (user_sid, type(ex2).__name__, ex2),
+                        self._chat_runtime['logging'].ERROR)
         else:
             _write_to_origin()
 

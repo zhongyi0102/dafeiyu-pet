@@ -2770,8 +2770,13 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             self._stream_buf = ""
             try:
                 ChatRequestDomain._on_chunk(self, text)
-            except Exception:
-                pass
+            except Exception as ex2:
+                # 双层回退都失败：这段文字会**彻底丢失**（用户看到回复
+                # 缺一段）。注释写着「绝不能把字丢掉」，所以这里必须
+                # 留痕，否则只能看到回复莫名少字却查不到原因。
+                log("[聊天] 直渲染也失败，本段文字丢失（%d 字）: %s: %s"
+                    % (len(text or ""), type(ex2).__name__, ex2),
+                    logging.ERROR)
 
     def _flush_stream(self):
         """把缓冲的 chunk 一次性交给原渲染逻辑（含打字节奏与滚动跟随）。"""
