@@ -27,6 +27,10 @@ error.log.*
 # 整目录忽略：这些是用户私有数据，绝不进版本库
 /data/
 
+# 测试与检查工具缓存
+.pytest_cache/
+.ruff_cache/
+
 # 虚拟环境
 .venv/
 .ocr-venv/

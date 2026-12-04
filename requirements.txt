@@ -6,7 +6,7 @@ Pillow
 pywin32
 rapidocr-onnxruntime
 
-# ---- 开发依赖（不影响运行，仅代码检查用）----
-# 用法：.venv\Scripts\python.exe -m ruff check .
-# 基线配置见 pyproject.toml（只开 pyflakes F 级规则）
-ruff>=0.17
+# ---- 开发依赖（不影响运行）----
+# 用法见 docs/LINTING.md 与 docs/TESTING.md
+ruff>=0.17        # 代码检查：python -m ruff check .
+pytest>=8.0       # 测试汇总：python -m pytest
