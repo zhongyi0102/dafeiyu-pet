@@ -501,11 +501,17 @@ class ChatAudioDomain:
             self._chat_runtime['log']("[语音] 移除文字气泡失败: %s" % ex)
 
     def _voice_count_bubbles(self):
-        """兜底统计：确认语音条还在、文字气泡已清。"""
+        """兜底统计：确认语音条在、本轮没有多余的文字气泡。
+
+        注意统计口径：只数**本轮新增**（_voice_round_mark 之后追加的），
+        不是整个消息区。整个消息区里必然有历史文字气泡，把历史一起数
+        会打出「语音条=2 文字气泡=3」这种看着像 bug、其实正常的日志。
+        """
         try:
             n_voice = 0
             n_text = 0
-            for _i in range(self.msg_layout.count()):
+            mark = getattr(self, "_voice_round_mark", 0)
+            for _i in range(mark, self.msg_layout.count()):
                 _it = self.msg_layout.itemAt(_i)
                 _w = _it.widget() if _it is not None else None
                 if _w is None:
@@ -530,6 +536,7 @@ class ChatAudioDomain:
                 elif hasattr(_b, "plain_text"):
                     n_text += 1
             self._chat_runtime['log'](
-                "[语音] 收尾校验: 语音条=%d 文字气泡=%d" % (n_voice, n_text))
+                "[语音] 本轮校验: 语音条=%d 文字气泡=%d（自第 %d 项起）"
+                % (n_voice, n_text, mark))
         except Exception as _ex:
             self._chat_runtime['log']("[语音] 校验统计失败: %s" % _ex)

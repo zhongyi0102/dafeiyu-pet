@@ -58,22 +58,37 @@ class VoiceCoordinator:
                 # 服务没启动时自动拉起一次再重试（QQ 式无感体验）
                 if ("refused" in (err or "") or "ConnectionError" in (err or "")
                         or "Max retries" in (err or "")):
-                    log("[语音] 服务未启动，尝试自动启动…")
                     _eng = cfg.get("engine") or "edge"
-                    if _eng == "voxcpm":
-                        ok, smsg = self.voice.start_vox_server(
-                            cfg.get("vox_url") or "http://127.0.0.1:9881",
-                            wait=180)
-                    elif _eng == "yin1":
-                        ok, smsg = self.voice.start_gpt_server(
-                            cfg.get("gpt_url") or "http://127.0.0.1:9882",
-                            wait=60)
-                    else:
-                        ok, smsg = self.voice.start_server(
-                            cfg.get("url") or "http://127.0.0.1:9880",
-                            wait=45)
-                    if ok:
+                    # 先做一次极短探测：服务已在启动中就别再等一轮。
+                    # 原来无条件 wait=60，服务起不来时会把整轮回复卡 60 秒，
+                    # 用户看到的是「语音条迟迟不出来」。
+                    if self._service_reachable(cfg, _eng):
+                        log("[语音] 服务可达，直接重试一次")
                         wav, err = self.voice.synthesize(cfg, t, emotion=emotion)
+                    else:
+                        log("[语音] 服务未启动，尝试自动启动…")
+                        _wait = 20 if _eng == "yin1" else (180 if _eng == "voxcpm" else 45)
+                        if _eng == "voxcpm":
+                            ok, smsg = self.voice.start_vox_server(
+                                cfg.get("vox_url") or "http://127.0.0.1:9881",
+                                wait=_wait)
+                        elif _eng == "yin1":
+                            ok, smsg = self.voice.start_gpt_server(
+                                cfg.get("gpt_url") or "http://127.0.0.1:9882",
+                                wait=_wait)
+                        else:
+                            ok, smsg = self.voice.start_server(
+                                cfg.get("url") or "http://127.0.0.1:9880",
+                                wait=_wait)
+                        if ok:
+                            wav, err = self.voice.synthesize(cfg, t, emotion=emotion)
+                        else:
+                            # 启动失败：把「去点启动语音服务」讲清楚，
+                            # 别只丢一句 ConnectionError。
+                            err = ("语音服务没启动。点 设置 →「语音」→「启动语音服务」"
+                                   "（或双击 tools\\启动语音服务.bat），看到 "
+                                   "Uvicorn running 再试。原始错误：%s"
+                                   % (str(err or "")[:80]))
                 if err or not wav:
                     return "", 0.0, err or "空音频"
             import os as _os
@@ -103,6 +118,29 @@ class VoiceCoordinator:
             log("[语音] 生成文件失败: %s: %s" % (type(ex).__name__, ex),
                 logging.WARNING)
             return "", 0.0, str(ex)
+
+    def _service_reachable(self, cfg, engine):
+        """快速探测语音服务是否已经在跑（不阻塞）。
+
+        只发一个 TCP 连接 + 短超时，不调 /tts，避免又等一轮合成超时。
+        返回 True 表示端口通，可以立刻重试合成。
+        """
+        try:
+            import socket as _sock
+            from urllib.parse import urlparse as _urlparse
+            if engine == "voxcpm":
+                raw = cfg.get("vox_url") or "http://127.0.0.1:9881"
+            elif engine == "yin1":
+                raw = cfg.get("gpt_url") or "http://127.0.0.1:9882"
+            else:
+                raw = cfg.get("url") or "http://127.0.0.1:9880"
+            u = _urlparse(raw if "//" in raw else "http://" + raw)
+            host = u.hostname or "127.0.0.1"
+            port = u.port or 80
+            with _sock.create_connection((host, port), timeout=1.5):
+                return True
+        except Exception:
+            return False
 
     def speak_voice(self, text, emotion=""):
         """让宠物把这句话说出来（语音服务不可用时静默）。"""

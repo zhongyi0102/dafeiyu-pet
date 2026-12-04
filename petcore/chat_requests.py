@@ -36,6 +36,13 @@ class ChatRequestDomain:
         self.pet.chat_paused = True
         self.current_text = ""
         self.current_bubble = None
+        # 每轮必须重置：_on_chunk 靠它判断「本轮是不是唱/念」，
+        # 而它原先只在一轮结束时（_done_prepare_text）赋值，
+        # 不重置就沿用上一轮残留值——上轮唱歌、这轮普通聊天时，
+        # 流式阶段会误判成非语音模式去建文字气泡，收尾再删，
+        # 导致「语音条=2 文字气泡=3」这种该互斥却并存的错乱。
+        self._turn_is_sing = self._resolve_turn_is_sing(
+            display_text or send_text)
         self._set_usage_label("本次　生成中…")
         self._show_typing()
         _b0, key, _m0 = self.pet._chat_cfg()
@@ -112,6 +119,12 @@ class ChatRequestDomain:
         self.pet.chat_paused = True
         self.current_text = ""
         self.current_bubble = None
+        # 每轮必须重置：_on_chunk 靠它判断「本轮是不是唱/念」，
+        # 而它原先只在一轮结束时（_done_prepare_text）赋值，
+        # 不重置就沿用上一轮残留值——上轮唱歌、这轮普通聊天时，
+        # 流式阶段会误判成非语音模式去建文字气泡，收尾再删，
+        # 导致「语音条=2 文字气泡=3」这种该互斥却并存的错乱。
+        self._turn_is_sing = self._resolve_turn_is_sing(text)
         self._set_usage_label("本次　生成中…")
         self._show_typing()
 
@@ -487,11 +500,28 @@ class ChatRequestDomain:
 
         条件：顶栏开关打开（chat_voice_reply=True）且本轮不是明确
         要求唱歌/念台词（那种情况语音条和文字都要）。
+
+        注意：本方法在**流式阶段**（_on_chunk）就会被调用，那时
+        _on_done 还没跑、_turn_is_sing 还是轮次开始时的初值。
+        所以轮次开始时必须先用用户输入把 _turn_is_sing 判好
+        （见 _start_plain_chat / _start_chat_stream），不能等收尾再算。
         """
         try:
             if bool(getattr(self, "_turn_is_sing", False)):
                 return False
             return bool(self.pet.voice_cfg().get("chat_voice_reply"))
+        except Exception:
+            return False
+
+    def _resolve_turn_is_sing(self, user_text):
+        """轮次开始时判定「本轮是不是明确要求唱/念」。
+
+        与 _done_prepare_text 里的判定同源（都用 pet_voice.is_sing_request），
+        提前算一次，让流式阶段就能走对分支。
+        """
+        try:
+            import pet_voice as _V
+            return bool(_V.is_sing_request(user_text or ""))
         except Exception:
             return False
 
@@ -544,12 +574,9 @@ class ChatRequestDomain:
 
         # 唱歌/念台词：语音没就绪前**不显示文字回复**，等语音条好了
         # 再一起显示（"先用语音回复，然后才是文字"）
-        is_sing = False
-        try:
-            import pet_voice as _V
-            is_sing = _V.is_sing_request(turn_user)
-        except Exception:
-            pass
+        # 与轮次开始时的判定同源（_resolve_turn_is_sing），避免
+        # 「流式阶段认为不是唱歌、收尾认为是在唱歌」的分叉。
+        is_sing = self._resolve_turn_is_sing(turn_user)
         # 供 _on_chunk 判断：本轮是明确要求（唱/念）还是纯语音模式
         self._turn_is_sing = is_sing
 
@@ -588,6 +615,13 @@ class ChatRequestDomain:
         self.current_bubble = None
         self.current_text = ""
         self._n_chunk = 0
+        # 记下进入语音分支时的消息区长度：收尾校验只数这之后新增的气泡，
+        # 否则会把历史文字气泡也算进来（日志里「语音条=2 文字气泡=3」
+        # 就是口径错误，不是真残留）。
+        try:
+            self._voice_round_mark = self.msg_layout.count()
+        except Exception:
+            self._voice_round_mark = 0
         self._finish_busy()
         # 唱歌：走完整翻唱流水线（有旋律）
         _q = getattr(self, "_sing_query", "") or ""
