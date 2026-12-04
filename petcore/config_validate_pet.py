@@ -263,6 +263,11 @@ def _migrate_ui_prefs(ctx):
         # SoVITS 音色模型路径（决定音色，仅 engine=yin1 生效）
         if isinstance(_vc.get("sovits_path"), str):
             _vd["sovits_path"] = _vc["sovits_path"].strip()
+        # 音色配套三件：s1 语调模型 / 情绪参考目录 / 参考文本。
+        # 不同步的话换音色后服务端仍读旧路径的参考音频，直接 500。
+        for _k in ("gpt_path", "emotion_dir", "ref_text"):
+            if isinstance(_vc.get(_k), str):
+                _vd[_k] = _vc[_k].strip()
         # 流式播放开关
         if isinstance(_vc.get("stream"), bool):
             _vd["stream"] = _vc["stream"]

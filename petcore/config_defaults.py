@@ -157,6 +157,14 @@ def default_config():
             # SoVITS 音色模型（仅 engine=yin1 生效）。相对路径按项目根解析。
             # 融合模型：voice-server\refs\voice-models-blend\blend_a50.pth
             "sovits_path": "",
+            # GPT（s1）语调模型。留空 = 服务端默认。s1/s2 必须成对切换，
+            # 否则语调与音色不匹配。
+            "gpt_path": "",
+            # 情绪参考音频目录。留空 = 服务端默认 emotion-refs。
+            # 目录名含 lisy 时服务端自动用 lisY 的参考文本表。
+            "emotion_dir": "",
+            # 单一音色模式的参考文本（与 sovits_path 配套），留空走服务端默认。
+            "ref_text": "",
             # 流式播放：边合成边播，首音更快（仅 engine=yin1 生效）
             "stream": True,
             # 聊天回复形式（聊天窗口顶栏开关切换）：
