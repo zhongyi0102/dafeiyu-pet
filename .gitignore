@@ -53,12 +53,17 @@ sprites/anim/_bak_*
 
 # 测试脚本临时文件
 /*_*.py
-test_*.py
-!test_physics.py
-!test_region_select.py
-!test_vision24b.py
-!test_vision_style.py
-!test_lookscreen_e2e.py
+# 只忽略「根目录」的临时 test_*.py；正式回归测试用 ! 放行
+/test_*.py
+!/test_physics.py
+!/test_region_select.py
+!/test_vision24b.py
+!/test_vision_style.py
+!/test_lookscreen_e2e.py
+!/test_architecture.py
+# tests/ 与 tools/ 下的测试/调试脚本全部保留（不受根目录规则影响）
+!/tests/
+!/tools/
 
 # 系统文件
 Thumbs.db
