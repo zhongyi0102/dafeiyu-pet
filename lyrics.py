@@ -219,16 +219,92 @@ def get_lyrics(query, max_lines=16, timeout=LYRICS_SEARCH):
     return "", "", []
 
 
+def _download_via_lx(query, out_path, br=320, timeout=LYRICS_DOWNLOAD):
+    """用洛雪音源搜歌并下载。返回 (歌名, 歌手, 错误)。
+
+    任何环节不可用都返回明确原因，调用方据此决定是否回落网易云。
+    """
+    try:
+        import lx_source as LX
+    except Exception as ex:
+        return "", "", "洛雪音源不可用（导入失败: %s）" % type(ex).__name__
+    if not LX.available():
+        return "", "", "洛雪音源不可用"
+
+    try:
+        songs = LX.search(query, limit=5, timeout=LYRICS_SEARCH)
+    except Exception as ex:
+        return "", "", "洛雪搜索失败: %s" % type(ex).__name__
+    if not songs:
+        return "", "", "洛雪搜不到这首歌"
+
+    # 优先精确匹配歌名
+    best = songs[0]
+    for s in songs:
+        n = s.get("name") or ""
+        if n and n in query:
+            best = s
+            break
+
+    quality = "320k" if int(br or 320) >= 320 else "128k"
+    try:
+        url, err = LX.music_url(best, quality=quality, timeout=LYRICS_FALLBACK * 6)
+    except Exception as ex:
+        return "", "", "洛雪取直链失败: %s" % type(ex).__name__
+    if err or not url:
+        return "", "", "洛雪取直链失败: %s" % (err or "空地址")
+
+    import requests
+    try:
+        s = requests.Session()
+        s.trust_env = True
+        r = s.get(url, headers={"User-Agent": UA}, timeout=timeout, stream=True)
+        if r.status_code != 200:
+            return "", "", "洛雪下载失败 HTTP %s" % r.status_code
+        total = 0
+        with open(out_path, "wb") as f:
+            for chunk in r.iter_content(65536):
+                if chunk:
+                    f.write(chunk)
+                    total += len(chunk)
+        if total < 10000:
+            return "", "", "洛雪下载文件太小（%d 字节）" % total
+        name = best.get("name") or query
+        artist = best.get("singer") or ""
+        log("[歌词] 洛雪音源已下载 %s - %s（%.1f MB，%s）"
+            % (name, artist, total / 1024 / 1024, quality))
+        return name, artist, ""
+    except Exception as ex:
+        return "", "", "洛雪下载异常: %s: %s" % (type(ex).__name__, ex)
+
+
 def download_song(query, out_path, br=320, timeout=LYRICS_DOWNLOAD):
     """按歌名下载音频到 out_path。返回 (歌名, 歌手, 错误)。
 
     用于做 AI 翻唱（UVR5 分离 + RVC 换音色）。
+
+    下载顺序（2026-12 起）：
+      1. 洛雪音源（用户自备的音源脚本，音质更好、接口更稳）
+      2. 网易云 / GDStudio 聚合（兜底）
+
+    洛雪音源需要 Node.js + voice-server/lx-sources/ 下有音源文件，
+    缺任一条件就跳过，不影响原有下载路径。
     """
     import requests
+
+    # ---- ① 洛雪音源优先 ----
+    name, artist, err = _download_via_lx(query, out_path, br, timeout)
+    if not err:
+        return name, artist, ""
+    lx_err = err      # 记下洛雪失败原因，最终都失败时一起报
+
+    # ---- ② 原有路径兜底 ----
     songs = search_gd(query, limit=5, timeout=LYRICS_SHORT)
     if not songs:
         songs = search(query, limit=5, timeout=LYRICS_SHORT)
     if not songs:
+        if lx_err and lx_err != "洛雪音源不可用":
+            return "", "", "搜不到这首歌（洛雪音源：%s）" % lx_err
         return "", "", "搜不到这首歌"
     # 优先精确匹配
     best = songs[0]
