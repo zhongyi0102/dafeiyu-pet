@@ -461,10 +461,16 @@ class ChatSessionDomain:
         s = self._find_session(sid)
         if s is None:
             return
-        ret = self._chat_runtime['QMessageBox'].question(self, "删除对话",
-                                   "确定删除对话「%s」吗？\n（该对话的聊天记录会被删除，不可恢复）" % s.get("title", ""),
-                                   self._chat_runtime['QMessageBox'].StandardButton.Yes | self._chat_runtime['QMessageBox'].StandardButton.No,
-                                   self._chat_runtime['QMessageBox'].StandardButton.No)
+        ret = self._chat_runtime['QMessageBox'].question(
+            self, "删除对话",
+            "确定删除对话「%s」吗？\n\n"
+            "· 该对话的聊天记录与附件会被删除，不可恢复\n"
+            "· 已提取的「长期记忆」会保留（记忆独立于对话，跨会话生效）\n\n"
+            "想一并清掉记忆：聊天窗口右上「设置」→「长期记忆…」里删除对应条目。"
+            % s.get("title", ""),
+            self._chat_runtime['QMessageBox'].StandardButton.Yes
+            | self._chat_runtime['QMessageBox'].StandardButton.No,
+            self._chat_runtime['QMessageBox'].StandardButton.No)
         if ret != self._chat_runtime['QMessageBox'].StandardButton.Yes:
             return
         self.sessions = [x for x in self.sessions if x.get("id") != sid]

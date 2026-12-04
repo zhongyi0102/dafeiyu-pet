@@ -322,13 +322,6 @@ class _PersonaGroup(ChatGroupBox):
         super().__init__("人设", expanded=False, parent=parent, state_key="persona", app=app)
 
 
-class _MemoryGroup(ChatGroupBox):
-    """③ 长期记忆：说明 + 打开记忆管理。默认折叠，标题右侧显示「N 条」。"""
-
-    def __init__(self, parent=None, app=None):
-        super().__init__("长期记忆", expanded=False, parent=parent, state_key="sec_memory", app=app)
-
-
 class _VisionGroup(ChatGroupBox):
     """④ 看屏幕 / 视觉：原「视觉」页全部控件原样搬入。
 
