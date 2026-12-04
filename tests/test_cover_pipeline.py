@@ -1,0 +1,182 @@
+# -*- coding: utf-8 -*-
+"""test_cover_pipeline.py — 翻唱链路两个关键修复的回归。
+
+用户报的问题（2026-12）：「唱一首我不难过」→ 回复「没弄成。我也很烦」
+
+实测根因两处，都在原生层（Python 抓不到栈）：
+
+  1. UVR5 分离：HQ 模型默认 segment_size=256 处理 320 秒整首歌时，
+     onnxruntime 报 `bad allocation`。实测必挂。
+
+  2. RVC 换音色：16 核机器上 PyTorch 默认开 16 个 OMP 线程，
+     每线程预留内存池，加载 Hubert（180 MB）时报
+     `DefaultCPUAllocator: not enough memory: you tried to allocate 9437184 bytes`
+     ——连 9 MB 都分配不出来（物理内存还有 12 GB）。
+
+这组测试锁住修法，防止以后被改回去：
+  - 分离脚本必须显式传 segment_size（且放在 mdx_params 里）
+  - RVC 脚本必须在 import torch 前限制线程数
+  - RVC 必须分段处理（整段长音频会原生崩溃）
+  - 每段之后必须 gc（官方 vc_single 不释放中间张量）
+"""
+import io
+import os
+import re
+import sys
+
+import pytest
+
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE not in sys.path:
+    sys.path.insert(0, BASE)
+
+SEPARATE = os.path.join(BASE, "tools", "_separate.py")
+RVC_CLI = os.path.join(BASE, "tools", "rvc_convert_cli.py")
+
+
+def _src(path):
+    return io.open(path, encoding="utf-8").read()
+
+
+# ============================================================
+# UVR5 分离
+# ============================================================
+
+class TestUvrSegment:
+    def test_脚本存在(self):
+        assert os.path.isfile(SEPARATE)
+
+    def test_显式传segment_size(self):
+        """默认 256 处理长歌必挂，必须显式给值。"""
+        src = _src(SEPARATE)
+        assert "segment_size" in src, "分离脚本没设 segment_size"
+        assert "mdx_params" in src, "segment_size 必须放在 mdx_params 里"
+
+    def test_默认分段是128(self):
+        """实测 128 能稳定处理 320 秒的歌。"""
+        src = _src(SEPARATE)
+        m = re.search(r"DEFAULT_SEGMENT\s*=\s*(\d+)", src)
+        assert m, "找不到 DEFAULT_SEGMENT"
+        assert int(m.group(1)) <= 128, (
+            "分段值 %s 太大，长音频会 bad allocation" % m.group(1))
+
+    def test_可用环境变量覆盖(self):
+        src = _src(SEPARATE)
+        assert "DFY_UVR_SEGMENT" in src, "应允许环境变量覆盖分段值"
+
+    def test_不写死盘符(self):
+        src = _src(SEPARATE)
+        assert "E:\\\\dafeiyu" not in src, "分离脚本写死了盘符"
+
+    def test_模型不存在时明确报错(self):
+        src = _src(SEPARATE)
+        assert "找不到模型" in src
+
+
+# ============================================================
+# RVC 换音色
+# ============================================================
+
+class TestRvcThreads:
+    def test_脚本存在(self):
+        assert os.path.isfile(RVC_CLI)
+
+    def test_线程设置在模块顶部(self):
+        """线程数必须在任何 torch 导入之前生效。
+
+        本脚本自己不 import torch（由官方 RVC 内部导入），
+        所以检查的是：线程设置必须落在模块最前面的代码区，
+        不能藏进某个函数里——那样 torch 早就初始化完了。
+        """
+        src = _src(RVC_CLI)
+        lines = src.split("\n")
+        idx_threads = None
+        idx_def = None
+        for i, ln in enumerate(lines):
+            if "OMP_NUM_THREADS" in ln and idx_threads is None:
+                idx_threads = i
+            if idx_def is None and re.match(r"^(def |class )", ln):
+                idx_def = i
+        assert idx_threads is not None, "没设 OMP_NUM_THREADS"
+        assert idx_def is not None
+        assert idx_threads < idx_def, (
+            "线程设置（第 %d 行）必须在第一个 def 之前（第 %d 行），"
+            "否则 torch 已初始化，限制不生效" % (idx_threads + 1, idx_def + 1))
+
+    def test_自己不在模块级导入torch(self):
+        """torch 由官方 RVC 导入；本脚本模块级不导，避免抢先初始化。"""
+        src = _src(RVC_CLI)
+        for ln in src.split("\n"):
+            s = ln.strip()
+            if s.startswith("#"):
+                continue
+            assert not re.match(r"^(import torch|from torch)", s), (
+                "模块级导入了 torch，会让线程限制失效")
+
+    def test_覆盖多个线程环境变量(self):
+        """只设 OMP 不够，MKL/OpenBLAS 也要一起限。"""
+        src = _src(RVC_CLI)
+        for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS",
+                  "OPENBLAS_NUM_THREADS"):
+            assert k in src, "没设 %s" % k
+
+    def test_默认线程数不超过4(self):
+        src = _src(RVC_CLI)
+        m = re.search(r'_THREADS\s*=\s*os\.environ\.get\("RVC_THREADS"\)\s*or\s*"(\d+)"', src)
+        assert m, "找不到线程默认值"
+        assert int(m.group(1)) <= 4, (
+            "线程数 %s 太大，会撑爆内存分配" % m.group(1))
+
+
+class TestRvcChunking:
+    def test_有分段逻辑(self):
+        src = _src(RVC_CLI)
+        assert "_split" in src, "没有分段函数"
+        assert "chunk" in src, "没有分段参数"
+
+    def test_默认分段不超过25秒(self):
+        src = _src(RVC_CLI)
+        m = re.search(r"DEFAULT_CHUNK_SEC\s*=\s*(\d+)", src)
+        assert m, "找不到 DEFAULT_CHUNK_SEC"
+        assert int(m.group(1)) <= 25, (
+            "分段 %s 秒太大，多段累积会崩" % m.group(1))
+
+    def test_每段之后gc(self):
+        """官方 vc_single 不释放中间张量，13 段累积会原生崩溃。"""
+        src = _src(RVC_CLI)
+        assert "gc.collect()" in src, "每段之后没有 gc"
+
+    def test_段间交叉淡化(self):
+        """直接拼接会在接缝处爆音。"""
+        src = _src(RVC_CLI)
+        assert "XFADE_SEC" in src
+        assert "ramp" in src or "linspace" in src
+
+    def test_单段失败不丢整首(self):
+        """某段失败用原始音频顶上，保证成品完整。"""
+        src = _src(RVC_CLI)
+        assert "段失败" in src
+        assert "pieces.append" in src
+
+
+# ============================================================
+# 链路衔接
+# ============================================================
+
+class TestPipelineWiring:
+    def test_cover调用分离脚本(self):
+        src = _src(os.path.join(BASE, "cover.py"))
+        assert "_separate.py" in src, "cover.py 没调分离脚本"
+
+    def test_cover调用rvc脚本(self):
+        src = _src(os.path.join(BASE, "cover.py"))
+        assert "rvc_convert_cli.py" in src, "cover.py 没调 RVC 脚本"
+
+    def test_cover有混音(self):
+        src = _src(os.path.join(BASE, "cover.py"))
+        assert "def _mix" in src
+
+    def test_产物目录在data下(self):
+        """翻唱产物属于运行数据，应放 data/voice/cover。"""
+        src = _src(os.path.join(BASE, "cover.py"))
+        assert "DATA_VOICE_COVER_DIR" in src, "翻唱产物没放 data 目录"
