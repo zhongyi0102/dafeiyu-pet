@@ -122,3 +122,6 @@ check_state.json.tmp
 
 # 本地配置备份（运行时生成）
 backup/
+
+# 临时提交信息文件（用完即删，不进版本库）
+_commit_msg.txt
