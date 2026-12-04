@@ -98,8 +98,12 @@ EMOTION_TAG_RULES = (
 )
 
 # 从回复里提取情绪标签的正则（兼容 [emo:x] / 【emo:x】 / (emo:x)）
+# 捕获组放宽到「除闭合括号外的任意字符」：模型偶尔会输出
+# [emo:不存在的情绪] 这类含中文/空格的标签，若只匹配 [a-zA-Z]+
+# 就剥不掉，标签会原样显示给用户（实测踩到过）。
+# 情绪名是否合法由 EMOTION_NAMES 白名单二次判断。
 EMOTION_TAG_RE = re.compile(
-    r"[\[【(（]\s*emo\s*[:：]\s*([a-zA-Z]+)\s*[\]】)）]", re.I)
+    r"[\[【(（]\s*emo\s*[:：]\s*([^\]】)）]*?)\s*[\]】)）]", re.I)
 
 # 合法情绪名（与服务端 EMOTION_REFS 对齐）
 EMOTION_NAMES = ("neutral", "happy", "excited", "gentle", "calm",

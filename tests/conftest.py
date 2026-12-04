@@ -1,9 +1,99 @@
 # -*- coding: utf-8 -*-
-"""conftest.py — pytest 会话级配置。
+"""conftest.py — pytest 共享 fixture。
 
-用例本体在 tests/test_regression.py（pytest 不从 conftest 收集用例，
-只从这里读 hook）。这里只保留会话开始的说明输出。
+提供两类东西：
+  1. 隔离环境（临时 APP_DIR，绝不碰真实数据）
+  2. 可复用的假对象（FakePet / FakeApp），供 mixin 方法测试用
+
+设计原则：
+  - 只测**行为**，不测实现细节（不 assert 内部字段名）
+  - 每个测试独立，不依赖执行顺序
+  - 需要 Qt 的测试自己建 QApplication（session 级共享）
 """
+import os
+import sys
+
+import pytest
+
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE not in sys.path:
+    sys.path.insert(0, BASE)
+
+# Qt 单例（多个测试共用）
+_QT_APP = [None]
+
+
+def get_qapp():
+    """取或建唯一的 QApplication。
+
+    注意：PySide6 不允许建第二个实例，所以这里做单例缓存。
+    测试之间共用同一个 app，各自管理自己的 widget 生命周期。
+    """
+    if _QT_APP[0] is not None:
+        return _QT_APP[0]
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    _QT_APP[0] = app
+    return app
+
+
+@pytest.fixture()
+def isolated_app_dir(tmp_path):
+    """隔离的 APP_DIR。
+
+    用法：
+        def test_xxx(isolated_app_dir):
+            import petcore.consts as C
+            assert C.APP_DIR == isolated_app_dir
+    """
+    d = str(tmp_path / "app")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+@pytest.fixture()
+def tmp_cfg_dir(tmp_path):
+    """给需要自己造 config.json 的测试用的目录。"""
+    d = str(tmp_path / "cfg")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+class FakePet:
+    """最小假宠物：只实现被测代码会用到的属性/方法。
+
+    不继承 QWidget——被测的 mixin 方法多数只读
+    `self.pet.cfg` / `self.pet.voice_cfg()` 等，不需要真窗口。
+    """
+
+    def __init__(self, cfg=None, voice=None):
+        self.cfg = dict(cfg or {})
+        self._voice = dict(voice or {})
+        self.said = []          # 记录 say() 被调了什么
+        self.mood_calls = []    # 记录 _mood_action 调用
+        self._work_state = "idle"
+
+    def voice_cfg(self):
+        return dict(self._voice)
+
+    def say(self, text):
+        self.said.append(text)
+
+    def _mood_action(self, *args, **kwargs):
+        self.mood_calls.append((args, kwargs))
+
+    def set_work_state(self, state):
+        self._work_state = state
+
+    def self_on_turn(self):
+        pass
+
+
+@pytest.fixture()
+def fake_pet():
+    return FakePet()
 
 
 def pytest_report_header(config):
