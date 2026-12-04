@@ -106,10 +106,6 @@ def shrink_for_send(src, dst, max_side=1024, quality=85):
 def read_text_file(path, limit=TEXT_MAX_CHARS):
     """读文本文件前 limit 字。返回 (内容, 是否截断, 错误)。"""
     try:
-        size = os.path.getsize(path)
-    except Exception:
-        size = 0
-    try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             data = f.read(limit + 1)
     except Exception as ex:

@@ -2096,8 +2096,10 @@ ACTIONS = {
     "idle_yawn":    {"category": "idle", "weight": 2, "duration": 10.0, "moves": False,
                      "tier": "medium", "cooldown": 30.0, "time_of_day": "night",
                      "fps": 12, "loop": False, "hold_last": False, "facing": "front"},
-    "idle_rubeye":  {"category": "idle", "weight": 2, "duration": 1.0, "moves": False,
-                     "tier": "medium", "cooldown": 30.0, "time_of_day": "night"},
+    # 注：idle_rubeye 已在上面「扩展待机池」里定义（duration 10.0 + 全字段）。
+    # 这里原本还有一处残缺定义（duration 1.0、缺 fps/loop/facing），
+    # Python 字典后定义覆盖前者 → 实际生效的是残缺版，动作只播 1 秒。
+    # ruff F601 抓出重复键，已删除残缺的那处，保留完整定义。
     "idle_lie":     {"category": "idle", "weight": 1, "duration": 10.0, "moves": False,
                      "tier": "large", "cooldown": 180.0},
     "idle_sleep":   {"category": "idle", "weight": 1, "duration": 10.0, "moves": False,

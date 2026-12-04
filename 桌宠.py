@@ -1294,7 +1294,7 @@ def main():
             pass
         os._exit(0)
     try:
-        controller = PetApp()
+        _app = PetApp()   # 持有引用，防止被 GC 回收
         result = app.exec()
         log("[退出] 事件循环已结束，释放单实例锁。")
     finally:

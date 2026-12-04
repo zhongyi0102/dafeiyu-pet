@@ -1,6 +1,12 @@
+# ---- 运行时依赖 ----
 PySide6>=6.5
 requests
 psutil
 Pillow
 pywin32
 rapidocr-onnxruntime
+
+# ---- 开发依赖（不影响运行，仅代码检查用）----
+# 用法：.venv\Scripts\python.exe -m ruff check .
+# 基线配置见 pyproject.toml（只开 pyflakes F 级规则）
+ruff>=0.17

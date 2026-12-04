@@ -159,7 +159,6 @@ class ChatMemoryDomain:
         try:
             added, updated = self._mem_apply_ops(ops)
             # 只有真正处理成功才推进索引（写盘失败时保持原值，下轮重试）
-            total = len(self.messages) if session_id == self.current_id else None
             if session_id == self.current_id:
                 self._mem_extracted_upto = max(
                     0, min(int(upto), len(self.messages)))

@@ -1,0 +1,102 @@
+# ============================================================
+# 大肥鱼桌宠 — ruff 最小基线
+#
+# 目标（与 MerZlin/dsh-pet-indesktop 同策略）：
+#   不改任何存量代码，仅靠配置让 `ruff check` 全绿。
+#   只选 pyflakes(F) 级规则——它能抓真正的运行时 bug
+#   （未定义名 F821、重复字典键 F601、重复定义 F811），
+#   不引入 E/W 风格规则，避免给存量代码制造格式噪音。
+#
+# 用法：
+#   .venv\Scripts\python.exe -m ruff check .
+#   .venv\Scripts\python.exe -m ruff check . --statistics
+#
+# 收紧节奏：后续清理一批，就从 per-file-ignores 里删掉对应条目。
+# ============================================================
+
+[tool.ruff]
+# 与存量代码现状匹配（F 规则不检查行长，此值仅作基线声明）
+line-length = 120
+target-version = "py313"
+# 这些目录不是产品代码，不参与检查
+exclude = [
+    ".venv",
+    ".ocr-venv",
+    "__pycache__",
+    "backup",
+    "build",
+    "dist",
+    "voice-server",          # 第三方引擎与训练环境
+    "data",                  # 运行时数据
+    "sprites",
+    "chat_images",
+    "ocr_data",
+    "tools/asset-tools",     # 一次性素材生产脚本
+    "tools/voice-debug",     # 一次性音色调试脚本
+]
+
+[tool.ruff.lint]
+# 只开 pyflakes(F)：抓真 bug，不管风格
+select = ["F"]
+
+[tool.ruff.lint.per-file-ignores]
+# ============================================================
+# 存量违规豁免（基线策略：不改存量代码，仅靠配置全绿）
+# 每类豁免写明原因；清理后应同步删除对应条目。
+# ============================================================
+
+# ---- F405：from petcore.consts import * 的固有产物 ----
+# 桌宠.py 与 petcore/*.py 大量用 `from petcore.consts import *`
+# 把常量注入命名空间（历史设计：避免每模块重复长导入清单）。
+# F405 把所有 star-import 来的名字报成「可能未定义」，
+# 是该模式的预期代价——真未定义名会报 F821，那个不豁免。
+"桌宠.py" = ["F405", "F401"]
+"petcore/*.py" = ["F405"]
+
+# ---- F401：包公开 API 的刻意再导出（re-export）----
+# consts.py 末尾 re-export 被拆模块的常量，供 `from consts import *`
+# 继续拿到；拆模块时保留的兼容垫片也属此类。
+"petcore/consts.py" = ["F401"]
+"petcore/__init__.py" = ["F401"]
+
+# ---- 大文件的存量未用导入 ----
+# 这些文件历史上积累了未用导入，逐条清理属独立批次（风险低但量大）。
+# 先登记豁免让基线可用，后续按文件逐个清理并删除对应行。
+"petcore/pet_window.py" = ["F401", "F841", "F811"]
+"petcore/settings.py" = ["F401", "F841", "F811"]
+"petcore/chat.py" = ["F401", "F841", "F811"]
+"petcore/todo_events.py" = ["F401", "F841"]
+"petcore/chat_format.py" = ["F401", "F841"]
+"petcore/chat_voice_card.py" = ["F401", "F841"]
+"petcore/vision_tools.py" = ["F401", "F841"]
+"petcore/region_select.py" = ["F401", "F841"]
+"petcore/todo_manager.py" = ["F401", "F841"]
+"petcore/chat_sessions.py" = ["F401", "F841"]
+"petcore/settings_vision.py" = ["F401", "F841"]
+"petcore/vision.py" = ["F401", "F841"]
+"petcore/app_controls.py" = ["F401", "F841"]
+"petcore/self_model.py" = ["F401", "F841"]
+"petcore/vision_look_mixin.py" = ["F401", "F841"]
+"petcore/settings_services.py" = ["F401", "F841"]
+"petcore/settings_chat.py" = ["F401", "F841"]
+"petcore/chat_attachments.py" = ["F401", "F841"]
+"petcore/chat_audio.py" = ["F401", "F841"]
+"petcore/chat_requests.py" = ["F401", "F841"]
+"petcore/app_reminders.py" = ["F401", "F841"]
+"petcore/voice_coordinator.py" = ["F401", "F841"]
+"petcore/config_fields.py" = ["F401", "F841"]
+"petcore/config_validate.py" = ["F401", "F841"]
+"petcore/qss_chat.py" = ["F401", "F504"]
+"proactive.py" = ["F401", "F841"]
+"pet_voice.py" = ["F401", "F841"]
+"cover.py" = ["F401", "F841"]
+"screen_vision.py" = ["F401", "F841"]
+"physics.py" = ["F401", "F841"]
+"lyrics.py" = ["F401", "F841"]
+"weather_cn.py" = ["F401", "F841"]
+
+# ---- 测试与工具脚本 ----
+# `app = QApplication.instance() or QApplication([])` 是创建 Qt 单例的
+# 刻意副作用，变量本身不用；其余为验证脚本里的遗留。
+"test_*.py" = ["F401", "F841", "F811"]
+"tools/*.py" = ["F401", "F841", "F811"]

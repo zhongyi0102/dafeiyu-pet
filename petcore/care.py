@@ -546,7 +546,6 @@ class CareState:
 
     def reset_timer(self, kind, now=None):
         """用户改了间隔/重新打开开关：把该类的计时清零重来。"""
-        cur = float(now if now is not None else time.time())
         self.last_fire.pop(kind, None)
         self.deferred_until.pop(kind, None)
         self.snoozed_until.pop(kind, None)

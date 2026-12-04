@@ -289,7 +289,6 @@ def polish(text, do_strip_tells=True, do_fillers=True):
         s, info["tells"] = strip_ai_tells(s)
 
     if do_fillers:
-        before = s
         s, removed = enforce_fillers(s)
         info["filler_removed"] = removed
         s2 = normalize_ellipsis(s)

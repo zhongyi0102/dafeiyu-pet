@@ -17,7 +17,6 @@ V2 规范字段优先级（拼成一段人设文本时按此顺序）：
   mes_example 是对话示例，放最后起示范作用。
 """
 import base64
-import io
 import json
 import logging
 import os

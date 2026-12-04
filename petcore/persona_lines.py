@@ -864,7 +864,7 @@ def live_generate_one(kind, persona, chat_cfg, app_dir,
     """
     import time as _t
     from petcore.consts import (
-        LIVE_GEN_TIMEOUT_SEC, LIVE_GEN_MAX_LEN, LIVE_GEN_MIN_LEN)
+        LIVE_GEN_TIMEOUT_SEC, LIVE_GEN_MAX_LEN)
 
     p = (persona or "").strip()
     if not p:

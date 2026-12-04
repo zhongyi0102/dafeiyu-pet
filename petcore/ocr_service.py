@@ -6,7 +6,7 @@ import threading
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from petcore import json_store
-from petcore.ocr_hotkey import DEFAULT_HOTKEY, EXIT_HOTKEY, normalize_hotkey
+from petcore.ocr_hotkey import DEFAULT_HOTKEY, normalize_hotkey
 PROTOCOL_PREFIX = "DFY_OCR:"
 LEGACY_SCRIPT = r"E:\_Data\Tools\ocr-tool\ocr_translate.py"
 LEGACY_CONFIG = r"E:\_Data\Tools\ocr-tool\config.json"

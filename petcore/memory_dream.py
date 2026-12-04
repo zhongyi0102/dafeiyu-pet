@@ -18,7 +18,6 @@
 """
 import json
 import logging
-import re
 
 from petcore.consts import log
 
