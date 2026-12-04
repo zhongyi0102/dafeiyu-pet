@@ -119,7 +119,12 @@ def filter_ops(ops):
     """
     kept = []
     rules = []
-    for op in ops or []:
+    # `ops or []` 挡不住「真值但不可迭代」的脏数据（比如整数 123）——
+    # 会抛 TypeError: 'int' object is not iterable。
+    # 记忆抽取结果来自模型输出，格式可能完全不对，这里必须能容忍。
+    if not isinstance(ops, (list, tuple)):
+        return kept, rules
+    for op in ops:
         if not isinstance(op, dict):
             continue
         kind = str(op.get("op") or "").strip().upper()

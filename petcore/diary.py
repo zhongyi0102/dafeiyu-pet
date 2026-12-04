@@ -32,7 +32,13 @@ def _log(msg, level=logging.WARNING):
 
 
 def _valid_day(day):
-    """'YYYY-MM-DD' 且是真实日期 → 返回它本身，否则返回空串。"""
+    """'YYYY-MM-DD' 且是真实日期 → 返回它本身，否则返回空串。
+
+    先判类型：`len(None)` / `len(123)` 会抛 TypeError，
+    而调用方（日记读盘）拿到的可能是任意脏值。
+    """
+    if not isinstance(day, str):
+        return ""
     if len(day) != 10 or day[4] != "-" or day[7] != "-":
         return ""
     try:

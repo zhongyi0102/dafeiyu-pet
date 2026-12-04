@@ -268,6 +268,27 @@ class MemoryStore:
         if not text:
             return None
 
+        # ---- 精确去重：完全相同的文本不重复存 ----
+        # 语义去重（下面那段）需要 cfg + embedding，没配时整段跳过，
+        # 于是「用户喜欢猫」连存三次会得到三条一字不差的记录——
+        # 既让 system 提示词膨胀，又浪费 token。
+        # 这里用零成本的字符串比对兜底。
+        # 注意 reinforce() 只对 source="auto" 生效（手动记忆不参与强化），
+        # 所以手动记忆命中时直接返回原条目、不新增即可。
+        if dedup:
+            try:
+                for _it in self.items:
+                    if (_it.get("text") or "").strip() != text:
+                        continue
+                    if _it.get("source") == "auto":
+                        self.reinforce(_it.get("id"), text=None)
+                    log("[记忆] 文本完全相同（id=%s），跳过新增"
+                        % _it.get("id"))
+                    return self.get(_it.get("id"))
+            except Exception as ex:
+                log("[记忆] 精确去重失败（继续新增）: %s: %s"
+                    % (type(ex).__name__, ex), logging.WARNING)
+
         # ---- 语义去重：同一件事只留一条，重复出现算强化 ----
         if dedup and cfg:
             try:
