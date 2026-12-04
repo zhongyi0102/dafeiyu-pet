@@ -28,9 +28,57 @@ def log(msg, level=logging.INFO):
 
 
 def _cover_dir():
-    """翻唱工作目录。"""
+    r"""翻唱工作目录：data\voice\cover\。
+
+    原先是项目根的 cover_cache。翻唱中间产物每首约 120 MB
+    （原曲 + 人声 + 伴奏 + 转换 + 成品），属于运行数据，
+    应和其他数据一起放在 data\ 下便于统一查看与备份。
+    """
+    from petcore import consts as C
+    d = C.DATA_VOICE_COVER_DIR
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        pass
+    _migrate_legacy_cover_dir(d)
+    return d
+
+
+def _migrate_legacy_cover_dir(new_dir):
+    """把旧版项目根的 cover_cache 里的文件搬到新目录。
+
+    只复制不删除：旧目录原件留着，确认没问题后用户可自行清理。
+    新目录已有同名文件就跳过（新数据优先）。
+    """
     base = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(base, "cover_cache")
+    legacy = os.path.join(base, "cover_cache")
+    if os.path.abspath(legacy) == os.path.abspath(new_dir):
+        return
+    if not os.path.isdir(legacy):
+        return
+    try:
+        names = os.listdir(legacy)
+    except OSError:
+        return
+    moved = 0
+    for name in names:
+        src = os.path.join(legacy, name)
+        dst = os.path.join(new_dir, name)
+        if not os.path.exists(dst):
+            try:
+                if os.path.isfile(src):
+                    import shutil
+                    shutil.copy2(src, dst)
+                    moved += 1
+                elif os.path.isdir(src):
+                    import shutil
+                    shutil.copytree(src, dst)
+                    moved += 1
+            except OSError:
+                continue
+    if moved:
+        log("[翻唱] 已把旧目录 cover_cache 的 %d 项迁到 data/voice/cover（原件保留）"
+            % moved)
 
 
 def _python():

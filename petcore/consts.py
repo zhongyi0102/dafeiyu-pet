@@ -330,6 +330,8 @@ DATA_LOGS_DIR = os.path.join(DATA_DIR, "logs")
 DATA_VISION_DIR = os.path.join(DATA_DIR, "vision")
 # 本地取字的配置与日志（原先是 APP_DIR\ocr_data，data\ 重构时漏了）
 DATA_OCR_DIR = os.path.join(DATA_DIR, "ocr")
+# 翻唱产物（原先是 APP_DIR\cover_cache，每首约 120 MB 中间产物）
+DATA_VOICE_COVER_DIR = os.path.join(DATA_VOICE_DIR, "cover")
 
 CHAT_PATH = os.path.join(DATA_CHAT_DIR, "chats.json")
 CHAT_IMG_DIR = os.path.join(DATA_CHAT_DIR, "images")

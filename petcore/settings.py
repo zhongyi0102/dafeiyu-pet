@@ -500,8 +500,9 @@ from petcore.settings_proactive import ProactiveSettingsPage
 from petcore.settings_pet_motion import PetMotionSettingsPage
 from petcore.settings_services import ServiceSettingsPages
 from petcore.settings_general import GeneralSettingsPage
+from petcore.settings_data import DataSettingsPage
 
-class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, ProactiveSettingsPage, PetMotionSettingsPage, ServiceSettingsPages, GeneralSettingsPage, QDialog):
+class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, ProactiveSettingsPage, PetMotionSettingsPage, ServiceSettingsPages, GeneralSettingsPage, DataSettingsPage, QDialog):
     """统一设置窗口：左侧分页，右侧内容。所有入口都从这里进（右键「设置…」/ 托盘）。"""
 
     # 主动搭话测试结果回主线程（worker 线程只 emit）
@@ -522,6 +523,7 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         ("general", "通用"),
         ("local_ocr", "本地取字"),
         ("island", "灵动岛"),
+        ("data", "数据管理"),
     ]
 
     # 人设台词生成完成: 成功, 消息, 池数量
@@ -761,6 +763,7 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             "general": self._build_general_page,
             "local_ocr": self._build_local_ocr_page,
             "island": self._build_island_page,
+            "data": self._build_data_page,
         }
         self._built_pages = set()
         # 先建默认页（列表第一项），其余懒加载
