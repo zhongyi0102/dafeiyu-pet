@@ -4,6 +4,8 @@
 原模块全局通过宿主引用读取，保留主题更新与测试替换入口；不反向导入宿主。
 """
 
+import os
+
 
 class ServiceSettingsPages:
 
@@ -728,19 +730,21 @@ class ServiceSettingsPages:
     def _build_voice_page(self, lay):
         """语音设置页。
 
-        按职责分六段，控件创建顺序与拆分前逐行一致：
+        按职责分七段，控件创建顺序与拆分前逐行一致：
           ① _build_voice_enable  启用开关
           ② _build_voice_engine  合成引擎下拉 + 说明
-          ③ _build_voice_urls    服务地址 / GPT 地址
-          ④ _build_voice_volume  音量滑块 + 数字框（双向同步）
-          ⑤ _build_voice_actions 启动/测试按钮 + 状态行
-          ⑥ 收尾：测试完成信号接线
+          ③ _build_voice_voice   音色（.pth）选择 + s1 配对 + 浏览
+          ④ _build_voice_urls    服务地址 / GPT 地址
+          ⑤ _build_voice_volume  音量滑块 + 数字框（双向同步）
+          ⑥ _build_voice_actions 启动/重启/测试按钮 + 状态行
+          ⑦ 收尾：测试完成信号接线 + 拉取服务端当前音色
         """
         self._title(lay, "语音", "叫它唱歌或念出来时才会出声，日常聊天不出声。\n"
                     "使用前双击 tools\\启动语音服务.bat，看到 Uvicorn running 即就绪。")
         cfg = self.app.voice_cfg()
         self._build_voice_enable(lay, cfg)
         self._build_voice_engine(lay, cfg)
+        self._build_voice_voice(lay, cfg)
         self._build_voice_urls(lay, cfg)
         self._build_voice_volume(lay, cfg)
         self._build_voice_actions(lay)
@@ -748,6 +752,11 @@ class ServiceSettingsPages:
         # 测试结果从子线程切回主线程
         try:
             self._voice_test_done.connect(self._on_voice_test_done)
+        except Exception:
+            pass
+        # 打开页面时拉一次服务端当前音色（异步，不阻塞）
+        try:
+            self._refresh_voice_loaded()
         except Exception:
             pass
 
@@ -777,8 +786,7 @@ class ServiceSettingsPages:
                 self._voice_engine.setCurrentIndex(i)
                 break
         self._voice_engine.currentIndexChanged.connect(
-            lambda _i: self._set_voice({
-                "engine": self._voice_engine.currentData()}))
+            lambda _i: self._on_voice_engine_changed())
         self._voice_engine.setMinimumHeight(30)
         self._voice_engine.setSizeAdjustPolicy(self._settings_runtime['QComboBox'].SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self._voice_engine.setMinimumContentsLength(0)
@@ -790,8 +798,320 @@ class ServiceSettingsPages:
             "GPT-SoVITS(yin1) 离线直出、音色稳定，CPU 下约为音频时长的 1.5 倍，"
             "不需要 Edge-TTS 也不联网。"))
 
+    def _build_voice_voice(self, lay, cfg):
+        """③ 音色（.pth）选择：下拉扫描 + 浏览任意路径 + s1 配对显示。
+
+        只有 engine=yin1（GPT-SoVITS）才用得上；其它引擎置灰。
+        换音色必须重启服务才生效，所以这里只负责写配置 + 提示。
+        """
+        from petcore import voice_models as VM
+        self._vm = VM
+        app_dir = self._settings_runtime['APP_DIR']
+
+        vrow = self._settings_runtime['QHBoxLayout']()
+        vrow.setContentsMargins(22, 0, 0, 0)
+        vlab = self._settings_runtime['QLabel']("音色")
+        vlab.setFixedWidth(76)
+        vrow.addWidget(vlab)
+
+        self._voice_pth = self._settings_runtime['QComboBox']()
+        self._voice_pth.setMinimumHeight(30)
+        self._voice_pth.setSizeAdjustPolicy(
+            self._settings_runtime['QComboBox']
+            .SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._voice_pth.setMinimumContentsLength(0)
+        vrow.addWidget(self._voice_pth, 1)
+
+        self._voice_pth_scan_btn = self._settings_runtime['QPushButton']("刷新")
+        self._voice_pth_scan_btn.setFixedWidth(56)
+        self._voice_pth_scan_btn.setToolTip("重新扫描 voice-server\\refs\\models 下的 .pth")
+        self._voice_pth_scan_btn.clicked.connect(self._voice_rescan_voices)
+        vrow.addWidget(self._voice_pth_scan_btn)
+
+        self._voice_pth_browse_btn = self._settings_runtime['QPushButton']("浏览…")
+        self._voice_pth_browse_btn.setFixedWidth(72)
+        self._voice_pth_browse_btn.setToolTip("手动指定任意 .pth 文件（含项目外路径）")
+        self._voice_pth_browse_btn.clicked.connect(self._voice_browse_pth)
+        vrow.addWidget(self._voice_pth_browse_btn)
+        lay.addLayout(vrow)
+
+        # s1 语调模型：自动配对，也可手动改
+        srow = self._settings_runtime['QHBoxLayout']()
+        srow.setContentsMargins(22, 0, 0, 0)
+        slab = self._settings_runtime['QLabel']("语调模型")
+        slab.setFixedWidth(76)
+        srow.addWidget(slab)
+        self._voice_ckpt = self._settings_runtime['QComboBox']()
+        self._voice_ckpt.setMinimumHeight(28)
+        self._voice_ckpt.setSizeAdjustPolicy(
+            self._settings_runtime['QComboBox']
+            .SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._voice_ckpt.setMinimumContentsLength(0)
+        srow.addWidget(self._voice_ckpt, 1)
+        self._voice_ckpt_browse_btn = self._settings_runtime['QPushButton']("浏览…")
+        self._voice_ckpt_browse_btn.setFixedWidth(72)
+        self._voice_ckpt_browse_btn.setToolTip("手动指定 s1（.ckpt）语调模型")
+        self._voice_ckpt_browse_btn.clicked.connect(self._voice_browse_ckpt)
+        srow.addWidget(self._voice_ckpt_browse_btn)
+        lay.addLayout(srow)
+
+        self._voice_pth_hint = self._sub_hint("")
+        lay.addWidget(self._voice_pth_hint)
+
+        self._voice_pth.currentIndexChanged.connect(self._on_voice_pth_changed)
+        self._voice_ckpt.currentIndexChanged.connect(self._on_voice_ckpt_changed)
+        self._voice_fill_voices(cfg)
+        self._apply_voice_engine_state(cfg)
+
+    def _voice_fill_voices(self, cfg):
+        """填充音色下拉：扫描结果 + 当前配置（即使不在扫描结果里也要显示）。"""
+        VM = self._vm
+        app_dir = self._settings_runtime['APP_DIR']
+        self._voice_scan_cache = VM.scan_voices(app_dir)
+
+        self._voice_pth.blockSignals(True)
+        self._voice_pth.clear()
+        cur_pth = (cfg.get("sovits_path") or "").strip()
+        cur_abs = cur_pth if os.path.isabs(cur_pth) else (
+            os.path.join(app_dir, cur_pth) if cur_pth else "")
+
+        seen = set()
+        for v in self._voice_scan_cache:
+            label = v["name"]
+            if v["group"]:
+                label = "%s　（%s）" % (v["name"], v["group"])
+            if not v["ok"]:
+                label += "　⚠ " + (v["reason"] or "不可用")
+            self._voice_pth.addItem(label, v["pth"])
+            seen.add(os.path.abspath(v["pth"]))
+
+        # 当前配置若不在扫描结果里（如项目外路径），补一项
+        if cur_abs and os.path.abspath(cur_abs) not in seen:
+            self._voice_pth.addItem(
+                "%s　（当前配置）" % os.path.basename(cur_pth), cur_abs)
+
+        # 选中当前配置
+        idx = -1
+        if cur_abs:
+            for i in range(self._voice_pth.count()):
+                d = self._voice_pth.itemData(i) or ""
+                if os.path.abspath(d) == os.path.abspath(cur_abs):
+                    idx = i
+                    break
+        self._voice_pth.setCurrentIndex(idx if idx >= 0 else 0)
+        self._voice_pth.blockSignals(False)
+
+        self._voice_fill_ckpt(cfg, cur_abs)
+        self._refresh_voice_pth_hint(cfg, cur_abs)
+
+    def _voice_fill_ckpt(self, cfg, pth_abs):
+        """填充语调模型下拉：当前配置 + 自动配对结果 + 同组其它候选。"""
+        VM = self._vm
+        app_dir = self._settings_runtime['APP_DIR']
+        cur = (cfg.get("gpt_path") or "").strip()
+        cur_abs = cur if os.path.isabs(cur) else (
+            os.path.join(app_dir, cur) if cur else "")
+
+        auto = ""
+        if pth_abs:
+            auto = VM.find_ckpt_for(pth_abs, app_dir)
+
+        self._voice_ckpt.blockSignals(True)
+        self._voice_ckpt.clear()
+        seen = set()
+        for label, path in (("（自动配对）", auto),
+                            ("（当前配置）", cur_abs)):
+            if not path:
+                continue
+            key = os.path.abspath(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            self._voice_ckpt.addItem("%s　%s" % (label, os.path.basename(path)),
+                                     path)
+        if not self._voice_ckpt.count():
+            self._voice_ckpt.addItem("（未找到，请浏览指定）", "")
+        self._voice_ckpt.setCurrentIndex(0)
+        self._voice_ckpt.blockSignals(False)
+
+    def _refresh_voice_pth_hint(self, cfg, pth_abs):
+        """音色提示行：显示当前选了谁、s1 配到谁、要不要重启。"""
+        try:
+            VM = self._vm
+            app_dir = self._settings_runtime['APP_DIR']
+            if not pth_abs:
+                self._voice_pth_hint.setText(
+                    "未指定音色 → 服务端用默认 yin1。选一个 .pth 才能用你自己的音色。")
+                return
+            ok, why = VM.check_pth(pth_abs)
+            if not ok:
+                self._voice_pth_hint.setText("⚠ %s：%s" % (
+                    VM.display_path(pth_abs, app_dir), why))
+                return
+            auto = VM.find_ckpt_for(pth_abs, app_dir)
+            bits = [VM.display_path(pth_abs, app_dir)]
+            if auto:
+                bits.append("s1 自动配对 → %s" % os.path.basename(auto))
+            else:
+                bits.append("⚠ 没找到配套 s1，请手动指定")
+            self._voice_pth_hint.setText("　·　".join(bits))
+        except Exception:
+            pass
+
+    def _on_voice_pth_changed(self, _i):
+        """换音色：写 sovits_path，同时把自动配对的 s1 一起写进去。"""
+        if getattr(self, "_voice_filling", False):
+            return
+        pth = self._voice_pth.currentData() or ""
+        if not pth:
+            return
+        VM = self._vm
+        app_dir = self._settings_runtime['APP_DIR']
+        ok, why = VM.check_pth(pth)
+        if not ok:
+            self._voice_pth_hint.setText("⚠ 这个音色不可用：%s" % why)
+            return
+        auto = VM.find_ckpt_for(pth, app_dir)
+        patch = {"sovits_path": VM.display_path(pth, app_dir)}
+        if auto:
+            patch["gpt_path"] = VM.display_path(auto, app_dir)
+        self._set_voice(patch)
+        # 下拉与提示按新配置重建
+        cfg = self.app.voice_cfg()
+        self._voice_filling = True
+        try:
+            self._voice_fill_ckpt(cfg, pth)
+        finally:
+            self._voice_filling = False
+        self._refresh_voice_pth_hint(cfg, pth)
+        self._voice_need_restart(True)
+
+    def _on_voice_ckpt_changed(self, _i):
+        """换 s1：写 gpt_path。"""
+        if getattr(self, "_voice_filling", False):
+            return
+        ck = self._voice_ckpt.currentData() or ""
+        if not ck:
+            return
+        VM = self._vm
+        ok, why = VM.check_ckpt(ck)
+        if not ok:
+            self._voice_pth_hint.setText("⚠ 这个语调模型不可用：%s" % why)
+            return
+        self._set_voice({"gpt_path": VM.display_path(
+            ck, self._settings_runtime['APP_DIR'])})
+        self._voice_need_restart(True)
+
+    def _voice_browse_pth(self):
+        """浏览任意 .pth。"""
+        p, _f = self._settings_runtime['QFileDialog'].getOpenFileName(
+            self, "选择音色模型（.pth）",
+            self._vm.models_root(self._settings_runtime['APP_DIR']),
+            "SoVITS 音色模型 (*.pth)")
+        if not p:
+            return
+        VM = self._vm
+        ok, why = VM.check_pth(p)
+        if not ok:
+            self._voice_pth_hint.setText("⚠ %s：%s" % (os.path.basename(p), why))
+            return
+        auto = VM.find_ckpt_for(p, self._settings_runtime['APP_DIR'])
+        patch = {"sovits_path": VM.display_path(
+            p, self._settings_runtime['APP_DIR'])}
+        if auto:
+            patch["gpt_path"] = VM.display_path(
+                auto, self._settings_runtime['APP_DIR'])
+        self._set_voice(patch)
+        cfg = self.app.voice_cfg()
+        self._voice_filling = True
+        try:
+            self._voice_fill_voices(cfg)
+        finally:
+            self._voice_filling = False
+        self._voice_need_restart(True)
+
+    def _voice_browse_ckpt(self):
+        """浏览任意 .ckpt（s1 语调模型）。"""
+        p, _f = self._settings_runtime['QFileDialog'].getOpenFileName(
+            self, "选择语调模型（.ckpt）",
+            self._vm.models_root(self._settings_runtime['APP_DIR']),
+            "GPT 语调模型 (*.ckpt)")
+        if not p:
+            return
+        ok, why = self._vm.check_ckpt(p)
+        if not ok:
+            self._voice_pth_hint.setText("⚠ %s：%s" % (os.path.basename(p), why))
+            return
+        self._set_voice({"gpt_path": self._vm.display_path(
+            p, self._settings_runtime['APP_DIR'])})
+        cfg = self.app.voice_cfg()
+        self._voice_filling = True
+        try:
+            self._voice_fill_ckpt(cfg, self._voice_pth.currentData() or "")
+        finally:
+            self._voice_filling = False
+        self._voice_need_restart(True)
+
+    def _voice_rescan_voices(self):
+        """重新扫描音色目录。"""
+        self._voice_filling = True
+        try:
+            self._voice_fill_voices(self.app.voice_cfg())
+        finally:
+            self._voice_filling = False
+
+    def _on_voice_engine_changed(self):
+        """引擎切换：存配置 + 音色区联动置灰。"""
+        eng = self._voice_engine.currentData()
+        self._set_voice({"engine": eng})
+        self._apply_voice_engine_state(self.app.voice_cfg())
+        self._voice_need_restart(True)
+
+    def _apply_voice_engine_state(self, cfg):
+        """只有 GPT-SoVITS 才需要选音色；其它引擎置灰。"""
+        is_yin1 = (cfg.get("engine") or "edge") == "yin1"
+        for w in (getattr(self, "_voice_pth", None),
+                  getattr(self, "_voice_ckpt", None)):
+            if w is not None:
+                w.setEnabled(is_yin1)
+        for w in (getattr(self, "_voice_pth_scan_btn", None),
+                  getattr(self, "_voice_pth_browse_btn", None),
+                  getattr(self, "_voice_ckpt_browse_btn", None)):
+            if w is not None:
+                w.setEnabled(is_yin1)
+
+    def _voice_need_restart(self, flag):
+        """标记「配置已改、需重启服务」。"""
+        self._voice_restart_needed = bool(flag)
+        self._refresh_voice_status()
+
+    def _refresh_voice_loaded(self):
+        """异步拉服务端 /health，拿到实际加载的音色名，写进状态行。"""
+        cfg = self.app.voice_cfg()
+        if (cfg.get("engine") or "edge") != "yin1":
+            return
+        url = (cfg.get("gpt_url") or "").strip()
+        if not url:
+            return
+
+        import threading
+
+        def work():
+            name = ""
+            try:
+                import json as _json
+                import urllib.request as _ur
+                with _ur.urlopen(url.rstrip("/") + "/health", timeout=3) as r:
+                    d = _json.loads(r.read().decode("utf-8", "replace"))
+                name = str(d.get("voice") or "")
+            except Exception:
+                name = ""
+            self._voice_loaded_name = name
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _build_voice_urls(self, lay, cfg):
-        """③ 服务地址（RVC）与 GPT 地址（GPT-SoVITS 专用）。"""
+        """④ 服务地址（RVC）与 GPT 地址（GPT-SoVITS 专用）。"""
         row = self._settings_runtime['QHBoxLayout']()
         row.setContentsMargins(22, 0, 0, 0)
         lab = self._settings_runtime['QLabel']("服务地址")
@@ -873,6 +1193,12 @@ class ServiceSettingsPages:
             "yin1 → GPT-SoVITS(9882)。")
         self._voice_start_btn.clicked.connect(self._voice_start_server)
         trow.addWidget(self._voice_start_btn)
+        self._voice_restart_btn = self._settings_runtime['QPushButton']("重启语音服务")
+        self._voice_restart_btn.setToolTip(
+            "换了音色 / 语调模型后必须重启，服务才会重新加载模型。\n"
+            "只对 GPT-SoVITS(yin1) 有效。")
+        self._voice_restart_btn.clicked.connect(self._voice_restart_server)
+        trow.addWidget(self._voice_restart_btn)
         self._voice_test_btn = self._settings_runtime['QPushButton']("测试语音")
         self._voice_test_btn.setToolTip("让宠物念一句测试台词")
         self._voice_test_btn.clicked.connect(self._voice_test)
@@ -926,11 +1252,75 @@ class ServiceSettingsPages:
                 _addr = cfg.get("vox_url")
             else:
                 _addr = cfg.get("url")
-            self._voice_status.setText(
-                "已启用 · %s · %s · 音量 %d%%"
-                % (_eng, _addr, cfg.get("volume", 80)))
+            bits = ["已启用", str(_eng), str(_addr),
+                    "音量 %d%%" % cfg.get("volume", 80)]
+            # GPT-SoVITS：显示配置的音色 + 服务端实际加载的音色
+            if _eng == "yin1":
+                _pth = (cfg.get("sovits_path") or "").strip()
+                _want = os.path.splitext(os.path.basename(_pth))[0] if _pth else ""
+                if _want:
+                    bits.append("音色 %s" % _want)
+                _got = getattr(self, "_voice_loaded_name", "")
+                if _got and _want and _got != _want:
+                    # 配置与实际不符：多半是换了音色没重启
+                    bits.append("⚠ 服务端仍加载 %s，需重启" % _got)
+                elif _got and not _want:
+                    bits.append("服务端 %s" % _got)
+            if getattr(self, "_voice_restart_needed", False):
+                bits.append("⚠ 配置已改，点「重启语音服务」生效")
+            self._voice_status.setText(" · ".join(bits))
         except Exception:
             pass
+
+    def _voice_restart_server(self):
+        """重启语音服务：杀掉占端口的旧进程，再按当前配置重新拉起。
+
+        换音色 / 语调模型后必须重启——服务只在启动时加载模型。
+        """
+        btn = getattr(self, "_voice_restart_btn", None)
+        if btn is not None:
+            btn.setEnabled(False)
+        cfg = self.app.voice_cfg()
+        _eng = cfg.get("engine") or "edge"
+        self._voice_status.setText("…正在重启语音服务（换音色后必须重启）")
+
+        import threading
+        import pet_voice as V
+
+        result = {}
+
+        def work():
+            try:
+                if _eng == "yin1":
+                    url = cfg.get("gpt_url") or "http://127.0.0.1:9882"
+                elif _eng == "voxcpm":
+                    url = cfg.get("vox_url") or "http://127.0.0.1:9881"
+                else:
+                    url = cfg.get("url") or "http://127.0.0.1:9880"
+                killed, kmsg = V.stop_server(url)
+                result["killed"] = killed
+                result["kmsg"] = kmsg
+                # 等端口真正释放（最多 10 秒）
+                import time as _t
+                for _ in range(20):
+                    if not V.is_server_running(url):
+                        break
+                    _t.sleep(0.5)
+                if _eng == "yin1":
+                    ok, msg = V.start_gpt_server(url, wait=90)
+                elif _eng == "voxcpm":
+                    ok, msg = V.start_vox_server(url, wait=180)
+                else:
+                    ok, msg = V.start_server(url, wait=40)
+                result["ok"] = ok
+                result["msg"] = msg
+            except Exception as ex:
+                result["ok"] = False
+                result["msg"] = "%s: %s" % (type(ex).__name__, ex)
+            self._voice_srv_result = result
+
+        threading.Thread(target=work, daemon=True).start()
+        self._voice_srv_poll = self.startTimer(1000)
 
     def _voice_start_server(self):
         """启动语音服务：子线程拉起 + 轮询，结果写状态栏。

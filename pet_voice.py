@@ -51,6 +51,15 @@ DEFAULT_VOICE_CFG = {
     # 融合模型：voice-server\refs\voice-models-blend\blend_a50.pth
     #   a00=纯yin1  a25/a50/a75=渐变  a100=纯清秋
     "sovits_path": "",
+    # GPT（s1）语调模型。留空 = 服务端默认 yin1.ckpt。
+    # 换音色时 s1/s2 要成对切，否则语调与音色不匹配。
+    "gpt_path": "",
+    # 情绪参考音频目录。留空 = 服务端默认 emotion-refs。
+    # 目录名含 lisy 时服务端自动切到 lisY 的参考文本表。
+    "emotion_dir": "",
+    # 单一音色模式下的参考文本（与 sovits_path 配套）。
+    # 留空 = 服务端按 REF_TEXT 默认；给了就透传给服务端。
+    "ref_text": "",
     # 流式播放：边合成边播，首音更快（仅 engine=yin1 生效）
     "stream": True,
     # 聊天回复形式（聊天窗口顶栏开关切换）：
@@ -82,6 +91,12 @@ def normalize_voice_cfg(raw):
         d["vox_control"] = raw["vox_control"]
     if isinstance(raw.get("sovits_path"), str):
         d["sovits_path"] = raw["sovits_path"].strip()
+    # 音色配套：s1 语调模型 / 情绪参考目录 / 参考文本。
+    # 不认这三个字段时会被丢弃，服务端只能吃默认值——
+    # 换 lisY 音色后仍读 yin1 的 ref9s.wav，导致 500「not exists」。
+    for _k in ("gpt_path", "emotion_dir", "ref_text"):
+        if isinstance(raw.get(_k), str):
+            d[_k] = raw[_k].strip()
     if isinstance(raw.get("stream"), bool):
         d["stream"] = raw["stream"]
     if isinstance(raw.get("chat_voice_reply"), bool):
@@ -444,6 +459,118 @@ def _vox_script():
             return cand
     return os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "tools", "voxcpm_server.py")
+
+
+def stop_server(url="http://127.0.0.1:9880", timeout=10):
+    """停掉监听该端口的本机语音服务进程。返回 (ok, msg)。
+
+    只杀「命令行里含本机语音服务脚本」的进程，不按端口盲杀——
+    避免误杀用户自己的其他程序。远程地址直接拒绝。
+    """
+    if is_remote(url):
+        return False, "远程服务无法从这里停止，请到那台机器上停"
+    try:
+        from urllib.parse import urlparse
+        u = urlparse(url if "://" in url else "http://" + url)
+        port = u.port or 80
+    except Exception as ex:
+        return False, "地址解析失败: %s" % ex
+
+    if not _port_busy(url):
+        return True, "服务本来就没在跑"
+
+    # 找出占用该端口的 PID
+    pids = []
+    try:
+        import subprocess
+        out = subprocess.run(
+            ["netstat", "-ano", "-p", "TCP"],
+            capture_output=True, text=True, timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for line in (out.stdout or "").splitlines():
+            parts = line.split()
+            if len(parts) < 5:
+                continue
+            local, state, pid = parts[1], parts[3], parts[4]
+            if state.upper() != "LISTENING":
+                continue
+            if not local.endswith(":%d" % port):
+                continue
+            try:
+                pids.append(int(pid))
+            except Exception:
+                pass
+    except Exception as ex:
+        return False, "查端口占用失败: %s" % ex
+
+    if not pids:
+        return False, "找不到占用 %d 端口的进程" % port
+
+    # 只杀确认是本机语音服务脚本的进程
+    killed = []
+    try:
+        import subprocess
+        for pid in set(pids):
+            if pid == os.getpid():
+                continue
+            if not _pid_is_voice_server(pid, timeout):
+                continue
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/F"],
+                    capture_output=True, text=True, timeout=timeout,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                killed.append(pid)
+            except Exception:
+                pass
+    except Exception as ex:
+        return False, "停止进程失败: %s" % ex
+
+    if not killed:
+        return False, ("端口 %d 被别的程序占用（不是本机语音服务），"
+                       "请手动检查：netstat -ano | findstr :%d" % (port, port))
+    return True, "已停止 %d 个服务进程" % len(killed)
+
+
+def _pid_is_voice_server(pid, timeout=10):
+    """判断某 PID 是否为本机语音服务进程（按命令行白名单）。
+
+    wmic 在 Win11 已弃用、常返回空，改用 PowerShell Get-CimInstance；
+    再不行退回 tasklist 的映像名判断。
+    """
+    import subprocess
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    cmdline = ""
+    # 首选 PowerShell（Win10/11 都有）
+    try:
+        ps = ("(Get-CimInstance Win32_Process -Filter \"ProcessId=%d\")"
+              ".CommandLine" % pid)
+        q = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True, text=True, timeout=timeout,
+            creationflags=flags)
+        cmdline = (q.stdout or "").strip()
+    except Exception:
+        cmdline = ""
+    # 退路：wmic（老系统）
+    if not cmdline:
+        try:
+            q = subprocess.run(
+                ["wmic", "process", "where", "ProcessId=%d" % pid,
+                 "get", "CommandLine", "/value"],
+                capture_output=True, text=True, timeout=timeout,
+                creationflags=flags)
+            cmdline = (q.stdout or "").strip()
+        except Exception:
+            cmdline = ""
+    low = cmdline.lower()
+    if any(k in low for k in ("gptsovits_server.py", "voxcpm_server.py",
+                              "rvc_server", "voice_server", "tts_server")):
+        return True
+    # 最后退路：映像是 python/pythonw 且命令行里有 voice 相关字样
+    if ("python" in low) and ("voice" in low or "gptsovits" in low):
+        return True
+    return False
 
 
 def start_vox_server(url="http://127.0.0.1:9881", wait=180):

@@ -1674,7 +1674,7 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
 
     def timerEvent(self, ev):
-        """轮询语音服务启动结果。"""
+        """轮询语音服务启动/重启结果。"""
         res = getattr(self, "_voice_srv_result", None)
         if res is not None:
             self.killTimer(self._voice_srv_poll)
@@ -1682,9 +1682,26 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             btn = getattr(self, "_voice_start_btn", None)
             if btn is not None:
                 btn.setEnabled(True)
+            rbtn = getattr(self, "_voice_restart_btn", None)
+            if rbtn is not None:
+                rbtn.setEnabled(True)
             if res.get("ok"):
+                # 启动/重启成功：配置已生效，清掉「需重启」标记
+                self._voice_restart_needed = False
+                self._voice_loaded_name = ""
                 self._voice_status.setText(
                     "✓ %s——现在可以点「测试语音」了" % res.get("msg"))
+                # 拉一次服务端实际加载的音色，回填状态行
+                try:
+                    self._refresh_voice_loaded()
+                except Exception:
+                    pass
+                # 稍等再刷状态（等 /health 有返回）
+                try:
+                    from PySide6.QtCore import QTimer as _QT
+                    _QT.singleShot(2500, self._refresh_voice_status)
+                except Exception:
+                    pass
             else:
                 self._voice_status.setText("✗ %s" % res.get("msg"))
         super().timerEvent(ev)
