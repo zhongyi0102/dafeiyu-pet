@@ -122,11 +122,19 @@ class VisionToolsMixin:
             return False, "出错了：%s" % str(ex)[:60], ""
 
     def _vision_out_dir(self):
-        """视觉工具输出目录（建不出来就退回 APP_DIR）。"""
-        out_dir = self._app_runtime['os'].path.join(
-            self._app_runtime['APP_DIR'], "vision_out")
+        """视觉工具输出目录（data\\vision\\out）。建不出来就退回 APP_DIR。"""
+        _os = self._app_runtime['os']
+        out_dir = ""
         try:
-            self._app_runtime['os'].makedirs(out_dir, exist_ok=True)
+            _C = self._app_runtime.get('consts')
+            if _C is not None:
+                out_dir = _C.VISION_OUT_DIR
+        except Exception:
+            out_dir = ""
+        if not out_dir:
+            out_dir = _os.path.join(self._app_runtime['APP_DIR'], "data", "vision", "out")
+        try:
+            _os.makedirs(out_dir, exist_ok=True)
         except Exception:
             out_dir = self._app_runtime['APP_DIR']
         return out_dir

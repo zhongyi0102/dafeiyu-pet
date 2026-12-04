@@ -38,7 +38,14 @@ DIGEST_PROMPT = """把下面这些记忆压缩成一段简短结论。
 
 
 def cache_path(app_dir):
-    return os.path.join(app_dir, CACHE_NAME)
+    """记忆摘要缓存路径（data\\memory\\memory_digest.json）。"""
+    try:
+        from petcore import consts as _C
+        if app_dir and os.path.abspath(app_dir) == os.path.abspath(_C.APP_DIR):
+            return os.path.join(_C.DATA_MEMORY_DIR, CACHE_NAME)
+    except Exception:
+        pass
+    return os.path.join(app_dir, "data", "memory", CACHE_NAME)
 
 
 def load(app_dir):

@@ -38,7 +38,18 @@ def _key_fp(key):
 
 
 def _path(app_dir):
-    return os.path.join(app_dir or ".", CACHE_NAME)
+    """校验结果文件路径（data\\state\\check_state.json）。
+
+    优先用 consts 里算好的 DATA_STATE_DIR；app_dir 只作为回退
+    （某些测试会直接传临时目录，那里没有 consts 的常量）。
+    """
+    try:
+        from petcore import consts as _C
+        if app_dir and os.path.abspath(app_dir) == os.path.abspath(_C.APP_DIR):
+            return os.path.join(_C.DATA_STATE_DIR, CACHE_NAME)
+    except Exception:
+        pass
+    return os.path.join(app_dir or ".", "data", "state", CACHE_NAME)
 
 
 def _load(app_dir):

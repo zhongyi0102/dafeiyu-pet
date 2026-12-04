@@ -72,6 +72,10 @@ from petcore.voice_coordinator import VoiceCoordinator
 
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
+                            DATA_DIR, DATA_STATE_DIR, DATA_CHAT_DIR,
+                            DATA_VOICE_DIR, DATA_MEMORY_DIR, DATA_PERSONA_DIR,
+                            DATA_LOGS_DIR, DATA_VISION_DIR,
+                            CHAT_IMG_DIR, VOICE_CACHE_DIR, VISION_OUT_DIR,
                             _FRAME_CACHE, _CHAT_THEME, _CHAT_CODE_RE,
                             _LENGTH_LINE_RE, _RECT, _LOG_READY,
                             _coerce_pet, _default_features,
@@ -443,7 +447,7 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         # 看屏记忆（放用户数据目录，不放项目目录）
         try:
             self._screen_memory = SV.ScreenMemory(
-                os.path.join(APP_DIR, "screen_memory.json"), keep=3)
+                os.path.join(DATA_STATE_DIR, "screen_memory.json"), keep=3)
         except Exception as ex:
             log("[看看屏幕] 初始化 ScreenMemory 失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
@@ -520,16 +524,16 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         self._pro_req_id = 0
         try:
             self._pro_state = PRO.RuntimeState(
-                os.path.join(APP_DIR, "proactive_state.json"))
+                os.path.join(DATA_STATE_DIR, "proactive_state.json"))
         except Exception as ex:
             log("[主动] 初始化状态失败: %s: %s" % (type(ex).__name__, ex),
                 logging.WARNING)
             self._pro_state = PRO.RuntimeState(
-                os.path.join(APP_DIR, "_pro_tmp.json"))
+                os.path.join(DATA_STATE_DIR, "_pro_tmp.json"))
         # 主动关心引擎（阶段①：冷却/上限/优先级/互斥）
         try:
             self._care = CareState(
-                os.path.join(APP_DIR, CARE_STATE_NAME), CARE_KINDS)
+                os.path.join(DATA_STATE_DIR, CARE_STATE_NAME), CARE_KINDS)
             self._care.mark_started()
         except Exception as ex:
             log("[关心] 初始化引擎失败: %s: %s"

@@ -9,9 +9,20 @@ from petcore.island_avoidance import avoidance_options
 from petcore.island_theme import theme_key
 
 
+def _state_dir(app_dir):
+    """运行状态目录（data\\state）。优先用 consts 算好的常量。"""
+    try:
+        from petcore import consts as _C
+        if app_dir and os.path.abspath(app_dir) == os.path.abspath(_C.APP_DIR):
+            return _C.DATA_STATE_DIR
+    except Exception:
+        pass
+    return os.path.join(app_dir, "data", "state")
+
+
 class IslandState:
     def __init__(self, app_dir):
-        self.path = os.path.join(app_dir, "island_state.json")
+        self.path = os.path.join(_state_dir(app_dir), "island_state.json")
         self.data = {"enabled": True, "water": {}, "display": display_options(None),
                      "avoidance": avoidance_options(None), "theme": "classic"}
         try:

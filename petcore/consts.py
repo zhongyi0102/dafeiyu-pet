@@ -57,11 +57,8 @@ if _ENV_APP:
         pass
 
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
-CHAT_PATH = os.path.join(APP_DIR, "chats.json")
-MEMORY_PATH = os.path.join(APP_DIR, "memory.json")
-LOG_PATH = os.path.join(APP_DIR, "error.log")
-LOG = logging.getLogger("dafeiyu")
-# 测试模式：DFY_TEST_MODE=1 时不显示宠物和托盘窗口，
+
+LOG = logging.getLogger("dafeiyu")# 测试模式：DFY_TEST_MODE=1 时不显示宠物和托盘窗口，
 # 供自动化测试在后台跑，避免弹窗干扰桌面。业务逻辑不受影响。
 TEST_MODE = os.environ.get("DFY_TEST_MODE") == "1"
 
@@ -311,10 +308,41 @@ elif not _ENV_APP:
     BUNDLE_DIR = APP_DIR
     PYTHONW = os.path.join(APP_DIR, ".venv", "Scripts", "pythonw.exe")
     SPRITE_DIR = os.path.join(BUNDLE_DIR, "sprites")
+
+# ===== 运行时数据目录（集中存放，便于备份/迁移）=====
+# 必须在 APP_DIR 最终确定之后才算：源码运行时 APP_DIR 要到上面的
+# elif 分支才被修正成项目根（文件开头还是 petcore\），提前算会把
+# config.json / data\ 全落到 petcore\ 下。
+# config.json 留在 APP_DIR 根：程序启动时必须先知道数据放哪，
+# 它若也在 data\ 里就成了鸡生蛋问题。
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
-CHAT_PATH = os.path.join(APP_DIR, "chats.json")
-MEMORY_PATH = os.path.join(APP_DIR, "memory.json")
-LOG_PATH = os.path.join(APP_DIR, "error.log")
+DATA_DIR = os.path.join(APP_DIR, "data")
+DATA_CHAT_DIR = os.path.join(DATA_DIR, "chat")
+DATA_VOICE_DIR = os.path.join(DATA_DIR, "voice")
+DATA_MEMORY_DIR = os.path.join(DATA_DIR, "memory")
+DATA_PERSONA_DIR = os.path.join(DATA_DIR, "persona")
+DATA_STATE_DIR = os.path.join(DATA_DIR, "state")
+DATA_LOGS_DIR = os.path.join(DATA_DIR, "logs")
+DATA_VISION_DIR = os.path.join(DATA_DIR, "vision")
+
+CHAT_PATH = os.path.join(DATA_CHAT_DIR, "chats.json")
+CHAT_IMG_DIR = os.path.join(DATA_CHAT_DIR, "images")
+VOICE_CACHE_DIR = os.path.join(DATA_VOICE_DIR, "cache")
+MEMORY_PATH = os.path.join(DATA_MEMORY_DIR, "memory.json")
+LOG_PATH = os.path.join(DATA_LOGS_DIR, "error.log")
+VISION_OUT_DIR = os.path.join(DATA_VISION_DIR, "out")
+
+# 启动时建好目录：任何写文件的模块都不必自己判断是否存在。
+# 建目录失败不抛（只读介质/权限问题），后续写入会各自报错。
+for _d in (DATA_DIR, DATA_CHAT_DIR, CHAT_IMG_DIR, DATA_VOICE_DIR,
+           VOICE_CACHE_DIR, DATA_MEMORY_DIR, DATA_PERSONA_DIR,
+           DATA_STATE_DIR, DATA_LOGS_DIR, DATA_VISION_DIR, VISION_OUT_DIR):
+    try:
+        os.makedirs(_d, exist_ok=True)
+    except Exception:
+        pass
+
+
 # ===== 对话参数（参考 Chatbox 对话设置）=====
 HISTORY_MSG_LIMIT = 20           # 上下文最多带多少条历史消息
 HISTORY_MSG_MIN = 2              # 最少 2 条（一问一答）

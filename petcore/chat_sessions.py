@@ -679,11 +679,23 @@ class ChatSessionDomain:
         """
         try:
             import glob
-            cache_dir = self._chat_runtime['os'].path.join(self._chat_runtime['os'].path.dirname(self._chat_runtime['os'].path.dirname(
-                self._chat_runtime['os'].path.abspath(self._chat_runtime['__file__']))), "voice_cache")
-            if not self._chat_runtime['os'].path.isdir(cache_dir):
-                return
-            files = sorted(glob.glob(self._chat_runtime['os'].path.join(cache_dir, "*.wav")))
+            _os = self._chat_runtime['os']
+            # 语音文件已迁到 data\voice\cache；旧位置（项目根 voice_cache）
+            # 也要一起扫，否则迁移前的老消息补不上语音路径。
+            _C = self._chat_runtime.get('consts')
+            if _C is not None:
+                cache_dir = _C.VOICE_CACHE_DIR
+                legacy_dir = _os.path.join(_C.APP_DIR, "voice_cache")
+            else:
+                _root = _os.path.dirname(_os.path.dirname(
+                    _os.path.abspath(self._chat_runtime['__file__'])))
+                cache_dir = _os.path.join(_root, "data", "voice", "cache")
+                legacy_dir = _os.path.join(_root, "voice_cache")
+            files = []
+            for _d in (cache_dir, legacy_dir):
+                if _os.path.isdir(_d):
+                    files.extend(glob.glob(_os.path.join(_d, "*.wav")))
+            files = sorted(files)
             if not files:
                 return
             changed = False

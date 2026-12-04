@@ -36,7 +36,16 @@ def is_text_file(path):
 
 
 def images_dir(app_dir):
-    d = os.path.join(app_dir, IMG_DIR_NAME)
+    """聊天图片目录（data\\chat\\images）。优先用 consts 算好的常量。"""
+    d = ""
+    try:
+        from petcore import consts as _C
+        if app_dir and os.path.abspath(app_dir) == os.path.abspath(_C.APP_DIR):
+            d = _C.CHAT_IMG_DIR
+    except Exception:
+        d = ""
+    if not d:
+        d = os.path.join(app_dir, "data", "chat", "images")
     try:
         os.makedirs(d, exist_ok=True)
     except Exception:

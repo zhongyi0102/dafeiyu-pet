@@ -42,7 +42,14 @@ CACHE_NAME = "self_model.json"
 
 
 def cache_path(app_dir):
-    return os.path.join(app_dir, CACHE_NAME)
+    """自我认知缓存路径（data\\memory\\self_model.json）。"""
+    try:
+        from petcore import consts as _C
+        if app_dir and os.path.abspath(app_dir) == os.path.abspath(_C.APP_DIR):
+            return os.path.join(_C.DATA_MEMORY_DIR, CACHE_NAME)
+    except Exception:
+        pass
+    return os.path.join(app_dir, "data", "memory", CACHE_NAME)
 
 
 def _as_str(v):

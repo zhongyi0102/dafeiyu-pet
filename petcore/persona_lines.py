@@ -143,7 +143,14 @@ def persona_hash(persona):
 
 
 def cache_path(app_dir):
-    return os.path.join(app_dir, CACHE_NAME)
+    """台词池缓存路径（data\\persona\\persona_lines.json）。"""
+    try:
+        from petcore import consts as _C
+        if app_dir and os.path.abspath(app_dir) == os.path.abspath(_C.APP_DIR):
+            return os.path.join(_C.DATA_PERSONA_DIR, CACHE_NAME)
+    except Exception:
+        pass
+    return os.path.join(app_dir, "data", "persona", CACHE_NAME)
 
 
 def load_cache(app_dir):

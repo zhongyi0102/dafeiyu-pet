@@ -92,7 +92,17 @@ class VoiceCoordinator:
                 if err or not wav:
                     return "", 0.0, err or "空音频"
             import os as _os
-            d = _os.path.join(self.app_dir, "voice_cache")
+            # 语音文件放 data\voice\cache（集中数据目录，便于备份/迁移）
+            d = getattr(self, "_voice_cache_dir", "") or ""
+            if not d:
+                try:
+                    from petcore import consts as _C
+                    if _os.path.abspath(self.app_dir) == _os.path.abspath(_C.APP_DIR):
+                        d = _C.VOICE_CACHE_DIR
+                except Exception:
+                    d = ""
+            if not d:
+                d = _os.path.join(self.app_dir, "data", "voice", "cache")
             _os.makedirs(d, exist_ok=True)
             fn = time.strftime("%Y%m%d_%H%M%S") + ".wav"
             path = _os.path.join(d, fn)

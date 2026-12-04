@@ -121,6 +121,17 @@ def weather_error_message(problem):
     return "天气查询失败，请稍后重试。"
 
 
+def _state_dir(app_dir):
+    """运行状态目录（data\\state）。优先用 consts 算好的常量。"""
+    try:
+        from petcore import consts as _C
+        if app_dir and os.path.abspath(app_dir) == os.path.abspath(_C.APP_DIR):
+            return _C.DATA_STATE_DIR
+    except Exception:
+        pass
+    return os.path.join(app_dir, "data", "state")
+
+
 class WeatherService(QObject):
     result = Signal(str, object, str)
     changed = Signal()
@@ -128,7 +139,7 @@ class WeatherService(QObject):
     def __init__(self, app_dir, parent=None, test_mode=False):
         super().__init__(parent)
         self.test_mode = test_mode
-        self.path = os.path.join(app_dir, "weather_cache.json")
+        self.path = os.path.join(_state_dir(app_dir), "weather_cache.json")
         self.cache = {}
         self._last_start = {}
         self._failed = set()
