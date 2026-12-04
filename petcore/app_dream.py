@@ -19,6 +19,7 @@ import logging
 import time
 
 from PySide6.QtCore import QThread, QTimer, Signal
+from petcore.timeouts import DREAM_GEN
 
 _log = logging.getLogger("dafeiyu")
 
@@ -57,7 +58,7 @@ class DreamWorker(QThread):
                 "stream": False,
             }
             r = http_client.post_json(url, body, key=(self.api_key or ""),
-                                      timeout=120)
+                                      timeout=DREAM_GEN)
             if r.status_code != 200:
                 self.failed.emit("HTTP %s" % r.status_code)
                 return

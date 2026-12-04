@@ -21,6 +21,8 @@ import json
 import logging
 import tempfile
 import time
+from petcore.timeouts import PROBE_HTTP, PORT_CHECK, TTS_GPT, TTS_VOX
+from petcore.timeouts import PROC_STOP, PROBE_HTTP_SHORT, TTS_RVC, TTS_GPT
 
 _logger = logging.getLogger("dafeiyu")
 
@@ -366,7 +368,7 @@ VOX_PORT_DEFAULT = 9881
 GPT_PORT_DEFAULT = 9882
 
 
-def is_server_running(url="http://127.0.0.1:9880", timeout=2.0,
+def is_server_running(url="http://127.0.0.1:9880", timeout=PROBE_HTTP,
                       want_loaded=False):
     """检查语音服务是否在线（/health）。
 
@@ -450,7 +452,7 @@ def is_remote(url):
         return False
 
 
-def _port_busy(url, timeout=1.0):
+def _port_busy(url, timeout=PORT_CHECK):
     """端口是否已被监听（用于避免重复启动服务）。"""
     import socket
     try:
@@ -479,7 +481,7 @@ def _vox_script():
                         "tools", "voxcpm_server.py")
 
 
-def stop_server(url="http://127.0.0.1:9880", timeout=10):
+def stop_server(url="http://127.0.0.1:9880", timeout=PROC_STOP):
     """停掉监听该端口的本机语音服务进程。返回 (ok, msg)。
 
     只杀「命令行里含本机语音服务脚本」的进程，不按端口盲杀——
@@ -550,7 +552,7 @@ def stop_server(url="http://127.0.0.1:9880", timeout=10):
     return True, "已停止 %d 个服务进程" % len(killed)
 
 
-def _pid_is_voice_server(pid, timeout=10):
+def _pid_is_voice_server(pid, timeout=PROC_STOP):
     """判断某 PID 是否为本机语音服务进程（按命令行白名单）。
 
     wmic 在 Win11 已弃用、常返回空，改用 PowerShell Get-CimInstance；
@@ -621,7 +623,7 @@ def start_vox_server(url="http://127.0.0.1:9881", wait=180):
         return False, "启动失败: %s: %s" % (type(ex).__name__, ex)
     t0 = time.time()
     while time.time() - t0 < wait:
-        if is_server_running(url, timeout=3.0):
+        if is_server_running(url, timeout=PROBE_HTTP_SHORT):
             return True, "VoxCPM 服务已启动"
         time.sleep(2.0)
     return False, "启动超时（%d 秒），看 tools/voxcpm_server.log" % wait
@@ -669,11 +671,11 @@ def start_gpt_server(url="http://127.0.0.1:9882", wait=60):
         return False, "启动失败: %s: %s" % (type(ex).__name__, ex)
     t0 = time.time()
     while time.time() - t0 < wait:
-        if is_server_running(url, timeout=3.0):
+        if is_server_running(url, timeout=PROBE_HTTP_SHORT):
             # 再等模型加载就绪；没等到也不算失败，首个请求会自己加载
             t1 = time.time()
             while time.time() - t1 < wait * 3:
-                if is_server_running(url, want_loaded=True, timeout=3.0):
+                if is_server_running(url, want_loaded=True, timeout=PROBE_HTTP_SHORT):
                     return True, "GPT-SoVITS 服务已启动（模型已就绪）"
                 time.sleep(1.0)
             return True, "GPT-SoVITS 服务已启动（模型加载中，首次合成稍慢）"
@@ -681,7 +683,7 @@ def start_gpt_server(url="http://127.0.0.1:9882", wait=60):
     return False, "启动超时（%d 秒），看 tools/gptsovits_server.log" % wait
 
 
-def gptsovits_tts(gpt_url, text, timeout=300, emotion=""):
+def gptsovits_tts(gpt_url, text, timeout=TTS_GPT, emotion=""):
     """GPT-SoVITS 直出语音（文本 → 音色，不经 Edge-TTS）。返回 (wav_bytes, err)。
 
     CPU 下耗时约为音频时长的 1.5 倍，长句要给足超时。
@@ -715,7 +717,7 @@ def gptsovits_tts(gpt_url, text, timeout=300, emotion=""):
     return r.content, ""
 
 
-def rvc_convert(url, wav_bytes, timeout=120):
+def rvc_convert(url, wav_bytes, timeout=TTS_RVC):
     """把基准语音发给服务做 RVC 音色转换。返回 (wav_bytes, err)。
 
     服务端约定：POST {url}/convert，body 是 audio/wav，返回 audio/wav。
@@ -749,7 +751,7 @@ def rvc_convert(url, wav_bytes, timeout=120):
     return r.content, ""
 
 
-def tts_rvc(url, text, timeout=120, speaker=None, speed=1.0):
+def tts_rvc(url, text, timeout=TTS_RVC, speaker=None, speed=1.0):
     """完整链路：Edge-TTS（本地）→ RVC 转换（服务）。返回 (wav_bytes, err)。"""
     base, err = edge_tts_wav(text, speaker or "zh-CN-XiaoxiaoNeural", speed)
     if err:
@@ -757,7 +759,7 @@ def tts_rvc(url, text, timeout=120, speaker=None, speed=1.0):
     return rvc_convert(url, base, timeout=timeout)
 
 
-def voxcpm_tts(vox_url, text, control="", steps=0, timeout=600):
+def voxcpm_tts(vox_url, text, control="", steps=0, timeout=TTS_VOX):
     """VoxCPM2 直出语音（48kHz）。返回 (wav_bytes, err)。
 
     慢：CPU 下一句话约 3 分钟（取决于步数和文本长度）。
@@ -790,7 +792,7 @@ def voxcpm_tts(vox_url, text, control="", steps=0, timeout=600):
     if not r.content or len(r.content) < 100:
         return None, "空音频"
     return r.content, ""
-def gptsovits_tts_stream(gpt_url, text, timeout=300, on_chunk=None, emotion=""):
+def gptsovits_tts_stream(gpt_url, text, timeout=TTS_GPT, on_chunk=None, emotion=""):
     """GPT-SoVITS 流式合成：边生成边回调，返回 (pcm_bytes, sample_rate, err)。
 
     服务端 /tts_stream 返回裸 PCM（audio/L16, 32kHz, mono, 16bit LE）。

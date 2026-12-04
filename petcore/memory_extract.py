@@ -14,6 +14,7 @@ import logging
 import time
 
 from PySide6.QtCore import QThread, Signal
+from petcore.timeouts import MEMORY_EXTRACT
 
 _logger = logging.getLogger("dafeiyu")
 
@@ -234,7 +235,7 @@ class MemoryExtractWorker(QThread):
                 "stream": False,
             }
             r = http_client.post_json(url, body, key=(self.api_key or ""),
-                                      timeout=60)
+                                      timeout=MEMORY_EXTRACT)
             if r.status_code != 200:
                 self.failed.emit(self.session_id, self.upto,
                                  "HTTP %s" % r.status_code)

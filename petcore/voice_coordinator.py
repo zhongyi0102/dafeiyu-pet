@@ -8,6 +8,7 @@ import logging
 import time
 
 from petcore.consts import log
+from petcore.timeouts import PROBE_TCP
 
 
 class VoiceCoordinator:
@@ -147,7 +148,7 @@ class VoiceCoordinator:
             u = _urlparse(raw if "//" in raw else "http://" + raw)
             host = u.hostname or "127.0.0.1"
             port = u.port or 80
-            with _sock.create_connection((host, port), timeout=1.5):
+            with _sock.create_connection((host, port), timeout=PROBE_TCP):
                 return True
         except Exception:
             return False

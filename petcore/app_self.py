@@ -17,6 +17,7 @@ import logging
 import time
 
 from PySide6.QtCore import QThread, Signal
+from petcore.timeouts import SELF_REFLECT
 
 _log = logging.getLogger("dafeiyu")
 
@@ -64,7 +65,7 @@ class SelfReflectWorker(QThread):
                 "stream": False,
             }
             r = http_client.post_json(url, body, key=(self.api_key or ""),
-                                      timeout=60)
+                                      timeout=SELF_REFLECT)
             if r.status_code != 200:
                 self.failed.emit("HTTP %s" % r.status_code)
                 return

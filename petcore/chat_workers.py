@@ -11,6 +11,7 @@ from petcore import sampling
 from petcore.api_errors import http_error_message as _http_error_message
 from petcore.consts import (DS_BASE_URL, DS_MODEL, build_system_prompt, log,
                             model_supports_reasoning)
+from petcore.timeouts import CHAT_STREAM
 
 
 class ChatWorker(QThread):
@@ -71,7 +72,7 @@ class ChatWorker(QThread):
                 log("[聊天] %s 不支持推理等级，本次不传"
                     % self.model, logging.DEBUG)
             r = http_client.post_json(url, payload, key=self.api_key,
-                                      timeout=180, stream=self.stream)
+                                      timeout=CHAT_STREAM, stream=self.stream)
             if r.status_code != 200 and _degen and sampling.should_retry_without(r.status_code):
                 # 服务商不认采样参数：去掉后重试一次（不打断对话）
                 log("[聊天] 采样参数被拒（HTTP %s），去掉后重试"
@@ -79,7 +80,7 @@ class ChatWorker(QThread):
                 for _k in _degen:
                     payload.pop(_k, None)
                 r = http_client.post_json(url, payload, key=self.api_key,
-                                          timeout=180, stream=self.stream)
+                                          timeout=CHAT_STREAM, stream=self.stream)
             if r.status_code != 200 and _use_reasoning:
                 # 服务端可能不认 reasoning_effort：去掉后重试一次
                 log("[聊天] reasoning_effort 被拒（HTTP %s），去掉后重试"
@@ -87,7 +88,7 @@ class ChatWorker(QThread):
                 payload.pop("reasoning_effort", None)
                 self.reasoning_effort = ""
                 r = http_client.post_json(url, payload, key=self.api_key,
-                                          timeout=180, stream=self.stream)
+                                          timeout=CHAT_STREAM, stream=self.stream)
             if r.status_code != 200:
                 self.failed.emit(_http_error_message(r.status_code, r.text))
                 return
@@ -176,7 +177,7 @@ class SummaryWorker(QThread):
                 ],
             }
             r = http_client.post_json(self.base_url + "/chat/completions",
-                                      payload, key=self.api_key, timeout=180)
+                                      payload, key=self.api_key, timeout=CHAT_STREAM)
             if r.status_code != 200:
                 self.failed.emit(_http_error_message(r.status_code, r.text))
                 return

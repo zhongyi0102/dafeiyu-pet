@@ -5,6 +5,7 @@
 """
 
 from petcore import ui_style
+from petcore.timeouts import PROACTIVE_TEST, LOOK_VISION
 
 
 class ProactiveSettingsPage:
@@ -1105,7 +1106,7 @@ class ProactiveSettingsPage:
         user2 = req["user"] + ("\n\n【屏幕观察】\n" + observe_text
                                if observe_text else "")
         text, err = _P.call_chat(base, key, model, req["system"], user2,
-                                 timeout=45)
+                                 timeout=PROACTIVE_TEST)
         dt = self._settings_runtime['time'].time() - t0
         if seq != getattr(self, "_pro_test_seq", 0):
             return          # 已取消/作废
@@ -1133,7 +1134,7 @@ class ProactiveSettingsPage:
                 return ""
             obs, _oerr = _P.call_chat(
                 _vb, _vk, _vm, "", omsg,
-                timeout=30, max_tokens=200, temperature=0.2)
+                timeout=LOOK_VISION, max_tokens=200, temperature=0.2)
             return obs.strip() if obs else ""
         except Exception:
             return ""

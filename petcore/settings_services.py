@@ -5,6 +5,7 @@
 """
 
 import os
+from petcore.timeouts import PROBE_HTTP_SHORT
 
 
 class ServiceSettingsPages:
@@ -1101,7 +1102,7 @@ class ServiceSettingsPages:
             try:
                 import json as _json
                 import urllib.request as _ur
-                with _ur.urlopen(url.rstrip("/") + "/health", timeout=3) as r:
+                with _ur.urlopen(url.rstrip("/") + "/health", timeout=PROBE_HTTP_SHORT) as r:
                     d = _json.loads(r.read().decode("utf-8", "replace"))
                 name = str(d.get("voice") or "")
             except Exception:

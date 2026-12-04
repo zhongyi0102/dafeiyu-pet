@@ -10,6 +10,7 @@
 """
 import logging
 import re
+from petcore.timeouts import LYRICS_SEARCH, LYRICS_SHORT, LYRICS_FALLBACK, LYRICS_DOWNLOAD
 
 _logger = logging.getLogger("dafeiyu")
 
@@ -69,7 +70,7 @@ def _clean_lrc(lrc_text):
     return out
 
 
-def search_gd(keyword, limit=5, timeout=12):
+def search_gd(keyword, limit=5, timeout=LYRICS_SEARCH):
     """用 GDStudio 聚合 API 搜歌。返回 [{"id","name","artist"}]。"""
     import requests
     try:
@@ -95,7 +96,7 @@ def search_gd(keyword, limit=5, timeout=12):
     return out
 
 
-def fetch_gd_lyric(song_id, timeout=12):
+def fetch_gd_lyric(song_id, timeout=LYRICS_SEARCH):
     """用 GDStudio 取歌词（LRC）。失败返回空串。"""
     import requests
     try:
@@ -115,7 +116,7 @@ def fetch_gd_lyric(song_id, timeout=12):
     return ""
 
 
-def fetch_gd_url(song_id, br=128, timeout=15):
+def fetch_gd_url(song_id, br=128, timeout=LYRICS_SHORT):
     """用 GDStudio 取音频 URL。失败返回空串。"""
     import requests
     try:
@@ -133,7 +134,7 @@ def fetch_gd_url(song_id, br=128, timeout=15):
     return ""
 
 
-def search(keyword, limit=5, timeout=12):
+def search(keyword, limit=5, timeout=LYRICS_SEARCH):
     """搜索歌曲。返回 [{"id","name","artist"}, ...]。"""
     import requests
     try:
@@ -156,7 +157,7 @@ def search(keyword, limit=5, timeout=12):
     return out
 
 
-def fetch(song_id, timeout=12):
+def fetch(song_id, timeout=LYRICS_SEARCH):
     """取歌词原文（LRC）。失败返回空串。"""
     import requests
     try:
@@ -172,7 +173,7 @@ def fetch(song_id, timeout=12):
         return ""
 
 
-def get_lyrics(query, max_lines=16, timeout=12):
+def get_lyrics(query, max_lines=16, timeout=LYRICS_SEARCH):
     """按查询词搜歌词。返回 (song_name, artist, [歌词行])。
 
     找不到返回 ("", "", [])。
@@ -218,15 +219,15 @@ def get_lyrics(query, max_lines=16, timeout=12):
     return "", "", []
 
 
-def download_song(query, out_path, br=320, timeout=60):
+def download_song(query, out_path, br=320, timeout=LYRICS_DOWNLOAD):
     """按歌名下载音频到 out_path。返回 (歌名, 歌手, 错误)。
 
     用于做 AI 翻唱（UVR5 分离 + RVC 换音色）。
     """
     import requests
-    songs = search_gd(query, limit=5, timeout=15)
+    songs = search_gd(query, limit=5, timeout=LYRICS_SHORT)
     if not songs:
-        songs = search(query, limit=5, timeout=15)
+        songs = search(query, limit=5, timeout=LYRICS_SHORT)
     if not songs:
         return "", "", "搜不到这首歌"
     # 优先精确匹配
@@ -235,7 +236,7 @@ def download_song(query, out_path, br=320, timeout=60):
         if s["name"] and s["name"] in query:
             best = s
             break
-    link = fetch_gd_url(best["id"], br=br, timeout=20)
+    link = fetch_gd_url(best["id"], br=br, timeout=LYRICS_FALLBACK)
     if not link:
         return "", "", "拿不到音频链接"
     try:

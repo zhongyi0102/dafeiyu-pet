@@ -8,11 +8,11 @@ r"""http_client.py — 统一的 JSON HTTP 发送层。
 用法::
 
     from petcore import http_client
-    r = http_client.post_json(url, payload, key=key, timeout=180)
+    r = http_client.post_json(url, payload, key=key, timeout=CHAT_STREAM)
     if r.status_code != 200:
         ...            # 状态码判断留在调用点
 
-    r = http_client.get_json(url, key=key, timeout=4)
+    r = http_client.get_json(url, key=key, timeout=PROBE_VISION)
     data = r.json()    # 解析也留在调用点
 
 约定：
@@ -24,6 +24,7 @@ r"""http_client.py — 统一的 JSON HTTP 发送层。
 """
 
 import requests
+from petcore.timeouts import CHAT_ONCE
 
 JSON_CONTENT_TYPE = "application/json"
 
@@ -54,7 +55,7 @@ def build_headers(key="", extra=None):
     return h
 
 
-def post_json(url, payload, key="", timeout=60, extra_headers=None,
+def post_json(url, payload, key="", timeout=CHAT_ONCE, extra_headers=None,
               stream=False):
     """发 JSON POST，返回 requests.Response。
 
@@ -68,7 +69,7 @@ def post_json(url, payload, key="", timeout=60, extra_headers=None,
                          json=payload, timeout=timeout, stream=stream)
 
 
-def get_json(url, key="", timeout=60, extra_headers=None):
+def get_json(url, key="", timeout=CHAT_ONCE, extra_headers=None):
     """发 GET，返回 requests.Response。
 
     只有 ``Vision.list_models`` / ``verify_key_auth`` 这两处用 GET；

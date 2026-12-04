@@ -7,6 +7,7 @@ import threading
 from PySide6.QtCore import QObject, QTimer, Signal
 from petcore import json_store
 from petcore.ocr_hotkey import DEFAULT_HOTKEY, normalize_hotkey
+from petcore.timeouts import PROC_SHORT
 PROTOCOL_PREFIX = "DFY_OCR:"
 LEGACY_SCRIPT = r"E:\_Data\Tools\ocr-tool\ocr_translate.py"
 LEGACY_CONFIG = r"E:\_Data\Tools\ocr-tool\config.json"
@@ -387,9 +388,9 @@ class OcrService(QObject):
                 proc.stdin.close()
             if proc.poll() is None:
                 proc.terminate()
-            proc.wait(timeout=2)
+            proc.wait(timeout=PROC_SHORT)
         except subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=2)
+            proc.wait(timeout=PROC_SHORT)
         except OSError:
             pass

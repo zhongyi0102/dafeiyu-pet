@@ -18,6 +18,7 @@ import random
 import re
 import threading
 import time
+from petcore.timeouts import PROACTIVE_GEN
 
 # ───────────────────────── 默认值 ─────────────────────────
 
@@ -736,7 +737,7 @@ def strip_hallucinated(reply, bad_words):
 
 # ───────────────────────── 调用模型 ─────────────────────────
 
-def call_chat(base_url, api_key, model, system, user, timeout=60,
+def call_chat(base_url, api_key, model, system, user, timeout=PROACTIVE_GEN,
               max_tokens=300, temperature=0.9, top_p=0.95, messages=None):
     """调用模型（OpenAI 兼容），返回 (text, err)。同步阻塞，调用方放线程里。
 

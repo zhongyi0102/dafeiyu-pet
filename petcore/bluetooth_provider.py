@@ -8,10 +8,12 @@ import json
 import os
 import subprocess
 import threading
+from petcore.timeouts import BLUETOOTH_QUERY
+from petcore.timeouts import PROC_SHORT
 
 
 class WindowsBluetoothProvider:
-    def __init__(self, script, parser, timeout=18):
+    def __init__(self, script, parser, timeout=BLUETOOTH_QUERY):
         self.script = script
         self.parser = parser
         self.timeout = timeout
@@ -57,7 +59,7 @@ class WindowsBluetoothProvider:
                 try:
                     if process.poll() is None:
                         process.kill()
-                    process.communicate(timeout=2)
+                    process.communicate(timeout=PROC_SHORT)
                 except (OSError, subprocess.TimeoutExpired):
                     pass
             with self._lock:

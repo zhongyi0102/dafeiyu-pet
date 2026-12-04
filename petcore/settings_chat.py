@@ -5,6 +5,7 @@
 """
 
 from petcore import ui_style
+from petcore.timeouts import PROBE_VISION, CHAT_PROBE
 
 
 class ChatSettingsPage:
@@ -832,7 +833,7 @@ class ChatSettingsPage:
             from petcore import vision as V
             try:
                 base = _cur
-                ok, models, err2 = V.list_models(base, key, timeout=4)
+                ok, models, err2 = V.list_models(base, key, timeout=PROBE_VISION)
                 if stale():
                     return
                 if not ok:
@@ -979,7 +980,7 @@ class ChatSettingsPage:
         """取模型列表。返回 list；None 表示已报错结束。"""
         import time as _t
         from petcore import vision as V
-        ok, models, err2 = V.list_models(base, key, timeout=4)
+        ok, models, err2 = V.list_models(base, key, timeout=PROBE_VISION)
         if stale():
             return None
         if not ok:
@@ -1081,7 +1082,7 @@ class ChatSettingsPage:
                 json={"model": m,
                       "messages": [{"role": "user", "content": "ok"}],
                       "max_tokens": 16},
-                timeout=40)
+                timeout=CHAT_PROBE)
             if r.status_code != 200:
                 return False
             # 不能只看 200 —— thinking 模型会把 16 个 token

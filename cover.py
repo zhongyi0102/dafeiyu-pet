@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import time
+from petcore.timeouts import COVER_TOTAL, COVER_STAGE, COVER_MIX
 
 _logger = logging.getLogger("dafeiyu")
 
@@ -123,7 +124,7 @@ def _check_python():
     return False, "找不到 RVC 环境（%s）" % py
 
 
-def make_cover(query, progress=None, timeout=1800):
+def make_cover(query, progress=None, timeout=COVER_TOTAL):
     """完整翻唱流水线。
 
     query: 歌名/歌手，如 "勇气 梁静茹"
@@ -195,7 +196,7 @@ def _separate(mp3_path, out_dir):
         r = subprocess.run(
             [_python(), "-u", script, mp3_path, out_dir],
             capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=900, env=_child_env(),
+            errors="replace", timeout=COVER_STAGE, env=_child_env(),
             creationflags=subprocess.CREATE_NO_WINDOW)
     except Exception as ex:
         log("[翻唱] 分离子进程异常: %s: %s"
@@ -232,7 +233,7 @@ def _convert(vocals, out_path):
             [_python(), "-u", script, vocals, out_path,
              "--protect", "0.5"],
             capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=1200, env=_child_env(),
+            errors="replace", timeout=COVER_MIX, env=_child_env(),
             creationflags=subprocess.CREATE_NO_WINDOW)
     except Exception as ex:
         log("[翻唱] 换音色子进程异常: %s: %s"

@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from petcore.timeouts import EXTERNAL_SHORT
 
 
 def desktop_launch_command(restart=False):
@@ -56,7 +57,7 @@ def update_autostart(on, app_dir, save_callback):
                           ps_quote(subprocess.list2cmdline(args)), ps_quote(app_dir)))
             subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                           check=True, timeout=15, capture_output=True)
+                           check=True, timeout=EXTERNAL_SHORT, capture_output=True)
             if not os.path.isfile(staged) or os.path.getsize(staged) == 0:
                 raise OSError("快捷方式未生成")
             os.replace(staged, lnk)

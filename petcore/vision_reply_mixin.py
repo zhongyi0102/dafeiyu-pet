@@ -1,3 +1,4 @@
+from petcore.timeouts import LOOK_REPLY
 # -*- coding: utf-8 -*-
 """vision_reply_mixin.py — 看屏结果的聊天降级
 
@@ -184,7 +185,7 @@ class VisionReplyMixin(object):
                       "max_tokens": ctx["max_tokens"],
                       "temperature": 0.9,
                       "top_p": 0.95},
-                timeout=120)
+                timeout=LOOK_REPLY)
             if request is not None and request["cancel"].is_set():
                 return "", "已取消"
             if r.status_code == 200:

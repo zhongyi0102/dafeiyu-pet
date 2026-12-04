@@ -1,3 +1,4 @@
+from petcore.timeouts import PROACTIVE_TEST
 # -*- coding: utf-8 -*-
 """现有PetApp领域方法；配置/窗口/运行状态仍由宿主持有。
 
@@ -638,7 +639,7 @@ class ProactiveDomain:
                 partner=_pt)
 
         observe_msgs = self._pro_build_observe(cfg, info, shot_img)
-        timeout = 45
+        timeout = PROACTIVE_TEST
         vtimeout = min(45, int((self.cfg.get("look_screen") or {})
                                .get("timeout") or 30))
         vbase, vkey, vmodel = self._pro_vision_target()
