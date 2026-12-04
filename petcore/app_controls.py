@@ -805,11 +805,68 @@ class ControlsDomain:
         m.addAction("退出", self.quit_app)
         return m
 
+    def _add_tray_ocr_action(self, menu):
+        """托盘里显示本地取字状态，点它直接取字。
+
+        为什么要放托盘：OCR 就绪状态原先只有设置页能看到，
+        用户每次都得进设置确认「F2 到底能不能用」。放到托盘后
+        右键一眼就知道，而且能直接点它取字。
+
+        菜单项文字随状态变：
+          开关关着        → 「本地取字（已关闭）」
+          已就绪          → 「本地取字（F2）」        点击 → 直接取字
+          启动中/重启中   → 「本地取字（启动中…）」
+          出错            → 「本地取字（失败，点此重试）」
+        """
+        try:
+            svc = getattr(self, "_ocr_service", None)
+            if svc is None:
+                return
+            key = "F2"
+            try:
+                key = (svc.config() or {}).get("hotkey", "f2").upper()
+            except Exception:
+                pass
+            if not svc.enabled:
+                label, tip, enabled = "本地取字（已关闭）", "到 设置 →「本地取字」里开启", False
+            elif svc.ready:
+                label, tip, enabled = ("本地取字（%s）" % key,
+                                       "按 %s 框选取字；点这里也可以" % key, True)
+            elif svc.phase in ("starting", "pending"):
+                label, tip, enabled = ("本地取字（启动中…）",
+                                       "取字服务正在启动，稍等就好", False)
+            elif svc.phase == "error":
+                label, tip, enabled = ("本地取字（失败，点此重试）",
+                                       svc.status or "取字服务异常", True)
+            elif svc.phase == "blocked":
+                label, tip, enabled = ("本地取字（被占用）",
+                                       svc.status or "原 F2 工具仍在运行", False)
+            else:
+                # idle 但没 ready：可能刚好在退避重启
+                label, tip, enabled = ("本地取字（未就绪，点此启动）",
+                                       svc.status or "取字服务未启动", True)
+
+            act = menu.addAction(label, self.open_local_ocr)
+            act.setEnabled(enabled)
+            if tip:
+                act.setToolTip(tip)
+        except Exception as ex:
+            # 托盘菜单不能因为这一项失败就整个建不出来
+            try:
+                self._app_runtime['log'](
+                    "[取字] 托盘状态项构建失败: %s: %s"
+                    % (type(ex).__name__, ex),
+                    self._app_runtime['logging'].WARNING)
+            except Exception:
+                pass
+
     def build_tray_menu(self):
-        """托盘菜单：只保留 显示/隐藏、回到屏幕内、设置…、退出。"""
+        """托盘菜单：显示/隐藏、本地取字、回到屏幕内、设置…、退出。"""
         pet = self.main_pet
         m = self._app_runtime['QMenu'](pet)
         m.addAction("显示/隐藏", lambda: self.toggle_visible(self.main_pet))
+        # 本地取字：一眼看到状态，点它直接取字（不用先进设置页确认）
+        self._add_tray_ocr_action(m)
         m.addAction("回到屏幕内", lambda: pet.snap_into_screen())
         m.addSeparator()
         # 「别吵我」：全局静默，不影响待办/日程（那是约定）

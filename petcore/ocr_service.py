@@ -12,6 +12,11 @@ PROTOCOL_PREFIX = "DFY_OCR:"
 LEGACY_SCRIPT = r"E:\_Data\Tools\ocr-tool\ocr_translate.py"
 LEGACY_CONFIG = r"E:\_Data\Tools\ocr-tool\config.json"
 
+# 自动重启策略：开关开着就该一直可用，崩了自己拉起来。
+# 连续崩溃要退避（否则把 CPU 打满、日志刷爆）：2→4→8→16→32 秒。
+RESTART_BASE_SEC = 2
+MAX_AUTO_RESTARTS = 5
+
 
 class OcrService(QObject):
     status_changed = Signal(str)
@@ -49,6 +54,12 @@ class OcrService(QObject):
         self._capture_timer = QTimer(self)
         self._capture_timer.setSingleShot(True)
         self._capture_timer.timeout.connect(self._capture_timeout)
+        # 自动重启（意外退出时拉起；stop() 会停掉它）
+        self._stopping = False
+        self._auto_restarts = 0
+        self._restart_timer = QTimer(self)
+        self._restart_timer.setSingleShot(True)
+        self._restart_timer.timeout.connect(self._do_auto_restart)
 
     def config(self):
         cfg = {"auto_copy": True, "hotkey": DEFAULT_HOTKEY, "enabled": self.enabled}
@@ -157,6 +168,10 @@ class OcrService(QObject):
         return False
 
     def start(self, capture=False):
+        # 最前面就解除「正在停止」标记：下面有几个提前 return 分支
+        # （开关关闭 / 测试模式），若把清标记放在后面，那些分支会
+        # 留下 _stopping=True，导致后续自动重启一直被拦住。
+        self._stopping = False
         if not self.enabled:
             self._set_phase("idle", "本地取字已关闭；请先开启“启用本地取字”。")
             return False
@@ -279,6 +294,8 @@ class OcrService(QObject):
                 return
             self.ready = True
             self._startup_timer.stop()
+            # 真正就绪才算启动成功：清零自动重启的退避计数
+            self._auto_restarts = 0
             self._set_phase("idle", "取字就绪：%s" % self.config()["hotkey"].upper())
             if self._pending_hotkey is not None:
                 if not self._send({"action": "hotkey", "value": self._pending_hotkey,
@@ -367,8 +384,44 @@ class OcrService(QObject):
         self._set_phase("error" if previous or proc.returncode else "idle",
                         previous or ("取字服务意外退出；可重新启动取字。" if proc.returncode else
                                      "取字服务已退出；可重新启动取字。"), retryable=True)
+        # 意外退出自动拉起：开关开着就该一直可用，不该等用户手动点。
+        if self.enabled:
+            self._schedule_restart()
+
+    def _schedule_restart(self):
+        """安排一次自动重启（指数退避，最多 MAX_AUTO_RESTARTS 次）。
+
+        连续崩溃时不能立刻无限重试（会把 CPU 打满、日志刷爆），
+        所以退避：2s → 4s → 8s → 16s → 32s，达到上限后停手并提示。
+        """
+        if self._stopping or not self.enabled:
+            return
+        if self._auto_restarts >= MAX_AUTO_RESTARTS:
+            self._set_phase(
+                "error",
+                "取字服务连续 %d 次启动失败，已停止自动重试；"
+                "请检查 .ocr-venv 与 tools/ocr_translate.py 后手动重新启动取字。"
+                % MAX_AUTO_RESTARTS, retryable=True)
+            return
+        delay_ms = int(RESTART_BASE_SEC * (2 ** self._auto_restarts) * 1000)
+        self._auto_restarts += 1
+        self._set_phase("starting",
+                        "取字服务意外退出，%d 秒后自动重启（第 %d/%d 次）…"
+                        % (delay_ms // 1000, self._auto_restarts, MAX_AUTO_RESTARTS))
+        self._restart_timer.start(delay_ms)
+
+    def _do_auto_restart(self):
+        """定时器到点：真正拉起子进程。"""
+        if self._stopping or not self.enabled:
+            return
+        if self.process is not None and self.process.poll() is None:
+            return          # 已经在跑，不用重复拉起
+        self.start()
 
     def stop(self):
+        # 用户/退出主动停止：不再自动重启
+        self._stopping = True
+        self._restart_timer.stop()
         proc = self.process
         self.process = None
         self.ready = False

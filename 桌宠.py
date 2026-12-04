@@ -669,7 +669,9 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         self._ocr_service = OcrService(APP_DIR, BUNDLE_DIR, self, TEST_MODE)
         QApplication.instance().aboutToQuit.connect(self._ocr_service.stop)
         if not TEST_MODE:
-            QTimer.singleShot(1000, self._ocr_service.start)
+            # 200ms 就拉起：桌宠本身构造约 0.5 秒，这之后按 F2 就该能用。
+            # 原先等 1000ms，用户启动后马上按 F2 会没反应（热键还没注册）。
+            QTimer.singleShot(200, self._ocr_service.start)
 
         self._weather_service = WeatherService(APP_DIR, self, TEST_MODE)
         QApplication.instance().aboutToQuit.connect(self._weather_service.stop)
