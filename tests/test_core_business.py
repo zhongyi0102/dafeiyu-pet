@@ -132,6 +132,56 @@ class TestPersonaLimits:
             assert ph in PL.GEN_PROMPT, "GEN_PROMPT 缺占位符 %s" % ph
 
 
+class TestPersonaPoolLimit:
+    """台词池缓存上限：换人设越频繁文件越大，必须限制。"""
+
+    def test_上限常量存在(self):
+        assert hasattr(PL, "MAX_PERSONA_ENTRIES")
+        assert PL.MAX_PERSONA_ENTRIES > 0
+
+    def test_超过上限只保留最近的(self, tmp_path):
+        d = str(tmp_path)
+        for i in range(10):
+            PL.save_persona_pools(d, "人设%d" % i,
+                                  {"WATER_LINES": ["台词%d" % i]},
+                                  failed_pools=[], total=1, done=1)
+        cache = PL.load_cache(d)
+        n = len(cache.get("personas") or {})
+        assert n <= PL.MAX_PERSONA_ENTRIES, (
+            "保存 10 个人设后保留了 %d 个，超过上限 %d"
+            % (n, PL.MAX_PERSONA_ENTRIES))
+
+    def test_当前人设永不删除(self, tmp_path):
+        """刚生成的人设必须保留——否则下次写入就把它清了。"""
+        d = str(tmp_path)
+        for i in range(10):
+            PL.save_persona_pools(d, "人设%d" % i,
+                                  {"WATER_LINES": ["台词%d" % i]},
+                                  failed_pools=[], total=1, done=1)
+        cache = PL.load_cache(d)
+        cur = PL.persona_hash("人设9")
+        assert cur in (cache.get("personas") or {}), "当前人设被误删"
+
+    def test_最旧的人设被清(self, tmp_path):
+        d = str(tmp_path)
+        for i in range(10):
+            PL.save_persona_pools(d, "人设%d" % i,
+                                  {"WATER_LINES": ["台词%d" % i]},
+                                  failed_pools=[], total=1, done=1)
+        cache = PL.load_cache(d)
+        old = PL.persona_hash("人设0")
+        assert old not in (cache.get("personas") or {}), "最旧的人设没被清理"
+
+    def test_未超上限时全部保留(self, tmp_path):
+        d = str(tmp_path)
+        for i in range(3):
+            PL.save_persona_pools(d, "人设%d" % i,
+                                  {"WATER_LINES": ["台词%d" % i]},
+                                  failed_pools=[], total=1, done=1)
+        cache = PL.load_cache(d)
+        assert len(cache.get("personas") or {}) == 3
+
+
 # ============================================================
 # memory_store：长期记忆
 # ============================================================

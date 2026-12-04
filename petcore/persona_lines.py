@@ -246,7 +246,44 @@ def save_persona_pools(app_dir, persona, pools, failed_pools=None,
     d["generated_at"] = ent["generated_at"]
     d["pools"] = merged
     d["last_result"] = ent["last_result"]
+    _trim_personas(d, keep_hash=h)
     return save_cache(app_dir, d)
+
+
+# 最多保留几个人设的台词池。
+# 每个人设一份完整池（31 个池 × 8 条 ≈ 250 条台词），
+# 换人设越频繁文件越大，而且旧人设的池几乎不会再被读到。
+MAX_PERSONA_ENTRIES = 5
+
+
+def _trim_personas(d, keep_hash=""):
+    """personas 超过上限时，按 generated_at 从旧到新删，保留最近的。
+
+    当前正在用的人设（keep_hash）**永不删除**，即使它看起来最旧——
+    否则刚生成的池会被下一次写入顺手清掉。
+    """
+    personas = d.get("personas")
+    if not isinstance(personas, dict) or len(personas) <= MAX_PERSONA_ENTRIES:
+        return 0
+    # 按 generated_at 排序（空值视为最旧）
+    def _key(item):
+        h, ent = item
+        ts = ""
+        if isinstance(ent, dict):
+            ts = str(ent.get("generated_at") or ent.get("time") or "")
+        return (ts, h)
+
+    ordered = sorted(personas.items(), key=_key)   # 旧 → 新
+    removed = 0
+    # 从最旧的开始删，直到数量达标；跳过当前人设
+    for h, _ent in ordered:
+        if len(personas) <= MAX_PERSONA_ENTRIES:
+            break
+        if h == keep_hash:
+            continue
+        personas.pop(h, None)
+        removed += 1
+    return removed
 
 
 def load_last_result(app_dir, persona):

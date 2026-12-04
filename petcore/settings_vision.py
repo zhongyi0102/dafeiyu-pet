@@ -366,6 +366,12 @@ class VisionSettingsPage:
         self._vs_edit_btn.clicked.connect(self._vs_manage_keys_dialog)
         _h.addWidget(self._vs_edit_btn)
 
+        # 删除整个服务（原先只能删 Key，删不掉服务本身）
+        self._vs_del_btn = RT['QPushButton']("删除服务")
+        self._vs_del_btn.setToolTip("删除当前选中的视觉服务（含它的所有 Key）")
+        self._vs_del_btn.clicked.connect(self._vs_delete_service)
+        _h.addWidget(self._vs_del_btn)
+
         lay.addWidget(_box)
 
         self._vs_hint = RT['QLabel']("")
@@ -405,6 +411,47 @@ class VisionSettingsPage:
                     "还没有服务。点「新增」添加，或直接在下方填 Key / 地址 / 模型。")
         except Exception:
             pass
+
+    def _vs_delete_service(self):
+        """删除当前选中的视觉服务（含所有 Key）。
+
+        原先「管理 Key」里只能删单个 Key，整个服务删不掉，
+        只能手改 config.json。这里补上删除入口。
+        """
+        try:
+            RT = self._settings_runtime
+            sid = self._vs_combo.currentData()
+            if not sid:
+                RT['QMessageBox'].information(self, "删除服务",
+                                              "当前没有选中可删除的服务。")
+                return
+            services, active_id = self._vs_services()
+            svc = RT['VS'].get_service(services, sid)
+            if not svc:
+                return
+            label = svc.get("label") or sid
+            nk = len(svc.get("keys") or [])
+            ret = RT['QMessageBox'].question(
+                self, "删除服务",
+                "确定删除视觉服务「%s」吗？\n"
+                "（它的 %d 个 Key 会一并删除，不可恢复）" % (label, nk),
+                RT['QMessageBox'].StandardButton.Yes
+                | RT['QMessageBox'].StandardButton.No,
+                RT['QMessageBox'].StandardButton.No)
+            if ret != RT['QMessageBox'].StandardButton.Yes:
+                return
+            left = RT['VS'].remove_service(services, sid)
+            new_active = active_id
+            if sid == active_id:
+                new_active = (left[0].get("id") if left else "")
+            self._vs_save(left, new_active)
+            RT['log']("[视觉服务] 已删除服务 %s（剩 %d 个）" % (sid, len(left)))
+        except Exception as ex:
+            try:
+                self._settings_runtime['log'](
+                    "[视觉服务] 删除失败: %s: %s" % (type(ex).__name__, ex))
+            except Exception:
+                pass
 
     def _on_vs_changed(self, _idx=None):
         """切换服务：把该服务的 Key / 地址 / 模型填进下方字段。"""

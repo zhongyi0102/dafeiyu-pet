@@ -310,6 +310,12 @@ class ChatSettingsPage:
         self._chat_svc_edit.clicked.connect(self._chat_svc_manage_dialog)
         _h.addWidget(self._chat_svc_edit)
 
+        # 删除整个服务（原先只能删 Key，删不掉服务本身）
+        self._chat_svc_del = RT['QPushButton']("删除服务")
+        self._chat_svc_del.setToolTip("删除当前选中的聊天服务（含它的所有 Key）")
+        self._chat_svc_del.clicked.connect(self._chat_svc_delete)
+        _h.addWidget(self._chat_svc_del)
+
         body.addWidget(_box)
 
         self._chat_svc_hint = RT['QLabel']("")
@@ -318,6 +324,48 @@ class ChatSettingsPage:
         body.addWidget(self._chat_svc_hint)
 
         self._chat_services_refresh(services, active_id)
+
+    def _chat_svc_delete(self):
+        """删除当前选中的聊天服务（含所有 Key）。
+
+        原先「管理 Key」里只能删单个 Key，整个服务删不掉，
+        只能手改 config.json。这里补上删除入口。
+        """
+        try:
+            RT = self._settings_runtime
+            sid = self._chat_svc_combo.currentData()
+            if not sid:
+                RT['QMessageBox'].information(self, "删除服务",
+                                              "当前没有选中可删除的服务。")
+                return
+            services, active_id = self._chat_services()
+            svc = RT['LS'].get_service(services, sid)
+            if not svc:
+                return
+            label = svc.get("label") or sid
+            nk = len(svc.get("keys") or [])
+            ret = RT['QMessageBox'].question(
+                self, "删除服务",
+                "确定删除聊天服务「%s」吗？\n"
+                "（它的 %d 个 Key 会一并删除，不可恢复）" % (label, nk),
+                RT['QMessageBox'].StandardButton.Yes
+                | RT['QMessageBox'].StandardButton.No,
+                RT['QMessageBox'].StandardButton.No)
+            if ret != RT['QMessageBox'].StandardButton.Yes:
+                return
+            left = RT['LS'].remove_service(services, sid)
+            # 删的正好是当前激活服务 → 切到剩下的第一个（没有就清空）
+            new_active = active_id
+            if sid == active_id:
+                new_active = (left[0].get("id") if left else "")
+            self._chat_services_save(left, new_active)
+            RT['log']("[聊天服务] 已删除服务 %s（剩 %d 个）" % (sid, len(left)))
+        except Exception as ex:
+            try:
+                self._settings_runtime['log'](
+                    "[聊天服务] 删除失败: %s: %s" % (type(ex).__name__, ex))
+            except Exception:
+                pass
 
     def _chat_services_refresh(self, services=None, active_id=None):
         try:
