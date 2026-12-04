@@ -33,8 +33,16 @@ def _cover_dir():
 
 
 def _python():
-    """RVC 环境的 Python。"""
-    return r"E:\dafeiyu-pet\voice-server\engines\rvc311\Scripts\python.exe"
+    """RVC 环境的 Python（按 __file__ 推导，不写死盘符）。
+
+    可用 DFY_RVC_PY 环境变量覆盖（换盘/换机器时用）。
+    """
+    env = os.environ.get("DFY_RVC_PY")
+    if env:
+        return env
+    base = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, "voice-server", "engines", "rvc311",
+                        "Scripts", "python.exe")
 
 
 def _tools(name):

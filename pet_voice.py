@@ -339,10 +339,28 @@ def _server_script():
                         "tools", "rvc_server.py")
 
 
-SERVER_PY = r"E:\dafeiyu-pet\voice-server\engines\rvc311\Scripts\python.exe"
-VOX_PY = r"E:\dafeiyu-pet\voice-server\engines\voxcpm-env\Scripts\python.exe"
+def _voice_env_python(*rel_parts):
+    """定位 voice-server 下某个 Python 环境的解释器。
+
+    按 __file__ 推导（不写死盘符），换盘/换机器/复制给别人都能用。
+    可用环境变量覆盖：
+      DFY_RVC_PY    RVC 环境（rvc311）
+      DFY_VOX_PY    VoxCPM2 环境
+      DFY_GPT_PY    GPT-SoVITS 环境
+    返回绝对路径；文件不存在时也返回路径（调用方各自判断并给提示）。
+    """
+    base = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, "voice-server", *rel_parts)
+
+
+SERVER_PY = (os.environ.get("DFY_RVC_PY")
+             or _voice_env_python("engines", "rvc311", "Scripts", "python.exe"))
+VOX_PY = (os.environ.get("DFY_VOX_PY")
+          or _voice_env_python("engines", "voxcpm-env", "Scripts", "python.exe"))
 # GPT-SoVITS（yin1 音色）用独立环境，与上面两个互不影响
-GPT_PY = r"E:\dafeiyu-pet\voice-server\refs\voice-models-yin1\yin1\env311\Scripts\python.exe"
+GPT_PY = (os.environ.get("DFY_GPT_PY")
+          or _voice_env_python("refs", "voice-models-yin1", "yin1",
+                               "env311", "Scripts", "python.exe"))
 SERVER_PORT_DEFAULT = 9880
 VOX_PORT_DEFAULT = 9881
 GPT_PORT_DEFAULT = 9882
