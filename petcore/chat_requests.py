@@ -43,6 +43,10 @@ class ChatRequestDomain:
         # 导致「语音条=2 文字气泡=3」这种该互斥却并存的错乱。
         self._turn_is_sing = self._resolve_turn_is_sing(
             display_text or send_text)
+        # 回复形式也在轮次开始时定死：流式阶段和收尾阶段都读这个缓存。
+        # 否则用户在生成中途切换顶栏开关，会让前半段按语音、收尾按文字，
+        # 出现「气泡该建没建 / 建了又被删」。
+        self._turn_voice_mode = self._resolve_turn_voice_mode(self._turn_is_sing)
         self._set_usage_label("本次　生成中…")
         self._show_typing()
         _b0, key, _m0 = self.pet._chat_cfg()
@@ -125,6 +129,8 @@ class ChatRequestDomain:
         # 流式阶段会误判成非语音模式去建文字气泡，收尾再删，
         # 导致「语音条=2 文字气泡=3」这种该互斥却并存的错乱。
         self._turn_is_sing = self._resolve_turn_is_sing(text)
+        # 同上：回复形式一轮内固定，中途切开关不影响本轮
+        self._turn_voice_mode = self._resolve_turn_voice_mode(self._turn_is_sing)
         self._set_usage_label("本次　生成中…")
         self._show_typing()
 
@@ -501,14 +507,33 @@ class ChatRequestDomain:
         条件：顶栏开关打开（chat_voice_reply=True）且本轮不是明确
         要求唱歌/念台词（那种情况语音条和文字都要）。
 
-        注意：本方法在**流式阶段**（_on_chunk）就会被调用，那时
-        _on_done 还没跑、_turn_is_sing 还是轮次开始时的初值。
-        所以轮次开始时必须先用用户输入把 _turn_is_sing 判好
-        （见 _start_plain_chat / _start_chat_stream），不能等收尾再算。
+        **一轮内必须稳定**：本方法在流式阶段（_on_chunk）与收尾阶段
+        （_done_prepare_text）都会被调用。如果每次都去读
+        `voice_cfg().chat_voice_reply`，用户在回复生成中途切换开关，
+        就会前半段按语音、收尾按文字 → 气泡该建没建 / 建了又被删。
+
+        所以轮次开始时（_start_plain_chat / send_message）就把结果
+        算好存进 `_turn_voice_mode`，这里只读缓存。
         """
+        cached = getattr(self, "_turn_voice_mode", None)
+        if cached is not None:
+            return bool(cached)
+        # 兜底：没走过轮次初始化（理论上不该发生）时才实时读
         try:
             if bool(getattr(self, "_turn_is_sing", False)):
                 return False
+            return bool(self.pet.voice_cfg().get("chat_voice_reply"))
+        except Exception:
+            return False
+
+    def _resolve_turn_voice_mode(self, is_sing):
+        """轮次开始时算一次「本轮走纯语音模式吗」，供全程复用。
+
+        与 _is_voice_reply_mode 的兜底逻辑同源，区别只是「算一次」。
+        """
+        if is_sing:
+            return False
+        try:
             return bool(self.pet.voice_cfg().get("chat_voice_reply"))
         except Exception:
             return False
@@ -584,12 +609,10 @@ class ChatRequestDomain:
         #   开（chat_voice_reply=True）→ 日常回复也走语音条，不出文字气泡
         #   关 → 只出文字气泡
         # 「唱/念」等明确要求不受开关限制，永远走语音。
-        voice_reply_mode = False
-        try:
-            voice_reply_mode = bool(
-                self.pet.voice_cfg().get("chat_voice_reply"))
-        except Exception:
-            pass
+        #
+        # 读轮次开始时算好的缓存（_turn_voice_mode），不在这里重新读配置——
+        # 否则用户生成中途切开关，流式阶段按旧值、收尾按新值，两者分叉。
+        voice_reply_mode = self._is_voice_reply_mode()
         return {"full": full, "emotion": turn_emotion, "is_sing": is_sing,
                 "voice_reply_mode": voice_reply_mode}
 

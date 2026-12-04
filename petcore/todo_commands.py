@@ -171,8 +171,58 @@ class TodoCommands:
         if not saved:
             ex["todos"] = previous
             return False
+        # 删掉待办后，若它正在弹提醒，必须一并撤掉——
+        # 否则用户会看到「该做某事了」，但列表里已经没有这一项。
+        try:
+            self._dismiss_reminder_for(todo_id)
+        except Exception as ex2:
+            try:
+                self.app._app_runtime['log'](
+                    "[待办] 撤销已删待办的提醒失败: %s: %s"
+                    % (type(ex2).__name__, ex2),
+                    self.app._app_runtime['logging'].WARNING)
+            except Exception:
+                pass
         self.app.reminder_state_changed.emit()
         return True
+
+    def _dismiss_reminder_for(self, todo_id):
+        """把正在显示的某个待办提醒撤掉（岛 / 宠物气泡 / 待发队列）。
+
+        三处都要清，任一处漏掉用户就还会看到幽灵提醒。
+        """
+        if not todo_id:
+            return
+        app = self.app
+
+        # ① 灵动岛正在显示这条待办
+        try:
+            island = getattr(app, "_island", None)
+            win = getattr(island, "window", None)
+            cur = getattr(win, "reminder", None) if win is not None else None
+            if isinstance(cur, dict) and cur.get("todo_id") == todo_id:
+                win.clear_reminder()
+        except Exception:
+            pass
+
+        # ② 宠物气泡正在显示这条待办
+        try:
+            pet = getattr(app, "main_pet", None)
+            if pet is not None and getattr(pet, "remind_todo_id", None) == todo_id:
+                pet.hide_remind_bubble()
+                pet.remind_text = ""
+                pet.remind_todo_id = None
+        except Exception:
+            pass
+
+        # ③ 待发队列里挂着这条待办（已触发但还没真正上屏）
+        try:
+            pending = getattr(app, "_remind_pending", None)
+            if isinstance(pending, dict) and pending.get("todo_id") == todo_id:
+                app._remind_pending = None
+                app._remind_firing = False
+        except Exception:
+            pass
 
     def toggle_todo(self, todo_id, enabled=None):
         for t in (self.app._rem_extras().get("todos") or []):
@@ -322,8 +372,48 @@ class TodoCommands:
         if not saved:
             ex["schedules"] = previous
             return False
+        # 同 remove_todo：删掉日程后，正在显示的提醒要一并撤掉
+        try:
+            self._dismiss_schedule_reminder_for(sid)
+        except Exception as ex2:
+            try:
+                self.app._app_runtime['log'](
+                    "[待办] 撤销已删日程的提醒失败: %s: %s"
+                    % (type(ex2).__name__, ex2),
+                    self.app._app_runtime['logging'].WARNING)
+            except Exception:
+                pass
         self.app.reminder_state_changed.emit()
         return True
+
+    def _dismiss_schedule_reminder_for(self, sid):
+        """撤掉某个日程正在显示的提醒（与 _dismiss_reminder_for 同构）。"""
+        if not sid:
+            return
+        app = self.app
+        try:
+            island = getattr(app, "_island", None)
+            win = getattr(island, "window", None)
+            cur = getattr(win, "reminder", None) if win is not None else None
+            if isinstance(cur, dict) and cur.get("schedule_id") == sid:
+                win.clear_reminder()
+        except Exception:
+            pass
+        try:
+            pet = getattr(app, "main_pet", None)
+            if pet is not None and getattr(pet, "remind_schedule_id", None) == sid:
+                pet.hide_remind_bubble()
+                pet.remind_text = ""
+                pet.remind_schedule_id = None
+        except Exception:
+            pass
+        try:
+            pending = getattr(app, "_remind_pending", None)
+            if isinstance(pending, dict) and pending.get("schedule_id") == sid:
+                app._remind_pending = None
+                app._remind_firing = False
+        except Exception:
+            pass
 
     def toggle_schedule(self, sid, enabled=None):
         for it in (self.app._rem_extras().get("schedules") or []):

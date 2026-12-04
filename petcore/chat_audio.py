@@ -414,13 +414,21 @@ class ChatAudioDomain:
         self._stream_bubble_for_sing = None
 
     def _voice_show_text_decision(self):
-        """文字是否要出气泡。返回 (show_text, sing_req)。"""
+        """文字是否要出气泡。返回 (show_text, sing_req)。
+
+        读轮次开始时算好的 `_turn_voice_mode`（不是实时读配置）——
+        保证流式阶段和收尾阶段对「本轮是不是纯语音模式」的判断一致。
+        用户生成中途切换顶栏开关，不该影响这一轮。
+        """
         try:
             sing_req = bool(getattr(self, "_pending_voice_is_sing", False))
             if sing_req:
                 return True, sing_req
-            return (not bool(self.pet.voice_cfg().get("chat_voice_reply")),
-                    sing_req)
+            mode = getattr(self, "_turn_voice_mode", None)
+            if mode is None:
+                # 兜底：没走过轮次初始化时才实时读
+                mode = bool(self.pet.voice_cfg().get("chat_voice_reply"))
+            return (not bool(mode), sing_req)
         except Exception:
             return True, False
 

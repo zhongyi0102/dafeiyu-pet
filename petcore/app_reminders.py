@@ -671,7 +671,12 @@ class ReminderDomain:
             self._app_runtime['log']("[灵动岛] 提醒承接失败: %s"
                 % self._app_runtime['mask_secrets'](str(ex)),
                 self._app_runtime['logging'].WARNING)
-            return True, delivered
+            # 关键：delivered=False 时不能让调用方以为「已处理」。
+            # 原先这里无条件 return True，导致岛抛异常时提醒**彻底消失**——
+            # 调用方看到 handled=True 就不再走宠物气泡，用户完全收不到。
+            # 已送达（delivered=True）才返回 handled=True，避免重复提醒；
+            # 没送达就交回调用方回落到宠物气泡。
+            return (delivered, delivered)
 
     def _fire_via_pet(self, kind, text, icon, todo_id, schedule_id,
                       todo_delivery, todo_batch, on_shown, test, on_result):
