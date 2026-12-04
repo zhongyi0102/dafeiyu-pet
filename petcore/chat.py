@@ -1345,6 +1345,8 @@ class ChatBubble(VoiceCardMixin, QFrame):
     def plain_text(self):
         return self._plain
 
+    # ---------- 气泡整体右键菜单（含语音文件复制） ----------
+
     def resizeEvent(self, e):
         """窗口尺寸变化时重算卡片宽度（只压波形，不挤按钮）。"""
         try:

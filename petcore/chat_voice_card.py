@@ -558,6 +558,126 @@ class VoiceCardMixin:
 
 
 # ===== 原 chat.py:1875-1983：WaveBar =====
+
+    # ---------- 气泡右键菜单（含语音文件复制） ----------
+
+    def contextMenuEvent(self, e):
+        """气泡任意位置的右键菜单。
+
+        为什么放在气泡级而不是只放文字标签：
+        语音条是一整块卡片（波形/时长/倍速/文字按钮），用户右键
+        多半点在卡片上而不是那行小字上。放这里点哪儿都能出菜单。
+        """
+        try:
+            menu = self._bubble_menu()
+            if menu is not None and menu.actions():
+                menu.exec(e.globalPos())
+        except Exception as ex:
+            log("[聊天] 气泡右键菜单失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+
+    def _bubble_menu(self):
+        """构造气泡右键菜单。没有可用项时返回 None。"""
+        from PySide6.QtWidgets import QMenu
+        from PySide6.QtGui import QGuiApplication
+        menu = QMenu(self)
+        clip = QGuiApplication.clipboard()
+
+        # ① 文字相关
+        sel = ""
+        try:
+            sel = self.label.selectedText() if hasattr(self, "label") else ""
+        except Exception:
+            pass
+        if sel and sel != self._plain:
+            menu.addAction("复制选中", lambda: clip.setText(sel))
+        if self._plain:
+            menu.addAction("复制这条消息", lambda: clip.setText(self._plain))
+
+        # ② 语音文件：复制成「文件」而不是文字，粘贴到 QQ/微信可直接发
+        vp = getattr(self, "_voice_path", None)
+        if vp:
+            import os as _os
+            exists = _os.path.isfile(vp)
+            if menu.actions():
+                menu.addSeparator()
+            if exists:
+                menu.addAction("复制语音文件", lambda: self._copy_voice_file(vp))
+                menu.addAction("另存语音为…", lambda: self._save_voice_as(vp))
+            else:
+                act = menu.addAction("复制语音文件（文件已丢失）")
+                act.setEnabled(False)
+            # 播放控制
+            menu.addAction("播放 / 暂停", self._play_voice)
+            menu.addAction("停止", self._stop_voice)
+            if getattr(self, "_voice_text", ""):
+                menu.addAction("显示文字内容", self._toggle_voice_text)
+        return menu
+
+    def _copy_voice_file(self, path):
+        """把语音文件放到剪贴板（可粘贴到 QQ/微信/资源管理器）。"""
+        import os as _os
+        from PySide6.QtCore import QMimeData, QUrl
+        from PySide6.QtGui import QGuiApplication
+        try:
+            if not path or not _os.path.isfile(path):
+                self._toast("语音文件不在了，无法复制")
+                return False
+            # 用绝对路径 + 正斜杠：Qt 在 Windows 上认这个格式
+            url = QUrl.fromLocalFile(_os.path.abspath(path))
+            mime = QMimeData()
+            mime.setUrls([url])
+            # 同时带上文本形式，某些程序只认 text/uri-list
+            mime.setText(url.toString())
+            QGuiApplication.clipboard().setMimeData(mime)
+            self._toast("已复制语音文件，可直接粘贴发送")
+            try:
+                log("[聊天] 已复制语音文件到剪贴板: %s" % _os.path.basename(path))
+            except Exception:
+                pass
+            return True
+        except Exception as ex:
+            self._toast("复制失败：%s" % type(ex).__name__)
+            log("[聊天] 复制语音文件失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+            return False
+
+    def _save_voice_as(self, path):
+        """把语音另存到用户选的位置（复制文件到剪贴板失败时的备选）。"""
+        import os as _os
+        import shutil
+        from PySide6.QtWidgets import QFileDialog
+        try:
+            src = _os.path.abspath(path)
+            ext = _os.path.splitext(src)[1] or ".wav"
+            default = _os.path.basename(src)
+            out, _f = QFileDialog.getSaveFileName(
+                self, "另存语音", default, "音频 (*%s);;所有文件 (*)" % ext)
+            if not out:
+                return False
+            if not _os.path.splitext(out)[1]:
+                out += ext
+            shutil.copy2(src, out)
+            self._toast("已保存到 %s" % _os.path.basename(out))
+            return True
+        except Exception as ex:
+            self._toast("保存失败：%s" % type(ex).__name__)
+            return False
+
+    def _toast(self, text):
+        """气泡内的轻提示：优先用窗口的状态行，没有就写日志。"""
+        try:
+            win = self.window()
+            fn = getattr(win, "_set_usage_label", None)
+            if callable(fn):
+                fn(text)
+                return
+        except Exception:
+            pass
+        try:
+            log("[聊天] %s" % text)
+        except Exception:
+            pass
 class WaveBar(QWidget):
     """QQ 风格波形图：播放进度用亮色竖条表示，可点击/拖动定位。"""
 
