@@ -1279,8 +1279,10 @@ def ensure_app_user_model_id(app_id=None):
 
 def main():
     ensure_app_user_model_id()
+    _t_boot = time.time()          # 启动计时起点（下面各段都记差值）
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+    _t_qt = time.time() - _t_boot
     log("---- 启动 ----")
     _restart_mode = _is_restart_launch()
     handle, is_first = acquire_single_instance(wait_restart=_restart_mode)
@@ -1294,7 +1296,12 @@ def main():
             pass
         os._exit(0)
     try:
+        _t0 = time.time()
         _app = PetApp()   # 持有引用，防止被 GC 回收
+        _t_app = time.time() - _t0
+        # 启动耗时：出「启动慢」问题时靠这行定位是哪一段
+        log("[启动] 就绪 %.2f 秒（Qt %.2f + 初始化 %.2f）"
+            % (_t_qt + _t_app, _t_qt, _t_app))
         result = app.exec()
         log("[退出] 事件循环已结束，释放单实例锁。")
     finally:

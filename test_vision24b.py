@@ -91,9 +91,19 @@ if hasattr(mod, "vision_join"):
        mod.vision_join("https://a.com/v1/", "models"))
 
 print("=== B1. 打开设置不触发识别 ===")
-c.open_settings("chat")
+# 设置页改为懒加载：视觉页控件要切到该页才建
+c.open_settings("vision")
 app.processEvents()
 sw = c.settings_window
+try:
+    if not hasattr(sw, "_vision_test_btn"):
+        for _i, (_k, _l) in enumerate(sw.PAGES):
+            if _k == "vision":
+                sw.list.setCurrentRow(_i)
+                app.processEvents()
+                break
+except Exception:
+    pass
 ck("未处于识别中", getattr(sw, "_vision_testing", None) in (False, None),
    getattr(sw, "_vision_testing", None))
 ck("测试按钮可用", sw._vision_test_btn.isEnabled())

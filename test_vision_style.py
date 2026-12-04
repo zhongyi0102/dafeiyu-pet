@@ -98,9 +98,21 @@ c.cfg["look_screen"]["max_tokens"] = 1200
 c.cfg["look_screen"]["style"] = "normal"
 
 print("=== 4. 设置页 5 行控件（顺序）===")
-c.open_settings("chat")
+# 设置页改为懒加载：视觉页的控件要切到该页才建，
+# 所以这里必须打开 "vision" 而不是 "chat"。
+c.open_settings("vision")
 app.processEvents()
 sw = c.settings_window
+# 兜底：若入口没切过去，显式切一次
+try:
+    if not hasattr(sw, "vision_style"):
+        for _i, (_k, _l) in enumerate(sw.PAGES):
+            if _k == "vision":
+                sw.list.setCurrentRow(_i)
+                app.processEvents()
+                break
+except Exception:
+    pass
 ck("有 vision_key", hasattr(sw, "vision_key"))
 ck("有 vision_base", hasattr(sw, "vision_base"))
 ck("有 vision_model", hasattr(sw, "vision_model"))

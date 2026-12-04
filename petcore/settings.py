@@ -745,18 +745,49 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         right.addLayout(btn_row)
         root.addLayout(right, 1)
 
-        self._build_features_page(self._pages["features"])
-        self._build_pet_page(self._pages["pet"])
-        self._build_motion_page(self._pages["motion"])
-        self._build_reminder_page(self._pages["reminder"])
-        self._build_partner_page(self._pages["partner"])
-        self._build_chat_page(self._pages["chat"])
-        self._build_vision_page(self._pages["vision"])
-        self._build_proactive_page(self._pages["proactive"])
-        self._build_voice_page(self._pages["voice"])
-        self._build_general_page(self._pages["general"])
-        self._build_local_ocr_page(self._pages["local_ocr"])
-        self._build_island_page(self._pages["island"])
+        # ---- 懒加载：只建当前页，其余等第一次切过去再建 ----
+        # 12 个页面一次性建完是 1012 个控件 / 约 128 MB，
+        # 打开设置要 0.69 秒。改成按需构建后只剩当前页的开销。
+        self._page_builders = {
+            "features": self._build_features_page,
+            "pet": self._build_pet_page,
+            "motion": self._build_motion_page,
+            "reminder": self._build_reminder_page,
+            "partner": self._build_partner_page,
+            "chat": self._build_chat_page,
+            "vision": self._build_vision_page,
+            "proactive": self._build_proactive_page,
+            "voice": self._build_voice_page,
+            "general": self._build_general_page,
+            "local_ocr": self._build_local_ocr_page,
+            "island": self._build_island_page,
+        }
+        self._built_pages = set()
+        # 先建默认页（列表第一项），其余懒加载
+        first_key = self.PAGES[0][0] if self.PAGES else ""
+        if first_key:
+            self._ensure_page_built(first_key)
+
+    def _ensure_page_built(self, key):
+        """首次访问某页时才构建它的控件树。已建过直接返回。"""
+        if not key or key in self._built_pages:
+            return
+        builder = getattr(self, "_page_builders", {}).get(key)
+        lay = getattr(self, "_pages", {}).get(key)
+        if builder is None or lay is None:
+            return
+        # 先标记再构建：构建过程中若再次触发（比如内部 setCurrentIndex），
+        # 不会递归进来重复建一遍。
+        self._built_pages.add(key)
+        try:
+            builder(lay)
+        except Exception as ex:
+            self._built_pages.discard(key)      # 失败允许下次重试
+            try:
+                log("[设置] 构建页面 %s 失败: %s: %s"
+                    % (key, type(ex).__name__, ex), logging.WARNING)
+            except Exception:
+                pass
 
     def _select_page(self, key):
         for i, (k, _label) in enumerate(self.PAGES):
@@ -766,6 +797,9 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
     def _on_page_changed(self, row):
         if 0 <= row < self.stack.count():
+            # 懒加载：切到哪页才建哪页
+            key = self.PAGES[row][0] if row < len(self.PAGES) else ""
+            self._ensure_page_built(key)
             self.stack.setCurrentIndex(row)
         # 切到宠物页时刷新一次（列表状态可能已变）
         try:
@@ -1780,7 +1814,15 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
     # ---------- 刷新 ----------
     def reload(self):
-        """重新读取配置并刷新所有控件（外部改了配置后调用）。"""
+        """重新读取配置并刷新所有控件（外部改了配置后调用）。
+
+        懒加载后：未构建的页面没有控件，刷新会 AttributeError。
+        所以每段刷新都先确认对应页面已建；未建的等切过去时
+        _on_page_changed 会先建页、再走这里的刷新逻辑。
+        """
+        def _built(key):
+            return key in getattr(self, "_built_pages", set())
+
         self._refresh_island_controls()
         for key, cb in getattr(self, "_feature_boxes", {}).items():
             cb.blockSignals(True)
@@ -1788,19 +1830,22 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             cb.blockSignals(False)
 
         # 宠物页统一走 refresh_pet_page（列表与按钮共用同一套状态逻辑）
-        self.refresh_pet_page()
-        # 宠物页物理组联动（甩抛物理 / 互撞 置灰状态）
-        self._refresh_pet_physics_state()
+        if _built("pet"):
+            self.refresh_pet_page()
+            # 宠物页物理组联动（甩抛物理 / 互撞 置灰状态）
+            self._refresh_pet_physics_state()
         # 通用页三个当前值
         try:
-            self._refresh_general_values()
+            if _built("general"):
+                self._refresh_general_values()
         except Exception:
             pass
 
         # 提醒页：列表 / 标签条数 / 每行今日次数 / 间隔框
         try:
-            self._refresh_reminder_controls()
-            self._refresh_remind_lists()
+            if _built("reminder"):
+                self._refresh_reminder_controls()
+                self._refresh_remind_lists()
         except Exception as ex:
             log("[%s] %s 失败: %s: %s"
                 % (__name__, "reload", type(ex).__name__, ex),
@@ -1808,13 +1853,14 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
         # 台词池状态行（重新打开窗口时恢复上次结果）
         try:
-            self._refresh_persona_lines_status()
+            if _built("partner"):
+                self._refresh_persona_lines_status()
         except Exception:
             pass
 
         # 视觉字段：复用窗口时重新填，避免输入框变空
         try:
-            if not getattr(self, "_vision_testing", False):
+            if _built("vision") and not getattr(self, "_vision_testing", False):
                 self._vision_filling = True
                 self._vision_fill_from_cfg()
                 self._vision_filling = False
