@@ -186,22 +186,6 @@ class ControlsDomain:
 
 
 
-    def _bring_pet_visible(self, pet):
-        """把宠物挪到屏幕内可见位置并置顶。"""
-        try:
-            geo = pet._work_area()
-            x, y = pet.x(), pet.y()
-            nx = max(geo.left() + 8, min(geo.right() - pet.width() - 8, x))
-            ny = max(geo.top() + 8, min(geo.bottom() - pet.height() - 8, y))
-            if (nx, ny) != (x, y):
-                pet.move(int(nx), int(ny))
-                pet._body_state()
-            pet.show()
-            pet.raise_()
-        except Exception as ex:
-            self._app_runtime['log']("提醒置顶失败: %s" % ex, self._app_runtime['logging'].DEBUG)
-
-
     def _do_acknowledge(self, kind, todo_id=None, schedule_id=None, *, todo_delivery=None):
         """acknowledge_reminder 的实际执行体。"""
         if not self._persist_reminder_ack(kind, todo_id, schedule_id, todo_delivery=todo_delivery):
@@ -588,26 +572,6 @@ class ControlsDomain:
             except Exception as ex:
                 self._app_runtime['log']("[截屏] 排除截屏异常: %s" % ex, self._app_runtime['logging'].ERROR)
 
-    def set_hide_in_capture(self, on):
-        current = self.cfg.get("features")
-        features = dict(current) if isinstance(current, dict) else {}
-        features["capture_hide"] = bool(on)
-        if not self.save_settings_changes({"features": features}):
-            return False
-        self.apply_capture_exclude()
-        if on:
-            self.say_main("截屏时我会藏起来，拍不到我啦")
-        else:
-            self._capture_hidden = False
-            if getattr(self, "_island", None) is not None:
-                self._island.sync_todo_capture(False)
-            for w in self.pets:
-                if w.pet.get("display", True) and not w.isVisible():
-                    w.show()
-                    w.raise_()
-            self.say_main("现在可以拍到我啦")
-        return True
-
     def set_animation_mode(self, mode):
         """动画效果：auto 跟随系统「显示动画」，on 总开，off 总关（跳过挤压与淡入）"""
         if mode not in ("auto", "on", "off"):
@@ -625,14 +589,6 @@ class ControlsDomain:
         self.say_main("动画效果：" + label)
         return True
 
-    def animation_mode_label(self):
-        mode = self.cfg.get("animation_mode", "auto")
-        base = dict((k, l) for l, k in self._app_runtime['ANIMATION_MODE_CHOICES']).get(mode, mode)
-        if mode == "auto":
-            on = any(w._system_animations_on() for w in self.pets) if self.pets else True
-            return base + ("（系统已开启）" if on else "（系统已关闭）")
-        return base
-
     def _physics_cfg(self):
         cfg, _bad = self._app_runtime['sanitize_physics'](self.cfg.get("physics"), self._app_runtime['DEFAULT_PHYSICS'])
         return cfg
@@ -649,29 +605,6 @@ class ControlsDomain:
         label = {"top_bounce": "顶部反弹", "pet_collision": "宠物互撞"}.get(key, key)
         self.say_main("%s：%s" % (label, "开" if value else "关" if isinstance(value, bool) else value))
         return True
-
-    def _edit_physics_value(self, name, key, lo, hi, step):
-        ph = self._physics_cfg()
-        cur = ph.get(key, self._app_runtime['DEFAULT_PHYSICS'].get(key, 0))
-        if key == "elasticity":
-            cur_i = int(round(float(cur) * 100))
-            v, ok = self._app_runtime['QInputDialog'].getInt(self.main_pet, "物理效果 - " + name,
-                                        "百分比（0-100）:", cur_i, lo, hi, step)
-            if ok:
-                self.set_physics(key, max(0.0, min(1.0, v / 100.0)))
-            return
-        if key == "power":
-            cur_i = int(round(float(cur) * 100))
-            v, ok = self._app_runtime['QInputDialog'].getInt(self.main_pet, "物理效果 - " + name,
-                                        "百分比（20-300）:", cur_i, lo, hi, step)
-            if ok:
-                self.set_physics(key, v / 100.0)
-            return
-        v, ok = self._app_runtime['QInputDialog'].getInt(self.main_pet, "物理效果 - " + name,
-                                    "数值（%d-%d）:" % (lo, hi),
-                                    int(round(float(cur))), lo, hi, step)
-        if ok:
-            self.set_physics(key, float(v))
 
     def _capture_guard_tick(self):
         island = getattr(self, "_island", None)
@@ -818,55 +751,6 @@ class ControlsDomain:
         self.memory_dialog.raise_()
         self.memory_dialog.activateWindow()
 
-    def _set_key_dialog(self):
-        """设置 Key：跳转到「聊天」页并展开「聊天模型」分组。
-
-        通用页的 Key 按钮已删除（聊天页「聊天模型」组里有完整的
-        Key / 地址 / 模型输入），所有入口统一改为跳转过去。
-        """
-        try:
-            self.open_settings("chat")
-            sw = self.settings_window
-            if sw is not None:
-                sec = getattr(sw, "_chat_section", None)
-                if sec is not None:
-                    sec.set_expanded(True)
-                try:
-                    sw.chat_key.setFocus(self._app_runtime['Qt'].FocusReason.OtherFocusReason)
-                except Exception:
-                    pass
-        except Exception as ex:
-            self._app_runtime['log']("[设置] 跳转聊天页 Key 失败: %s: %s"
-                % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
-
-    def _foreground_title(self):
-        """取前台窗口「程序名 | 标题」，失败返回空串。"""
-        try:
-            user32 = self._app_runtime['ctypes'].windll.user32
-            kernel32 = self._app_runtime['ctypes'].windll.kernel32
-            h = user32.GetForegroundWindow()
-            if not h:
-                return ""
-            # 标题
-            buf = self._app_runtime['ctypes'].create_unicode_buffer(512)
-            user32.GetWindowTextW(h, buf, 512)
-            title = (buf.value or "").strip()
-            # 进程名
-            pid = self._app_runtime['ctypes'].c_ulong(0)
-            user32.GetWindowThreadProcessId(h, self._app_runtime['ctypes'].byref(pid))
-            name = ""
-            try:
-                import psutil
-                name = psutil.Process(pid.value).name()
-            except Exception:
-                name = ""
-            if name and title:
-                return "%s | %s" % (name, title)
-            return title or name
-        except Exception as ex:
-            self._app_runtime['log']("取前台窗口失败: %s" % ex, self._app_runtime['logging'].DEBUG)
-            return ""
-
     def _restore_after_select(self):
         """框选结束后恢复桌宠显示。"""
         for w in getattr(self, "_look_was_visible", []) or []:
@@ -877,34 +761,6 @@ class ControlsDomain:
                     % (__name__, "_restore_after_select", type(ex).__name__, ex),
                     self._app_runtime['logging'].WARNING)
         self._look_was_visible = []
-
-    def _get_weather(self, pet=None, on_done=None):
-        """兼容原文字接口；与岛共享天气服务、缓存和并发请求。"""
-        self._weather_req_id = getattr(self, "_weather_req_id", 0) + 1
-        rid = self._weather_req_id
-        city = str(self.cfg.get("city") or "").strip()
-        if not city:
-            if callable(on_done):
-                on_done("尚未设置城市，请在桌宠设置 → 通用中设置。")
-            else:
-                self.open_weather_settings()
-            return
-        def done(snapshot, message):
-            if city != str(self.cfg.get("city") or "").strip():
-                text = "城市已改变，请重新查询天气。"
-                if callable(on_done):
-                    on_done(text)
-                elif rid == self._weather_req_id:
-                    self.say_main(text)
-                return
-            text = self._app_runtime['weather_summary'](snapshot) if snapshot else message or "暂时查不到天气"
-            if snapshot and message:
-                text += "（%s）" % message
-            if callable(on_done):
-                on_done(text)
-            elif rid == self._weather_req_id:
-                self.say_main(text)
-        self._weather_service.request(city, done)
 
     def _on_weather_done(self, text, rid):
         """主线程：显示天气结果（丢弃过期的旧请求）。"""
@@ -1100,13 +956,6 @@ class ControlsDomain:
         else:
             # HIDDEN 或 TEMP_HIDDEN 都走"显示"
             self.set_visible(pid, True, "tray")
-
-    def show_all_pets(self, reason="startup"):
-        """按配置显示所有该显示的宠物。"""
-        for cfg in (self.cfg.get("pets") or []):
-            pid = cfg.get("id")
-            if cfg.get("display", True):
-                self.set_visible(pid, True, reason)
 
     def restart_app(self):
         """先确认允许退出，再启动新进程并清理旧进程。

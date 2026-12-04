@@ -68,12 +68,6 @@ class ReminderDomain:
         self.reminder_state_changed.emit()
         return True
 
-    def _custom_reminder_interval(self):
-        cur = self._rem_minutes("water")
-        mins, ok = self._app_runtime['QInputDialog'].getInt(self.main_pet, "提醒间隔", "多少分钟提醒一次？", cur, 1, 600, 5)
-        if ok:
-            self.set_reminder_interval(mins)
-
     def set_reminder_min(self, kind, mins):
         """设置某一类的独立间隔。"""
         mins = max(1, min(600, int(mins)))
@@ -1326,10 +1320,6 @@ class ReminderDomain:
         self.say_main("记下了：%d 分钟后提醒你「%s」" % (mins, body))
         return True
 
-    def open_reminder_settings(self, kind):
-        self.open_settings("reminder")
-        self.settings_window.focus_reminder(kind)
-
     def _done_today(self):
         """取今日计数；跨天自动清零。"""
         ex = self._rem_extras()
@@ -1344,12 +1334,6 @@ class ReminderDomain:
                 dt[k] = 0
             self.save_cfg()
         return dt
-
-    def _bump_done(self, kind):
-        dt = self._done_today()
-        key = kind if kind in ("water", "stand", "eyes") else "todo"
-        dt[key] = int(dt.get(key, 0)) + 1
-        self.save_cfg()
 
     def _say_short(self, text, hold=REMIND_ACK_HOLD):
         """宠物冒一句短气泡（默认 1.5 秒）。"""

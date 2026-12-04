@@ -251,11 +251,6 @@ class ServiceSettingsPages:
         )
         self.setStyleSheet(self.styleSheet() + "\n" + style)
 
-    def _set_remind_extra(self, key, value):
-        ex = self.app._rem_extras()
-        ex[key] = value
-        self.app.save_cfg()
-
     def _set_dnd(self, key, value):
         invalid = key in ("start", "end") and not self._settings_runtime['_valid_hhmm'](str(value).strip(), "")
         saved = self.app.set_reminder_dnd(key, value)

@@ -600,38 +600,6 @@ class MemoryStore:
         self._block_cache_day = None
         self._block_cache = ""
 
-    def inject_items(self, now=None):
-        """挑出本轮要注入的记忆，按保留率降序。
-
-        - 手动记忆永不衰减，恒为 1.0，排在最前（按 id）
-        - 自动记忆低于 DECAY_THRESHOLD 不注入（但不删除）
-        - 最多 MAX_INJECT 条
-        - kind="mood" 的短期心事单独处理：只在最近 6 小时内、最多 2 条，
-          并且**排在 fact 之后**（避免心事挤掉长期事实、也不刷屏）
-        """
-        try:
-            now = now or time.localtime()
-            cur_ms = self._now_ms(now)
-            scored = []
-            for m in self.sorted_items():
-                if m.get("kind") == self.KIND_MOOD:
-                    continue        # 心事走下面独立通道
-                r = self.retention(m, now)
-                if r < self.DECAY_THRESHOLD:
-                    continue
-                scored.append((r, m))
-            # 保留率降序；同率时手动优先、再按 id 稳定排序
-            scored.sort(key=lambda x: (-x[0],
-                                      0 if x[1].get("source") == "manual" else 1,
-                                      x[1].get("id", 0)))
-            facts = [m for _r, m in scored[:self.MAX_INJECT]]
-            return facts + self._mood_inject_pick(cur_ms, self.MOOD_MAX_INJECT)
-        except Exception as ex:
-            log("[记忆] 计算注入列表失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
-            return [m for m in self.sorted_items()
-                    if m.get("kind") != self.KIND_MOOD]
-
     def _mood_inject_pick(self, cur_ms, limit):
         """近期心事：最近 6 小时内、按时间倒序取前 limit 条。"""
         out = []

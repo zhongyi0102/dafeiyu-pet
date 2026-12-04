@@ -917,13 +917,6 @@ class RuntimeState:
         except Exception:
             return 0.0
 
-    def stats_line(self):
-        """一行摘要，给设置页/日志显示。"""
-        if self.shown <= 0:
-            return "今天还没主动说过话"
-        return "今天说了 %d 次，你点开 %d 次（%.0f%%）" % (
-            self.shown, self.clicked, self.adopt_rate() * 100)
-
     def mark_fire(self, line):
         self.last_fire_ts = time.time()
         self.used += 1
@@ -962,11 +955,6 @@ class RuntimeState:
             self.save()
         except Exception:
             pass
-
-    def reset_desire(self):
-        """清零渴望度（真的开口后调用）。"""
-        self.desire = 0.0
-        self.save()
 
     def effective_fire_prob(self, base_prob):
         """把基础掷骰概率和渴望度合成最终概率。

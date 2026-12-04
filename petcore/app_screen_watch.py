@@ -233,15 +233,3 @@ class ScreenWatchDomain:
             self._screen_watch_save()
 
     # ── 供别处取用 pending ────────────────────────────────────
-    def screen_watch_take_pending(self):
-        """取走被动模式存下的截图（过期返回 None）。
-
-        主动搭话想用「最近那一屏」时可以调它，避免重复截图。
-        """
-        st = getattr(self, "_sw_state", None)
-        if st is None:
-            return None
-        try:
-            return st.take_pending()
-        except Exception:
-            return None

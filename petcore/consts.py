@@ -2628,10 +2628,6 @@ class FrameAnimCache:
             if key[0] == action:
                 self._failed.discard(key)
 
-    def loaded_actions(self):
-        return sorted({k[0] for k in self._cache})
-
-
 _FRAME_CACHE = FrameAnimCache()
 
 

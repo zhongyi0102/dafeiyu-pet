@@ -311,22 +311,3 @@ class DreamDomain:
             return ""
 
     # ---------- 犯困提示 ----------
-
-    def drowsy_hint(self):
-        """条件满足时返回一句犯困提示（给主动搭话用）。空串 = 不困。"""
-        try:
-            if not self.dream_enabled():
-                return ""
-            from petcore import memory_dream as MD
-            mem = getattr(self, "memory", None)
-            if mem is None:
-                return ""
-            last = (self.cfg.get("memory_last_dream") or "").strip()
-            need, reason = MD.should_dream(mem, last)
-            if not need:
-                return ""
-            return ("\n\n【你的状态】%s。你有点困，"
-                    "偶尔可以在对话里自然提一下想睡一会儿，"
-                    "不要每句都说。" % reason)
-        except Exception:
-            return ""

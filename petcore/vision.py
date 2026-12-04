@@ -605,28 +605,6 @@ def pick_auto_models(models, log=None, max_n=2):
     return picked
 
 
-def auto_pick_hint(models):
-    """自动挑选失败时给用户的提示（列出各厂商有哪些非 flash 模型可选）。"""
-    cand = [m for m in (models or []) if m]
-    if not cand:
-        return "服务商没返回可用的模型"
-    parts = []
-    for label, keys in _AUTO_PICK_VENDORS:
-        vs = [m for m in cand if any(k in m.lower() for k in keys)]
-        if vs:
-            parts.append("%s：%s" % (label, ", ".join(vs[:4])))
-    tail = ("（可选：%s）" % "；".join(parts)) if parts else ""
-    return ("没有可自动测试的 flash 模型，请手动选中一个再测试" + tail)
-
-
-def pick_auto_model(models, log=None):
-    """兼容旧调用：只返回第一个自动挑选的模型。"""
-    r = pick_auto_models(models, log=log, max_n=1)
-    if not r:
-        return "", "候选为空"
-    return r[0][0], r[0][1]
-
-
 def verify_model(base, key, model, timeout=None):
     """发一张小图，返回 (可用?, 说明)。200 才算可用。"""
     from petcore.consts import VISION_VERIFY_TIMEOUT, vision_join

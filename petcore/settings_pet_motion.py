@@ -325,22 +325,6 @@ class PetMotionSettingsPage:
     def _refresh_frame_stat(self):
         """帧状态行已移除，保留空方法供既有调用点使用。"""
 
-    def _scan_frame_actions(self):
-        """扫描 sprites/anim 下有哪些动作目录。"""
-        out = []
-        try:
-            if self._settings_runtime['os'].path.isdir(self._settings_runtime['FRAME_ANIM_DIR']):
-                for name in sorted(self._settings_runtime['os'].listdir(self._settings_runtime['FRAME_ANIM_DIR'])):
-                    p2 = self._settings_runtime['os'].path.join(self._settings_runtime['FRAME_ANIM_DIR'], name)
-                    if not self._settings_runtime['os'].path.isdir(p2):
-                        continue
-                    if any(self._settings_runtime['os'].path.splitext(f)[1].lower() in self._settings_runtime['FRAME_ANIM_EXTS']
-                           for f in self._settings_runtime['os'].listdir(p2)):
-                        out.append(name)
-        except Exception:
-            pass
-        return out
-
     def _set_anim_rate(self, rate):
         if not self._save_settings({"anim_rate": float(rate)}):
             return False

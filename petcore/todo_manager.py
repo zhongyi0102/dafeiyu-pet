@@ -131,9 +131,6 @@ class TodoDateEdit(QPushButton):
     def date(self):
         return self._day
 
-    def calendarWidget(self):
-        return self.calendar
-
     def setDate(self, day):
         if not day.isValid() or day.year() < 1900:
             return

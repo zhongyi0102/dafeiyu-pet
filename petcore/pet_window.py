@@ -624,27 +624,6 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         self._cam_ref_cache[key] = ref
         return ref
 
-    def _camera_offset(self, action, frames):
-        """当前帧脚底相对基准的像素偏移（正 = 需要往下挪）。"""
-        if not getattr(self, "_camera_fix", True):
-            return 0.0
-        try:
-            ref = self._camera_ref(action, frames)
-            if ref is None:
-                return 0.0
-            pm = self._current_frame_pix()
-            if pm is None or pm.isNull():
-                return 0.0
-            bottom, _top = self._frame_alpha_bounds(pm)
-            off = ref - bottom          # 当前脚底比基准高多少，就往下挪多少
-            return max(-80.0, min(80.0, off))
-        except Exception:
-            return 0.0
-
-    def _camera_scale(self, action, frames):
-        """保留接口：镜头补偿现在只做平移，缩放恒为 1。"""
-        return 1.0
-
     def _start_frame_anim(self, action, start_index=0, transition=True):
         """开始播放某动作的帧序列（返回是否成功）。
 

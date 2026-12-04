@@ -317,25 +317,3 @@ class PartnerSettingsPage:
                          % (type(ex).__name__, ex), R['logging'].WARNING)
             except Exception:
                 pass
-
-    def _pt_reload(self):
-        """设置窗口刷新时重新载入。"""
-        try:
-            from petcore import partner as PT
-            p = PT.normalize(self.app.cfg.get("partner") or {})
-            self._pt_name.setText(p["identity"].get("name", ""))
-            self._pt_nature.setText(p["identity"].get("nature", ""))
-            self._pt_oneliner.setText(p["identity"].get("one_liner", ""))
-            self._pt_personality.setPlainText(p["personality"])
-            self._pt_bottom.setPlainText("\n".join(p["bottom_lines"]))
-            self._pt_speech.setPlainText(p["speech"])
-            self._pt_rules.setPlainText(p["rules"])
-            self._pt_dos.setPlainText("\n".join(p["dos"]))
-            self._pt_donts.setPlainText("\n".join(p["donts"]))
-            self._pt_examples.setPlainText("\n".join(p["examples"]))
-            self._pt_profile.setPlainText(p["user_profile"])
-            self._pt_self.setPlainText(p["self_model"])
-            self._pt_refresh_stats()
-            self._pt_refresh_self_status()
-        except Exception:
-            pass
