@@ -105,6 +105,30 @@ def _split(audio, sr, chunk_sec):
     return spans
 
 
+def _find_index(model_path):
+    """按命名约定找模型配套的 FAISS 索引。
+
+    查找顺序：
+      1. <模型目录>/indices/<模型名>*.index
+      2. <模型目录>/indices/*<模型stem>*.index
+      3. <模型目录>/<模型名>*.index
+    找不到返回空串（不影响转换，只是相似度略低）。
+    """
+    import glob
+    stem = os.path.splitext(os.path.basename(model_path))[0]
+    mdir = os.path.dirname(os.path.abspath(model_path))
+    cands = []
+    for pat in (os.path.join(mdir, "indices", stem + "*.index"),
+                os.path.join(mdir, "indices", "*" + stem + "*.index"),
+                os.path.join(mdir, stem + "*.index")):
+        cands.extend(glob.glob(pat))
+    if not cands:
+        return ""
+    # 多个时取体积最大的（通常是完整索引）
+    cands.sort(key=lambda p: os.path.getsize(p), reverse=True)
+    return cands[0]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input", help="输入音频文件")
@@ -117,6 +141,10 @@ def main():
     ap.add_argument("--protect", type=float, default=0.33)
     ap.add_argument("--chunk", type=float, default=DEFAULT_CHUNK_SEC,
                     help="分段秒数（默认 %d；设 0 表示不分段）" % DEFAULT_CHUNK_SEC)
+    ap.add_argument("--index", default="",
+                    help="FAISS 特征索引路径（默认自动按模型名找）")
+    ap.add_argument("--index-rate", type=float, default=0.75,
+                    help="索引混合比例 0-1（默认 0.75，越高越像训练集音色）")
     args = ap.parse_args()
 
     if not os.path.exists(args.input):
@@ -172,6 +200,17 @@ def main():
         % (model_name, os.environ["weight_root"]))
     vc.get_vc(model_name)
 
+    # ---- 特征索引（FAISS）----
+    # 有索引时相似度明显更高。命名约定：<模型名去扩展>*.index
+    # 放在 <模型目录>/indices/ 下。
+    index_path = args.index or ""
+    if not index_path:
+        index_path = _find_index(MODEL_PATH)
+    if index_path:
+        log("特征索引: %s" % os.path.basename(index_path))
+    else:
+        log("未找到特征索引（音色相似度会略低）")
+
     # 逐段转换
     import gc
     import tempfile
@@ -186,7 +225,7 @@ def main():
         try:
             status, result = vc.vc_single(
                 args.speaker, seg_path, args.pitch, args.f0_method,
-                "", 0.0, 0, args.rms_mix, args.protect)
+                index_path, args.index_rate, 0, args.rms_mix, args.protect)
         except Exception as ex:
             log("第 %d/%d 段异常: %s: %s"
                 % (idx + 1, len(spans), type(ex).__name__, ex))

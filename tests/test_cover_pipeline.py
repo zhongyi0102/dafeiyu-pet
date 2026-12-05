@@ -160,6 +160,58 @@ class TestRvcChunking:
 
 
 # ============================================================
+# 音色模型与特征索引
+# ============================================================
+
+class TestRvcModel:
+    """翻唱默认用 lisy.pth（李诗雅 RVC v2/40k）。"""
+
+    def test_有模型选择函数(self):
+        src = _src(os.path.join(BASE, "cover.py"))
+        assert "_rvc_model_path" in src, "cover.py 没有模型选择函数"
+
+    def test_默认优先lisy(self):
+        src = _src(os.path.join(BASE, "cover.py"))
+        assert "lisy.pth" in src, "默认音色不是 lisy"
+
+    def test_支持环境变量覆盖(self):
+        src = _src(os.path.join(BASE, "cover.py"))
+        assert "RVC_MODEL" in src, "不支持 RVC_MODEL 覆盖"
+
+    def test_传模型给子进程(self):
+        src = _src(os.path.join(BASE, "cover.py"))
+        assert 'env["RVC_MODEL"]' in src, "没把模型传给 RVC 子进程"
+
+    def test_模型不存在时明确报错(self):
+        src = _src(os.path.join(BASE, "cover.py"))
+        assert "找不到 RVC 音色模型" in src
+
+
+class TestRvcIndex:
+    """FAISS 特征索引能明显提升音色相似度，要自动用上。"""
+
+    def test_有索引查找函数(self):
+        src = _src(RVC_CLI)
+        assert "_find_index" in src, "没有索引自动查找"
+
+    def test_支持手动指定索引(self):
+        src = _src(RVC_CLI)
+        assert '"--index"' in src or "'--index'" in src, "没有 --index 参数"
+
+    def test_支持索引混合比例(self):
+        src = _src(RVC_CLI)
+        assert "index_rate" in src, "没有 index_rate 参数"
+
+    def test_索引路径传给vc_single(self):
+        """原来传的是空串，等于不用索引。"""
+        src = _src(RVC_CLI)
+        assert "index_path" in src, "索引路径没传给 vc_single"
+        # 不能写死成空串
+        assert 'args.f0_method,\n                "",' not in src, (
+            "index 仍写死为空串，索引不会生效")
+
+
+# ============================================================
 # 链路衔接
 # ============================================================
 

@@ -266,6 +266,24 @@ def _separate(mp3_path, out_dir):
     return vocals, inst, ""
 
 
+def _rvc_model_path():
+    """翻唱用的 RVC 音色模型。
+
+    默认 lisy.pth（李诗雅，2026-12 在 Colab T4 上训完的 v2/40k 权重）。
+    换音色只要放一个新的 .pth 到 models/rvc/ 并改这里或设 RVC_MODEL 环境变量。
+    """
+    env = os.environ.get("RVC_MODEL")
+    if env and os.path.isfile(env):
+        return env
+    base = os.path.dirname(os.path.abspath(__file__))
+    mdir = os.path.join(base, "voice-server", "models", "rvc")
+    for name in ("lisy.pth", "qingqiu.pth", "xiaoxiao.pth"):
+        p = os.path.join(mdir, name)
+        if os.path.isfile(p):
+            return p
+    return ""
+
+
 def _convert(vocals, out_path):
     """RVC 换音色。"""
     okpy, pyerr = _check_python()
@@ -276,12 +294,18 @@ def _convert(vocals, out_path):
         msg = "找不到 RVC 转换脚本: %s" % script
         log("[翻唱] %s" % msg, logging.ERROR)
         return msg
+    model = _rvc_model_path()
+    if not model:
+        return "找不到 RVC 音色模型（models/rvc/*.pth）"
     try:
+        env = _child_env()
+        env["RVC_MODEL"] = model
+        log("[翻唱] 换音色模型: %s" % os.path.basename(model))
         r = subprocess.run(
             [_python(), "-u", script, vocals, out_path,
              "--protect", "0.5"],
             capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=COVER_MIX, env=_child_env(),
+            errors="replace", timeout=COVER_MIX, env=env,
             creationflags=subprocess.CREATE_NO_WINDOW)
     except Exception as ex:
         log("[翻唱] 换音色子进程异常: %s: %s"
