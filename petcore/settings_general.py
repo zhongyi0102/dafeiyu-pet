@@ -6,6 +6,8 @@
 
 from petcore import ui_style
 
+import time
+
 
 class GeneralSettingsPage:
 
@@ -230,15 +232,28 @@ class GeneralSettingsPage:
                 % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
 
     def _auto_locate_city(self):
-        """自动定位：按出口 IP 定位城市并保存（后台线程，不卡界面）。"""
+        """自动定位：按出口 IP 定位城市并保存。
+
+        启动时已后台定位过一次（见 PetApp._init_services）——缓存
+        1 小时内点击**秒回**；过期或没有才现场定位（后台线程，不卡界面）。
+        """
         R = self._settings_runtime
         try:
             from petcore.geo_locate import locate_city
-            self._city_state_lab.setText("定位中…")
         except Exception as ex:
             self._settings_runtime['log']("[设置] 定位模块加载失败: %s: %s"
                 % (type(ex).__name__, ex), R['logging'].WARNING)
             return
+        # 缓存新鲜（1 小时内）→ 秒回
+        try:
+            _cache = getattr(self.app, "_located_city", None)
+            if (_cache and _cache.get("city")
+                    and time.time() - float(_cache.get("ts") or 0) < 3600):
+                self._on_locate_done(_cache["city"])
+                return
+        except Exception:
+            pass
+        self._city_state_lab.setText("定位中…")
 
         def work():
             city = locate_city()

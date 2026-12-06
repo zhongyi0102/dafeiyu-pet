@@ -19,7 +19,7 @@ import requests
 _log = logging.getLogger(__name__)
 
 GEO_URL = "http://ip-api.com/json/"
-GEO_TIMEOUT = (3, 6)          # (连接, 读取) 秒
+GEO_TIMEOUT = (2, 4)          # (连接, 读取) 秒——跨区出口慢就快速失败，别让用户干等
 
 
 def locate_city(url=GEO_URL, timeout=GEO_TIMEOUT, get=None):

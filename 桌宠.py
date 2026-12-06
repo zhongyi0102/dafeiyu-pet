@@ -435,6 +435,21 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         self._balance_coordinator = BalanceCoordinator(
             self, lambda *args, **kwargs: BalanceWorker(*args, **kwargs))
         self._voice_coordinator = VoiceCoordinator(self, lambda: VOICE, APP_DIR)
+        # 后台静默定位一次城市：设置页「自动定位」点击时秒回（跨区出口
+        # 实测要 2-6 秒，点击才等就太慢）。定位失败不影响任何功能。
+        self._located_city = None
+        try:
+            from petcore.geo_locate import locate_city
+            def _bg_locate():
+                try:
+                    city = locate_city()
+                    if city:
+                        self._located_city = {"city": city, "ts": time.time()}
+                except Exception:
+                    pass
+            threading.Thread(target=_bg_locate, daemon=True).start()
+        except Exception:
+            pass
 
     def _init_state_domains(self):
         """旧信号转成分领域只读快照。"""
