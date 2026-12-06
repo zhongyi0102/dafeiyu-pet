@@ -36,15 +36,20 @@ import re
 _log = logging.getLogger(__name__)
 
 # ── 字数预算 ────────────────────────────────────────────────────
-BUDGET_IDENTITY = 200        # 身份
-BUDGET_PERSONALITY = 300     # 性格（宪法层）
-BUDGET_BOTTOM_LINES = 200    # 底线
-BUDGET_SPEECH = 300          # 说话方式
-BUDGET_RULES = 300           # 拟人化规则
-BUDGET_DOS_DONTS = 400       # 要/不要对照
-BUDGET_EXAMPLES = 400        # 示例对话
-BUDGET_USER_PROFILE = 300    # 主人画像
-BUDGET_SELF_MODEL = 200      # 自我认知
+# 2026-12 用户要求「无上限」：预算上限取消，normalize 不再截断文本。
+# 下列常量为历史预算（合计 2600 字）留档备查；把 BUDGET_UNLIMITED
+# 改回 False 即可恢复截断。
+BUDGET_UNLIMITED = True
+
+BUDGET_IDENTITY = 200        # 身份（历史）
+BUDGET_PERSONALITY = 300     # 性格（宪法层，历史）
+BUDGET_BOTTOM_LINES = 200    # 底线（历史）
+BUDGET_SPEECH = 300          # 说话方式（历史）
+BUDGET_RULES = 300           # 拟人化规则（历史）
+BUDGET_DOS_DONTS = 400       # 要/不要对照（历史）
+BUDGET_EXAMPLES = 400        # 示例对话（历史）
+BUDGET_USER_PROFILE = 300    # 主人画像（历史）
+BUDGET_SELF_MODEL = 200      # 自我认知（历史）
 
 BUDGET_TOTAL = (BUDGET_IDENTITY + BUDGET_PERSONALITY + BUDGET_BOTTOM_LINES
                 + BUDGET_SPEECH + BUDGET_RULES + BUDGET_DOS_DONTS
@@ -76,9 +81,9 @@ def _as_str(v, default=""):
 
 
 def _clip(text, limit):
-    """按字数截断（超了加省略号）。"""
+    """按字数截断（超了加省略号）；预算取消后原样返回。"""
     s = _as_str(text)
-    if len(s) <= limit:
+    if BUDGET_UNLIMITED or len(s) <= limit:
         return s
     return s[: max(0, limit - 1)] + "…"
 
@@ -418,7 +423,7 @@ def stats(partner):
         "user_profile": len(p["user_profile"]),
         "self_model": len(p["self_model"]),
         "total": len(render(p)),
-        "budget_total": BUDGET_TOTAL,
+        "budget_total": None if BUDGET_UNLIMITED else BUDGET_TOTAL,
     }
 
 

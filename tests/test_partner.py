@@ -82,9 +82,10 @@ class TestNormalize:
         assert "不修改" in joined or len(p["bottom_lines"]) >= 2, (
             "元约束丢了：%r" % p["bottom_lines"])
 
-    def test_超长文本被截断(self):
+    def test_超长文本不被截断(self):
+        """预算取消后（2026-12 用户要求无上限），超长文本原样保留。"""
         p = PT.normalize({"personality": "很" * 5000})
-        assert len(p["personality"]) <= PT.BUDGET_PERSONALITY
+        assert len(p["personality"]) == 5000
 
     def test_列表数量有上限(self):
         p = PT.normalize({"bottom_lines": ["第%d条" % i for i in range(100)]})

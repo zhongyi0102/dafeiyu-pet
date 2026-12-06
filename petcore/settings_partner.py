@@ -244,17 +244,21 @@ class PartnerSettingsPage:
                 pass
 
     def _pt_refresh_stats(self):
-        """刷新字数统计。"""
+        """刷新字数统计（预算取消后显示「无上限」）。"""
         try:
             from petcore import partner as PT
             s = PT.stats(self._pt_collect())
-            self._pt_stats.setText(
-                "身份 %d · 性格 %d · 底线 %d · 说话 %d · 规则 %d · "
-                "要/不要 %d · 示例 %d · 画像 %d · 自省 %d　｜　合计 %d / 预算 %d 字"
-                % (s["identity"], s["personality"], s["bottom_lines"],
-                   s["speech"], s["rules"], s["dos_donts"], s["examples"],
-                   s["user_profile"], s["self_model"],
-                   s["total"], s["budget_total"]))
+            head = ("身份 %d · 性格 %d · 底线 %d · 说话 %d · 规则 %d · "
+                    "要/不要 %d · 示例 %d · 画像 %d · 自省 %d　｜　")
+            vals = (s["identity"], s["personality"], s["bottom_lines"],
+                    s["speech"], s["rules"], s["dos_donts"], s["examples"],
+                    s["user_profile"], s["self_model"])
+            if s["budget_total"] is None:
+                self._pt_stats.setText(head + "合计 %d 字（无上限）"
+                                       % (vals + (s["total"],)))
+            else:
+                self._pt_stats.setText(head + "合计 %d / 预算 %d 字"
+                                       % (vals + (s["total"], s["budget_total"])))
         except Exception:
             pass
 
