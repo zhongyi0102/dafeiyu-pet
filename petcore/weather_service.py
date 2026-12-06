@@ -145,6 +145,7 @@ class WeatherService(QObject):
         self._failed = set()
         self._pending = {}
         self._closed = False
+        self._last_block = {}          # 同步刷新失败冷却：{city: monotonic}
         self.result.connect(self._on_result)
         try:
             if os.path.getsize(self.path) > MAX_BYTES:
@@ -231,6 +232,50 @@ class WeatherService(QObject):
         except Exception:
             self._on_result(city, None, "天气查询未能启动")
         return True
+
+    def refresh_blocking(self, city, timeout=4.0):
+        """同步刷新一次（短超时）：聊天前「她先看一眼天气」用。
+
+        与 request() 的区别：本方法**阻塞调用方**直到拿到结果或超时，
+        供聊天组装消息时调用（打字动画已经在放，1-3 秒的等待藏得住）。
+        成功：更新缓存、落盘、发 changed（灵动岛/状态同步），返回快照。
+        失败：返回 None，**绝不抛异常**——天气拿不到不能阻塞聊天；
+        且失败后 30 分钟内不再重试（网络断了时每轮都等 4 秒不可接受）。
+        """
+        try:
+            city = str(city or "").strip()
+            if self._closed or self.test_mode or not city or len(city) > 80:
+                return None
+            # 失败冷却：30 分钟内试过且没拿到就不再试
+            _last = self._last_block.get(city)
+            if _last is not None and time.monotonic() - _last < 1800:
+                return None
+            self._last_block[city] = time.monotonic()
+            with requests.get("https://wttr.in/" + quote(city, safe=""),
+                              params={"format": "j1"},
+                              timeout=(3, timeout),
+                              headers={"User-Agent": "Mozilla/5.0"}) as response:
+                response.raise_for_status()
+                value = parse_weather(city, response.json())
+            snapshot = validate_snapshot(value, city)
+            self.cache[city] = snapshot
+            self.cache = dict(sorted(self.cache.items(),
+                                    key=lambda item: item[1]["fetched_at"],
+                                    reverse=True)[:5])
+            json_store.save(self.path, self.cache)
+            self._failed.discard(city)
+            self._last_block[city] = time.monotonic()
+            try:
+                self.changed.emit()
+            except Exception:
+                pass
+            return snapshot
+        except Exception as problem:
+            try:
+                log("[天气] 聊天前刷新失败：%s" % mask_secrets(str(problem)))
+            except Exception:
+                pass
+            return None
 
     def _on_result(self, city, snapshot, error):
         if self._closed:

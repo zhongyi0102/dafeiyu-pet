@@ -4,6 +4,8 @@
 原模块全局通过宿主引用读取，保留主题更新与测试替换入口；不反向导入宿主。
 """
 
+import time
+
 
 class ChatRequestDomain:
 
@@ -297,6 +299,26 @@ class ChatRequestDomain:
             if _state is not None:
                 _w = _state.data("weather") or {}
                 _weather = _w.get("snapshot")
+            # 缓存过期/缺失时，她自己先去刷新一眼（打字动画在放，
+            # 1-3 秒的等待藏得住）；失败就当没有天气，不阻塞聊天。
+            # 注意：self.pet 是 PetApp（全局控制器），state 直接挂在它上面。
+            try:
+                _ci = (self.pet.cfg.get("context_inject") or {})
+                if _ci.get("dynamic_env"):
+                    _svc = getattr(self.pet, "_weather_service", None)
+                    _city = str(self.pet.cfg.get("city") or "").strip()
+                    _stale = True
+                    if _weather is not None:
+                        try:
+                            _age = time.time() - float(
+                                _weather.get("fetched_at") or 0)
+                            _stale = not (0 <= _age < 21600)
+                        except Exception:
+                            _stale = True
+                    if _stale and _svc is not None and _city:
+                        _weather = _svc.refresh_blocking(_city) or _weather
+            except Exception:
+                pass
             _dyn = dynamic_env_text(self.pet.cfg, weather=_weather)
             if _dyn:
                 msgs.append({"role": "user", "content": _dyn})

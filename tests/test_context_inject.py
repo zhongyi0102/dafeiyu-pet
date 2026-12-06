@@ -121,6 +121,46 @@ class TestDynamicEnv:
 
 
 # ============================================================
+# 聊天前自动刷新（refresh_blocking）
+# ============================================================
+
+class TestRefreshBlocking:
+    def _svc(self, tmp_path, test_mode=False):
+        from petcore.weather_service import WeatherService
+        return WeatherService(str(tmp_path), test_mode=test_mode)
+
+    def test_测试模式不联网(self, tmp_path):
+        svc = self._svc(tmp_path, test_mode=True)
+        assert svc.refresh_blocking("重庆") is None
+
+    def test_失败后30分钟冷却(self, tmp_path, monkeypatch):
+        """网络失败后不每轮都干等：30 分钟内不再重试。"""
+        svc = self._svc(tmp_path)
+        calls = []
+
+        def _boom(*a, **k):
+            calls.append(1)
+            raise RuntimeError("network down")
+
+        monkeypatch.setattr("petcore.weather_service.requests.get", _boom)
+        assert svc.refresh_blocking("重庆") is None
+        assert len(calls) == 1
+        # 冷却期内第二次调用不再碰网络
+        assert svc.refresh_blocking("重庆") is None
+        assert len(calls) == 1, "冷却期内不应再次请求网络"
+
+    def test_成功也记录冷却起点(self, tmp_path, monkeypatch):
+        """成功后 _last_block 更新（下次过期判断从新的算）。"""
+        svc = self._svc(tmp_path)
+        svc._last_block["重庆"] = 0.0     # 很久以前
+        monkeypatch.setattr(
+            "petcore.weather_service.requests.get",
+            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
+        svc.refresh_blocking("重庆")
+        assert svc._last_block["重庆"] > 0
+
+
+# ============================================================
 # build_system_prompt 集成
 # ============================================================
 
