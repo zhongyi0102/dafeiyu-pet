@@ -210,7 +210,7 @@ class VisionSettingsPage:
 
     def _build_vision_save_toggles(self):
         """高级设置底部：是否把描述/截图写进聊天记录。"""
-        # ── 保存到聊天记录（小标题，让这两个复选框有归属）──
+        # ── 保存到聊天记录（小标题，让这组复选框有归属）──
         _save_title = self._settings_runtime['QLabel']("保存到聊天记录")
         _save_title.setStyleSheet(
             "color:#2f3542;font-size:11px;font-weight:bold;margin-top:6px;")
@@ -218,6 +218,17 @@ class VisionSettingsPage:
             self._advanced_section.body_add(_save_title)
         except Exception:
             pass
+
+        # 总闸（来自「上下文与感知」页，2026-12 移来这里与子开关同组）：
+        # 关闭时整个组失效——看屏回复只在气泡显示一次
+        self._check(
+            self._advanced_section.body_layout,
+            "看屏回复写回聊天历史（总开关）",
+            bool((self.app.cfg.get("context_inject") or {}).get(
+                "lookback_write", True)),
+            lambda on: self._set_lookback_write(bool(on)),
+            "总开关：关闭时看屏回复只在气泡显示一次，不写聊天记录，\n"
+            "下面两个开关随之失效。")
 
         # 保存屏幕描述到聊天记录（默认关闭）
         self._vision_save_desc = self._check(
@@ -829,6 +840,17 @@ class VisionSettingsPage:
                 % (__name__, "_style_from_widget", type(ex).__name__, ex),
                 self._settings_runtime['logging'].WARNING)
         return self._vision_style_value()
+
+    def _set_lookback_write(self, on):
+        """总闸：看屏回复写回聊天历史（context_inject.lookback_write）。"""
+        try:
+            cur = self.app.cfg.get("context_inject")
+            if not isinstance(cur, dict):
+                cur = {}
+            cur["lookback_write"] = bool(on)
+            return self._save_settings({"context_inject": cur})
+        except Exception:
+            return False
 
     def _set_vision_save_desc(self, on):
         """保存「是否把屏幕描述写进聊天记录」。"""

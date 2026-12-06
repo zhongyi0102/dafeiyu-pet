@@ -6,7 +6,8 @@
   ① 静态环境注入：城市、生日当天提示 → 进 system（改设置才变，缓存安全）
   ② 动态环境注入：当前时间、城市、天气 → 每轮追加在对话末尾（不进 system）
   ③ 功能规则文案：覆盖 PERSONA_FUNC_RULES（留空用代码默认）
-  ④ 看屏回复回写：看屏生成的回复写回聊天历史（关了只显示气泡）
+
+看屏回复回写开关已移到「视觉」页的「保存到聊天记录」组（总闸 + 子开关同页）。
 
 mixin 到 SettingsWindow，页面键 "context"。
 """
@@ -25,7 +26,6 @@ class ContextSettingsPage:
         self._build_ctx_static(lay)
         self._build_ctx_dynamic(lay)
         self._build_ctx_rules(lay)
-        self._build_ctx_lookback(lay)
 
     # ── 读取 / 保存 ─────────────────────────────────────────────
 
@@ -139,14 +139,3 @@ class ContextSettingsPage:
             return self._ctx_save({"func_rules": text})
         except Exception:
             return False
-
-    # ── ④ 看屏回写 ──────────────────────────────────────────────
-
-    def _build_ctx_lookback(self, lay):
-        """④ 看屏回复写回聊天历史。"""
-        self._ctx_checkbox(
-            lay, "看屏回复写回聊天历史",
-            "开启时，她看完屏幕说的那句话会写进聊天记录，\n"
-            "下一轮你能接着聊（她不记得自己刚说过什么就是这里关了）。\n"
-            "关闭时看屏回复只在气泡显示一次。",
-            "lookback_write", True)
