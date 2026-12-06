@@ -289,18 +289,24 @@ class ChatRequestDomain:
         # 动态环境块（时间/城市/天气）：追加在历史**末尾**——
         # 每轮都变，绝不能进 system（会冲掉整个前缀缓存）。
         # 学 synergy late-user-context 布局：稳定前缀不动，易变内容殿后。
+        # 注意：self.pet 是 PetApp（全局控制器），state 直接挂在它上面。
         try:
             from petcore.context_env import dynamic_env_text
             _weather = None
-            _app = getattr(self.pet, "app", None)
-            if _app is not None:
-                _w = _app.state.data("weather") or {}
+            _state = getattr(self.pet, "state", None)
+            if _state is not None:
+                _w = _state.data("weather") or {}
                 _weather = _w.get("snapshot")
             _dyn = dynamic_env_text(self.pet.cfg, weather=_weather)
             if _dyn:
                 msgs.append({"role": "user", "content": _dyn})
-        except Exception:
-            pass
+        except Exception as ex:
+            try:
+                self._chat_runtime['log'](
+                    "[环境] 动态块注入失败: %s: %s" % (type(ex).__name__, ex),
+                    self._chat_runtime['logging'].WARNING)
+            except Exception:
+                pass
         return msgs
 
     def _on_summary_done(self, text, cut):

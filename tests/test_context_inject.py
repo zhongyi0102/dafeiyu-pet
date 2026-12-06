@@ -10,6 +10,7 @@ cfg 参数（静态块 / 规则覆盖）。
   3. 动态块开关与内容（时间 / 天气），以及它**不进** system
 """
 import datetime
+import time
 
 import pytest
 
@@ -93,11 +94,22 @@ class TestDynamicEnv:
 
     def test_天气摘要注入(self):
         cfg = {"context_inject": {"dynamic_env": True}, "city": "重庆"}
-        weather = {"city": "重庆", "temperature": 12.5, "description": "晴"}
+        weather = {"city": "重庆", "temperature": 12.5,
+                   "description": "晴", "fetched_at": time.time()}
         txt = CE.dynamic_env_text(cfg, now=datetime.datetime(2026, 12, 6, 9, 0),
                                   weather=weather)
         assert "12.5°" in txt
         assert "晴" in txt
+
+    def test_过期天气不注入(self):
+        """超过 6 小时的缓存视为不可用——注旧数据不如明说没有。"""
+        cfg = {"context_inject": {"dynamic_env": True}, "city": "重庆"}
+        stale = {"city": "重庆", "temperature": 16.0,
+                 "description": "毛毛雨", "fetched_at": time.time() - 86400}
+        txt = CE.dynamic_env_text(cfg, now=datetime.datetime(2026, 12, 6, 9, 0),
+                                  weather=stale)
+        assert "16°" not in txt
+        assert "未接入实时天气数据" in txt
 
     def test_无天气无城市也给时间(self):
         cfg = {"context_inject": {"dynamic_env": True}}

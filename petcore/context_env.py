@@ -18,6 +18,7 @@
 
 import datetime
 import logging
+import time
 
 _log = logging.getLogger(__name__)
 
@@ -88,7 +89,16 @@ def dynamic_env_text(cfg, now=None, weather=None):
         now = now or datetime.datetime.now()
         bits = ["当前时间：%s" % now.strftime("%Y-%m-%d %H:%M %A")]
         city = str((cfg or {}).get("city") or "").strip()
+        # 天气新鲜度：超过 6 小时的缓存视为不可用（wttr.in 缓存过期后
+        # 温度/描述都不准，注旧数据不如明说没有）
+        _fresh = False
         if weather:
+            try:
+                _age = time.time() - float(weather.get("fetched_at") or 0)
+                _fresh = 0 <= _age < 21600
+            except Exception:
+                _fresh = False
+        if _fresh:
             try:
                 temp = weather.get("temperature")
                 desc = weather.get("description") or ""
