@@ -275,6 +275,107 @@ def split_for_sending(text, max_parts=SPLIT_MAX_PARTS,
     return out if len(out) > 1 else [(s, 0)]
 
 
+# ── TTS 前置净化 ────────────────────────────────────────────────
+# 借鉴 Open-LLM-VTuber（15k stars）的 tts_preprocessor 思路：
+# 只影响「念出来的音频」，不影响气泡显示、聊天历史、模型记忆。
+#
+# 为什么要单独一层：`*叹气*`、`（微笑）`、`**粗体**` 这些在文字里
+# 是有意义的表演提示，但直接送进 TTS 会被逐字念出来——"星号叹气星号"。
+#
+# 和 strip_ai_tells 的区别：那个改的是「文风」（去掉客服腔/套话），
+# 这个改的是「可朗读性」（去掉念不出来的符号与动作描写）。
+
+# 星号包裹的动作：*叹气* / **粗体** / ***强调***
+_ASTERISK_RE = re.compile(r"\*{1,}(?:(?!\*).)*?\*{1,}")
+# Markdown 代码块与行内代码（念出来毫无意义）
+_CODEBLOCK_RE = re.compile(r"```.*?```", re.S)
+_INLINE_CODE_RE = re.compile(r"`([^`]*)`")
+# Markdown 标题 / 引用 / 列表符号（保留正文）
+_MD_HEAD_RE = re.compile(r"^\s{0,3}#{1,6}\s*", re.M)
+_MD_QUOTE_RE = re.compile(r"^\s{0,3}>\s?", re.M)
+_MD_LIST_RE = re.compile(r"^\s{0,3}[-*+]\s+", re.M)
+# 链接与图片：只留文字
+_MD_LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+# emoji / 特殊符号（TTS 会念"笑脸"或直接报错）
+_EMOJI_RE = re.compile(
+    "[" "\U0001F300-\U0001FAFF" "\U00002600-\U000027BF"
+    "\U0001F1E0-\U0001F1FF" "\uFE0F" "\u200D" "]+")
+
+# 需要整段丢弃的括号对（动作描写/旁白）
+_BRACKET_PAIRS = (("[", "]"), ("(", ")"), ("<", ">"),
+                  ("【", "】"), ("（", "）"), ("《", "》"))
+
+
+def _drop_nested(text, left, right):
+    """去掉 left/right 包裹的内容，支持嵌套。
+
+    用深度计数而不是正则——正则处理不了 `（她笑了（很开心））` 这种嵌套。
+    """
+    if not text:
+        return text
+    out = []
+    depth = 0
+    for ch in text:
+        if ch == left:
+            depth += 1
+        elif ch == right:
+            if depth > 0:
+                depth -= 1
+        else:
+            if depth == 0:
+                out.append(ch)
+    return "".join(out)
+
+
+def tts_clean(text, drop_brackets=True, drop_asterisks=True,
+              drop_markdown=True, drop_emoji=True):
+    """把一段回复净化成「适合朗读」的纯文本。
+
+    只给 TTS 用：调用方拿净化结果去合成音频，气泡/历史仍用原文。
+
+    返回净化后的文本。全被清空时返回空串，调用方应回退到原文
+    （否则会出现「没声音」的怪现象）。
+    """
+    s = _as_str(text)
+    if not s:
+        return ""
+
+    if drop_markdown:
+        s = _CODEBLOCK_RE.sub("", s)
+        s = _INLINE_CODE_RE.sub(r"\1", s)     # 行内代码留内容
+        s = _MD_LINK_RE.sub(r"\1", s)         # 链接留文字
+        s = _MD_HEAD_RE.sub("", s)
+        s = _MD_QUOTE_RE.sub("", s)
+        s = _MD_LIST_RE.sub("", s)
+
+    if drop_asterisks:
+        s = _ASTERISK_RE.sub("", s)
+
+    if drop_brackets:
+        for left, right in _BRACKET_PAIRS:
+            s = _drop_nested(s, left, right)
+
+    if drop_emoji:
+        s = _EMOJI_RE.sub("", s)
+
+    # 收尾：合并空白、去掉因删除留下的孤立标点
+    s = re.sub(r"[ \t]{2,}", " ", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    s = re.sub(r"^[\s，,。.、；;：:]+", "", s)
+    s = re.sub(r"[\s]+$", "", s)
+    # 删除后可能出现「，，」「。。」这类连标点
+    s = re.sub(r"([，,。.、；;：:])\1+", r"\1", s)
+    return s.strip()
+
+
+def tts_clean_or_raw(text):
+    """净化后如果空了，回退原文（保证一定有东西可念）。"""
+    cleaned = tts_clean(text)
+    if cleaned:
+        return cleaned
+    return _as_str(text).strip()
+
+
 # ── 一站式处理 ──────────────────────────────────────────────────
 
 def polish(text, do_strip_tells=True, do_fillers=True):

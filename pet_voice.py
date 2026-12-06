@@ -22,7 +22,7 @@ import logging
 import tempfile
 import time
 from petcore.timeouts import PROBE_HTTP, PORT_CHECK, TTS_GPT, TTS_VOX
-from petcore.timeouts import PROC_STOP, PROBE_HTTP_SHORT, TTS_RVC, TTS_GPT
+from petcore.timeouts import PROC_STOP, PROBE_HTTP_SHORT, TTS_RVC
 
 _logger = logging.getLogger("dafeiyu")
 
@@ -890,73 +890,177 @@ def synthesize(cfg, text, emotion=""):
                    timeout=max(120, int(cfg.get("timeout", 120) or 120)))
 
 
-def _stream_and_play(player_obj, cfg, text, emotion=""):
-    """流式合成 + 边收边播。
+class _PcmStreamFeeder:
+    """基于 Qt6 QAudioSink 的无间隙流式 PCM 播放器（零吞字、主线程安全）。
 
-    做法：把收到的 PCM 分块写成递增的 WAV 文件，每凑够一段就让播放器
-    切到最新的完整 WAV 接着播。比等整句合成完再播，首音快 2~4 秒。
-
-    注意：QMediaPlayer 不支持真流式，这里用「分块落盘 + 顺序播放」近似。
-    每块都要重新 setSource，所以块不能太小（否则播放器反复重载反而卡）。
+    HTTP 子线程只往线程安全缓冲区 push(pcm_bytes)，Qt 主线程由 QTimer 每 20ms
+    把可用字节无缝喂给声卡，彻底避免 QMediaPlayer.setSource() 反复打断吞字。
     """
-    import threading
 
-    seg_seconds = 1.2          # 每段攒够 1.2 秒就播
-    sr_ref = [32000]
-    pcm_buf = []
-    total_bytes = [0]
-    played_bytes = [0]
-    lock = threading.Lock()
-    done_flag = threading.Event()
-    err_box = []
+    def __init__(self, sample_rate=32000, volume=80):
+        import threading
+        self._sr = int(sample_rate or 32000)
+        self._volume = max(0, min(100, int(volume))) / 100.0
+        self._lock = threading.Lock()
+        self._buf = bytearray()
+        self._eof = False
+        self._stopped = False
+        self._sink = None
+        self._io = None
+        self._timer = None
 
-    seg_path = os.path.join(tempfile.gettempdir(), "dfy_voice_stream.wav")
+    def start_on_main(self):
+        """在 Qt 主线程初始化 QAudioSink 与泵送定时器。成功返回 True。"""
+        try:
+            from PySide6.QtCore import QTimer
+            from PySide6.QtMultimedia import (
+                QAudioFormat, QAudioSink, QMediaDevices,
+            )
+            fmt = QAudioFormat()
+            fmt.setSampleRate(self._sr)
+            fmt.setChannelCount(1)
+            fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+            dev = QMediaDevices.defaultAudioOutput()
+            if dev is None or dev.isNull():
+                return False
+            self._sink = QAudioSink(dev, fmt)
+            self._sink.setVolume(self._volume)
+            # 预留约 0.5 秒底层缓冲，防止轻微网络抖动卡顿
+            self._sink.setBufferSize(self._sr * 2 // 2)
+            self._io = self._sink.start()
+            if self._io is None:
+                self.stop()
+                return False
+            self._timer = QTimer()
+            self._timer.timeout.connect(self._pump)
+            self._timer.start(20)
+            return True
+        except Exception as ex:
+            log("[语音] QAudioSink 初始化失败，回退整句播放: %s" % ex,
+                logging.WARNING)
+            self.stop()
+            return False
 
-    def flush_segment(force=False):
-        """把缓冲区里攒够的 PCM 写成 WAV 并交给播放器。"""
-        with lock:
-            need = int(sr_ref[0] * seg_seconds) * 2
-            if not pcm_buf:
-                return
-            avail = sum(len(b) for b in pcm_buf)
-            if not force and avail < need:
-                return
-            data = b"".join(pcm_buf)
-            pcm_buf.clear()
-        if not data:
+    def push(self, pcm_bytes):
+        if not pcm_bytes or self._stopped:
+            return
+        with self._lock:
+            self._buf.extend(pcm_bytes)
+
+    def finish(self):
+        with self._lock:
+            self._eof = True
+
+    def _pump(self):
+        if self._stopped or self._sink is None or self._io is None:
             return
         try:
-            wav = pcm_to_wav(data, sr_ref[0])
-            with open(seg_path, "wb") as f:
-                f.write(wav)
-            played_bytes[0] += len(data)
-            player_obj._play_bytes(wav, cfg.get("volume", 80))
+            free = int(self._sink.bytesFree() or 0)
+            chunk = b""
+            with self._lock:
+                if free > 0 and self._buf:
+                    n = min(free, len(self._buf))
+                    n -= (n % 2)   # 保持 16-bit 采样对齐
+                    if n > 0:
+                        chunk = bytes(self._buf[:n])
+                        del self._buf[:n]
+                done = self._eof and not self._buf
+            if chunk:
+                self._io.write(chunk)
+            if done:
+                st = self._sink.state().name
+                if st in ("IdleState", "StoppedState"):
+                    self.stop()
         except Exception as ex:
-            log("[语音] 流式播放段失败: %s" % ex, logging.WARNING)
+            log("[语音] 流式泵送异常: %s" % ex, logging.WARNING)
+            self.stop()
+
+    def stop(self):
+        self._stopped = True
+        with self._lock:
+            self._buf.clear()
+        try:
+            if self._timer is not None:
+                self._timer.stop()
+                self._timer.deleteLater()
+        except Exception:
+            pass
+        try:
+            if self._sink is not None:
+                self._sink.stop()
+                self._sink.deleteLater()
+        except Exception:
+            pass
+        self._timer = None
+        self._sink = None
+        self._io = None
+
+
+def _start_feeder_on_gui(player_obj, sample_rate, volume):
+    """把 _PcmStreamFeeder 切到 Qt 主线程启动。不可用时返回 None。"""
+    try:
+        from PySide6.QtCore import QCoreApplication, QTimer
+        app = QCoreApplication.instance()
+        if app is None:
+            return None
+        feeder = _PcmStreamFeeder(sample_rate=sample_rate, volume=volume)
+        import threading
+        ready = threading.Event()
+        ok_box = [False]
+
+        def _init():
+            player_obj._stop_stream_feeder()
+            ok = feeder.start_on_main()
+            if ok:
+                player_obj._stream_feeder = feeder
+            ok_box[0] = ok
+            ready.set()
+
+        QTimer.singleShot(0, app, _init)
+        # 主线程等子线程把 QAudioSink 建好。PROC_SHORT=2.0 秒，
+        # 超时说明音频后端没起来，回退整句播放。
+        ready.wait(timeout=PROC_SHORT)
+        return feeder if ok_box[0] else None
+    except Exception:
+        return None
+
+
+def _stream_and_play(player_obj, cfg, text, emotion=""):
+    """真流式合成 + 无间隙播放（QAudioSink）；无 Qt 音频后端时自动回退整句播放。"""
+    sr_ref = [32000]
+    feeder_box = [None]
+    tried_sink = [False]
+    total_bytes = [0]
+    volume = cfg.get("volume", 80)
 
     def on_chunk(chunk, sr):
         sr_ref[0] = sr
-        with lock:
-            pcm_buf.append(chunk)
-            total_bytes[0] += len(chunk)
-        flush_segment(force=False)
+        total_bytes[0] += len(chunk)
+        if not tried_sink[0]:
+            tried_sink[0] = True
+            feeder_box[0] = _start_feeder_on_gui(player_obj, sr, volume)
+        if feeder_box[0] is not None:
+            feeder_box[0].push(chunk)
 
     pcm, sr, err = gptsovits_tts_stream(
         cfg.get("gpt_url"), text,
         timeout=max(180, int(cfg.get("timeout", 120) or 120) * 4),
         on_chunk=on_chunk, emotion=emotion)
 
-    if err:
-        # 已经播过一部分就当作成功（不打断），否则记失败
-        if played_bytes[0] == 0:
-            log("[语音] 流式生成失败（静默）：%s" % err)
+    if feeder_box[0] is not None:
+        feeder_box[0].finish()
+        if total_bytes[0] > 0:
+            player_obj._last_ok_ts = time.time()
+            log("[语音] 真流式完成 %d 字节 / %d Hz" % (total_bytes[0], sr_ref[0]))
         return
 
-    # 收尾：把剩下的播掉
-    flush_segment(force=True)
-    if played_bytes[0] > 0:
-        player_obj._last_ok_ts = time.time()
-        log("[语音] 流式完成 %d 字节 / %d Hz" % (total_bytes[0], sr_ref[0]))
+    if err or not pcm:
+        log("[语音] 流式生成失败（静默）：%s" % (err or "空音频"))
+        return
+
+    # 无 QAudioSink 时兜底：整句一次性播放，绝不中途打断吞字
+    player_obj._last_ok_ts = time.time()
+    player_obj._play_bytes(pcm_to_wav(pcm, sr), volume)
 
 
 class VoicePlayer:
@@ -964,8 +1068,18 @@ class VoicePlayer:
     def __init__(self, cfg_getter):
         self._cfg_getter = cfg_getter   # 返回 normalize 后的 voice 配置
         self._player = None
+        self._stream_feeder = None
         self._last_ok_ts = 0.0
         self._cooldown = 3.0            # 两次语音至少隔 3 秒，防止刷屏轰炸
+
+    def _stop_stream_feeder(self):
+        f = getattr(self, "_stream_feeder", None)
+        self._stream_feeder = None
+        if f is not None:
+            try:
+                f.stop()
+            except Exception:
+                pass
 
     # ---- 内部 ----
     @staticmethod
@@ -1147,7 +1261,8 @@ class VoicePlayer:
         return False
 
     def stop(self):
-        """停止播放并复位。"""
+        """停止播放并复位（同时停止流式声卡推送）。"""
+        self._stop_stream_feeder()
         try:
             player = self._ensure_player()
             if not player:

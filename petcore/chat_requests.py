@@ -575,6 +575,21 @@ class ChatRequestDomain:
         voice_reply_mode = prepared["voice_reply_mode"]
 
         if is_sing or voice_reply_mode:
+            # 语音分支也要过去 AI 痕迹：pending 会进历史、气泡（唱/念时）、
+            # 以及被 TTS 念出来。之前只有文字分支调 _done_humanize，
+            # 语音模式（chat_voice_reply=True）下 AI 腔调会原样保留。
+            #
+            # 注意：分条对语音没意义（语音整段合成），所以只取第一条文本，
+            # 保留去标记 + 填充音规整的效果。
+            try:
+                _vparts = self._done_humanize(full)
+                if _vparts:
+                    full = "".join(p[0] for p in _vparts)
+            except Exception as _hz_ex:
+                self._chat_runtime['log'](
+                    "[拟人化] 语音分支处理失败，按原文: %s: %s"
+                    % (type(_hz_ex).__name__, _hz_ex),
+                    self._chat_runtime['logging'].WARNING)
             self._done_voice_branch(full, usage, _turn_user, is_sing,
                                     voice_reply_mode, turn_emotion)
             return

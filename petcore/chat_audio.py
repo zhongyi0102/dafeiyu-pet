@@ -123,14 +123,38 @@ class ChatAudioDomain:
 
         def work():
             path, sec, err = "", 0.0, ""
+            speak_text = self._tts_speak_text(text)
             try:
-                path, sec, err = self.pet.make_voice_file(text, emotion=emotion)
+                path, sec, err = self.pet.make_voice_file(speak_text,
+                                                          emotion=emotion)
             except Exception as ex:
                 err = "%s: %s" % (type(ex).__name__, ex)
             self._voice_ready.emit(path or "", float(sec or 0.0),
                                    err or "", text)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _tts_speak_text(self, text):
+        """TTS 前置净化：只影响念出来的音频，气泡/历史/记忆仍用原文。
+
+        `*叹气*`、`（微笑）`、`**粗体**`、emoji 这些在文字里有意义，
+        但直接送进 TTS 会被逐字念出来（"星号叹气星号"）。
+        净化失败或净化后为空时一律回退原文，保证一定有东西可念。
+        """
+        try:
+            from petcore import humanize as _HZ
+            speak_text = _HZ.tts_clean_or_raw(text)
+            if speak_text != text:
+                self._chat_runtime['log'](
+                    "[语音] TTS 净化: %d字 → %d字"
+                    % (len(text or ""), len(speak_text)))
+            return speak_text
+        except Exception as ex:
+            self._chat_runtime['log'](
+                "[语音] TTS 净化失败，按原文合成: %s: %s"
+                % (type(ex).__name__, ex),
+                self._chat_runtime['logging'].WARNING)
+            return text
 
     def _on_cover_progress(self, msg):
         """翻唱进度（主线程）：更新状态气泡 + 输入框上方提示。"""
