@@ -87,6 +87,11 @@ class GeneralSettingsPage:
         b2.setFixedWidth(_BTN_W)
         b2.clicked.connect(self._open_city_dialog)
         _r2.addWidget(b2)
+        _auto = self._settings_runtime['QPushButton']("自动定位")
+        _auto.setFixedWidth(_BTN_W)
+        _auto.setToolTip("按当前网络出口 IP 自动定位所在城市（ip-api.com）")
+        _auto.clicked.connect(self._auto_locate_city)
+        _r2.addWidget(_auto)
         self._city_state_lab = self._settings_runtime['QLabel']("")
         self._city_state_lab.setStyleSheet(ui_style.HINT)
         _r2.addWidget(self._city_state_lab)
@@ -223,6 +228,54 @@ class GeneralSettingsPage:
         except Exception as ex:
             self._settings_runtime['log']("[设置] 打开城市对话框失败: %s: %s"
                 % (type(ex).__name__, ex), self._settings_runtime['logging'].WARNING)
+
+    def _auto_locate_city(self):
+        """自动定位：按出口 IP 定位城市并保存（后台线程，不卡界面）。"""
+        R = self._settings_runtime
+        try:
+            from petcore.geo_locate import locate_city
+            self._city_state_lab.setText("定位中…")
+        except Exception as ex:
+            self._settings_runtime['log']("[设置] 定位模块加载失败: %s: %s"
+                % (type(ex).__name__, ex), R['logging'].WARNING)
+            return
+
+        def work():
+            city = locate_city()
+            # 回主线程更新（QTimer.singleShot(0) 是本项目 worker→UI 的惯用法）
+            try:
+                R['QTimer'].singleShot(0, lambda: self._on_locate_done(city))
+            except Exception:
+                pass
+
+        try:
+            import threading
+            threading.Thread(target=work, daemon=True).start()
+        except Exception as ex:
+            self._settings_runtime['log']("[设置] 定位线程启动失败: %s: %s"
+                % (type(ex).__name__, ex), R['logging'].WARNING)
+
+    def _on_locate_done(self, city):
+        """定位结果回主线程：保存城市 + 刷新标签 + 顺手拉一次天气。"""
+        R = self._settings_runtime
+        try:
+            if not city:
+                self._city_state_lab.setText("定位失败（网络或接口不可用），可手动输入")
+                return
+            if not self._save_settings({"city": city}):
+                self._city_state_lab.setText("保存失败，原城市仍生效")
+                return
+            self._city_state_lab.setText(city)
+            # 城市变了立刻拉一次天气，聊天注入马上有真数据
+            try:
+                _svc = getattr(self.app, "_weather_service", None)
+                if _svc is not None:
+                    _svc.request(city, lambda _snap, _msg: None)
+            except Exception:
+                pass
+        except Exception as ex:
+            self._settings_runtime['log']("[设置] 定位结果处理失败: %s: %s"
+                % (type(ex).__name__, ex), R['logging'].WARNING)
 
     def _check_update(self):
         """检查 GitHub Releases latest，比较 tag 与 APP_VERSION。"""
