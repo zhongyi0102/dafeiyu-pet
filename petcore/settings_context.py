@@ -7,7 +7,6 @@
   ② 动态环境注入：当前时间、城市、天气 → 每轮追加在对话末尾（不进 system）
   ③ 功能规则文案：覆盖 PERSONA_FUNC_RULES（留空用代码默认）
   ④ 看屏回复回写：看屏生成的回复写回聊天历史（关了只显示气泡）
-  ⑤ 提醒实时生成：引用「功能开关」页同一个开关（care_live_generate）
 
 mixin 到 SettingsWindow，页面键 "context"。
 """
@@ -27,7 +26,6 @@ class ContextSettingsPage:
         self._build_ctx_dynamic(lay)
         self._build_ctx_rules(lay)
         self._build_ctx_lookback(lay)
-        self._build_ctx_livegen(lay)
 
     # ── 读取 / 保存 ─────────────────────────────────────────────
 
@@ -152,52 +150,3 @@ class ContextSettingsPage:
             "下一轮你能接着聊（她不记得自己刚说过什么就是这里关了）。\n"
             "关闭时看屏回复只在气泡显示一次。",
             "lookback_write", True)
-        lay.addWidget(self._sep_line())
-
-    # ── ⑤ 提醒实时生成（引用现有开关）──────────────────────────
-
-    def _build_ctx_livegen(self, lay):
-        """⑤ 提醒实时生成：引用「功能开关」页的同一开关。"""
-        try:
-            from petcore.consts import LIVE_GEN_DAILY_MAX
-            used = 0
-            try:
-                if getattr(self.app, "_care", None) is not None:
-                    used = self.app._care.live_gen_used_today()
-            except Exception:
-                pass
-            _lg_tip = (
-                "关闭时固定台词只从缓存池或中性池抽取（0 token）。\n"
-                "开启后弹提醒时现场生成一句，每天最多 %d 次，"
-                "超时 3 秒或失败自动回落。\n今日已用 %d 次。"
-                % (LIVE_GEN_DAILY_MAX, used))
-            _row = self._settings_runtime['QHBoxLayout']()
-            _row.setContentsMargins(0, 0, 0, 0)
-            cb = self._settings_runtime['QCheckBox'](
-                "提醒也实时生成（耗 token）")
-            cb.setChecked(bool(self.app.is_enabled("care_live_generate")))
-            confirmed = [cb.isChecked()]
-
-            def changed(on):
-                saved = self.app.set_feature("care_live_generate", on)
-                if not saved:
-                    blocked = cb.blockSignals(True)
-                    cb.setChecked(confirmed[0])
-                    cb.blockSignals(blocked)
-                else:
-                    confirmed[0] = cb.isChecked()
-                self._setting_feedback(bool(saved))
-
-            cb.toggled.connect(changed)
-            _row.addWidget(cb)
-            _row.addStretch(1)
-            _row.addWidget(self._info_btn("提醒也实时生成", _lg_tip))
-            lay.addLayout(_row)
-        except Exception as ex:
-            try:
-                self._settings_runtime['log'](
-                    "[设置] 实时生成开关失败: %s: %s"
-                    % (type(ex).__name__, ex),
-                    self._settings_runtime['logging'].WARNING)
-            except Exception:
-                pass
