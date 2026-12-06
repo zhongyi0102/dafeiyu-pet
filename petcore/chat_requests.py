@@ -214,7 +214,8 @@ class ChatRequestDomain:
         # 伙伴层和人设不变则 system 恒定 → 前缀缓存稳定。
         persona = self._chat_runtime['persona_from_cfg'](self.pet.cfg)
         sys_text = self._chat_runtime['build_system_prompt'](
-            persona, self._partner_cfg(), app_dir=self._chat_runtime['APP_DIR'])
+            persona, self._partner_cfg(),
+            app_dir=self._chat_runtime['APP_DIR'], cfg=self.pet.cfg)
         # 唱歌场景：**联网搜真实歌词**，搜到就直接用（跳过模型）
         # 搜不到才回退到"让模型写歌词"
         self._sing_lyrics = None
@@ -285,6 +286,21 @@ class ChatRequestDomain:
             hist = hist[-keep:]
         for m in hist:
             msgs.append({"role": m["role"], "content": m["content"]})
+        # 动态环境块（时间/城市/天气）：追加在历史**末尾**——
+        # 每轮都变，绝不能进 system（会冲掉整个前缀缓存）。
+        # 学 synergy late-user-context 布局：稳定前缀不动，易变内容殿后。
+        try:
+            from petcore.context_env import dynamic_env_text
+            _weather = None
+            _app = getattr(self.pet, "app", None)
+            if _app is not None:
+                _w = _app.state.data("weather") or {}
+                _weather = _w.get("snapshot")
+            _dyn = dynamic_env_text(self.pet.cfg, weather=_weather)
+            if _dyn:
+                msgs.append({"role": "user", "content": _dyn})
+        except Exception:
+            pass
         return msgs
 
     def _on_summary_done(self, text, cut):

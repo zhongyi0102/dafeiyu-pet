@@ -501,8 +501,9 @@ from petcore.settings_pet_motion import PetMotionSettingsPage
 from petcore.settings_services import ServiceSettingsPages
 from petcore.settings_general import GeneralSettingsPage
 from petcore.settings_data import DataSettingsPage
+from petcore.settings_context import ContextSettingsPage
 
-class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, ProactiveSettingsPage, PetMotionSettingsPage, ServiceSettingsPages, GeneralSettingsPage, DataSettingsPage, QDialog):
+class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, ProactiveSettingsPage, PetMotionSettingsPage, ServiceSettingsPages, GeneralSettingsPage, DataSettingsPage, ContextSettingsPage, QDialog):
     """统一设置窗口：左侧分页，右侧内容。所有入口都从这里进（右键「设置…」/ 托盘）。"""
 
     # 主动搭话测试结果回主线程（worker 线程只 emit）
@@ -521,6 +522,7 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         ("proactive", "主动搭话"),
         ("voice", "语音"),
         ("general", "通用"),
+        ("context", "上下文与感知"),
         ("local_ocr", "本地取字"),
         ("island", "灵动岛"),
         ("data", "数据管理"),
@@ -761,6 +763,7 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             "proactive": self._build_proactive_page,
             "voice": self._build_voice_page,
             "general": self._build_general_page,
+            "context": self._build_context_page,
             "local_ocr": self._build_local_ocr_page,
             "island": self._build_island_page,
             "data": self._build_data_page,

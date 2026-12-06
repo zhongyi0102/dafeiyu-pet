@@ -125,6 +125,13 @@ def default_config():
         # 设置页可收缩区块的展开状态（只影响显示，不影响配置读写）
         "ui_sections": {"persona": True, "vision_rule": False,
                         "vision_advanced": False, "chat_model": True},
+        # 上下文与感知（设置页「上下文与感知」管理）
+        "context_inject": {
+            "static_env": True,     # 城市/生日进 system（改设置才变，缓存安全）
+            "dynamic_env": True,    # 时间/天气每轮追加在历史末尾
+            "func_rules": "",       # 功能规则覆盖文本（空=代码默认）
+            "lookback_write": True, # 看屏回复写回聊天历史
+        },
         "seasonal_fx": {"auto": True},
         "features": _default_features(),
         "frame_anim": {"enabled": True, "max_cache": c.FRAME_ANIM_MAX_CACHE},

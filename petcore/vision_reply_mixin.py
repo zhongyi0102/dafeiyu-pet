@@ -57,6 +57,10 @@ class VisionReplyMixin(object):
             if isinstance(desc, str) and "\x00" in desc:
                 desc, shot_path = desc.split("\x00", 1)
             user_line = "[看看屏幕] %s" % (title or "框选")
+            # 「上下文与感知」页开关：关闭时看屏回复只显示气泡，不进聊天历史
+            if not bool((self.cfg.get("context_inject") or {}).get(
+                    "lookback_write", True)):
+                return
             save_desc = bool((self.cfg.get("look_screen") or {}).get("save_desc", False))
             save_shot = bool((self.cfg.get("look_screen") or {}).get("save_shot", False))
             if not save_shot:
@@ -137,7 +141,7 @@ class VisionReplyMixin(object):
     def _look_chat_context(self, key):
         """组装 system 提示词与请求参数，返回上下文 dict。"""
         persona = self._app_runtime['persona_from_cfg'](self.cfg)
-        sys_text = self._app_runtime['build_system_prompt'](persona)
+        sys_text = self._app_runtime['build_system_prompt'](persona, cfg=self.cfg)
         try:
             sys_text = self.memory.system_content(sys_text)
         except Exception as ex:

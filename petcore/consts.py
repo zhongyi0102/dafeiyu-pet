@@ -75,9 +75,11 @@ EXAMPLE_PERSONA = (
 
 # 功能性规则：与人设无关，始终拼进 system。
 # 只放「模型必须知道的客观事实」，不放任何风格/语气描述。
+# 2026-12 中性化：去掉「你是桌面宠物程序」的程序自述外壳，保留防编造内核
+# （用户可在设置页「上下文与感知」覆盖本段）。
 PERSONA_FUNC_RULES = (
-    "你是运行在用户电脑上的桌面宠物程序，看不到用户的屏幕和桌面，"
-    "不知道的事不要编造。"
+    "你陪在主人电脑屏幕这一端，基于主人告诉你的和系统提供的环境信息自然回应；"
+    "没有被告知的事不要编造。"
 )
 
 # 情绪标签规则：让模型在回复末尾输出一个情绪标签，语音合成按标签换参考音频。
@@ -143,7 +145,7 @@ MAX_TOKENS_MIN = 200
 _LENGTH_LINE_RE = re.compile(r"每次回复控制在\s*\d+\s*字以内[^\n]*。?")
 
 
-def build_system_prompt(persona=None, partner=None, app_dir=None):
+def build_system_prompt(persona=None, partner=None, app_dir=None, cfg=None):
     """伙伴层 + 功能规则，拼成最终 system 正文（纯函数，便于测试）。
 
     分层（照抄四层人格模型 + openclaw-soul 四层建造法）：
@@ -158,7 +160,12 @@ def build_system_prompt(persona=None, partner=None, app_dir=None):
 
     app_dir：传了就去读自动积累的自我认知（self_model.json）。
 
-    顺序固定，保证前缀缓存稳定：伙伴 → 规则。
+    cfg：传了就按「上下文与感知」设置注入静态环境块（城市/生日），
+      并支持 func_rules 覆盖默认功能规则。缺省 None = 旧行为。
+
+    顺序固定，保证前缀缓存稳定：伙伴 → 静态环境 → 规则。
+    动态信息（时间/天气）不走这里——由调用方追加在历史末尾，
+    避免每轮变动冲掉整个 system 的前缀缓存。
     """
     parts = []
 
@@ -172,11 +179,29 @@ def build_system_prompt(persona=None, partner=None, app_dir=None):
         except Exception:
             pass
 
-    # ② 功能规则（没写过才加）
+    # ② 静态环境块（城市 / 生日当天）——用户改设置才变，缓存安全
+    _env_bits = []
+    try:
+        if cfg:
+            from petcore.context_env import static_env_lines
+            _env_bits = static_env_lines(cfg)
+    except Exception:
+        _env_bits = []
+    if _env_bits:
+        parts.append("【环境信息】\n" + "\n".join(_env_bits))
+
+    # ③ 功能规则（没写过才加；设置页可覆盖）
+    _rules = PERSONA_FUNC_RULES
+    try:
+        if cfg:
+            from petcore.context_env import func_rules_text
+            _rules = func_rules_text(cfg, PERSONA_FUNC_RULES)
+    except Exception:
+        pass
     _joined = "\n".join(parts)
-    if PERSONA_FUNC_RULES and PERSONA_FUNC_RULES not in _joined:
-        parts.append(PERSONA_FUNC_RULES)
-    # ③ 情绪标签（语音合成用：让回复自带情绪，TTS 按标签换参考音频）
+    if _rules and _rules not in _joined:
+        parts.append(_rules)
+    # ④ 情绪标签（语音合成用：让回复自带情绪，TTS 按标签换参考音频）
     # 放在最后一块但独立成段：模型对末尾的强格式指令遵守率更高。
     if EMOTION_TAG_RULES and EMOTION_TAG_RULES not in _joined:
         parts.append(EMOTION_TAG_RULES)
