@@ -87,7 +87,7 @@ FUNC_EXEMPT = {
 
 # 文件豁免：正在拆分中的大文件，预算按实测设定，拆完应下调。
 FILE_EXEMPT = {
-    "petcore/chat.py": 3500,
+    "petcore/chat.py": 1450,
     "petcore/consts.py": 3000,
     "petcore/pet_window.py": 2800,
     "petcore/settings.py": 1100,
