@@ -219,6 +219,18 @@ class ServiceSettingsPages:
         self._dnd_overview.setTextFormat(
             self._settings_runtime['Qt'].TextFormat.PlainText)
         _rbody.addWidget(self._dnd_overview)
+        self._meeting_quiet_cb = self._settings_runtime['QCheckBox'](
+            "会议 / 游戏自动静默（腾讯会议、Zoom、钉钉、飞书或全屏游戏时自动静音与暂缓提醒）")
+        self._meeting_quiet_cb.setChecked(bool(self.app.cfg.get("meeting_auto_quiet", True)))
+        self._meeting_quiet_cb.toggled.connect(
+            lambda on: self._save_settings({"meeting_auto_quiet": bool(on)}))
+        _rbody.addWidget(self._meeting_quiet_cb)
+        self._daily_ritual_cb = self._settings_runtime['QCheckBox'](
+            "早安 / 晚安轻问候（每天各一次，早安播报今日天气与待办条数）")
+        self._daily_ritual_cb.setChecked(bool(self.app.cfg.get("daily_ritual_enabled", True)))
+        self._daily_ritual_cb.toggled.connect(
+            lambda on: self._save_settings({"daily_ritual_enabled": bool(on)}))
+        _rbody.addWidget(self._daily_ritual_cb)
 
         lay.addWidget(self._rule_rem_section)
 

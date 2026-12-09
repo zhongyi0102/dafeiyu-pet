@@ -438,6 +438,12 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         if not TEST_MODE:
             try:
                 QTimer.singleShot(2000, self._voice_coordinator.ensure_voice_service_async)
+                QTimer.singleShot(5000, self._bg_prune_voice_cache)
+                QTimer.singleShot(12000, self._check_daily_ritual)
+                self._ritual_timer = QTimer(self)
+                self._ritual_timer.setInterval(600000)
+                self._ritual_timer.timeout.connect(self._check_daily_ritual)
+                self._ritual_timer.start()
             except Exception:
                 pass
         # 后台静默定位一次城市：设置页「自动定位」点击时秒回（跨区出口
@@ -455,6 +461,19 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
             threading.Thread(target=_bg_locate, daemon=True).start()
         except Exception:
             pass
+
+    def _bg_prune_voice_cache(self):
+        """启动 5 秒后后台低优先级瘦身过期/超限聊天语音缓存（不删最近文件）。"""
+        def _job():
+            try:
+                from petcore import consts as _C, health_check as _HC
+                r = _HC.prune_voice_cache(os.path.join(_C.DATA_VOICE_DIR, "cache"))
+                if r.get("removed"):
+                    log("[维护] 语音缓存自动瘦身：删除 %d 个旧文件，释放 %.1f MB"
+                        % (r["removed"], r["freed_bytes"] / 1048576.0))
+            except Exception:
+                pass
+        threading.Thread(target=_job, daemon=True, name="voice-cache-prune").start()
 
     def _init_state_domains(self):
         """旧信号转成分领域只读快照。"""

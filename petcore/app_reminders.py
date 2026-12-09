@@ -1373,3 +1373,49 @@ class ReminderDomain:
             pet.update()
         except Exception as ex:
             self._app_runtime['log']("[提醒] 短气泡失败: %s" % ex, self._app_runtime['logging'].DEBUG)
+
+    def _check_daily_ritual(self, now=None):
+        """早安（06:00~11:30）与晚安（23:30~01:59）每日轻问候，每天各最多一次。
+
+        遵守免打扰、会议/全屏静默，且天气与待办条数由程序确定性拼接。
+        """
+        try:
+            if not self.cfg.get("daily_ritual_enabled", True):
+                return ""
+            if self._in_dnd() or self._notification_paused():
+                return ""
+            from petcore import scene_automation as SA
+            cur = now or self._app_runtime['datetime'].datetime.now()
+            today = cur.strftime("%Y-%m-%d")
+            st = self.cfg.get("daily_ritual_state")
+            if not isinstance(st, dict):
+                st = {}
+                self.cfg["daily_ritual_state"] = st
+
+            # 统计未完成待办条数
+            todo_data = (self.state.data("todo") or {}) if hasattr(self, "state") else {}
+            todos = todo_data.get("todos") if isinstance(todo_data, dict) else []
+            pending = sum(1 for t in (todos or []) if isinstance(t, dict) and not t.get("done"))
+
+            msg = ""
+            if SA.should_trigger_ritual("morning", st.get("morning_date", ""), today, cur.hour, cur.minute):
+                wdata = (self.state.data("weather") or {}) if hasattr(self, "state") else {}
+                snap = wdata.get("snapshot") if isinstance(wdata, dict) else None
+                msg = SA.build_morning_greeting(
+                    city=str(self.cfg.get("city") or ""), weather_snap=snap, todo_count=pending)
+                st["morning_date"] = today
+            elif SA.should_trigger_ritual("night", st.get("night_date", ""), today, cur.hour, cur.minute):
+                msg = SA.build_night_greeting(todo_undone=pending)
+                st["night_date"] = today
+            if not msg:
+                return ""
+            self.save_cfg()
+            self.say_main(msg)
+            vcfg = self.voice_cfg() if hasattr(self, "voice_cfg") else {}
+            if vcfg.get("enabled") and vcfg.get("remind_voice", True):
+                self.speak_voice(msg, emotion="温柔")
+            self._app_runtime['log']("[情景] 每日问候已触发：%s" % msg)
+            return msg
+        except Exception as ex:
+            self._app_runtime['log']("[情景] 每日问候异常: %s" % ex, self._app_runtime['logging'].DEBUG)
+            return ""

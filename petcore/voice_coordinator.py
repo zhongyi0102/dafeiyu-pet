@@ -286,11 +286,15 @@ class VoiceCoordinator:
         return True
 
     def speak_voice(self, text, emotion=""):
-        """让宠物把这句话说出来（免打扰时段静默；9882 未启时自动后台拉起再说）。"""
+        """让宠物把这句话说出来（免打扰/会议/全屏静默；9882 未启时自动后台拉起再说）。"""
         try:
             in_dnd = getattr(self.app, "_in_dnd", None)
             if callable(in_dnd) and in_dnd():
                 log("[语音] 免打扰时段，跳过外放朗读")
+                return False
+            paused = getattr(self.app, "_notification_paused", None)
+            if callable(paused) and paused():
+                log("[语音] 会议/全屏静默中，跳过外放朗读")
                 return False
             p = getattr(self.app, "_voice_player", None)
             if p is None:
