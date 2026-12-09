@@ -468,15 +468,29 @@ class VoiceCardMixin:
                                 break
             if not text:
                 text = "（这条语音没有保存文字内容）"
-            from PySide6.QtWidgets import QLabel
-            self.voice_text_area = QLabel(text)
-            self.voice_text_area.setWordWrap(True)
-            self.voice_text_area.setTextFormat(Qt.TextFormat.PlainText)
-            self.voice_text_area.setStyleSheet(
-                "background:#f7f8fb;border:1px solid #e3e7f0;"
-                "border-radius:8px;padding:8px;color:#2f3542;font-size:12px;")
-            self.voice_text_area.setTextInteractionFlags(
-                Qt.TextInteractionFlag.TextSelectableByMouse)
+            from PySide6.QtWidgets import QPlainTextEdit
+            area = QPlainTextEdit()
+            area.setPlainText(text)
+            area.setReadOnly(True)
+            area.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+            area.setHorizontalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            area.setVerticalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            area.setStyleSheet(
+                "QPlainTextEdit{background:#f7f8fb;border:1px solid #e3e7f0;"
+                "border-radius:8px;padding:6px 8px;color:#2f3542;font-size:12px;}"
+                "QPlainTextEdit QScrollBar:vertical{width:6px;background:transparent;margin:4px 1px;}"
+                "QPlainTextEdit QScrollBar::handle:vertical{background:#c5cddb;border-radius:3px;min-height:24px;}"
+                "QPlainTextEdit QScrollBar::handle:vertical:hover{background:#9aa6bc;}"
+                "QPlainTextEdit QScrollBar::add-line:vertical,"
+                "QPlainTextEdit QScrollBar::sub-line:vertical{height:0px;}")
+            # 按内容行数自适应高度，长歌词封顶 220px 并允许滚轮滑动
+            line_h = max(18, area.fontMetrics().lineSpacing())
+            est_lines = sum(max(1, (len(ln) + 17) // 18) for ln in text.splitlines()) or 1
+            h = max(44, min(220, est_lines * line_h + 20))
+            area.setFixedHeight(h)
+            self.voice_text_area = area
             # 插到控制条后面
             lay = self.layout()
             lay.insertWidget(lay.indexOf(self.voice_ctrl) + 1,

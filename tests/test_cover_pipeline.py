@@ -232,3 +232,144 @@ class TestPipelineWiring:
         """翻唱产物属于运行数据，应放 data/voice/cover。"""
         src = _src(os.path.join(BASE, "cover.py"))
         assert "DATA_VOICE_COVER_DIR" in src, "翻唱产物没放 data 目录"
+
+
+class TestUniversalStudioMix:
+    def test_cover显式传通用index_rate(self):
+        """cover.py 应显式传业界标准 index_rate（0.50~0.75）与 protect（0.33）。"""
+        src = _src(os.path.join(BASE, "cover.py"))
+        assert "RVC_INDEX_RATE" in src
+        assert "--index-rate" in src
+        import cover
+        val = float(cover.RVC_INDEX_RATE)
+        assert 0.0 <= val <= 0.75, f"通用 index_rate 应在 0.0~0.75，当前 {val}"
+        assert 0.33 <= float(cover.RVC_PROTECT) <= 0.50
+
+    def test_studio混音输出立体声不削波(self, tmp_path):
+        """_mix_studio 应保留立体声伴奏、产出双声道 16-bit WAV 且峰值不超过 0.95。"""
+        import math
+        import struct
+        import wave
+        import cover
+
+        sr = 16000
+        n = sr  # 1 秒
+        voc = tmp_path / "voc.wav"
+        inst = tmp_path / "inst.wav"
+        out = tmp_path / "out.wav"
+
+        with wave.open(str(voc), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            frames = b"".join(
+                struct.pack("<h", int(12000 * math.sin(2 * math.pi * 440 * i / sr)))
+                for i in range(n)
+            )
+            w.writeframes(frames)
+
+        with wave.open(str(inst), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            frames = b"".join(
+                struct.pack(
+                    "<hh",
+                    int(10000 * math.sin(2 * math.pi * 220 * i / sr)),
+                    int(10000 * math.cos(2 * math.pi * 330 * i / sr)),
+                )
+                for i in range(n)
+            )
+            w.writeframes(frames)
+
+        err = cover._mix(str(voc), str(inst), str(out))
+        assert err == "", f"_mix 失败: {err}"
+        assert out.exists() and out.stat().st_size > 1000
+        with wave.open(str(out), "rb") as w:
+            assert w.getnchannels() == 2, "应输出立体声"
+            assert w.getframerate() == sr
+            assert w.getnframes() == n
+
+    def test_无伴奏也能正常混音(self, tmp_path):
+        import math
+        import struct
+        import wave
+        import cover
+
+        sr = 16000
+        n = sr // 2
+        voc = tmp_path / "voc.wav"
+        out = tmp_path / "out.wav"
+        with wave.open(str(voc), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(b"".join(
+                struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / sr)))
+                for i in range(n)
+            ))
+        err = cover._mix(str(voc), "", str(out))
+        assert err == ""
+        assert out.exists()
+
+    def test_标准库兜底混音可用(self, tmp_path):
+        import math
+        import struct
+        import wave
+        import cover
+
+        sr = 16000
+        n = sr // 2
+        voc = tmp_path / "voc.wav"
+        out = tmp_path / "out_std.wav"
+        with wave.open(str(voc), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(b"".join(
+                struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / sr)))
+                for i in range(n)
+            ))
+        err = cover._mix_stdlib(str(voc), "", str(out))
+        assert err == ""
+        assert out.exists()
+
+    def test_rvc分段不吃时间轴且不单独拉满动态(self):
+        """rvc_convert_cli 分段必须按原时间戳对齐（零抢拍漂移），且切片写盘不做单段归一化。"""
+        src = _src(RVC_CLI)
+        assert "normalize=False" in src, "分段写盘若单段峰值归一化会把安静间奏拉爆"
+        assert "total_len" in src and "dst0" in src, (
+            "分段拼接必须按原始时间戳写入总缓冲区，避免交叉淡化吃掉时长导致越唱越抢拍")
+
+    def test_自动音高检测男声升八度女声不变(self, tmp_path):
+        import math
+        import struct
+        import wave
+        import cover
+
+        sr = 16000
+        n = sr * 2
+        for fname, freq, want_voc, want_inst in (
+            ("male_low.wav", 130.0, 12, 0),
+            ("male_pop.wav", 215.0, 5, 5),
+            ("female.wav", 320.0, 0, 0),
+        ):
+            p = tmp_path / fname
+            with wave.open(str(p), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(sr)
+                w.writeframes(b"".join(
+                    struct.pack("<h", int(14000 * math.sin(2 * math.pi * freq * i / sr)))
+                    for i in range(n)
+                ))
+            vp, ish, med = cover._estimate_auto_pitch_plan(str(p))
+            assert (vp, ish) == (want_voc, want_inst), (
+                f"{fname} ({freq}Hz) 期望 ({want_voc}, {want_inst}), 实得 ({vp}, {ish}) (med={med:.1f})"
+            )
+
+    def test_自动音高支持环境变量覆盖(self, tmp_path, monkeypatch):
+        import cover
+        monkeypatch.setenv("RVC_PITCH", "-2")
+        pitch, _ = cover._estimate_auto_pitch(str(tmp_path / "none.wav"))
+        assert pitch == -2

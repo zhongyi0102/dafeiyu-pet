@@ -29,16 +29,18 @@ MODEL_PATH = os.environ.get(
 # 加载 Hubert（180 MB）时会报
 #   DefaultCPUAllocator: not enough memory: you tried to allocate 9437184 bytes
 # 连 9 MB 都分配不出来——不是物理内存不足，是线程池把地址空间吃光了。
-# 限制到 4 线程后实测 3 段全部转换成功。
-_THREADS = os.environ.get("RVC_THREADS") or "4"
+# 限制到 2 线程：即使系统虚拟内存提交额度仅剩 ~3GB（开着浏览器/IDE/桌宠），也能稳定加载 Hubert 与转换不崩。
+_THREADS = os.environ.get("RVC_THREADS") or "2"
 for _k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
            "NUMEXPR_NUM_THREADS"):
     os.environ.setdefault(_k, _THREADS)
 
-# 分段长度：实测 25 秒稳定；整段（60 秒+）会崩
-DEFAULT_CHUNK_SEC = 25
+# 分段长度：18 秒在 9882 语音服务与桌宠同时运行时也能稳控内存峰值，杜绝 0xC0000005
+DEFAULT_CHUNK_SEC = 18
 # 段间交叉淡化时长（秒）
 XFADE_SEC = 0.1
+# 每段前向语境填充（秒）：避免段首在长音中间起头导致 Hubert/RMVPE 断音破音
+CTX_SEC = 0.35
 
 
 def log(msg):
@@ -70,13 +72,16 @@ def _read_wav(path):
     return a, sr
 
 
-def _write_wav(path, audio, sr):
+def _write_wav(path, audio, sr, normalize=True):
     import numpy as np
     import wave
     a = np.asarray(audio, dtype=np.float32)
-    peak = float(np.abs(a).max()) if a.size else 0.0
-    if peak > 0:
-        a = a / peak * 0.95
+    if normalize:
+        peak = float(np.abs(a).max()) if a.size else 0.0
+        if peak > 0:
+            a = a / peak * 0.95
+    else:
+        a = np.clip(a, -1.0, 1.0)
     pcm = (a * 32767).astype(np.int16)
     out = os.path.abspath(path)
     d = os.path.dirname(out)
@@ -91,18 +96,69 @@ def _write_wav(path, audio, sr):
 
 
 def _split(audio, sr, chunk_sec):
-    """按秒切段，返回 [(起始采样, 结束采样)]。"""
+    """按能量低谷（换气/静音停顿）切段，返回 [(起始采样, 结束采样)]。
+
+    避免固定秒数一刀切在长高音中间导致段首破音；在目标切点 [-2.5s, +1.5s]
+    范围内寻找 40ms 窗口 RMS 最低点作为切缝。
+    """
+    import numpy as np
     step = max(1, int(chunk_sec * sr))
     n = len(audio)
+    if n <= step:
+        return [(0, n)]
+    win = max(1, int(0.04 * sr))
+    a_sq = np.asarray(audio, dtype=np.float32) ** 2
+    # 前缀和快速算 40ms 滑窗能量
+    cs = np.concatenate(([0.0], np.cumsum(a_sq, dtype=np.float64)))
     spans = []
     i = 0
     while i < n:
-        j = min(n, i + step)
-        spans.append((i, j))
-        if j >= n:
+        target = i + step
+        if target >= n - int(1.5 * sr):
+            spans.append((i, n))
             break
-        i = j
+        lo = max(i + int(max(3.0, chunk_sec * 0.5) * sr), target - int(2.5 * sr))
+        hi = min(n - win - 1, target + int(1.5 * sr))
+        if hi > lo:
+            idx = np.arange(lo, hi, max(1, win // 4))
+            energy = cs[idx + win] - cs[idx]
+            cut = int(idx[int(np.argmin(energy))] + win // 2)
+        else:
+            cut = min(n, target)
+        spans.append((i, cut))
+        i = cut
     return spans
+
+
+def _install_f0_smoother(vc, filter_radius=3):
+    """给 RVC pipeline.get_f0 加上中值滤波（filter_radius=3），抑制 RMVPE 高音单帧跳变破音。"""
+    pipe = getattr(vc, "pipeline", None)
+    orig = getattr(pipe, "get_f0", None)
+    if pipe is None or not callable(orig) or filter_radius < 3:
+        return
+    try:
+        import numpy as np
+        from scipy import signal
+    except Exception:
+        return
+
+    f0_mel_min = 1127.0 * np.log(1.0 + 50.0 / 700.0)
+    f0_mel_max = 1127.0 * np.log(1.0 + 1100.0 / 700.0)
+
+    def _smoothed_get_f0(*a, **kw):
+        f0_coarse, f0bak = orig(*a, **kw)
+        if f0bak is not None and len(f0bak) >= filter_radius:
+            f0_s = signal.medfilt(np.asarray(f0bak, dtype=np.float64), filter_radius)
+            f0_mel = 1127.0 * np.log(1.0 + np.maximum(f0_s, 0.0) / 700.0)
+            f0_mel[f0_mel > 0] = (
+                (f0_mel[f0_mel > 0] - f0_mel_min) * 254.0 / (f0_mel_max - f0_mel_min) + 1.0
+            )
+            f0_mel[f0_mel <= 1] = 1
+            f0_mel[f0_mel > 255] = 255
+            return np.rint(f0_mel).astype(np.int32), f0_s.astype(f0bak.dtype)
+        return f0_coarse, f0bak
+
+    pipe.get_f0 = _smoothed_get_f0
 
 
 def _find_index(model_path):
@@ -137,8 +193,8 @@ def main():
                     help="变调半音数（男声转女声常用 +12）")
     ap.add_argument("--speaker", type=int, default=0, help="说话人 ID")
     ap.add_argument("--f0-method", default="rmvpe", choices=["rmvpe", "pm"])
-    ap.add_argument("--rms-mix", type=float, default=0.25)
-    ap.add_argument("--protect", type=float, default=0.33)
+    ap.add_argument("--rms-mix", type=float, default=0.15)
+    ap.add_argument("--protect", type=float, default=0.45)
     ap.add_argument("--chunk", type=float, default=DEFAULT_CHUNK_SEC,
                     help="分段秒数（默认 %d；设 0 表示不分段）" % DEFAULT_CHUNK_SEC)
     ap.add_argument("--index", default="",
@@ -199,29 +255,34 @@ def main():
     log("音色模型: %s（weight_root=%s）"
         % (model_name, os.environ["weight_root"]))
     vc.get_vc(model_name)
+    _install_f0_smoother(vc, filter_radius=3)
 
     # ---- 特征索引（FAISS）----
-    # 有索引时相似度明显更高。命名约定：<模型名去扩展>*.index
-    # 放在 <模型目录>/indices/ 下。
-    index_path = args.index or ""
-    if not index_path:
-        index_path = _find_index(MODEL_PATH)
+    # index_rate <= 0 时跳过加载索引，避免 Windows CPU 下超大 FAISS 索引触发 0xC0000005 崩溃。
+    index_path = ""
+    if float(args.index_rate or 0) > 0:
+        index_path = args.index or _find_index(MODEL_PATH)
     if index_path:
         log("特征索引: %s" % os.path.basename(index_path))
     else:
-        log("未找到特征索引（音色相似度会略低）")
+        log("跳过特征索引（index_rate=%.2f）" % float(args.index_rate or 0))
 
-    # 逐段转换
+    # 逐段转换（每段保留原动态不单独拉满，按原时间戳对齐拼接，杜绝越唱越抢拍）
     import gc
     import tempfile
     import numpy as np
     pieces = []
     out_sr = None
     tmpdir = tempfile.mkdtemp(prefix="rvcchunk_")
+    xfade_in = int(XFADE_SEC * sr) if len(spans) > 1 else 0
+    ctx_in = int(CTX_SEC * sr) if len(spans) > 1 else 0
     for idx, (a, b) in enumerate(spans):
-        seg = audio[a:b]
+        # 头部多取 CTX_SEC 提供声学上下文，尾部多取 XFADE_SEC 用于重叠交叉淡化
+        a_ext = max(0, a - ctx_in) if idx > 0 else a
+        b_ext = min(len(audio), b + xfade_in) if idx < len(spans) - 1 else b
+        seg = audio[a_ext:b_ext]
         seg_path = os.path.join(tmpdir, "seg_%03d.wav" % idx)
-        _write_wav(seg_path, seg, sr)
+        _write_wav(seg_path, seg, sr, normalize=False)
         try:
             status, result = vc.vc_single(
                 args.speaker, seg_path, args.pitch, args.f0_method,
@@ -233,14 +294,23 @@ def main():
         if not result or result[0] is None or result[1] is None:
             log("第 %d/%d 段失败: %s" % (idx + 1, len(spans), status))
             # 单段失败用原始音频顶上，保证成品完整
-            pieces.append(np.asarray(seg, dtype=np.float32))
+            pieces.append((a, b, np.asarray(audio[a:b_ext], dtype=np.float32)))
             if out_sr is None:
                 out_sr = sr
         else:
             out_sr = int(result[0])
-            pieces.append(np.asarray(result[1], dtype=np.float32))
+            # RVC vc_single 输出 int16 或 float，统一转 float32 [-1, 1]
+            arr = np.asarray(result[1], dtype=np.float32)
+            if arr.size and float(np.abs(arr).max()) > 1.5:
+                arr = arr / 32768.0
+            # 裁掉前向语境填充，精确对齐到原始起点 a
+            if a > a_ext:
+                trim_l = int(round((a - a_ext) * (float(out_sr) / float(sr))))
+                if 0 < trim_l < len(arr):
+                    arr = arr[trim_l:]
+            pieces.append((a, b, arr))
             log("第 %d/%d 段完成（%.1f 秒）"
-                % (idx + 1, len(spans), len(pieces[-1]) / float(out_sr)))
+                % (idx + 1, len(spans), len(arr) / float(out_sr)))
 
         # 关键：官方 vc_single 不释放中间张量。
         # 13 段累积下来会原生崩溃（exit=-1073741819 / 0xC0000005），
@@ -259,20 +329,36 @@ def main():
         log("没有任何段转换成功")
         return 1
 
-    # 拼回：段间做交叉淡化，避免接缝爆音
+    # 按原始时间戳拼回总缓冲区：零累积偏移 + 重叠区交叉淡化（不吃时长）
+    final_sr = out_sr or sr
     if len(pieces) == 1:
-        merged = pieces[0]
+        merged = pieces[0][2]
     else:
-        fade = max(1, int(XFADE_SEC * (out_sr or sr)))
-        merged = pieces[0]
-        for nxt in pieces[1:]:
-            k = min(fade, len(merged), len(nxt))
-            if k > 1:
-                ramp = np.linspace(0.0, 1.0, k, dtype=np.float32)
-                merged[-k:] = merged[-k:] * (1.0 - ramp) + nxt[:k] * ramp
-                merged = np.concatenate([merged, nxt[k:]])
+        ratio = float(final_sr) / float(sr)
+        total_len = int(round(len(audio) * ratio))
+        merged = np.zeros(total_len, dtype=np.float32)
+        fade = max(1, int(XFADE_SEC * final_sr))
+        for idx, (a, b, arr) in enumerate(pieces):
+            dst0 = int(round(a * ratio))
+            dst_end = int(round(b * ratio))
+            want = min(len(arr), total_len - dst0)
+            if want <= 0:
+                continue
+            seg_out = arr[:want].copy()
+            # 与上一段在 [dst0, dst0 + fade) 重叠淡入淡出
+            if idx > 0:
+                k = min(fade, want, dst0)
+                if k > 1:
+                    ramp = np.linspace(0.0, 1.0, k, dtype=np.float32)
+                    merged[dst0:dst0 + k] = (
+                        merged[dst0:dst0 + k] * (1.0 - ramp) + seg_out[:k] * ramp
+                    )
+                    tail = min(want, max(dst_end - dst0 + fade, want))
+                    merged[dst0 + k:dst0 + tail] = seg_out[k:tail]
+                else:
+                    merged[dst0:dst0 + want] = seg_out
             else:
-                merged = np.concatenate([merged, nxt])
+                merged[dst0:dst0 + want] = seg_out
 
     out = _write_wav(args.output, merged, out_sr or sr)
     log("✓ 完成: %s（%d Hz, %.1f 秒，%d 段）"
