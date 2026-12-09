@@ -58,7 +58,7 @@ BUDGET_FUNC = 100
 
 # 文件行数预算。现有 15 个文件超 1000 行，逐批拆分中；
 # 先按当前实测设预算，拆分后应同步下调。
-BUDGET_FILE = 3500
+BUDGET_FILE = 1900
 
 # ---- 豁免清单（写明原因，不许默默放行）----
 # 单函数豁免：行数来自「数据量」而非「职责混杂」。
@@ -88,7 +88,7 @@ FUNC_EXEMPT = {
 # 文件豁免：正在拆分中的大文件，预算按实测设定，拆完应下调。
 FILE_EXEMPT = {
     "petcore/chat.py": 1450,
-    "petcore/consts.py": 3000,
+    "petcore/consts.py": 1500,
     "petcore/pet_window.py": 1400,
     "petcore/settings.py": 1100,
 }
