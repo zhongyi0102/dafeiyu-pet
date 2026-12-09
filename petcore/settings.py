@@ -119,6 +119,7 @@ class CollapsibleSection(QWidget):
         # ---- 标题行（整行可点）----
         self._header = QPushButton()
         self._header.setObjectName("SectionHeader")
+        self._header.setMinimumHeight(34)
         self._header.setCheckable(False)
         self._header.setCursor(Qt.CursorShape.PointingHandCursor)
         self._header.clicked.connect(self.toggle)
@@ -127,7 +128,7 @@ class CollapsibleSection(QWidget):
         self._apply_header_qss()
 
         hrow = QHBoxLayout(self._header)
-        hrow.setContentsMargins(SPACE[0.5], 0, SPACE[2], 0)
+        hrow.setContentsMargins(SPACE[1], SPACE[1], SPACE[2], SPACE[1])
         hrow.setSpacing(SPACE[1] + SPACE[0.5])   # 4+2=6，与原值一致
         self._arrow = QLabel("▾")
         self._arrow.setFixedWidth(SPACE[3])
@@ -632,12 +633,12 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             "  padding: %(px_1)dpx; outline: none;"
             "}"
             "QListWidget#SettingsNav::item {"
-            "  padding: %(px_2)dpx; border-radius: %(r_md)dpx;"
+            "  padding: 7px %(px_2)dpx; margin: 1px 0; border-radius: %(r_md)dpx;"
             "  color: %(fg)s;"
             "}"
             "QListWidget#SettingsNav::item:hover { background: %(focus_bg)s; }"
             "QListWidget#SettingsNav::item:selected {"
-            "  background: %(accent)s; color: %(accent_fg)s;"
+            "  background: %(accent)s; color: %(accent_fg)s; font-weight: 600;"
             "}"
             # ---- 滑块（P2-2-3：theme_qss 未覆盖，设置窗口自己补）----
             "QSlider::groove:horizontal {"
@@ -679,7 +680,29 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             base = theme_qss(t) if callable(globals().get("theme_qss")) else ""
         except Exception:
             base = ""
-        self.setStyleSheet((base or "") + "\n" + own)
+        self.setStyleSheet((base or "") + "\n" + own + "\n" + self._card_and_spin_qss(t))
+
+    @staticmethod
+    def _card_and_spin_qss(t):
+        """统一圆角设置卡片 + 规整数字输入框按钮样式。"""
+        card = t.get("card", "#ffffff")
+        border = t.get("border", "#e4e7ef")
+        focus_bg = t.get("focus_bg", t.get("secondary_bg", "#eef0fd"))
+        fg = t.get("fg", "#2c3040")
+        r_lg, r_md = RADIUS["lg"], RADIUS["md"]
+        return (
+            f"QFrame#SettingsCard{{background:{card};border:1px solid {border};border-radius:{r_lg}px;}}"
+            f"QSpinBox,QDoubleSpinBox{{min-height:28px;padding:2px 6px;border:1px solid {border};"
+            f"border-radius:{r_md}px;background:{card};color:{fg};}}"
+            f"QSpinBox::up-button,QDoubleSpinBox::up-button{{subcontrol-origin:border;"
+            f"subcontrol-position:top right;width:20px;border-left:1px solid {border};"
+            f"border-top-right-radius:{r_md}px;background:transparent;}}"
+            f"QSpinBox::down-button,QDoubleSpinBox::down-button{{subcontrol-origin:border;"
+            f"subcontrol-position:bottom right;width:20px;border-left:1px solid {border};"
+            f"border-top:1px solid {border};border-bottom-right-radius:{r_md}px;background:transparent;}}"
+            f"QSpinBox::up-button:hover,QSpinBox::down-button:hover,"
+            f"QDoubleSpinBox::up-button:hover,QDoubleSpinBox::down-button:hover{{background:{focus_bg};}}"
+        )
 
     def _remember_geometry(self):
         """记住窗口位置/尺寸（closeEvent / hideEvent 共用）。"""
@@ -702,7 +725,7 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         self.list = QListWidget(self)
         # P2-1：样式由 _apply_window_qss 的 QListWidget#SettingsNav 提供
         self.list.setObjectName("SettingsNav")
-        self.list.setFixedWidth(132)
+        self.list.setFixedWidth(144)
         for key, label in self.PAGES:
             self.list.addItem(label)
         self.list.currentRowChanged.connect(self._on_page_changed)
@@ -879,6 +902,25 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             lab.setFont(f)
             lab.setStyleSheet("color:%s;" % title_fg)
             lay.addWidget(lab)
+
+    def _card(self, lay, title=""):
+        """统一圆角白卡片容器，返回内部 QVBoxLayout。"""
+        box = QFrame()
+        box.setObjectName("SettingsCard")
+        clay = QVBoxLayout(box)
+        clay.setContentsMargins(14, 12, 14, 12)
+        clay.setSpacing(8)
+        if title:
+            t = self._theme()
+            lab = QLabel(title)
+            f = QFont()
+            f.setPixelSize(FONT_SIZE["xs"])
+            f.setBold(True)
+            lab.setFont(f)
+            lab.setStyleSheet("color:%s;" % t.get("fg", "#2c3040"))
+            clay.addWidget(lab)
+        lay.addWidget(box)
+        return clay
 
     def _check(self, lay, label, checked, on_toggle, desc=None, note=None,
                indent=0, failure_message=None):
@@ -1874,12 +1916,19 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             log("[%s] %s 失败: %s: %s"
                 % (__name__, "reload", type(ex).__name__, ex),
                 logging.WARNING)
-        # 单次输出上限跟着配置走
+        # 单次输出上限跟着配置走（聊天页懒加载尚未构建时跳过）
         try:
-            mt = int(self.app.cfg.get("max_tokens", MAX_TOKENS_DEFAULT))
-            self.max_tokens_spin.blockSignals(True)
-            self.max_tokens_spin.setValue(mt)
-            self.max_tokens_spin.blockSignals(False)
+            spin = getattr(self, "max_tokens_spin", None)
+            if spin is not None:
+                mt = int(self.app.cfg.get("max_tokens", MAX_TOKENS_DEFAULT))
+                spin.blockSignals(True)
+                spin.setValue(mt)
+                spin.blockSignals(False)
+                slider = getattr(self, "max_tokens_slider", None)
+                if slider is not None:
+                    slider.blockSignals(True)
+                    slider.setValue(mt)
+                    slider.blockSignals(False)
         except Exception as ex:
             log("[%s] %s 失败: %s: %s"
                 % (__name__, "reload", type(ex).__name__, ex),

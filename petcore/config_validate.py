@@ -357,6 +357,32 @@ def _migrate_chat_params(ctx):
         ctx.changed = True
 
 
+def _migrate_proactive_screen(ctx):
+    """透传主动看屏配置与运行态 + 打字节奏，防止重启加载配置时被丢弃。"""
+    raw, cfg, issues = ctx.raw, ctx.cfg, ctx.issues
+    _ps = raw.get("proactive_screen")
+    if isinstance(_ps, dict):
+        try:
+            from petcore import proactive_screen as _PS
+            cfg["proactive_screen"] = _PS.normalize_cfg(_ps)
+        except Exception:
+            cfg["proactive_screen"] = dict(_ps)
+    elif _ps is not None:
+        issues.append("proactive_screen")
+        ctx.changed = True
+
+    _pss = raw.get("proactive_screen_state")
+    if isinstance(_pss, dict):
+        cfg["proactive_screen_state"] = dict(_pss)
+
+    _tpace = raw.get("typing_pace")
+    if isinstance(_tpace, dict):
+        cfg["typing_pace"] = dict(_tpace)
+    elif _tpace is not None:
+        issues.append("typing_pace")
+        ctx.changed = True
+
+
 # 迁移步骤的执行顺序 —— 与原实现逐段对应，不可调换。
 _STEPS = (
     _migrate_pets,
@@ -364,6 +390,7 @@ _STEPS = (
     _migrate_features,
     _migrate_ui_prefs,
     _migrate_proactive,
+    _migrate_proactive_screen,
     _migrate_vision,
     _migrate_chat,
     _migrate_dicts,

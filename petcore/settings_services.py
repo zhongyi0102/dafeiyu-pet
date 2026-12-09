@@ -42,14 +42,23 @@ class ServiceSettingsPages:
         section._title_lab.setFont(heading_font)
 
     def _build_rem_header(self, lay):
-        """① 标题 + 送达状态行。"""
+        """① 标题 + 提醒总开关 + 实时状态汇总行。"""
         self._title(lay, "提醒")
+        hrow = self._settings_runtime['QHBoxLayout']()
+        hrow.setContentsMargins(0, 0, 0, 0)
+        hrow.setSpacing(10)
+        self._rem_master_cb = self._settings_runtime['QCheckBox']("提醒总开关")
+        self._rem_master_cb.setChecked(bool(self.app.is_enabled("reminders")))
+        self._rem_master_cb.toggled.connect(
+            lambda checked: self._on_rem_feature_changed("reminders", checked))
+        hrow.addWidget(self._rem_master_cb)
         self._rem_delivery = self._settings_runtime['QLabel']()
         self._rem_delivery.setObjectName("ReminderStatus")
         self._rem_delivery.setWordWrap(True)
         self._rem_delivery.setTextFormat(
             self._settings_runtime['Qt'].TextFormat.PlainText)
-        lay.addWidget(self._rem_delivery)
+        hrow.addWidget(self._rem_delivery, 1)
+        lay.addLayout(hrow)
 
     def _build_rem_health(self, lay):
         """② 健康提醒：喝水 / 起身 / 护眼 三行开关 + 间隔。"""
@@ -282,6 +291,12 @@ class ServiceSettingsPages:
     def _on_rem_feature_changed(self, key, on):
         saved = self.app.set_feature(key, bool(on))
         self._rem_save_hint.setText("提醒设置已保存。" if saved else "保存失败，已恢复原开关，请重试。")
+        # 同步「功能开关」页同名复选框，保持两页完全一致
+        fb = (getattr(self, "_feature_boxes", None) or {}).get(key)
+        if fb is not None:
+            fb.blockSignals(True)
+            fb.setChecked(bool(self.app.is_enabled(key)))
+            fb.blockSignals(False)
         self._refresh_reminder_controls()
 
     def _on_rem_min_changed(self, kind, mins):
@@ -307,6 +322,11 @@ class ServiceSettingsPages:
     def _refresh_reminder_controls(self):
         """只同步提醒控件，不重建列表、不打断其他页面输入。"""
         status = self.app.state.data("reminder")
+        mcb = getattr(self, "_rem_master_cb", None)
+        if mcb is not None:
+            mcb.blockSignals(True)
+            mcb.setChecked(bool(status.get("enabled")))
+            mcb.blockSignals(False)
         health = status.get("health") or {}
         for kind, cb in getattr(self, "_rem_boxes", {}).items():
             cb.blockSignals(True)
@@ -333,11 +353,18 @@ class ServiceSettingsPages:
         self._refresh_reminder_summary()
 
     def _refresh_reminder_summary(self):
-        """只更新设置所需的总开关和免打扰说明，不重复岛上的统计。"""
+        """更新提醒总开关实时汇总和免打扰说明（同步语音静音提示）。"""
         status = self.app.state.data("reminder")
-        self._rem_delivery.setText("提醒总开关已开启" if status["enabled"] else "提醒总开关已关闭 · 请到功能开关开启")
-        self._dnd_overview.setText("时段内暂停显示提醒；全屏 / 演示模式也会暂停。" if status["dnd"]
-                                   else "免打扰已关闭；全屏 / 演示模式仍会暂停。")
+        health = status.get("health") or {}
+        h_on = sum(1 for k in ("water", "stand", "eyes") if (health.get(k) or {}).get("on"))
+        todo_s = "待办已开" if status.get("todo_on") else "待办已关"
+        if status.get("enabled"):
+            self._rem_delivery.setText("已开启 · 健康提醒 %d/3 · %s" % (h_on, todo_s))
+        else:
+            self._rem_delivery.setText("已关闭（健康/待办/定时提醒均已暂停）")
+        self._dnd_overview.setText(
+            "时段内暂停提醒并自动静音语音外放；全屏 / 演示模式也会暂停。" if status["dnd"]
+            else "免打扰已关闭；全屏 / 演示模式仍会暂停。")
         self._rem_tabs.fit_content()
 
     def focus_reminder(self, kind):
@@ -724,26 +751,20 @@ class ServiceSettingsPages:
             self._ocr_hotkey_edit.setFocus()
 
     def _build_voice_page(self, lay):
-        """语音设置页。
-
-        按职责分七段，控件创建顺序与拆分前逐行一致：
-          ① _build_voice_enable  启用开关
-          ② _build_voice_engine  合成引擎下拉 + 说明
-          ③ _build_voice_voice   音色（.pth）选择 + s1 配对 + 浏览
-          ④ _build_voice_urls    服务地址 / GPT 地址
-          ⑤ _build_voice_volume  音量滑块 + 数字框（双向同步）
-          ⑥ _build_voice_actions 启动/重启/测试按钮 + 状态行
-          ⑦ 收尾：测试完成信号接线 + 拉取服务端当前音色
-        """
-        self._title(lay, "语音", "叫它唱歌或念出来时才会出声，日常聊天不出声。\n"
-                    "使用前双击 tools\\启动语音服务.bat，看到 Uvicorn running 即就绪。")
+        """语音设置页：按「基础与引擎 / 声音与联动 / 服务与测试」三张统一卡片分组排版。"""
+        self._title(lay, "语音", "离线语音合成与翻唱配置；开启后可在聊天顶栏一键切语音/文字回复。")
         cfg = self.app.voice_cfg()
-        self._build_voice_enable(lay, cfg)
-        self._build_voice_engine(lay, cfg)
-        self._build_voice_voice(lay, cfg)
-        self._build_voice_urls(lay, cfg)
-        self._build_voice_volume(lay, cfg)
-        self._build_voice_actions(lay)
+        c_engine = self._card(lay, "基础与引擎") if hasattr(self, "_card") else lay
+        self._build_voice_enable(c_engine, cfg)
+        self._build_voice_engine(c_engine, cfg)
+        self._build_voice_voice(c_engine, cfg)
+        self._build_voice_urls(c_engine, cfg)
+
+        c_audio = self._card(lay, "声音与联动") if hasattr(self, "_card") else lay
+        self._build_voice_volume(c_audio, cfg)
+
+        c_srv = self._card(lay, "服务与测试") if hasattr(self, "_card") else lay
+        self._build_voice_actions(c_srv)
         lay.addStretch(1)
         # 测试结果从子线程切回主线程
         try:
@@ -764,19 +785,18 @@ class ServiceSettingsPages:
             "关闭时完全不请求语音服务，只显示气泡。")
 
     def _build_voice_engine(self, lay, cfg):
-        """② 合成引擎选择（Edge / VoxCPM2 / GPT-SoVITS）。"""
+        """② 合成引擎选择（GPT-SoVITS 主力 / Edge-TTS 备用）。"""
         erow = self._settings_runtime['QHBoxLayout']()
         erow.setContentsMargins(22, 0, 0, 0)
         elab = self._settings_runtime['QLabel']("合成引擎")
         elab.setFixedWidth(76)
         erow.addWidget(elab)
         self._voice_engine = self._settings_runtime['QComboBox']()
-        self._voice_engine.addItem("Edge-TTS + RVC（快，约 2 秒）", "edge")
         self._voice_engine.addItem(
-            "VoxCPM2（慢，约 3 分钟，48kHz 高音质）", "voxcpm")
+            "GPT-SoVITS（推荐·离线直出，支持情绪与自定义音色）", "yin1")
         self._voice_engine.addItem(
-            "GPT-SoVITS / yin1（离线直出，CPU 约为音频时长 1.5 倍）", "yin1")
-        _eng = cfg.get("engine") or "edge"
+            "Edge-TTS + RVC（备用·联网快速）", "edge")
+        _eng = cfg.get("engine") or "yin1"
         for i in range(self._voice_engine.count()):
             if self._voice_engine.itemData(i) == _eng:
                 self._voice_engine.setCurrentIndex(i)
@@ -789,10 +809,8 @@ class ServiceSettingsPages:
         erow.addWidget(self._voice_engine, 1)
         lay.addLayout(erow)
         lay.addWidget(self._sub_hint(
-            "Edge：快，普通音色。VoxCPM2：音质好，能克隆音色。"
-            "但 CPU 下一句话要几分钟；\n"
-            "GPT-SoVITS(yin1) 离线直出、音色稳定，CPU 下约为音频时长的 1.5 倍，"
-            "不需要 Edge-TTS 也不联网。"))
+            "GPT-SoVITS（默认推荐）：本机离线直出，支持李诗雅音色与 6 种情绪，不依赖联网。\n"
+            "Edge-TTS + RVC：联网快速备用引擎。"))
 
     def _build_voice_voice(self, lay, cfg):
         """③ 音色（.pth）选择：下拉扫描 + 浏览任意路径 + s1 配对显示。
@@ -1075,6 +1093,10 @@ class ServiceSettingsPages:
                   getattr(self, "_voice_ckpt_browse_btn", None)):
             if w is not None:
                 w.setEnabled(is_yin1)
+        if getattr(self, "_voice_rvc_url_box", None) is not None:
+            self._voice_rvc_url_box.setVisible(not is_yin1)
+        if getattr(self, "_voice_gpt_url_box", None) is not None:
+            self._voice_gpt_url_box.setVisible(is_yin1)
 
     def _voice_need_restart(self, flag):
         """标记「配置已改、需重启服务」。"""
@@ -1107,7 +1129,14 @@ class ServiceSettingsPages:
         threading.Thread(target=work, daemon=True).start()
 
     def _build_voice_urls(self, lay, cfg):
-        """④ 服务地址（RVC）与 GPT 地址（GPT-SoVITS 专用）。"""
+        """④ 服务地址（按当前引擎自动只显示对应地址框）。"""
+        QWidget = self._settings_runtime['QWidget']
+        QVBoxLayout = self._settings_runtime['QVBoxLayout']
+
+        self._voice_rvc_url_box = QWidget()
+        rlay = QVBoxLayout(self._voice_rvc_url_box)
+        rlay.setContentsMargins(0, 0, 0, 0)
+        rlay.setSpacing(4)
         row = self._settings_runtime['QHBoxLayout']()
         row.setContentsMargins(22, 0, 0, 0)
         lab = self._settings_runtime['QLabel']("服务地址")
@@ -1118,11 +1147,16 @@ class ServiceSettingsPages:
         self._voice_url.editingFinished.connect(
             lambda: self._set_voice({"url": self._voice_url.text().strip()}))
         row.addWidget(self._voice_url, 1)
-        lay.addLayout(row)
-        lay.addWidget(self._sub_hint(
+        rlay.addLayout(row)
+        rlay.addWidget(self._sub_hint(
             "默认 127.0.0.1:9880。服务在别的机器上就填那台的 IP。"))
+        lay.addWidget(self._voice_rvc_url_box)
 
-        # GPT-SoVITS（yin1）服务地址：仅当引擎选 yin1 时使用
+        # GPT-SoVITS（yin1）服务地址：仅当引擎选 yin1 时显示
+        self._voice_gpt_url_box = QWidget()
+        glay = QVBoxLayout(self._voice_gpt_url_box)
+        glay.setContentsMargins(0, 0, 0, 0)
+        glay.setSpacing(4)
         grow = self._settings_runtime['QHBoxLayout']()
         grow.setContentsMargins(22, 0, 0, 0)
         glab = self._settings_runtime['QLabel']("GPT 地址")
@@ -1134,10 +1168,11 @@ class ServiceSettingsPages:
             lambda: self._set_voice(
                 {"gpt_url": self._voice_gpt_url.text().strip()}))
         grow.addWidget(self._voice_gpt_url, 1)
-        lay.addLayout(grow)
-        lay.addWidget(self._sub_hint(
-            "默认 127.0.0.1:9882。GPT-SoVITS 专用。"
-            "只在引擎选它时生效；本机离线推理，不需要 Edge-TTS。"))
+        glay.addLayout(grow)
+        glay.addWidget(self._sub_hint(
+            "默认 127.0.0.1:9882。GPT-SoVITS 专用，本机离线推理，不需要 Edge-TTS。"))
+        lay.addWidget(self._voice_gpt_url_box)
+        self._apply_voice_engine_state(cfg)
 
     def _build_voice_volume(self, lay, cfg):
         """④ 音量：滑块与数字框双向同步。"""
@@ -1176,6 +1211,56 @@ class ServiceSettingsPages:
         self._voice_vol.valueChanged.connect(from_slider)
         self._voice_vol_box.valueChanged.connect(from_box)
 
+        # 语速微调（0.85x ~ 1.10x，实时透传 9882，免重启生效）
+        srow = self._settings_runtime['QHBoxLayout']()
+        srow.setContentsMargins(22, 4, 0, 0)
+        slab = self._settings_runtime['QLabel']("语速")
+        slab.setFixedWidth(76)
+        srow.addWidget(slab)
+        self._voice_speed = self._settings_runtime['QSlider'](
+            self._settings_runtime['Qt'].Orientation.Horizontal)
+        self._voice_speed.setRange(85, 110)
+        cur_spd = int(round(float(cfg.get("speed") or 0.96) * 100))
+        cur_spd = max(85, min(110, cur_spd))
+        self._voice_speed.setValue(cur_spd)
+        self._voice_speed.setMinimumWidth(200)
+        srow.addWidget(self._voice_speed, 1)
+        self._voice_speed_val = self._settings_runtime['QLabel']("%.2fx" % (cur_spd / 100.0))
+        self._voice_speed_val.setFixedWidth(56)
+        srow.addWidget(self._voice_speed_val)
+        lay.addLayout(srow)
+        lay.addWidget(self._sub_hint(
+            "0.85x 偏慢从容，0.96x 默认自然，1.10x 偏快；调整后下一句立刻生效，无需重启服务。"))
+
+        def _on_speed(iv):
+            sp = round(int(iv) / 100.0, 2)
+            self._voice_speed_val.setText("%.2fx" % sp)
+            self._set_voice({"speed": sp})
+
+        self._voice_speed.valueChanged.connect(_on_speed)
+
+        # 收到聊天语音自动播放（开启时流式边合成边播，首音更快，播完保留语音条）
+        self._voice_autoplay = self._settings_runtime['QCheckBox'](
+            "收到聊天语音自动播放（流式边合成边播）")
+        self._voice_autoplay.setChecked(bool(cfg.get("chat_voice_autoplay", True)))
+        self._voice_autoplay.setStyleSheet("margin-left:22px;margin-top:4px;")
+        self._voice_autoplay.toggled.connect(
+            lambda checked: self._set_voice({"chat_voice_autoplay": bool(checked)}))
+        lay.addWidget(self._voice_autoplay)
+        lay.addWidget(self._sub_hint(
+            "开启后聊天语音回复边生成边开口，播完仍保留语音条可随时回放；关闭则只生成语音条由你手动点播。"))
+
+        # 提醒/待办语音轻播报（受免打扰时段自动保护）
+        self._voice_remind = self._settings_runtime['QCheckBox'](
+            "提醒与待办语音轻播报（免打扰时段自动静音）")
+        self._voice_remind.setChecked(bool(cfg.get("remind_voice", True)))
+        self._voice_remind.setStyleSheet("margin-left:22px;margin-top:4px;")
+        self._voice_remind.toggled.connect(
+            lambda checked: self._set_voice({"remind_voice": bool(checked)}))
+        lay.addWidget(self._voice_remind)
+        lay.addWidget(self._sub_hint(
+            "喝水、久坐、待办与日程提醒触发时用宠物音色轻声念一句；免打扰时段内聊天与提醒均自动静音外放。"))
+
     def _build_voice_actions(self, lay):
         """⑤ 启动服务 / 测试语音 按钮 + 状态行。"""
         lay.addSpacing(8)
@@ -1185,8 +1270,7 @@ class ServiceSettingsPages:
         self._voice_start_btn.setToolTip(
             "按当前引擎拉起对应的本机语音服务（独立窗口）。"
             "启动后语音功能才能用。\n"
-            "edge → RVC(9880)；voxcpm → VoxCPM2(9881)；"
-            "yin1 → GPT-SoVITS(9882)。")
+            "yin1 → GPT-SoVITS(9882)；edge → Edge-TTS + RVC(9880)。")
         self._voice_start_btn.clicked.connect(self._voice_start_server)
         trow.addWidget(self._voice_start_btn)
         self._voice_restart_btn = self._settings_runtime['QPushButton']("重启语音服务")
@@ -1212,11 +1296,24 @@ class ServiceSettingsPages:
     def _set_voice(self, patch):
         try:
             saved = self.app.save_voice_cfg(patch)
+            if saved is not False:
+                cw = getattr(self.app, "chat_win", None)
+                if cw is not None and hasattr(cw, "sync_voice_ui"):
+                    try:
+                        cw.sync_voice_ui()
+                    except Exception:
+                        pass
             if saved is False:
                 cfg = self.app.voice_cfg()
                 for widget, value in ((self._voice_enabled, cfg.get("enabled", False)),
                                       (self._voice_vol, cfg.get("volume", 80)),
-                                      (self._voice_vol_box, cfg.get("volume", 80))):
+                                      (self._voice_vol_box, cfg.get("volume", 80)),
+                                      (getattr(self, "_voice_autoplay", None),
+                                       cfg.get("chat_voice_autoplay", True)),
+                                      (getattr(self, "_voice_remind", None),
+                                       cfg.get("remind_voice", True))):
+                    if widget is None:
+                        continue
                     blocked = widget.blockSignals(True)
                     if isinstance(widget, self._settings_runtime['QCheckBox']):
                         widget.setChecked(bool(value))
@@ -1420,7 +1517,13 @@ class ServiceSettingsPages:
         try:
             self.app._voice_player._play_bytes(
                 out, self.app.voice_cfg().get("volume", 80))
+            from petcore.voice_coordinator import _wav_duration_sec
+            dur = _wav_duration_sec(out)
+            cps = (9.0 / dur) if dur > 0.1 else 0.0
+            vname = getattr(self, "_voice_loaded_name", "") or ""
+            vtag = ("，音色 %s" % vname) if vname else ""
             self._voice_status.setText(
-                "✓ 成功（%.1f 秒，%d 字节）——应该能听到声音了" % (dt, len(out)))
+                "✓ 成功（耗时 %.1fs，音频 %.1fs / %.1f字/秒%s）"
+                % (dt, dur, cps, vtag))
         except Exception as ex:
             self._voice_status.setText("✓ 生成成功，但播放失败：%s" % ex)

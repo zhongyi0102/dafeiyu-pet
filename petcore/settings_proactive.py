@@ -24,6 +24,8 @@ class ProactiveSettingsPage:
         self._title(lay, "主动搭话")
         cfg = self.app.proactive_cfg()
         self._build_pro_top(lay, cfg)
+        self._pro_line(lay)
+        self._build_screen_watch_section(lay)
         self._build_pro_sessions(lay, cfg)
         self._build_pro_freq(lay, cfg)
         self._build_pro_content(lay, cfg)
@@ -58,9 +60,18 @@ class ProactiveSettingsPage:
         self._pro_sessions_lay.setSpacing(6)
         _sec.body_add(self._pro_sessions_host)
         self._pro_render_sessions(cfg.get("sessions") or [])
+        _brow = self._settings_runtime['QHBoxLayout']()
+        _brow.setContentsMargins(0, 0, 0, 0)
+        _brow.setSpacing(8)
         _btn = self._settings_runtime['QPushButton']("添加时间段")
         _btn.clicked.connect(self._pro_add_session)
-        _sec.body_add(_btn)
+        _brow.addWidget(_btn)
+        _btn_ew = self._settings_runtime['QPushButton']("+ 加上晚间与周末")
+        _btn_ew.setToolTip("一键补上工作日 19:00-22:00 与周末 10:00-22:00（不重复添加）")
+        _btn_ew.clicked.connect(self._pro_add_evening_weekend)
+        _brow.addWidget(_btn_ew)
+        _brow.addStretch(1)
+        _sec.body_add_layout(_brow)
         _sec.body_add(self._sub_hint(
             "只在选中的星期、选中的时段内才检测。可加多段。"))
 
@@ -234,10 +245,7 @@ class ProactiveSettingsPage:
         _sec4.body_add(self._pro_test_out)
 
         self._pro_refresh_status()
-
-        # ================= 主动看屏 =================
-        self._pro_line(lay)
-        self._build_screen_watch_section(lay)
+        self._build_mood_panel(lay)
 
     # ---------- 主动看屏 ----------
 
@@ -263,7 +271,6 @@ class ProactiveSettingsPage:
         self._build_sw_limits(_sec, cfg)
         self._build_sw_whitelist(_sec, cfg)
         self._build_sw_status(_sec)
-        self._build_mood_panel(lay)
 
     def _build_sw_toggle(self, sec, cfg):
         """① 启用开关 + 说明。"""
@@ -856,6 +863,28 @@ class ProactiveSettingsPage:
                 lambda i=idx, w=en: self._pro_set_session_time(i, "end", w.text()))
             self._pro_sessions_lay.addWidget(row)
             self._pro_session_controls.append((st, en, day_buttons))
+
+    def _pro_add_evening_weekend(self):
+        """一键追加工作日晚上（19:00-22:00）与周末（10:00-22:00），已有则跳过。"""
+        presets = [
+            {"start": "19:00", "end": "22:00", "days": [0, 1, 2, 3, 4]},
+            {"start": "10:00", "end": "22:00", "days": [5, 6]},
+        ]
+        existing = list(getattr(self, "_pro_sessions", []) or [])
+        added = False
+        for p in presets:
+            dup = any(
+                s.get("start") == p["start"] and s.get("end") == p["end"]
+                and sorted(s.get("days") or []) == p["days"]
+                for s in existing
+            )
+            if not dup:
+                existing.append(dict(p))
+                added = True
+        if added:
+            self._pro_sessions = existing
+            self._pro_save({"sessions": self._pro_sessions})
+            self._pro_render_sessions(self._pro_sessions)
 
     def _pro_toggle_day(self, idx, day, on):
         if idx >= len(getattr(self, "_pro_sessions", [])):

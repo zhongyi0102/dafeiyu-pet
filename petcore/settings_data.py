@@ -31,7 +31,7 @@ def _fmt_size(n):
 
 
 def _dir_size(path):
-    """目录总大小（递归）。不存在返回 -1。"""
+    """目录总大小（递归，使用 os.scandir 免额外 stat 系统调用）。不存在返回 -1。"""
     if not path:
         return -1
     if os.path.isfile(path):
@@ -42,13 +42,22 @@ def _dir_size(path):
     if not os.path.isdir(path):
         return -1
     total = 0
+    stack = [path]
     try:
-        for root, _dirs, files in os.walk(path):
-            for f in files:
-                try:
-                    total += os.path.getsize(os.path.join(root, f))
-                except OSError:
-                    pass
+        while stack:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                stack.append(entry.path)
+                            else:
+                                total += entry.stat(follow_symlinks=False).st_size
+                        except OSError:
+                            pass
+            except OSError:
+                pass
     except OSError:
         return -1
     return total
@@ -316,43 +325,100 @@ class DataSettingsPage:
     # ---- 统计 ----
 
     def _data_refresh_sizes(self):
-        """重新统计所有目录/文件大小。目录多且大时会有短暂耗时。"""
+        """后台线程异步统计所有目录大小，切到数据管理页秒开不卡顿。"""
+        items = []
+        for key, (lab_size, lab_path, path_fn) in getattr(
+                self, "_data_rows_widgets", {}).items():
+            try:
+                p = path_fn()
+            except Exception:
+                p = ""
+            lab_path.setText(p or "（未配置）")
+            lab_size.setText("统计中…")
+            items.append((key, p))
+        try:
+            self._data_total_lab.setText("正在后台统计目录大小…")
+        except Exception:
+            pass
+
+        self._data_scan_seq = getattr(self, "_data_scan_seq", 0) + 1
+        seq = self._data_scan_seq
+
+        def _compute():
+            from petcore import consts as C
+            results = {}
+            for key, p in items:
+                results[key] = (p, _dir_size(p) if p else -1)
+            try:
+                cfg_size = os.path.getsize(C.CONFIG_PATH)
+            except OSError:
+                cfg_size = -1
+            return results, cfg_size
+
+        try:
+            from PySide6.QtCore import QObject, QThread, Signal
+            if not isinstance(self, QObject):
+                raise TypeError("non-QObject")
+        except Exception:
+            results, cfg_size = _compute()
+            self._apply_data_sizes(seq, results, cfg_size)
+            return
+
+        class _DataSizeWorker(QThread):
+            done = Signal(int, object, int)
+
+            def run(self):
+                try:
+                    res, csz = _compute()
+                    self.done.emit(seq, res, int(csz))
+                except Exception:
+                    self.done.emit(seq, {}, -1)
+
+        workers = getattr(self, "_data_scan_workers", None)
+        if workers is None:
+            workers = []
+            self._data_scan_workers = workers
+        w = _DataSizeWorker(self)
+        workers.append(w)
+
+        def _cleanup(worker=w):
+            try:
+                if worker in workers:
+                    workers.remove(worker)
+                worker.deleteLater()
+            except Exception:
+                pass
+
+        w.done.connect(self._apply_data_sizes)
+        w.finished.connect(_cleanup)
+        w.start()
+
+    def _apply_data_sizes(self, seq, results, cfg_size):
+        """把后台统计结果回填到界面（过期的扫描结果自动丢弃）。"""
+        if seq != getattr(self, "_data_scan_seq", 0):
+            return
         try:
             total_data = 0
             total_res = 0
-            for key, (lab_size, lab_path, path_fn) in getattr(
+            for key, (lab_size, lab_path, _fn) in getattr(
                     self, "_data_rows_widgets", {}).items():
-                try:
-                    p = path_fn()
-                except Exception:
-                    p = ""
-                size = _dir_size(p) if p else -1
+                p, size = results.get(key, ("", -1))
                 lab_size.setText(_fmt_size(size))
                 lab_path.setText(p or "（未配置）")
                 self._data_size_cache[key] = (p, size)
                 if size > 0:
-                    # 数据目录 vs 语音资源，分开累计
-                    if key.startswith("vs_") or key == "sprites":
+                    if key in ("vs_root", "sprites"):
                         total_res += size
-                    elif key != "data_root":
+                    elif key != "data_root" and not key.startswith("vs_"):
                         total_data += size
 
-            # 主配置
-            try:
-                from petcore import consts as C
-                cfg_size = os.path.getsize(C.CONFIG_PATH)
-            except OSError:
-                cfg_size = -1
             try:
                 self._data_cfg_size.setText(_fmt_size(cfg_size))
             except Exception:
                 pass
 
-            # 总计（数据根目录本身不重复计入子项）
-            try:
-                from petcore import consts as C
-                root_size = _dir_size(C.DATA_DIR)
-            except Exception:
+            root_size = (results.get("data_root") or ("", -1))[1]
+            if root_size < 0:
                 root_size = total_data
             self._data_total_lab.setText(
                 "总计：数据 %s · 语音资源与素材 %s · 主配置 %s"

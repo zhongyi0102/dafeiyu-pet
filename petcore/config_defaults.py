@@ -179,6 +179,12 @@ def default_config():
             #   False = 文字：只出文字气泡，不出声
             # 「唱/念」等明确要求仍走语音，不受此开关限制
             "chat_voice_reply": False,
+            # 聊天语音条自动播放：开启时用 /tts_stream 边合成边播（播完仍保留语音条可回放）
+            "chat_voice_autoplay": True,
+            # 提醒/待办语音轻播报（免打扰时段自动静音）
+            "remind_voice": True,
+            # 语音语速（0.85~1.10，默认 0.96，实时透传 9882 免重启生效）
+            "speed": 0.96,
             "timeout": 25,
             "volume": 80,
         },
