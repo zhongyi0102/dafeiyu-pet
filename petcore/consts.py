@@ -2959,7 +2959,7 @@ class _RECT(ctypes.Structure):
 
 # ===== 应用版本（检查更新用）=====
 # 与 GitHub Release 的 tag 对齐（tag 形如 v1.1.4）。发版时同步改这里。
-APP_VERSION = "v1.3.4"
+APP_VERSION = "v1.4.0"
 
 # 更新源：GitHub Releases latest 接口（项目确实托管在 GitHub 且有 Releases）
 GITHUB_REPO = "zhongyi0102/dafeiyu-pet"
