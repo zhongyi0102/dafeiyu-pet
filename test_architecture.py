@@ -89,7 +89,7 @@ FUNC_EXEMPT = {
 FILE_EXEMPT = {
     "petcore/chat.py": 1450,
     "petcore/consts.py": 3000,
-    "petcore/pet_window.py": 2800,
+    "petcore/pet_window.py": 1400,
     "petcore/settings.py": 1100,
 }
 
