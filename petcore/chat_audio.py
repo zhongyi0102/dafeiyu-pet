@@ -338,6 +338,21 @@ class ChatAudioDomain:
             self._chat_runtime['log']("[翻唱] 短评发送失败: %s: %s" % (type(ex).__name__, ex),
                 self._chat_runtime['logging'].WARNING)
 
+    def _record_cover_library(self, path, name, artist, lyrics):
+        """把刚翻唱好的成品（含歌词）登记进「她的歌单」并刷新灵动岛。"""
+        try:
+            from petcore import consts as _C, cover_library as _cl
+            _cl.register_track(
+                _C.DATA_VOICE_COVER_DIR, path,
+                title=name or "", artist=artist or "",
+                lyrics=lyrics or "", dedup=True,
+            )
+            _isl = getattr(self.pet, "_island", None)
+            if _isl is not None and hasattr(_isl, "refresh_music"):
+                _isl.refresh_music()
+        except Exception:
+            pass
+
     def _on_cover_ready(self, path, name, artist, err):
         """翻唱完成（主线程）：写回发起翻唱的那个会话。
 
@@ -388,6 +403,7 @@ class ChatAudioDomain:
                 self.append_external("assistant", title,
                                      voice_path=path, voice_sec=sec,
                                      voice_text=pending)
+                self._record_cover_library(path, name, artist, pending)
                 self._chat_runtime['log']("[翻唱] 完成：%s（%.1f 秒）" % (title, sec))
                 # 卡片之后补一句本地短评（不调模型）
                 self._say_cover_line(song=(name or ""))

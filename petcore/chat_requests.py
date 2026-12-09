@@ -281,6 +281,54 @@ class ChatRequestDomain:
 
         return sys_content, weather
 
+    def _try_match_cached_cover(self, user_text, sing_query=""):
+        """若用户点播/想听的歌已在「她的歌单」中且未要求重唱，直接命中曲库秒播。"""
+        try:
+            from petcore import consts as _C, cover_library as _cl
+            if _cl.is_force_recover(user_text):
+                return None
+            matched_play, q = _cl.parse_play_cached_request(user_text)
+            if matched_play:
+                return _cl.find_track(_C.DATA_VOICE_COVER_DIR, q)
+            if sing_query:
+                return _cl.find_track(_C.DATA_VOICE_COVER_DIR, sing_query)
+        except Exception:
+            pass
+        return None
+
+    def _deliver_cached_cover(self, track):
+        """把命中的已翻唱曲目直接发出语音卡片并触发播放（不调模型、不重跑翻唱）。"""
+        try:
+            path = track.get("path") or ""
+            title = track.get("title") or "翻唱"
+            artist = track.get("artist") or ""
+            sec = float(track.get("duration") or 0.0)
+            lyrics = track.get("lyrics") or ""
+            label = ("🎵 %s - %s" % (title, artist)) if artist else ("🎵 %s" % title)
+            self._finish_busy()
+            self.append_external("assistant", label, voice_path=path,
+                                 voice_sec=sec, voice_text=lyrics)
+            self.append_external("assistant", "《%s》之前唱过啦，直接放给你听～" % title)
+            # 若灵动岛正在运行，同步交由灵动岛歌单或语音卡片播放
+            try:
+                _isl = getattr(self.pet, "_island", None)
+                if _isl is not None and hasattr(_isl, "play_track"):
+                    _isl.play_track(track.get("id") or path)
+                else:
+                    # 自动播放最新一条语音卡片
+                    for i in range(self.msg_layout.count() - 1, -1, -1):
+                        it = self.msg_layout.itemAt(i)
+                        w = it.widget() if it else None
+                        if w is not None and hasattr(w, "play_voice") and getattr(w, "_voice_path", "") == path:
+                            w.play_voice()
+                            break
+            except Exception:
+                pass
+            self._chat_runtime['log']("[歌单] 聊天秒播命中：《%s》(%s)" % (title, path))
+        except Exception as ex:
+            self._finish_busy()
+            self._chat_runtime['log']("[歌单] 聊天秒播失败: %s" % ex, self._chat_runtime['logging'].WARNING)
+
     def _build_request_messages(self):
         # 开头永远是同一段 system（伙伴 + 人设 + 功能规则 + 长期记忆）。
         # 伙伴层和人设不变则 system 恒定 → 前缀缓存稳定。
@@ -293,12 +341,16 @@ class ChatRequestDomain:
         self._sing_lyrics = None
         self._sing_title = ""
         self._sing_query = ""
+        self._cached_cover_track = None
         try:
-            _last_user = ""
-            for m in reversed(self.messages):
-                if m.get("role") == "user":
-                    _last_user = m.get("content") or ""
-                    break
+            _last_user = next(
+                (m.get("content") or "" for m in reversed(self.messages) if m.get("role") == "user"),
+                "",
+            )
+            _hit = self._try_match_cached_cover(_last_user)
+            if _hit is not None:
+                self._cached_cover_track = _hit
+                return [{"role": "user", "content": _last_user}]
             import pet_voice as _V
             # 只有「唱歌」意图才搜歌词走翻唱；
             # 「用语言说X」「念一下X」是说话，走普通 TTS（模型正常回复）
@@ -319,6 +371,11 @@ class ChatRequestDomain:
                     _q = _q.replace(w, " ")
                 _q = " ".join(_q.split()).strip()
                 if _q:
+                    # 曲库里已有这首歌且用户没说「重唱」→ 秒播缓存，不重跑 5 分钟翻唱
+                    _hit2 = self._try_match_cached_cover(_last_user, sing_query=_q)
+                    if _hit2 is not None:
+                        self._cached_cover_track = _hit2
+                        return [{"role": "user", "content": _last_user}]
                     self._sing_query = _q
                     _text, _name, _artist = _LY.build_sing_text(_q)
                     if _text:
@@ -589,6 +646,13 @@ class ChatRequestDomain:
         self._launch_chat_stream(messages, key)
 
     def _launch_chat_stream(self, messages, key):
+        # 命中「她的歌单」已翻唱曲目：直接秒播，不调模型、不重跑翻唱
+        if getattr(self, "_cached_cover_track", None):
+            _tr = self._cached_cover_track
+            self._cached_cover_track = None
+            self._pace_open = True
+            self._deliver_cached_cover(_tr)
+            return
         # 搜到真实歌词：直接走翻唱/语音分支，不走打字节奏等待（否则会先弹一段纯文字歌词气泡）
         if getattr(self, "_sing_lyrics", None):
             _lyr = self._sing_lyrics

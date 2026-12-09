@@ -373,3 +373,134 @@ class TestUniversalStudioMix:
         monkeypatch.setenv("RVC_PITCH", "-2")
         pitch, _ = cover._estimate_auto_pitch(str(tmp_path / "none.wav"))
         assert pitch == -2
+
+
+class TestCoverLibrary:
+    """翻唱曲库索引、同名去重、中间产物清理与聊天路径重定向测试。"""
+
+    @staticmethod
+    def _make_wav(path, sec=1.0):
+        import wave
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        sr = 16000
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(b"\x00\x00" * int(sr * sec))
+
+    def test_清理去重与聊天路径重定向(self, tmp_path):
+        import json
+        import time
+        from petcore import cover_library as cl
+
+        cover_dir = tmp_path / "cover"
+        cover_dir.mkdir()
+
+        # 1) 旧版与新版同名歌 + 中间文件
+        old_dir = cover_dir / "我不难过_20261205_100000"
+        new_dir = cover_dir / "我不难过_20261208_200000"
+        old_wav = str(old_dir / "我不难过_翻唱.wav")
+        new_wav = str(new_dir / "我不难过_翻唱.wav")
+        self._make_wav(old_wav, 1.0)
+        self._make_wav(new_wav, 2.0)
+        os.utime(old_wav, (1000, 1000))
+        os.utime(new_wav, (2000, 2000))
+        (new_dir / "converted.wav").write_bytes(b"x" * 2048)
+        (cover_dir / "我不难过_20261208_200000.mp3").write_bytes(b"y" * 1024)
+
+        # 2) 半成品目录 + 实验目录
+        broken = cover_dir / "同花顺_20261208_220000"
+        broken.mkdir()
+        (broken / "Vocals.wav").write_bytes(b"z" * 1024)
+        exp = cover_dir / "seedvc_test_out"
+        exp.mkdir()
+        (exp / "demo.wav").write_bytes(b"w" * 512)
+
+        # 3) 聊天记录引用了旧版路径并带歌词
+        chats = tmp_path / "chats.json"
+        chats.write_text(json.dumps({
+            "sessions": [{
+                "id": "s1",
+                "messages": [{
+                    "role": "assistant",
+                    "voice": old_wav,
+                    "voice_text": "又站在你家的门口\n我们重复沉默",
+                }],
+            }]
+        }, ensure_ascii=False), encoding="utf-8")
+
+        res = cl.cleanup_cover_dir(str(cover_dir), chats_path=str(chats))
+        assert res["kept"] == 1
+        assert res["removed_dirs"] == 3  # old_dir + broken + exp
+        assert res["removed_files"] == 1  # root mp3
+        assert res["relinked_msgs"] == 1
+        assert os.path.isfile(new_wav)
+        assert not (new_dir / "converted.wav").exists()
+        assert not old_dir.exists()
+        assert not broken.exists()
+        assert not exp.exists()
+
+        # 聊天路径已重定向到保留版，歌词已回填到曲库
+        reloaded = json.loads(chats.read_text(encoding="utf-8"))
+        assert os.path.abspath(reloaded["sessions"][0]["messages"][0]["voice"]) == os.path.abspath(new_wav)
+        tracks = cl.load_library(str(cover_dir))
+        assert len(tracks) == 1
+        assert tracks[0]["title"] == "我不难过"
+        assert "又站在你家的门口" in tracks[0]["lyrics"]
+        assert abs(tracks[0]["duration"] - 2.0) < 0.1
+
+        # 4) 模糊查找 & 删除
+        assert cl.find_track(str(cover_dir), "《我不难过》") is not None
+        assert cl.find_track(str(cover_dir), "不存在的歌") is None
+        assert cl.delete_track(str(cover_dir), tracks[0]["id"]) is True
+        assert cl.load_library(str(cover_dir)) == []
+        assert not new_dir.exists()
+        assert time.time() > 0
+
+    def test_聊天秒播意图与强制重唱(self):
+        from petcore import cover_library as cl
+
+        assert cl.parse_play_cached_request("放歌") == (True, "")
+        assert cl.parse_play_cached_request("放你唱的茶汤") == (True, "茶汤")
+        assert cl.parse_play_cached_request("播放一下我不难过吧") == (True, "我不难过")
+        assert cl.parse_play_cached_request("重新翻唱茶汤") == (False, "")
+        assert cl.is_force_recover("重唱一遍我不难过") is True
+        assert cl.is_force_recover("唱一首茶汤") is False
+
+    def test_灵动岛歌单页播控与整理去重(self, tmp_path):
+        from PySide6.QtWidgets import QApplication
+        from petcore import cover_library as cl
+        from petcore.island_music import IslandMusicPage
+
+        app = QApplication.instance() or QApplication([])
+        assert app is not None
+
+        cover_dir = tmp_path / "cover"
+        w1 = str(cover_dir / "茶汤 郁可唯_20261208_210000" / "茶汤 郁可唯_翻唱.wav")
+        w2 = str(cover_dir / "我不难过_20261208_200000" / "我不难过_翻唱.wav")
+        self._make_wav(w1, 1.5)
+        self._make_wav(w2, 2.0)
+        cl.register_track(str(cover_dir), w1, title="茶汤", artist="郁可唯")
+        cl.register_track(str(cover_dir), w2, title="我不难过")
+
+        page = IslandMusicPage(cover_dir=str(cover_dir))
+        assert page.list_w.count() == 2
+
+        events = []
+        page.playback_changed.connect(events.append)
+        assert page.play_track(w1) is True
+        assert events[-1] == "茶汤"
+        page.toggle_loop()
+        assert "单曲" in page.loop_btn.text()
+        page.play_next()
+        assert len(events) >= 2
+        page.toggle_play()
+        assert events[-1] == ""
+
+        # 整理去重 + 删除当前
+        page.cleanup_library()
+        assert "整理完成" in page.status_lab.text()
+        page.delete_selected()
+        assert page.list_w.count() == 1
+        page.close()

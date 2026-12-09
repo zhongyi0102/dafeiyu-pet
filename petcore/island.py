@@ -325,6 +325,7 @@ class IslandWindow(QWidget):
         self._build_health_page()
         self._build_weather_page()
         self._build_bluetooth_page()
+        self._build_music_page()
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
     def _build_alert(self, content):
@@ -544,6 +545,22 @@ class IslandWindow(QWidget):
         self.bluetooth_settings = self.button("蓝牙设置", owner.open_bluetooth_settings, actions)
         self.bluetooth_settings.setToolTip("打开 Windows 蓝牙设置；配对和连接由系统负责。")
         layout.addLayout(actions)
+
+    def _build_music_page(self):
+        """歌单页：播放/管理已翻唱曲库。"""
+        from petcore.island_music import IslandMusicPage
+        self.music_page = IslandMusicPage(self)
+        self.music_page.playback_changed.connect(self._on_music_playback_changed)
+        self.tabs.addTab(self.music_page, "歌单")
+
+    def _on_music_playback_changed(self, title: str):
+        try:
+            if title:
+                self.header.setText("🎵 正在播：%s" % title)
+            else:
+                self.header.setText(self._header_summary)
+        except Exception:
+            pass
 
     def _build_scroll(self, root):
         """页面滚动容器：滚动位置记忆 + 岛内控件事件观察。"""
@@ -1410,10 +1427,29 @@ class IslandController:
     def stop(self):
         self.bluetooth.pause()
         self.timer.stop()
+        if hasattr(self.window, "music_page"):
+            self.window.music_page.stop_playback()
         self.window.hide()
         self.window.clear_reminder(refresh=False)
         self.window.set_avoiding(False)
         self._temporary_hidden = False
+
+    def refresh_music(self):
+        """翻唱完成或外部更新后刷新灵动岛歌单页。"""
+        try:
+            if hasattr(self.window, "music_page"):
+                self.window.music_page.refresh()
+        except Exception:
+            pass
+
+    def play_track(self, track_id_or_path: str) -> bool:
+        """供聊天秒播调用：在灵动岛歌单中播放指定曲目。"""
+        try:
+            if hasattr(self.window, "music_page"):
+                return bool(self.window.music_page.play_track(track_id_or_path))
+        except Exception:
+            pass
+        return False
 
     def toggle_enabled(self):
         enabled = not self.state.data["enabled"]
