@@ -44,6 +44,9 @@ PORT_CHECK = 1.0
 # TCP 连通性探测（比 PORT_CHECK 略宽松，允许慢启动）
 PROBE_TCP = 1.5
 
+# 天气阻塞短刷新超时（秒）
+WEATHER_BLOCKING = 4.0
+
 # 本机 HTTP 健康检查（/health 之类）
 PROBE_HTTP = 2.0
 

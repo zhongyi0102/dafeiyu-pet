@@ -250,9 +250,29 @@ class DreamDomain:
             if stats.get("promoted"):
                 bits.append("记住了 %d 条重要的" % stats["promoted"])
             if bits:
-                self.say_main("睡醒了…" + "，".join(bits))
+                msg = "睡醒了…" + "，".join(bits)
+                self.say_main(msg)
+                self._maybe_speak_dream(msg)
         except Exception as ex:
             _log.warning("[梦境] 后续处理失败: %s", ex)
+
+    def _maybe_speak_dream(self, msg):
+        """梦境睡醒轻声反馈（受免打扰、语音自动播与翻唱互斥保护）。"""
+        if not msg or self._app_runtime.get("TEST_MODE"):
+            return
+        try:
+            in_dnd = getattr(self, "_in_dnd", None)
+            if callable(in_dnd) and in_dnd():
+                return
+            vcfg = self.voice_cfg()
+            if not (vcfg.get("enabled") and vcfg.get("chat_voice_autoplay", True)):
+                return
+            cw = getattr(self, "chat_window", None) or getattr(self, "chat_win", None)
+            if cw is not None and getattr(cw, "_cover_session_id", None):
+                return
+            self.speak_voice(msg)
+        except Exception:
+            pass
 
     # ---------- 层级摘要 ----------
 

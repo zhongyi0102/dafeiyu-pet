@@ -2,6 +2,7 @@
 """聊天流式请求与前情摘要线程；不依赖聊天窗口或主入口。"""
 import json
 import logging
+import time
 
 import requests
 from PySide6.QtCore import QThread, Signal
@@ -40,6 +41,59 @@ class ChatWorker(QThread):
     def request_stop(self):
         self._stop = True
 
+    def _sleep_cancelable(self, sec):
+        """可中断等待，避免用户点停止时还要干等退避。"""
+        end = time.monotonic() + float(sec)
+        while time.monotonic() < end:
+            if self._stop:
+                return False
+            time.sleep(min(0.1, max(0.0, end - time.monotonic())))
+        return not self._stop
+
+    def _post_with_retry(self, url, payload, max_retries=2):
+        """对上游瞬时 429/502/503/504 与代理 SSL/连接断流做静默退避重试。"""
+        backoffs = (1.2, 2.5)
+        last_ex = None
+        for attempt in range(max_retries + 1):
+            if self._stop:
+                return None
+            try:
+                r = http_client.post_json(url, payload, key=self.api_key,
+                                          timeout=CHAT_STREAM, stream=self.stream)
+            except requests.exceptions.RequestException as ex:
+                last_ex = ex
+                retryable = isinstance(ex, (
+                    requests.exceptions.SSLError,
+                    requests.exceptions.ConnectionError,
+                    requests.exceptions.Timeout,
+                    requests.exceptions.ChunkedEncodingError,
+                ))
+                if retryable and attempt < max_retries:
+                    wait = backoffs[min(attempt, len(backoffs) - 1)]
+                    log("[聊天] 网络瞬时异常（%s），%.1fs 后静默重试（%d/%d）"
+                        % (type(ex).__name__, wait, attempt + 1, max_retries),
+                        logging.WARNING)
+                    if not self._sleep_cancelable(wait):
+                        return None
+                    continue
+                raise
+            if r.status_code in (429, 502, 503, 504) and attempt < max_retries:
+                wait = backoffs[min(attempt, len(backoffs) - 1)]
+                log("[聊天] 上游临时繁忙（HTTP %s），%.1fs 后静默重试（%d/%d）"
+                    % (r.status_code, wait, attempt + 1, max_retries),
+                    logging.WARNING)
+                try:
+                    r.close()
+                except Exception:
+                    pass
+                if not self._sleep_cancelable(wait):
+                    return None
+                continue
+            return r
+        if last_ex is not None:
+            raise last_ex
+        return None
+
     def run(self):
         full = ""
         usage = {}
@@ -71,8 +125,9 @@ class ChatWorker(QThread):
             elif self.reasoning_effort:
                 log("[聊天] %s 不支持推理等级，本次不传"
                     % self.model, logging.DEBUG)
-            r = http_client.post_json(url, payload, key=self.api_key,
-                                      timeout=CHAT_STREAM, stream=self.stream)
+            r = self._post_with_retry(url, payload)
+            if r is None or self._stop:
+                return
             if r.status_code != 200 and _degen and sampling.should_retry_without(r.status_code):
                 # 服务商不认采样参数：去掉后重试一次（不打断对话）
                 log("[聊天] 采样参数被拒（HTTP %s），去掉后重试"
@@ -158,6 +213,59 @@ class SummaryWorker(QThread):
     def request_stop(self):
         self._stop = True
 
+    def _sleep_cancelable(self, sec):
+        """可中断等待，避免用户点停止时还要干等退避。"""
+        end = time.monotonic() + float(sec)
+        while time.monotonic() < end:
+            if self._stop:
+                return False
+            time.sleep(min(0.1, max(0.0, end - time.monotonic())))
+        return not self._stop
+
+    def _post_with_retry(self, url, payload, max_retries=1):
+        """对摘要请求瞬时 429/502/503/504 与代理 SSL/连接断流做静默退避重试。"""
+        backoffs = (1.2, 2.5)
+        last_ex = None
+        for attempt in range(max_retries + 1):
+            if self._stop:
+                return None
+            try:
+                r = http_client.post_json(url, payload, key=self.api_key,
+                                          timeout=CHAT_STREAM, stream=False)
+            except requests.exceptions.RequestException as ex:
+                last_ex = ex
+                retryable = isinstance(ex, (
+                    requests.exceptions.SSLError,
+                    requests.exceptions.ConnectionError,
+                    requests.exceptions.Timeout,
+                    requests.exceptions.ChunkedEncodingError,
+                ))
+                if retryable and attempt < max_retries:
+                    wait = backoffs[min(attempt, len(backoffs) - 1)]
+                    log("[摘要] 网络瞬时异常（%s），%.1fs 后静默重试（%d/%d）"
+                        % (type(ex).__name__, wait, attempt + 1, max_retries),
+                        logging.WARNING)
+                    if not self._sleep_cancelable(wait):
+                        return None
+                    continue
+                raise
+            if r.status_code in (429, 502, 503, 504) and attempt < max_retries:
+                wait = backoffs[min(attempt, len(backoffs) - 1)]
+                log("[摘要] 上游临时繁忙（HTTP %s），%.1fs 后静默重试（%d/%d）"
+                    % (r.status_code, wait, attempt + 1, max_retries),
+                    logging.WARNING)
+                try:
+                    r.close()
+                except Exception:
+                    pass
+                if not self._sleep_cancelable(wait):
+                    return None
+                continue
+            return r
+        if last_ex is not None:
+            raise last_ex
+        return None
+
     def run(self):
         try:
             lines = []
@@ -176,8 +284,9 @@ class SummaryWorker(QThread):
                     {"role": "user", "content": prompt},
                 ],
             }
-            r = http_client.post_json(self.base_url + "/chat/completions",
-                                      payload, key=self.api_key, timeout=CHAT_STREAM)
+            r = self._post_with_retry(self.base_url + "/chat/completions", payload)
+            if r is None or self._stop:
+                return
             if r.status_code != 200:
                 self.failed.emit(_http_error_message(r.status_code, r.text))
                 return

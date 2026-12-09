@@ -409,12 +409,19 @@ class DialogParamsDialog(QDialog):
         self._row(lay, "Top P", "核采样。不设置则用 API 默认", self.topp_spin)
 
     def _build_stream_row(self, lay):
-        """④ 流式输出开关。"""
+        """④ 流式输出 & 打字节奏开关。"""
         self.stream_sw = QCheckBox()
         self.stream_sw.setChecked(bool(self.pet.cfg.get("stream_output", True)))
         self.stream_sw.toggled.connect(self._set_stream)
         self._row(lay, "流式输出", "关闭后要等整段回复生成完才显示",
                   self.stream_sw)
+        tp = self.pet.cfg.get("typing_pace") or {}
+        tp_on = tp.get("enabled", True) is not False if isinstance(tp, dict) else True
+        self.pace_sw = QCheckBox()
+        self.pace_sw.setChecked(tp_on)
+        self.pace_sw.toggled.connect(self._set_typing_pace)
+        self._row(lay, "打字节奏", "按字数模拟真人打字停顿（关闭则秒出文字）",
+                  self.pace_sw)
 
     def _set_history(self, v):
         try:
@@ -449,6 +456,18 @@ class DialogParamsDialog(QDialog):
             self.pet.save_cfg()
         except Exception as ex:
             log("[聊天] 保存流式开关失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+
+    def _set_typing_pace(self, on):
+        try:
+            tp = self.pet.cfg.get("typing_pace")
+            if not isinstance(tp, dict):
+                tp = {}
+            tp["enabled"] = bool(on)
+            self.pet.cfg["typing_pace"] = tp
+            self.pet.save_cfg()
+        except Exception as ex:
+            log("[聊天] 保存打字节奏开关失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
 
 
@@ -626,155 +645,7 @@ class SidebarDragHandle(QWidget):
         super().mouseReleaseEvent(e)
 
 
-class ChatTopBar(QWidget):
-    """聊天顶部栏：标题 + 在线状态 + 回复形式切换。标题双击可改名。"""
-
-    name_changed = Signal(str)      # 用户改了显示名
-    reply_mode_changed = Signal(bool)   # 回复形式切换：True=语音 False=文字
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("ChatTopBar")
-        self.setFixedHeight(CHAT_TOP_BAR_H)
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(16, 0, 16, 0)
-        lay.setSpacing(8)
-
-        self.title = QLabel(PET_NAME_DEFAULT)
-        self.title.setObjectName("TopBarTitle")
-        self.title.setToolTip("双击改名")
-        self.title.setCursor(Qt.CursorShape.IBeamCursor)
-        self.title.installEventFilter(self)
-        lay.addWidget(self.title)
-
-        self.sub = QLabel("在线")
-        self.sub.setObjectName("TopBarSub")
-        lay.addWidget(self.sub)
-        lay.addStretch(1)
-
-        # 回复形式切换：文字 💬 / 语音 🗣（二选一）
-        self._voice_reply = False
-        self.mode_btn = QPushButton(self)
-        self.mode_btn.setObjectName("ReplyModeBtn")
-        self.mode_btn.setFixedHeight(26)
-        self.mode_btn.setFixedWidth(88)
-        self.mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.mode_btn.setToolTip(
-            "回复形式：语音=只出语音条；文字=只出文字气泡。\n"
-            "「唱/念」等明确要求不受影响。")
-        self.mode_btn.clicked.connect(self._toggle_reply_mode)
-        lay.addWidget(self.mode_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-        self._sync_mode_btn()
-
-        # 双击时临时替换成输入框
-        self._edit = None
-
-    # ---- 回复形式切换 ----
-    def set_reply_mode(self, voice: bool):
-        """外部（配置加载）设置回复形式，不触发信号。"""
-        self._voice_reply = bool(voice)
-        self._sync_mode_btn()
-
-    def _toggle_reply_mode(self):
-        self._voice_reply = not self._voice_reply
-        self._sync_mode_btn()
-        self.reply_mode_changed.emit(self._voice_reply)
-
-    def _sync_mode_btn(self):
-        try:
-            if self._voice_reply:
-                self.mode_btn.setText("🗣 语音")
-                self.mode_btn.setToolTip(
-                    "当前：语音回复（只出语音条）。点击切换为文字回复。")
-                self.mode_btn.setProperty("modeVoice", True)
-                self.mode_btn.setProperty("modeText", False)
-            else:
-                self.mode_btn.setText("💬 文字")
-                self.mode_btn.setToolTip(
-                    "当前：文字回复（只出文字气泡）。点击切换为语音回复。")
-                self.mode_btn.setProperty("modeVoice", False)
-                self.mode_btn.setProperty("modeText", True)
-            self.mode_btn.style().unpolish(self.mode_btn)
-            self.mode_btn.style().polish(self.mode_btn)
-            self.mode_btn.update()
-        except Exception as ex:
-            log("[聊天] 刷新回复形式按钮失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
-
-    # ---- 改名 ----
-    def set_name(self, name):
-        try:
-            self.title.setText((name or "").strip() or PET_NAME_DEFAULT)
-        except Exception:
-            pass
-
-    def eventFilter(self, obj, event):
-        _ed = getattr(self, "_edit", None)
-        if obj is self.title and event.type() == QEvent.Type.MouseButtonDblClick:
-            self._begin_rename()
-            return True
-        if _ed is not None and obj is _ed and event.type() == QEvent.Type.KeyPress:
-            key = event.key()
-            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                self._commit_rename()
-                return True
-            if key == Qt.Key.Key_Escape:
-                self._cancel_rename()
-                return True
-        if _ed is not None and obj is _ed and event.type() == QEvent.Type.FocusOut:
-            self._commit_rename()
-            return False
-        return super().eventFilter(obj, event)
-
-    def _begin_rename(self):
-        if self._edit is not None:
-            return
-        try:
-            from PySide6.QtWidgets import QLineEdit
-            lay = self.layout()
-            self._edit = QLineEdit(self.title.text(), self)
-            self._edit.setObjectName("TopBarRename")
-            self._edit.setFixedWidth(140)
-            self._edit.selectAll()
-            self._edit.installEventFilter(self)
-            idx = lay.indexOf(self.title)
-            self.title.hide()
-            lay.insertWidget(idx, self._edit)
-            self._edit.setFocus()
-        except Exception as ex:
-            log("[聊天] 开始改名失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
-            self._edit = None
-
-    def _commit_rename(self):
-        if self._edit is None:
-            return
-        try:
-            new = (self._edit.text() or "").strip()[:20]
-            self._end_edit()
-            if not new:
-                return
-            if new != self.title.text():
-                self.set_name(new)
-                self.name_changed.emit(new)
-        except Exception as ex:
-            log("[聊天] 提交改名失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
-
-    def _cancel_rename(self):
-        self._end_edit()
-
-    def _end_edit(self):
-        try:
-            if self._edit is None:
-                return
-            lay = self.layout()
-            lay.removeWidget(self._edit)
-            self._edit.deleteLater()
-            self._edit = None
-            self.title.show()
-        except Exception:
-            self._edit = None
+from petcore.chat_topbar import ChatTopBar  # noqa: F401
 
 
 # ---------- Markdown 渲染（Qt 原生 QTextDocument.setMarkdown，零依赖） ----------
@@ -1497,6 +1368,7 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
     _vision_tool_done = Signal(bool, str, str)         # 视觉工具完成: 成功, 文字, 附图路径
     _cover_progress = Signal(str)                    # 翻唱进度文本
     _vision_attach_done = Signal()                   # 附件图片视觉描述完成
+    _voice_srv_state = Signal(str)                   # 顶栏语音服务状态: ''/ready/loading/offline
     """聊天窗口：多会话（sessions）+ 气泡列表 + 流式回复；请求/摘要/缓存逻辑沿用原实现。
 
     self.pet 指向 PetApp（全局控制器），不是单只宠物。"""
@@ -1736,6 +1608,10 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         except Exception:
             pass
         self.top_bar.reply_mode_changed.connect(self._on_reply_mode_changed)
+        self.top_bar.autoplay_changed.connect(self._on_autoplay_changed)
+        self.top_bar.voice_status_clicked.connect(self._on_voice_status_clicked)
+        self._voice_srv_state.connect(self.top_bar.set_voice_service_state)
+        self.sync_voice_ui()
         rlay.addWidget(self.top_bar)
 
     def _build_message_area(self, right, rlay):
@@ -1753,7 +1629,7 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self.container = QWidget()
         self.container.setObjectName("ChatBody")
         self.msg_layout = QVBoxLayout(self.container)
-        self.msg_layout.setContentsMargins(6, 4, 6, 4)
+        self.msg_layout.setContentsMargins(6, 4, 6, 14)
         self.msg_layout.setSpacing(CHAT_BUBBLE_GAP)
         self.msg_layout.addStretch(1)
         self.scroll.setWidget(self.container)
@@ -1766,7 +1642,7 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self._build_scroll_bottom_btn(_body)
         _sb = self.scroll.verticalScrollBar()
         _sb.valueChanged.connect(self._on_scroll_changed)
-        _sb.rangeChanged.connect(lambda _a, _b: self._update_scroll_btn())
+        _sb.rangeChanged.connect(self._on_scroll_range_changed)
 
         self._build_empty_state()
 
@@ -1874,10 +1750,14 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         rlay.addLayout(_ulrow)
 
     def _init_timers(self):
-        """打字点动画定时器。"""
+        """打字点动画定时器 + 语音服务健康状态定时刷新。"""
         self._typing_timer = QTimer(self)
         self._typing_timer.setInterval(420)
         self._typing_timer.timeout.connect(self._tick_typing)
+        self._voice_health_timer = QTimer(self)
+        self._voice_health_timer.setInterval(15000)
+        self._voice_health_timer.timeout.connect(self._probe_voice_service_async)
+        self._voice_health_timer.start()
 
     def _after_build(self):
         """构造收尾：恢复几何、加载历史、刷新各区块、订阅主题变化。"""
@@ -2044,9 +1924,82 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         try:
             self.pet.save_voice_cfg({"chat_voice_reply": bool(voice)})
             log("[聊天] 回复形式切换为：%s" % ("语音" if voice else "文字"))
+            self._probe_voice_service_async()
         except Exception as ex:
             log("[聊天] 保存回复形式失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
+
+    def _on_autoplay_changed(self, on: bool):
+        """顶栏快捷切换语音自动播放，与设置页双向同步。"""
+        try:
+            self.pet.save_voice_cfg({"chat_voice_autoplay": bool(on)})
+            log("[聊天] 语音自动播放切换为：%s" % ("开" if on else "关"))
+        except Exception as ex:
+            log("[聊天] 保存自动播放失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+
+    def _on_voice_status_clicked(self):
+        """点击顶栏「语音未启动（点此启动）」时后台拉起 9882 并切换为预热中。"""
+        try:
+            self.top_bar.set_voice_service_state("loading")
+            vc = getattr(self.pet, "_voice_coordinator", None)
+            if vc is not None and hasattr(vc, "ensure_voice_service_async"):
+                vc.ensure_voice_service_async(
+                    on_ready=lambda ok: self._voice_srv_state.emit("ready" if ok else "offline"))
+        except Exception:
+            pass
+
+    def _probe_voice_service_async(self):
+        """后台轻探 GPT-SoVITS(9882) /health，刷新顶栏语音就绪状态（不阻塞 UI）。"""
+        try:
+            vcfg = self.pet.voice_cfg() if hasattr(self.pet, "voice_cfg") else {}
+            need = bool(
+                vcfg.get("enabled")
+                and vcfg.get("chat_voice_reply")
+                and (vcfg.get("engine") or "yin1") == "yin1"
+            )
+            if not need:
+                self.top_bar.set_voice_service_state("")
+                return
+            if TEST_MODE or not self.isVisible():
+                return
+            if getattr(self, "_voice_probing", False):
+                return
+            self._voice_probing = True
+            url = (vcfg.get("gpt_url") or "http://127.0.0.1:9882").rstrip("/") + "/health"
+
+            def _job():
+                state = "offline"
+                try:
+                    import urllib.request
+                    from petcore.timeouts import PROBE_HTTP_SHORT
+                    with urllib.request.urlopen(url, timeout=PROBE_HTTP_SHORT) as r:
+                        data = json.loads(r.read().decode("utf-8", errors="ignore") or "{}")
+                    if data.get("ok"):
+                        state = "ready" if data.get("loaded") else "loading"
+                except Exception:
+                    state = "offline"
+                finally:
+                    self._voice_probing = False
+                try:
+                    self._voice_srv_state.emit(state)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_job, daemon=True, name="voice-health-probe").start()
+        except Exception:
+            self._voice_probing = False
+
+    def sync_voice_ui(self):
+        """把设置页 voice 配置同步到聊天顶栏按钮状态。"""
+        try:
+            vcfg = self.pet.voice_cfg()
+            self.top_bar.set_voice_enabled(bool(vcfg.get("enabled", False)))
+            self.top_bar.set_reply_mode(bool(vcfg.get("chat_voice_reply", False)))
+            self.top_bar.set_autoplay(bool(vcfg.get("chat_voice_autoplay", True)))
+            self._probe_voice_service_async()
+        except Exception:
+            pass
 
     def _cfg_with_semantic(self):
         """返回用于记忆的 cfg 视图：语义开关关闭时抹掉 embedding 配置。
@@ -2602,6 +2555,7 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         try:
             QTimer.singleShot(0, self._fit_empty_state)
             QTimer.singleShot(0, self._update_empty_state)
+            QTimer.singleShot(200, self._probe_voice_service_async)
         except Exception:
             pass
 
@@ -2617,6 +2571,20 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
     def _scroll_bottom(self):
         sb = self.scroll.verticalScrollBar()
         sb.setValue(sb.maximum())
+
+    def _on_scroll_range_changed(self, _min_v, max_v):
+        """内容高度变化（新气泡/语音占位条/回复卡片布局完成）时，跟随态自动贴底，
+        避免发消息后新气泡或语音条被截断在输入框下面、误弹回到底部按钮。
+        """
+        if getattr(self, "_follow_tail", True):
+            try:
+                sb = self.scroll.verticalScrollBar()
+                if sb.value() != max_v:
+                    sb.setValue(max_v)
+                    self._last_scroll_value = sb.value()
+            except Exception:
+                pass
+        self._update_scroll_btn()
 
     def _on_scroll_changed(self, value):
         """滚动条动一下：更新跟随状态，再刷新浮动按钮。

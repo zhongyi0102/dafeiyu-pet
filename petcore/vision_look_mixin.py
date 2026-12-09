@@ -92,10 +92,30 @@ class VisionLookMixin(object):
                 if pil is not None and (self.cfg.get("look_screen") or {}).get("save_shot"):
                     shot_path = self._save_look_shot(pil)
                 self._on_look_to_chat("(框选)", data["text"], data.get("desc", "") + "\x00" + shot_path)
+                self._maybe_speak_look_result(data["text"])
                 try:
                     self._screen_memory.save(data.get("scene", "general"), data.get("state", ""), data["text"])
                 except Exception as ex:
                     self._app_runtime['log']("[看看屏幕] 保存看屏记忆失败: %s" % self._app_runtime['mask_secrets'](str(ex)), self._app_runtime['logging'].WARNING)
+
+    def _maybe_speak_look_result(self, text):
+        """看屏结果顺口朗读（受语音开关、自动播、免打扰与翻唱互斥保护）。"""
+        if not text or self._app_runtime.get("TEST_MODE"):
+            return
+        try:
+            in_dnd = getattr(self, "_in_dnd", None)
+            if callable(in_dnd) and in_dnd():
+                return
+            vcfg = self.voice_cfg()
+            if not (vcfg.get("enabled") and vcfg.get("chat_voice_autoplay", True)):
+                return
+            cw = getattr(self, "chat_win", None)
+            if cw is not None and getattr(cw, "_cover_session_id", None):
+                return
+            self.speak_voice(text)
+        except Exception as ex:
+            self._app_runtime['log']("[看看屏幕] 语音朗读跳过: %s" % ex,
+                                     self._app_runtime['logging'].DEBUG)
 
     def _begin_region_select(self, pet=None):
         """右键「看看屏幕」入口：记录前台窗口 → 检查 → 隐藏 → 框选 → 后续流程。
@@ -423,11 +443,12 @@ class VisionLookMixin(object):
                 "temperature": 0.2,
             }
             request["sent"] = True
-            r = self._app_runtime['requests'].post(
+            r = self._vision_post_with_retry(
+                request,
                 self._app_runtime['vision_join'](base, "chat/completions"),
                 headers={"Authorization": "Bearer " + key,
                          "Content-Type": "application/json"},
-                json=payload, timeout=timeout)
+                payload=payload, timeout=timeout)
             if request["cancel"].is_set():
                 raise InterruptedError("看屏已取消")
             if r.status_code != 200:
@@ -449,6 +470,43 @@ class VisionLookMixin(object):
             return txt
 
         return vision_call
+
+    def _vision_post_with_retry(self, request, url, headers, payload, timeout, max_retries=1):
+        """视觉请求瞬时 429/502/503/504 与代理 SSL/连接断流静默重试（可随时取消）。"""
+        req_mod = self._app_runtime['requests']
+        t_mod = self._app_runtime['time']
+        for attempt in range(max_retries + 1):
+            if request["cancel"].is_set():
+                raise InterruptedError("看屏已取消")
+            try:
+                r = req_mod.post(url, headers=headers, json=payload, timeout=timeout)
+            except Exception as ex:
+                retryable = isinstance(ex, (
+                    req_mod.exceptions.SSLError,
+                    req_mod.exceptions.ConnectionError,
+                    req_mod.exceptions.Timeout,
+                ))
+                if retryable and attempt < max_retries and not request["cancel"].is_set():
+                    self._app_runtime['log'](
+                        "[看看屏幕] 网络瞬时异常（%s），1.2s 后静默重试一次" % type(ex).__name__,
+                        self._app_runtime['logging'].WARNING)
+                    for _ in range(12):
+                        if request["cancel"].is_set():
+                            raise InterruptedError("看屏已取消")
+                        t_mod.sleep(0.1)
+                    continue
+                raise
+            if r.status_code in (429, 502, 503, 504) and attempt < max_retries:
+                self._app_runtime['log'](
+                    "[看看屏幕] 视觉接口临时繁忙（HTTP %s），1.2s 后静默重试一次" % r.status_code,
+                    self._app_runtime['logging'].WARNING)
+                for _ in range(12):
+                    if request["cancel"].is_set():
+                        raise InterruptedError("看屏已取消")
+                    t_mod.sleep(0.1)
+                continue
+            return r
+        return r
 
     def _vision_retry_bigger(self, request, payload, base, key, timeout, vis_tokens):
         """finish_reason=length 时加大 max_tokens 重试一次。"""

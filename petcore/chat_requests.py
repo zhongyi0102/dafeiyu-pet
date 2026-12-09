@@ -152,6 +152,7 @@ class ChatRequestDomain:
         if not self.busy:
             return
         self._stop_seen = True
+        self._prep_seq = getattr(self, "_prep_seq", 0) + 1
         try:
             if self.worker is not None and hasattr(self.worker, "request_stop"):
                 self.worker.request_stop()
@@ -211,6 +212,75 @@ class ChatRequestDomain:
         return (self._estimate_tokens() > self._chat_runtime['SUMMARIZE_AT_TOKENS'] or
                 self._estimate_tokens() > self._chat_runtime['CONTEXT_LIMIT_TOKENS'] * 0.7)
 
+    def _prepare_system_and_weather(self, sys_text, timeout_sec=1.2):
+        """并行拉取语义记忆与过期天气（带短超时熔断），避免串行拖慢首字响应。
+
+        任一外部请求超时或失败立即回退本地关键词记忆 / 已有天气缓存，绝不卡住聊天。
+        """
+        from concurrent.futures import ThreadPoolExecutor
+
+        query = self._current_user_query()
+        sem_cfg = self._cfg_with_semantic()
+        digest = self._digest_text()
+
+        # 读取现有天气缓存并判断是否过期
+        weather = None
+        need_weather = False
+        svc = None
+        city = ""
+        try:
+            state = getattr(self.pet, "state", None)
+            if state is not None:
+                w = state.data("weather") or {}
+                weather = w.get("snapshot")
+            ci = (self.pet.cfg.get("context_inject") or {})
+            if ci.get("dynamic_env"):
+                svc = getattr(self.pet, "_weather_service", None)
+                city = str(self.pet.cfg.get("city") or "").strip()
+                stale = True
+                if weather is not None:
+                    try:
+                        age = time.time() - float(weather.get("fetched_at") or 0)
+                        stale = not (0 <= age < 21600)
+                    except Exception:
+                        stale = True
+                need_weather = bool(stale and svc is not None and city)
+        except Exception:
+            need_weather = False
+
+        ex = ThreadPoolExecutor(max_workers=2)
+        try:
+            f_sys = ex.submit(
+                self.pet.memory.system_content,
+                sys_text, query=query, cfg=sem_cfg, digest_text=digest)
+            f_weather = (
+                ex.submit(svc.refresh_blocking, city, timeout=timeout_sec)
+                if need_weather else None
+            )
+
+            try:
+                sys_content = f_sys.result(timeout=timeout_sec)
+            except Exception:
+                self._chat_runtime['log'](
+                    "[记忆] 语义检索超时或异常（>%.1fs），回退本地关键词匹配" % timeout_sec,
+                    self._chat_runtime['logging'].WARNING)
+                sys_content = self.pet.memory.system_content(
+                    sys_text, query=query, cfg=None, digest_text=digest)
+
+            if f_weather is not None:
+                try:
+                    w_wait = (0.05 if f_sys.done() else timeout_sec)
+                    fresh = f_weather.result(timeout=w_wait)
+                    if fresh:
+                        weather = fresh
+                except Exception:
+                    # 后台继续更新缓存供下轮用，本轮直接用旧缓存不等待
+                    pass
+        finally:
+            ex.shutdown(wait=False)
+
+        return sys_content, weather
+
     def _build_request_messages(self):
         # 开头永远是同一段 system（伙伴 + 人设 + 功能规则 + 长期记忆）。
         # 伙伴层和人设不变则 system 恒定 → 前缀缓存稳定。
@@ -255,6 +325,9 @@ class ChatRequestDomain:
                         self._sing_lyrics = _text
                         self._sing_title = ("%s - %s" % (_name, _artist)
                                             if _artist else _name)
+                        # 同步把优先匹配到的歌手（如女声原唱）带给翻唱下载，避免下载到男声翻唱
+                        if _artist and _artist.lower() not in _q.lower():
+                            self._sing_query = "%s %s" % (_name or _q, _artist)
                         self._chat_runtime['log']("[歌词] 搜到《%s》%d 行，跳过模型"
                             % (self._sing_title, len(_text.splitlines())))
                     else:
@@ -265,11 +338,8 @@ class ChatRequestDomain:
         except Exception as ex:
             self._sing_lyrics = None
             self._chat_runtime['log']("[歌词] 搜索异常: %s" % ex, self._chat_runtime['logging'].WARNING)
-        msgs = [{"role": "system",
-                 "content": self.pet.memory.system_content(
-                     sys_text, query=self._current_user_query(),
-                     cfg=self._cfg_with_semantic(),
-                     digest_text=self._digest_text())}]
+        _sys_content, _weather = self._prepare_system_and_weather(sys_text)
+        msgs = [{"role": "system", "content": _sys_content}]
         if self.summary:
             msgs.append({"role": "system",
                          "content": "以下是你和用户更早的聊天摘要（原始记录保留在本地，不再重复发送）：\n" + self.summary})
@@ -288,37 +358,9 @@ class ChatRequestDomain:
             hist = hist[-keep:]
         for m in hist:
             msgs.append({"role": m["role"], "content": m["content"]})
-        # 动态环境块（时间/城市/天气）：追加在历史**末尾**——
-        # 每轮都变，绝不能进 system（会冲掉整个前缀缓存）。
-        # 学 synergy late-user-context 布局：稳定前缀不动，易变内容殿后。
-        # 注意：self.pet 是 PetApp（全局控制器），state 直接挂在它上面。
+        # 动态环境块（时间/城市/天气）：追加在历史**末尾**（稳定前缀不动，易变内容殿后）
         try:
             from petcore.context_env import dynamic_env_text
-            _weather = None
-            _state = getattr(self.pet, "state", None)
-            if _state is not None:
-                _w = _state.data("weather") or {}
-                _weather = _w.get("snapshot")
-            # 缓存过期/缺失时，她自己先去刷新一眼（打字动画在放，
-            # 1-3 秒的等待藏得住）；失败就当没有天气，不阻塞聊天。
-            # 注意：self.pet 是 PetApp（全局控制器），state 直接挂在它上面。
-            try:
-                _ci = (self.pet.cfg.get("context_inject") or {})
-                if _ci.get("dynamic_env"):
-                    _svc = getattr(self.pet, "_weather_service", None)
-                    _city = str(self.pet.cfg.get("city") or "").strip()
-                    _stale = True
-                    if _weather is not None:
-                        try:
-                            _age = time.time() - float(
-                                _weather.get("fetched_at") or 0)
-                            _stale = not (0 <= _age < 21600)
-                        except Exception:
-                            _stale = True
-                    if _stale and _svc is not None and _city:
-                        _weather = _svc.refresh_blocking(_city) or _weather
-            except Exception:
-                pass
             _dyn = dynamic_env_text(self.pet.cfg, weather=_weather)
             if _dyn:
                 msgs.append({"role": "user", "content": _dyn})
@@ -460,9 +502,11 @@ class ChatRequestDomain:
         self._pace_open = True
         self._pace_deadline = 0.0
         pending, self._pace_pending = self._pace_pending, ""
-        # 语音回复模式不建文字气泡：这里只清空攒下的文本，不渲染，
-        # 也不累加 current_text（否则 _on_chunk 会再累一次，文本翻倍）
-        if pending and self.busy and not self._is_voice_reply_mode():
+        # 语音回复模式或唱歌/念台词（is_sing）：语音没就绪前不提前建文字气泡，
+        # 否则会把整段歌词/回复直接当纯文字弹上屏且翻唱收尾不会删掉。
+        if (pending and self.busy
+                and not self._is_voice_reply_mode()
+                and not getattr(self, "_turn_is_sing", False)):
             try:
                 self._hide_typing()
                 if self.current_bubble is None:
@@ -483,13 +527,73 @@ class ChatRequestDomain:
                                           self._chat_runtime['logging'].WARNING)
 
     def _start_chat_stream(self):
+        """异步构造请求消息（避免歌词/语义检索/天气 HTTP 阻塞 Enter 键与 UI 渲染）。"""
         _b0, key, _m0 = self.pet._chat_cfg()
-        messages = self._build_request_messages()
-        self._pace_begin()
-        # 搜到真实歌词：跳过模型，直接用歌词当回复
+        self._prep_seq = getattr(self, "_prep_seq", 0) + 1
+        seq = self._prep_seq
+        self._set_usage_label("本次　生成中…")
+        try:
+            from PySide6.QtCore import QObject, QThread, Signal
+            if not isinstance(self, QObject):
+                raise TypeError("non-QObject host")
+        except Exception:
+            messages = self._build_request_messages()
+            self._launch_chat_stream(messages, key)
+            return
+
+        class _ReqPrepWorker(QThread):
+            ready = Signal(int, object, object)
+
+            def __init__(self, build_fn, req_seq, parent=None):
+                super().__init__(parent)
+                self._build_fn = build_fn
+                self._req_seq = req_seq
+
+            def run(self):
+                try:
+                    msgs = self._build_fn()
+                    self.ready.emit(self._req_seq, msgs, None)
+                except Exception as ex:
+                    self.ready.emit(self._req_seq, None, ex)
+
+        workers = getattr(self, "_prep_workers", None)
+        if workers is None:
+            workers = []
+            self._prep_workers = workers
+        w = _ReqPrepWorker(self._build_request_messages, seq, parent=self)
+        workers.append(w)
+
+        def _cleanup(worker=w):
+            try:
+                if worker in workers:
+                    workers.remove(worker)
+                worker.deleteLater()
+            except Exception:
+                pass
+
+        w.ready.connect(lambda r_seq, msgs, err, k=key: self._on_req_prepared(r_seq, msgs, err, k))
+        w.finished.connect(_cleanup)
+        w.start()
+
+    def _on_req_prepared(self, seq, messages, err, key):
+        """后台构造请求完成后回到 GUI 线程发起流式/翻唱。"""
+        if (seq != getattr(self, "_prep_seq", 0)
+                or not self.busy
+                or getattr(self, "_stop_seen", False)):
+            return
+        if err is not None:
+            self._chat_runtime['log'](
+                "构造请求失败: %s" % err, self._chat_runtime['logging'].WARNING)
+            self._on_failed("构造请求失败：%s" % err)
+            return
+        self._launch_chat_stream(messages, key)
+
+    def _launch_chat_stream(self, messages, key):
+        # 搜到真实歌词：直接走翻唱/语音分支，不走打字节奏等待（否则会先弹一段纯文字歌词气泡）
         if getattr(self, "_sing_lyrics", None):
             _lyr = self._sing_lyrics
             self._sing_lyrics = None
+            self._pace_open = True
             self._chat_runtime['log']("[歌词] 用搜到的歌词直接回复（不调模型）")
             try:
                 from PySide6.QtCore import QTimer
@@ -497,6 +601,7 @@ class ChatRequestDomain:
             except Exception:
                 self._on_done(_lyr, None)
             return
+        self._pace_begin()
         self._set_usage_label("本次　生成中…")
         _base, _key2, _model = self.pet._chat_cfg()
         self.worker = self._chat_runtime['ChatWorker'](
@@ -705,9 +810,15 @@ class ChatRequestDomain:
         except Exception:
             self._voice_round_mark = 0
         self._finish_busy()
-        # 唱歌：走完整翻唱流水线（有旋律）
+        # 唱歌：走完整翻唱流水线（有旋律）；翻唱卡片自带「转文字」，不保留流式纯文字歌词气泡
         _q = getattr(self, "_sing_query", "") or ""
         if _q:
+            if self._stream_bubble_for_sing is not None:
+                try:
+                    self._remove_bubble(self._stream_bubble_for_sing)
+                except Exception:
+                    pass
+                self._stream_bubble_for_sing = None
             self._gen_voice_bubble(full, sing_query=_q)
         else:
             # 情绪标签来自模型回复（[emo:xxx]），决定 TTS 用哪套参考音频
@@ -867,17 +978,58 @@ class ChatRequestDomain:
                 break
         self._remove_bubble(bubble)
 
+    def _attach_retry_btn(self, bubble, retry_text):
+        """在失败气泡底部挂一个轻量的「↻ 重试」按钮。"""
+        if not bubble or not retry_text:
+            return
+        try:
+            from PySide6.QtCore import Qt
+            from PySide6.QtWidgets import QHBoxLayout, QPushButton
+            lay = bubble.layout()
+            if lay is None:
+                return
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 4, 0, 0)
+            btn = QPushButton("↻ 重试", bubble)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(
+                "QPushButton{background:#ffffff;border:1px solid #e6b8b8;"
+                "border-radius:10px;padding:3px 10px;color:#b42318;font-size:12px;}"
+                "QPushButton:hover{background:#fff1f1;}")
+
+            def _do_retry(_checked=False, b=bubble, txt=retry_text):
+                if getattr(self, "busy", False):
+                    return
+                try:
+                    self._remove_bubble(b)
+                except Exception:
+                    pass
+                try:
+                    self.input.setPlainText(txt)
+                    self.send_message()
+                except Exception:
+                    pass
+
+            btn.clicked.connect(_do_retry)
+            row.addWidget(btn)
+            row.addStretch(1)
+            lay.addLayout(row)
+        except Exception:
+            pass
+
     def _on_failed(self, msg):
         self.pet.set_work_state("error")
         self._pace_reset()
         if not self.busy:
             return
         self._hide_typing()
+        retry_text = getattr(self, "_turn_user_text", "") or ""
         if self.current_bubble is None:
             self.current_bubble = self._add_bubble("error", "⚠️ " + msg)
         else:
             self.current_bubble.mark_error()
             self.current_bubble.set_text("⚠️ " + msg)
+        self._attach_retry_btn(self.current_bubble, retry_text)
         self._rollback_user_turn()
         self._scroll_bottom()
         self._set_usage_label("")

@@ -564,12 +564,35 @@ class ReminderDomain:
                 island, kind, text, icon, todo_id, schedule_id,
                 todo_delivery, todo_batch, on_shown, test, on_result)
             if handled:
+                if delivered:
+                    self._maybe_speak_reminder(kind, text)
                 return delivered
             # 岛已关闭：解除接收锁，继续下方原宠物气泡流程。
 
-        return self._fire_via_pet(
+        ok = self._fire_via_pet(
             kind, text, icon, todo_id, schedule_id, todo_delivery,
             todo_batch, on_shown, test, on_result)
+        if ok:
+            self._maybe_speak_reminder(kind, text)
+        return ok
+
+    def _maybe_speak_reminder(self, kind, text):
+        """提醒已触达后可选轻声语音播报（严格受免打扰/语音开关/翻唱互斥保护）。"""
+        if not text or self._app_runtime.get("TEST_MODE"):
+            return
+        try:
+            if self._in_dnd():
+                return
+            vcfg = self.voice_cfg()
+            if not (vcfg.get("enabled") and vcfg.get("remind_voice", True)):
+                return
+            cw = getattr(self, "chat_win", None)
+            if cw is not None and getattr(cw, "_cover_session_id", None):
+                return
+            self.speak_voice(text)
+        except Exception as ex:
+            self._app_runtime['log']("[提醒] 语音轻播报跳过(%s): %s" % (kind, ex),
+                                     self._app_runtime['logging'].DEBUG)
 
     def _fire_reminder_diag(self, kind):
         """记录调用栈（定位重复触发来源）。"""

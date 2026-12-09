@@ -846,8 +846,28 @@ class ProactiveDomain:
         except Exception as ex:
             self._app_runtime['log']("[主动] 写聊天失败: %s: %s" % (type(ex).__name__, ex),
                 self._app_runtime['logging'].WARNING)
+        self._maybe_speak_proactive(line)
         self._app_runtime['log']("[主动] %s -> %s（今日第 %d 次）"
             % ("打招呼" if welcome else "搭话", line[:30], st.used))
+
+    def _maybe_speak_proactive(self, line):
+        """主动搭话/打招呼显示后顺口轻声朗读（严格受免打扰/自动播/翻唱互斥保护）。"""
+        if not line or self._app_runtime.get("TEST_MODE"):
+            return
+        try:
+            in_dnd = getattr(self, "_in_dnd", None)
+            if callable(in_dnd) and in_dnd():
+                return
+            vcfg = self.voice_cfg()
+            if not (vcfg.get("enabled") and vcfg.get("chat_voice_autoplay", True)):
+                return
+            cw = getattr(self, "chat_window", None) or getattr(self, "chat_win", None)
+            if cw is not None and getattr(cw, "_cover_session_id", None):
+                return
+            self.speak_voice(line)
+        except Exception as ex:
+            self._app_runtime['log']("[主动] 语音轻播报跳过: %s" % ex,
+                                     self._app_runtime['logging'].DEBUG)
 
     def _on_proactive_clicked(self):
         """用户点了主动搭话的气泡：进聊天页并带上上下文。"""

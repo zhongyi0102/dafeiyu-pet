@@ -939,6 +939,53 @@ class IslandWindow(QWidget):
         self.bluetooth_button.setEnabled(not pending)
         self.bluetooth_button.setText("读取中…" if pending else "刷新")
         self.fit_data_page(self.bluetooth_page)
+        self._maybe_alert_low_battery(devices)
+
+    def _pet_gentle_alert(self, text):
+        """桌宠轻提醒出口：严格受免打扰与 TEST_MODE 保护，语音自动播开启时顺口念一句。"""
+        app = getattr(getattr(self, "owner", None), "app", None) or getattr(self, "app", None)
+        if app is None or not text:
+            return
+        try:
+            if getattr(app, "_app_runtime", {}).get("TEST_MODE"):
+                return
+            in_dnd = getattr(app, "_in_dnd", None)
+            if callable(in_dnd) and in_dnd():
+                return
+            if hasattr(app, "say_main"):
+                app.say_main(text)
+            vcfg = app.voice_cfg() if hasattr(app, "voice_cfg") else {}
+            cw = getattr(app, "chat_window", None) or getattr(app, "chat_win", None)
+            covering = bool(cw is not None and getattr(cw, "_cover_session_id", None))
+            if vcfg.get("enabled") and vcfg.get("chat_voice_autoplay", True) and not covering:
+                if hasattr(app, "speak_voice"):
+                    app.speak_voice(text)
+        except Exception:
+            pass
+
+    def _maybe_alert_low_battery(self, devices):
+        """蓝牙设备电量 <= 15% 时通过桌宠轻提醒（单设备 2 小时冷却，不刷屏）。"""
+        if not devices:
+            return
+        import time as _t
+        now = _t.time()
+        hist = getattr(self, "_bt_alert_ts", None)
+        if hist is None:
+            hist = {}
+            self._bt_alert_ts = hist
+        for dev in devices:
+            pct = dev.get("battery")
+            name = (dev.get("name") or "").strip()
+            if pct is None or not name:
+                continue
+            try:
+                pct = int(pct)
+            except Exception:
+                continue
+            if 0 < pct <= 15 and (now - hist.get(name, 0.0)) >= 7200.0:
+                hist[name] = now
+                self._pet_gentle_alert("%s 电量只剩 %d%% 啦，记得充一下电哦～" % (name, pct))
+                break
 
     def health_display_snapshot(self):
         return (self.health_reason.text(),
@@ -1681,6 +1728,47 @@ class IslandController:
         except Exception:
             done(self.app.state.data("weather").get("snapshot"), "查询未能启动，请重试。")
 
+    def _maybe_alert_severe_weather(self, snapshot):
+        """恶劣天气或极端温度时通过桌宠轻提醒（同一预警 6 小时冷却，受免打扰保护）。"""
+        if not isinstance(snapshot, dict):
+            return
+        desc = str(snapshot.get("description") or "")
+        city = str(snapshot.get("city") or "")
+        temp = snapshot.get("temperature")
+        severe_words = ("暴雨", "雷暴", "台风", "暴雪", "冰雹", "沙尘暴", "大雾", "冻雨")
+        hit = next((w for w in severe_words if w in desc), "")
+        msg = ""
+        tag = ""
+        if hit:
+            tag = hit
+            msg = "%s外面%s呢，出门一定要带好伞注意安全哦～" % (city, desc)
+        elif temp is not None:
+            try:
+                tv = float(temp)
+                if tv <= 2.0:
+                    tag = "cold"
+                    msg = "%s今天只有 %g°C，好冷哦，多穿点别冻着啦～" % (city, tv)
+                elif tv >= 37.0:
+                    tag = "hot"
+                    msg = "%s今天高达 %g°C，出门注意防晒多喝水呀～" % (city, tv)
+            except Exception:
+                pass
+        if not msg:
+            return
+        import time as _t
+        now = _t.time()
+        hist = getattr(self, "_weather_alert_ts", None)
+        if hist is None:
+            hist = {}
+            self._weather_alert_ts = hist
+        key = (city, tag)
+        if (now - hist.get(key, 0.0)) < 21600.0:
+            return
+        hist[key] = now
+        w = getattr(self, "window", None)
+        if w is not None and hasattr(w, "_pet_gentle_alert"):
+            w._pet_gentle_alert(msg)
+
     def show_weather(self, snapshot, message=""):
         city = self.weather_city()
         if city != self._weather_city:
@@ -1717,6 +1805,7 @@ class IslandController:
             window.fit_data_page(window.weather_page)
             return
         window.weather.setText(snapshot.get("description") or "天气现象未知")
+        self._maybe_alert_severe_weather(snapshot)
         window.weather_temperature.setText('%g<span style="font-size: %dpx; font-weight: 400;">°C</span>' % (
             snapshot["temperature"], round(18 * (window._scale or 1))))
         window.weather_temperature.setAccessibleName("当前温度 %g 摄氏度" % snapshot["temperature"])

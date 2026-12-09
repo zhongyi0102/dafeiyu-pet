@@ -15,6 +15,7 @@ import requests
 from PySide6.QtCore import QObject, Signal
 from petcore import json_store
 from petcore.consts import log, mask_secrets
+from petcore.timeouts import WEATHER_BLOCKING
 from weather_cn import weather_cn
 
 
@@ -233,7 +234,7 @@ class WeatherService(QObject):
             self._on_result(city, None, "天气查询未能启动")
         return True
 
-    def refresh_blocking(self, city, timeout=4.0):
+    def refresh_blocking(self, city, timeout=WEATHER_BLOCKING):
         """同步刷新一次（短超时）：聊天前「她先看一眼天气」用。
 
         与 request() 的区别：本方法**阻塞调用方**直到拿到结果或超时，
