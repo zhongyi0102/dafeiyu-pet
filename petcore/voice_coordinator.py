@@ -11,6 +11,38 @@ from petcore.consts import log
 from petcore.timeouts import PROBE_TCP
 
 
+def _wav_duration_sec(wav_bytes):
+    """从 WAV 头读取真实时长（秒），兼容 32kHz/40kHz/48kHz 单声道与立体声。"""
+    if not wav_bytes:
+        return 1.0
+    try:
+        import io as _io
+        import wave as _wave
+        with _wave.open(_io.BytesIO(wav_bytes), "rb") as w:
+            sr = int(w.getframerate() or 0)
+            nf = int(w.getnframes() or 0)
+            if sr > 0 and nf > 0:
+                return max(0.5, nf / float(sr))
+    except Exception:
+        pass
+    # 兜底按 32kHz 16bit 单声道估算（GPT-SoVITS 默认采样率）
+    return max(1.0, (len(wav_bytes) - 44) / 64000.0)
+
+
+def _unique_voice_path(cache_dir):
+    """生成不碰撞的语音缓存文件名（毫秒精度 + 冲突递增后缀）。"""
+    import os as _os
+    now = time.time()
+    ms = int(now * 1000) % 1000
+    stem = time.strftime("%Y%m%d_%H%M%S", time.localtime(now)) + ("_%03d" % ms)
+    path = _os.path.join(cache_dir, stem + ".wav")
+    idx = 1
+    while _os.path.exists(path):
+        path = _os.path.join(cache_dir, "%s_%d.wav" % (stem, idx))
+        idx += 1
+    return path
+
+
 class VoiceCoordinator:
     def __init__(self, app, voice_factory, app_dir):
         self.app = app
@@ -37,10 +69,49 @@ class VoiceCoordinator:
             return False
         return self.app.cfg["voice"]
 
-    def make_voice_file(self, text, emotion=""):
+    def _try_stream_to_wav(self, cfg, text, emotion=""):
+        """GPT-SoVITS 流式边合成边播放，并返回完整 WAV 字节供落盘回放。"""
+        if cfg.get("engine") != "yin1" or not cfg.get("stream", True):
+            return None, ""
+        stream_fn = getattr(self.voice, "gptsovits_tts_stream", None)
+        if not callable(stream_fn):
+            return None, ""
+        player = getattr(self.app, "_voice_player", None)
+        start_feeder = getattr(self.voice, "_start_feeder_on_gui", None)
+        volume = cfg.get("volume", 80)
+        feeder_box = [None]
+        tried_sink = [False]
+
+        def on_chunk(chunk, sr):
+            if player is None or not callable(start_feeder):
+                return
+            if not tried_sink[0]:
+                tried_sink[0] = True
+                feeder_box[0] = start_feeder(player, sr, volume)
+            if feeder_box[0] is not None:
+                feeder_box[0].push(chunk)
+
+        try:
+            pcm, sr, err = stream_fn(
+                cfg.get("gpt_url"), text,
+                timeout=max(120, int(cfg.get("timeout", 25) or 25) * 4),
+                on_chunk=on_chunk, emotion=emotion, speed=cfg.get("speed"))
+        except TypeError:
+            pcm, sr, err = stream_fn(
+                cfg.get("gpt_url"), text,
+                timeout=max(120, int(cfg.get("timeout", 25) or 25) * 4),
+                on_chunk=on_chunk, emotion=emotion)
+        if feeder_box[0] is not None:
+            feeder_box[0].finish()
+        if err or not pcm:
+            return None, err or "空音频"
+        return self.voice.pcm_to_wav(pcm, sr), ""
+
+    def make_voice_file(self, text, emotion="", stream_play=False):
         """生成语音文件供聊天里的语音条播放。返回 (path, 秒数, err)。
 
-        与 speak_voice 的区别：不自动播放，只落盘，由用户点语音条播放。
+        stream_play=True 时优先走 /tts_stream 边合成边播，播完落盘保留语音条；
+        否则只落盘由用户手动点播。
         emotion：情绪名（happy/sad/...），空则服务端按文本自动猜。
         """
         try:
@@ -53,8 +124,15 @@ class VoiceCoordinator:
 
             if len(t) > 2000:
                 t = t[:2000]
-            # 按引擎合成（voxcpm 很慢，synthesize 内部已放宽超时）
-            wav, err = self.voice.synthesize(cfg, t, emotion=emotion)
+            wav, err = None, ""
+            streamed = False
+            if stream_play:
+                wav, err = self._try_stream_to_wav(cfg, t, emotion=emotion)
+                if wav and not err:
+                    streamed = True
+            if not wav:
+                # 常规/兜底整句合成
+                wav, err = self.voice.synthesize(cfg, t, emotion=emotion)
             if err or not wav:
                 # 服务没启动时自动拉起一次再重试（QQ 式无感体验）
                 if ("refused" in (err or "") or "ConnectionError" in (err or "")
@@ -105,30 +183,41 @@ class VoiceCoordinator:
             if not d:
                 d = _os.path.join(self.app_dir, "data", "voice", "cache")
             _os.makedirs(d, exist_ok=True)
-            fn = time.strftime("%Y%m%d_%H%M%S") + ".wav"
-            path = _os.path.join(d, fn)
+            path = _unique_voice_path(d)
             with open(path, "wb") as f:
                 f.write(wav)
-            # 40k / 16bit / 单声道 = 80000 字节每秒（去掉 44 字节头）
-            sec = max(1.0, (len(wav) - 44) / 80000.0)
-            # 只留最近 40 个
-            try:
-                files = sorted(
-                    (_os.path.join(d, x) for x in _os.listdir(d)
-                     if x.lower().endswith(".wav")),
-                    key=lambda x: _os.path.getmtime(x))
-                for old in files[:-40]:
-                    try:
-                        _os.remove(old)
-                    except Exception:
-                        pass
-            except Exception:
-                pass
+            sec = _wav_duration_sec(wav)
+            # 若请求了自动播放但本次走了非流式兜底（如 Edge-TTS 或首次拉起服务），落盘后补播一次
+            if stream_play and not streamed:
+                try:
+                    p = getattr(self.app, "_voice_player", None)
+                    if p is not None and hasattr(p, "play_file"):
+                        p.play_file(path, volume=cfg.get("volume", 80))
+                except Exception:
+                    pass
+            self._prune_voice_cache(d)
             return path, sec, ""
         except Exception as ex:
             log("[语音] 生成文件失败: %s: %s" % (type(ex).__name__, ex),
                 logging.WARNING)
             return "", 0.0, str(ex)
+
+    @staticmethod
+    def _prune_voice_cache(cache_dir, keep=40):
+        """只保留最近 keep 个语音缓存 WAV 文件。"""
+        import os as _os
+        try:
+            files = sorted(
+                (_os.path.join(cache_dir, x) for x in _os.listdir(cache_dir)
+                 if x.lower().endswith(".wav")),
+                key=lambda x: _os.path.getmtime(x))
+            for old in files[:-keep]:
+                try:
+                    _os.remove(old)
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def _service_reachable(self, cfg, engine):
         """快速探测语音服务是否已经在跑（不阻塞）。
@@ -153,12 +242,64 @@ class VoiceCoordinator:
         except Exception:
             return False
 
-    def speak_voice(self, text, emotion=""):
-        """让宠物把这句话说出来（语音服务不可用时静默）。"""
+    def ensure_voice_service_async(self, on_ready=None):
+        """后台静默检查并拉起 GPT-SoVITS(9882)，防并发重复启动，不阻塞 UI。"""
+        import os as _os
+        import threading as _th
+        if _os.environ.get("DFY_TEST_MODE") == "1":
+            return False
         try:
+            cfg = self.app.voice_cfg()
+        except Exception:
+            return False
+        if not cfg.get("enabled") or (cfg.get("engine") or "edge") != "yin1":
+            return False
+        if self._service_reachable(cfg, "yin1"):
+            if callable(on_ready):
+                try:
+                    on_ready(True)
+                except Exception:
+                    pass
+            return True
+        if getattr(self, "_booting_9882", False):
+            return False
+        self._booting_9882 = True
+
+        def _boot():
+            ok = False
+            try:
+                url = cfg.get("gpt_url") or "http://127.0.0.1:9882"
+                log("[语音] 检测到 9882 未启动，后台自动拉起 GPT-SoVITS…")
+                ok, smsg = self.voice.start_gpt_server(url, wait=25)
+                log("[语音] 9882 自动拉起结果: ok=%s %s" % (ok, smsg))
+            except Exception as ex:
+                log("[语音] 9882 自动拉起异常: %s" % ex, logging.WARNING)
+            finally:
+                self._booting_9882 = False
+            if callable(on_ready):
+                try:
+                    on_ready(bool(ok))
+                except Exception:
+                    pass
+
+        _th.Thread(target=_boot, daemon=True).start()
+        return True
+
+    def speak_voice(self, text, emotion=""):
+        """让宠物把这句话说出来（免打扰时段静默；9882 未启时自动后台拉起再说）。"""
+        try:
+            in_dnd = getattr(self.app, "_in_dnd", None)
+            if callable(in_dnd) and in_dnd():
+                log("[语音] 免打扰时段，跳过外放朗读")
+                return False
             p = getattr(self.app, "_voice_player", None)
             if p is None:
                 return False
+            cfg = self.app.voice_cfg() if hasattr(self.app, "voice_cfg") else {}
+            if (cfg.get("enabled") and (cfg.get("engine") or "edge") == "yin1"
+                    and not self._service_reachable(cfg, "yin1")):
+                return self.ensure_voice_service_async(
+                    on_ready=lambda ok: p.speak(text, emotion=emotion) if ok else None)
             return p.speak(text, emotion=emotion)
         except Exception as ex:
             log("[语音] 说话失败: %s: %s" % (type(ex).__name__, ex),

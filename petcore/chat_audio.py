@@ -26,6 +26,18 @@ class ChatAudioDomain:
                     b.set_text("🎵 正在生成语音…")
                 except Exception:
                     pass
+            # 启动 1 秒计时器实时跳秒，让用户确认合成正在推进
+            self._voice_pending_t0 = self._chat_runtime['time'].time()
+            try:
+                from PySide6.QtCore import QTimer as _QT
+                pt = getattr(self, "_voice_pending_timer", None)
+                if pt is None:
+                    pt = _QT(self)
+                    pt.timeout.connect(self._on_voice_pending_tick)
+                    self._voice_pending_timer = pt
+                pt.start(1000)
+            except Exception:
+                pass
             self._scroll_bottom_if_follow()
             return b
         except Exception as ex:
@@ -33,8 +45,32 @@ class ChatAudioDomain:
                                       self._chat_runtime['logging'].WARNING)
             return None
 
+    def _on_voice_pending_tick(self):
+        """每秒刷新语音占位卡的已用秒数。"""
+        b = getattr(self, "_voice_pending_bubble", None)
+        if b is None:
+            return
+        try:
+            import shiboken6 as _sb
+            if not _sb.isValid(b):
+                return
+            sec = max(0, int(self._chat_runtime['time'].time()
+                             - getattr(self, "_voice_pending_t0",
+                                       self._chat_runtime['time'].time())))
+            mm, ss = divmod(sec, 60)
+            if getattr(b, "voice_time", None) is not None:
+                b.voice_time.setText("%02d:%02d  正在生成…" % (mm, ss))
+        except Exception:
+            pass
+
     def _drop_voice_pending_bubble(self):
-        """移除生成中占位卡片（完成后或失败时调用）。"""
+        """移除生成中占位卡片整行（含头像，避免完成后或失败时残留空头像）。"""
+        try:
+            pt = getattr(self, "_voice_pending_timer", None)
+            if pt is not None:
+                pt.stop()
+        except Exception:
+            pass
         b = getattr(self, "_voice_pending_bubble", None)
         self._voice_pending_bubble = None
         if b is None:
@@ -42,9 +78,12 @@ class ChatAudioDomain:
         try:
             import shiboken6 as _sb
             if _sb.isValid(b):
-                b.deleteLater()
+                self._remove_bubble(b)
         except Exception:
-            pass
+            try:
+                b.deleteLater()
+            except Exception:
+                pass
 
     def _gen_voice_bubble(self, text, sing_query="", emotion=""):
         """后台生成语音。
@@ -61,51 +100,7 @@ class ChatAudioDomain:
         self._voice_session_id = self.current_id
 
         if sing_query:
-            # 并发保护：上一首还没唱完就不再启动第二个任务
-            # （否则两个翻唱并行跑，回调会互相覆盖状态、结果写错会话）
-            if getattr(self, "_cover_session_id", None):
-                self._chat_runtime['log']("[翻唱] 已有翻唱任务进行中（会话 %s），忽略本次请求《%s》"
-                    % (self._cover_session_id, sing_query), self._chat_runtime['logging'].INFO)
-                try:
-                    self._say_cover_busy()
-                except Exception as ex:
-                    self._chat_runtime['log']("[翻唱] 忙碌提示写入失败: %s: %s"
-                        % (type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
-                return
-            # 先在聊天流里放一条「正在翻唱」状态气泡（实时刷新已用秒数）
-            try:
-                self._cover_status_bubble = self._add_bubble(
-                    "note", "🎵 正在翻唱《%s》…\n启动语音服务与下载伴奏中（约 5 分钟）"
-                    % sing_query)
-            except Exception:
-                self._cover_status_bubble = None
-            # 记住发起翻唱的会话：完成时写回这个会话（期间用户可能切走）
-            self._cover_session_id = self.current_id
-            self._cover_started = self._chat_runtime['time'].time()
-            # 计时器：每 2 秒刷新已用时间，让用户确认没有卡死
-            self._cover_timer = getattr(self, "_cover_timer", None)
-            if self._cover_timer is None:
-                from PySide6.QtCore import QTimer as _QT
-                self._cover_timer = _QT(self)
-                self._cover_timer.timeout.connect(self._on_cover_tick)
-            self._cover_timer.start(2000)
-
-            def work_cover():
-                import cover as _CV
-                def prog(msg):
-                    try:
-                        self._cover_progress.emit(msg)
-                    except Exception:
-                        pass
-                try:
-                    path, name, artist, err = _CV.make_cover(
-                        sing_query, progress=prog)
-                except Exception as ex:
-                    path, name, artist, err = "", "", "", "%s: %s" % (
-                        type(ex).__name__, ex)
-                self._cover_ready.emit(path or "", name or "",
-                                       artist or "", err or "")
-            threading.Thread(target=work_cover, daemon=True).start()
+            self._start_cover_task(sing_query)
             return
 
         # 生成中占位卡片：必须在主线程创建（Qt 控件不能跨线程建）。
@@ -125,14 +120,68 @@ class ChatAudioDomain:
             path, sec, err = "", 0.0, ""
             speak_text = self._tts_speak_text(text)
             try:
-                path, sec, err = self.pet.make_voice_file(speak_text,
-                                                          emotion=emotion)
+                autoplay = bool(self.pet.voice_cfg().get("chat_voice_autoplay", True))
+                in_dnd = getattr(self.pet, "_in_dnd", None)
+                if autoplay and callable(in_dnd) and in_dnd():
+                    autoplay = False
+                    self._chat_runtime['log']("[语音] 免打扰时段，仅生成语音条不外放")
+            except Exception:
+                autoplay = True
+            try:
+                path, sec, err = self.pet.make_voice_file(speak_text, emotion=emotion, stream_play=autoplay)
+            except TypeError:
+                try:
+                    path, sec, err = self.pet.make_voice_file(speak_text, emotion=emotion)
+                except Exception as ex:
+                    err = "%s: %s" % (type(ex).__name__, ex)
             except Exception as ex:
                 err = "%s: %s" % (type(ex).__name__, ex)
             self._voice_ready.emit(path or "", float(sec or 0.0),
                                    err or "", text)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _start_cover_task(self, sing_query):
+        """启动后台翻唱任务（含并发保护与状态气泡计时器）。"""
+        import threading
+        if getattr(self, "_cover_session_id", None):
+            self._chat_runtime['log']("[翻唱] 已有翻唱任务进行中（会话 %s），忽略本次请求《%s》"
+                % (self._cover_session_id, sing_query), self._chat_runtime['logging'].INFO)
+            try:
+                self._say_cover_busy()
+            except Exception as ex:
+                self._chat_runtime['log']("[翻唱] 忙碌提示写入失败: %s: %s"
+                    % (type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
+            return
+        self._cover_query = sing_query
+        self._cover_stage = "[1/4] 准备搜索并下载原曲…"
+        try:
+            self._cover_status_bubble = self._add_bubble(
+                "note", "🎵 正在翻唱《%s》…\n%s" % (sing_query, self._cover_stage))
+        except Exception:
+            self._cover_status_bubble = None
+        self._cover_session_id = self.current_id
+        self._cover_started = self._chat_runtime['time'].time()
+        self._cover_timer = getattr(self, "_cover_timer", None)
+        if self._cover_timer is None:
+            from PySide6.QtCore import QTimer as _QT
+            self._cover_timer = _QT(self)
+            self._cover_timer.timeout.connect(self._on_cover_tick)
+        self._cover_timer.start(2000)
+
+        def work_cover():
+            import cover as _CV
+            def prog(msg):
+                try:
+                    self._cover_progress.emit(msg)
+                except Exception:
+                    pass
+            try:
+                path, name, artist, err = _CV.make_cover(sing_query, progress=prog)
+            except Exception as ex:
+                path, name, artist, err = "", "", "", "%s: %s" % (type(ex).__name__, ex)
+            self._cover_ready.emit(path or "", name or "", artist or "", err or "")
+        threading.Thread(target=work_cover, daemon=True).start()
 
     def _tts_speak_text(self, text):
         """TTS 前置净化：只影响念出来的音频，气泡/历史/记忆仍用原文。
@@ -184,10 +233,8 @@ class ChatAudioDomain:
                         return
                 except Exception:
                     pass
-            self._cover_status_bubble = self._add_bubble(
-                "note", "🎵 正在翻唱…\n恢复显示中（已用 %d 秒）"
-                % int(self._chat_runtime['time'].time() - getattr(self, "_cover_started",
-                                            self._chat_runtime['time'].time())))
+            self._cover_status_bubble = self._add_bubble("note", "🎵 正在翻唱…")
+            self._update_cover_status()
             self._chat_runtime['log']("[翻唱] 切回发起会话 %s，恢复状态气泡" % sid)
         except Exception as ex:
             self._chat_runtime['log']("[翻唱] 恢复状态气泡失败（会话 %s）: %s: %s"
@@ -195,23 +242,49 @@ class ChatAudioDomain:
                    type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
 
     def _update_cover_status(self, msg=None):
-        """刷新「正在翻唱」状态气泡的文字（含已用秒数）。"""
+        """刷新「正在翻唱」状态气泡与灵动岛顶部摘要（保留真实阶段 + 已用时间）。"""
+        if msg:
+            self._cover_stage = msg
+            self._sync_island_cover(msg)
         b = getattr(self, "_cover_status_bubble", None)
         if b is None:
             return
         try:
             import time as _t
-            sec = int(_t.time() - getattr(self, "_cover_started", _t.time()))
-            stage = msg or "正在处理"
+            sec = max(0, int(_t.time() - getattr(self, "_cover_started", _t.time())))
+            stage = getattr(self, "_cover_stage", "") or "正在处理"
+            title = getattr(self, "_cover_query", "")
+            head = ("🎵 正在翻唱《%s》…" % title) if title else "🎵 正在翻唱…"
             mm, ss = divmod(sec, 60)
-            b.set_text("🎵 正在翻唱…\n%s（已用 %d分%02d 秒，全程约 5 分钟）"
-                       % (stage, mm, ss))
+            elapsed = ("%d分%02d秒" % (mm, ss)) if mm else ("%d秒" % ss)
+            b.set_text("%s\n%s（已用 %s）" % (head, stage, elapsed))
             self._scroll_bottom()
         except Exception:
             pass
 
+    def _sync_island_cover(self, stage_text=None):
+        """把翻唱阶段同步到灵动岛顶部摘要；stage_text 为 None 时恢复原摘要。"""
+        try:
+            island = getattr(self.pet, "_island", None)
+            if island is None:
+                return
+            target = island if hasattr(island, "set_header_summary") else getattr(island, "pill", None)
+            if target is None or not hasattr(target, "set_header_summary"):
+                return
+            if stage_text:
+                if getattr(self, "_island_prev_summary", None) is None:
+                    self._island_prev_summary = getattr(target, "_header_summary", "大肥鱼")
+                target.set_header_summary("🎵 " + str(stage_text)[:28])
+            else:
+                prev = getattr(self, "_island_prev_summary", None)
+                self._island_prev_summary = None
+                if prev is not None:
+                    target.set_header_summary(prev)
+        except Exception:
+            pass
+
     def _on_cover_tick(self):
-        """每 2 秒刷新一次已用时间（没有新 stage 文案也刷新秒数）。"""
+        """每 2 秒刷新一次已用时间（保留上次上报的真实阶段文案）。"""
         if getattr(self, "_cover_status_bubble", None) is not None:
             self._update_cover_status()
 
@@ -220,6 +293,9 @@ class ChatAudioDomain:
         # 先清 _cover_session_id，标记任务已结束：
         # 这样之后任何 _render_current_session 都不会再重建状态气泡。
         self._cover_session_id = None
+        self._cover_stage = ""
+        self._cover_query = ""
+        self._sync_island_cover(None)
         try:
             t = getattr(self, "_cover_timer", None)
             if t is not None:
@@ -378,15 +454,16 @@ class ChatAudioDomain:
             return
 
         try:
-            # 1) 先插语音条（不自动播放，用户点了才播）
-            self.append_external("assistant", "\U0001F3B5 唱给你听",
+            show_text, sing_req = self._voice_show_text_decision()
+            # 1) 先插语音条：只有真正点歌/念台词才显示「🎵 唱给你听」，普通语音回复保持干净无多余标题
+            card_title = "\U0001F3B5 唱给你听" if sing_req else ""
+            self.append_external("assistant", card_title,
                                  voice_path=path, voice_sec=sec)
             self._chat_runtime['log']("[语音] 语音条已插入：%s（%.1f 秒）" % (path, sec))
             # 2) 文字回复是否补上：
             #    明确要求（唱/念）→ 语音条+文字都要（老行为）
             #    顶栏开关切到语音 → 只出语音条（互斥，文字点语音条上的
             #    Aa 按钮可以看），不出文字气泡
-            show_text, sing_req = self._voice_show_text_decision()
             self._chat_runtime['log'](
                 "[语音] 收尾判定: pending=%d字 is_sing=%s show_text=%s"
                 % (len(pending or ""), sing_req, show_text))

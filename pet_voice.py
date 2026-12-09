@@ -22,7 +22,7 @@ import logging
 import tempfile
 import time
 from petcore.timeouts import PROBE_HTTP, PORT_CHECK, TTS_GPT, TTS_VOX
-from petcore.timeouts import PROC_STOP, PROBE_HTTP_SHORT, TTS_RVC
+from petcore.timeouts import PROC_SHORT, PROC_STOP, PROBE_HTTP_SHORT, TTS_RVC
 
 _logger = logging.getLogger("dafeiyu")
 
@@ -69,6 +69,12 @@ DEFAULT_VOICE_CFG = {
     #   False = 文字：只出文字气泡，不出声
     # 「唱/念」等明确要求仍走语音，不受此开关限制
     "chat_voice_reply": False,
+    # 聊天语音条自动播放：开启时边合成边播（首音更快），播完仍落盘保留语音条
+    "chat_voice_autoplay": True,
+    # 提醒/待办语音轻播报（免打扰时段自动静音）
+    "remind_voice": True,
+    # 语音语速（0.85~1.10，默认 0.96，实时透传 9882）
+    "speed": 0.96,
     "timeout": 20,
     "volume": 80,              # 0~100
 }
@@ -103,6 +109,15 @@ def normalize_voice_cfg(raw):
         d["stream"] = raw["stream"]
     if isinstance(raw.get("chat_voice_reply"), bool):
         d["chat_voice_reply"] = raw["chat_voice_reply"]
+    if isinstance(raw.get("chat_voice_autoplay"), bool):
+        d["chat_voice_autoplay"] = raw["chat_voice_autoplay"]
+    if isinstance(raw.get("remind_voice"), bool):
+        d["remind_voice"] = raw["remind_voice"]
+    try:
+        if raw.get("speed") is not None:
+            d["speed"] = round(max(0.85, min(1.10, float(raw["speed"]))), 2)
+    except Exception:
+        pass
     for k in ("timeout", "volume", "vox_steps"):
         try:
             d[k] = int(raw.get(k, d[k]))
@@ -683,7 +698,7 @@ def start_gpt_server(url="http://127.0.0.1:9882", wait=60):
     return False, "启动超时（%d 秒），看 tools/gptsovits_server.log" % wait
 
 
-def gptsovits_tts(gpt_url, text, timeout=TTS_GPT, emotion=""):
+def gptsovits_tts(gpt_url, text, timeout=TTS_GPT, emotion="", speed=None):
     """GPT-SoVITS 直出语音（文本 → 音色，不经 Edge-TTS）。返回 (wav_bytes, err)。
 
     CPU 下耗时约为音频时长的 1.5 倍，长句要给足超时。
@@ -696,6 +711,11 @@ def gptsovits_tts(gpt_url, text, timeout=TTS_GPT, emotion=""):
     body = {"text": text}
     if emotion:
         body["emotion"] = emotion
+    if speed is not None:
+        try:
+            body["speed"] = round(max(0.85, min(1.10, float(speed))), 2)
+        except Exception:
+            pass
     try:
         s = requests.Session()
         s.trust_env = False          # 本机服务，绕过系统代理直连
@@ -792,7 +812,7 @@ def voxcpm_tts(vox_url, text, control="", steps=0, timeout=TTS_VOX):
     if not r.content or len(r.content) < 100:
         return None, "空音频"
     return r.content, ""
-def gptsovits_tts_stream(gpt_url, text, timeout=TTS_GPT, on_chunk=None, emotion=""):
+def gptsovits_tts_stream(gpt_url, text, timeout=TTS_GPT, on_chunk=None, emotion="", speed=None):
     """GPT-SoVITS 流式合成：边生成边回调，返回 (pcm_bytes, sample_rate, err)。
 
     服务端 /tts_stream 返回裸 PCM（audio/L16, 32kHz, mono, 16bit LE）。
@@ -812,6 +832,11 @@ def gptsovits_tts_stream(gpt_url, text, timeout=TTS_GPT, on_chunk=None, emotion=
     body = {"text": text}
     if emotion:
         body["emotion"] = emotion
+    if speed is not None:
+        try:
+            body["speed"] = round(max(0.85, min(1.10, float(speed))), 2)
+        except Exception:
+            pass
     try:
         s = requests.Session()
         s.trust_env = False          # 本机服务，绕过系统代理
@@ -884,10 +909,12 @@ def synthesize(cfg, text, emotion=""):
         return gptsovits_tts(
             cfg.get("gpt_url"), text,
             timeout=max(base, 60 + len(text) * 4),
-            emotion=emotion)
+            emotion=emotion,
+            speed=cfg.get("speed"))
     # 默认 edge + rvc
     return tts_rvc(cfg.get("url"), text,
-                   timeout=max(120, int(cfg.get("timeout", 120) or 120)))
+                   timeout=max(120, int(cfg.get("timeout", 120) or 120)),
+                   speed=float(cfg.get("speed") or 1.0))
 
 
 class _PcmStreamFeeder:

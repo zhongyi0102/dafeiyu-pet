@@ -36,10 +36,19 @@ r"""gptsovits_server.py — 桌宠语音服务（GPT-SoVITS / yin1 音色直出�
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
 import wave
+
+# 限制 CPU 线程池，稳控虚拟内存峰值
+_GPT_THREADS = os.environ.get("GPT_THREADS") or "2"
+for _tk in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+            "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_tk, _GPT_THREADS)
+# 默认开启 g2pW 多音字消歧（决定「啊/了/呢/吧/的/得」自然读法）；chinese2.py 内已有 OOM 自动回退 pypinyin
+os.environ.setdefault("is_g2pw", "True")
 
 ROOT = os.environ.get("GPT_ROOT", r"E:\dafeiyu-pet\voice-server\refs\voice-models-yin1\yin1")
 REPO = os.path.join(ROOT, "GPT-SoVITS")
@@ -70,22 +79,22 @@ EMOTION_REFS_QINGQIU = {
 EMOTION_REFS_LISY = {
     "neutral":  ("ref_neutral.wav",  "动画中的人物，但是我们也要给她空间对不对，不能一直打扰她。"),
     "calm":     ("ref_neutral.wav",  "动画中的人物，但是我们也要给她空间对不对，不能一直打扰她。"),
-    "happy":    ("ref_happy.wav",    "一个非常完整、非常立体的故事，那我也是很喜欢这个角色的。"),
-    "excited":  ("ref_happy.wav",    "一个非常完整、非常立体的故事，那我也是很喜欢这个角色的。"),
+    "happy":    ("ref_happy.wav",    "非常完整、非常立体的故事，那我也是很喜欢这个角色的。"),
+    "excited":  ("ref_happy.wav",    "非常完整、非常立体的故事，那我也是很喜欢这个角色的。"),
     "gentle":   ("ref_gentle.wav",   "要休息的小伙伴，早点去休息吧。"),
     "sad":      ("ref_sad.wav",      "一般来说，如果是轻微的情绪不好，或者轻微的压力的话。"),
     "fearful":  ("ref_sad.wav",      "一般来说，如果是轻微的情绪不好，或者轻微的压力的话。"),
     "angry":    ("ref_angry.wav",    "能用诗雅跟我说喜欢你吗？不可能！"),
     "serious":  ("ref_angry.wav",    "能用诗雅跟我说喜欢你吗？不可能！"),
-    "surprise": ("ref_surprise.wav", "我的天哪，真是不看不知道，一看吓一跳，原来我这条。"),
+    "surprise": ("ref_surprise.wav", "我的天哪，真是不看不知道，一看吓一跳！"),
 }
 # 情绪关键词 → 情绪名（简单规则匹配，不需要额外模型）
 EMOTION_KEYWORDS = [
     ("surprise", ("诶", "咦", "啊？", "真的吗", "怎么会", "居然", "竟然", "天哪")),
     ("excited",  ("太好了", "太棒", "耶", "冲", "快点", "终于")),
     ("happy",    ("哈哈", "开心", "高兴", "喜欢", "好呀", "嘻嘻", "嘿嘿")),
-    ("sad",      ("算了", "唉", "难过", "失落", "没意思", "无所谓", "算了")),
-    ("angry",    ("生气", "讨厌", "烦", "气死", "怎么能", "过分")),
+    ("sad",      ("算了", "唉", "难过", "失落", "没意思", "无所谓")),
+    ("angry",    ("才没有", "才不是", "谁说", "少来", "生气", "讨厌", "烦", "气死", "怎么能", "过分")),
     ("fearful",  ("怕", "害怕", "恐怖", "吓", "不敢")),
     ("gentle",   ("别急", "慢慢", "乖", "安心", "陪着你", "没事的")),
     ("serious",  ("认真", "严肃", "重要", "必须", "注意")),
@@ -105,6 +114,33 @@ def detect_emotion(text):
     if ("？" in t or "?" in t) and ("！" in t or "!" in t):
         return "surprise"
     return "neutral"
+
+
+_STAGE_DIR_RE = re.compile(r"[（(\[【\*][^）)\]】\*]{1,16}[）)\]】\*]")
+_LEAD_LAUGH_RE = re.compile(
+    r"(^|[。！？!?\n]\s*)(?:嘿嘿+|嘻嘻+|呵呵+|哈哈+|噗嗤?|哼+|呜+|唔+|唉+|哎+|嘤嘤+|额+)[…\.。，,！!~～\s]*"
+)
+
+
+def _clean_for_speech(text):
+    """朗读前置清洗（不影响聊天气泡文字）：去动作舞台指示、去生硬书面拟声词、自然化标点节奏。"""
+    s = (text or "").strip()
+    if not s:
+        return s
+    # 去括号动作描写，如 (笑)、（叹气）、*摸头*
+    s = _STAGE_DIR_RE.sub("", s)
+    # 去句首/独立的书面拟声词（情绪已在此前由原文检测完毕）
+    s = _LEAD_LAUGH_RE.sub(r"\1", s)
+    # 省略号转自然轻停顿逗号；去掉波浪号（避免 TTS 莫名卡顿）
+    s = re.sub(r"[…]{1,}|\.{3,}", "，", s)
+    s = re.sub(r"[~～]+", "", s)
+    # 合并重复标点、清掉开头残留标点
+    s = re.sub(r"([，,。！？!?])\1+", r"\1", s)
+    s = re.sub(r"^[，,。、\s]+", "", s).strip()
+    # 若清洗后无有效字词，回退原文避免空串报错
+    if not re.search(r"[\u4e00-\u9fffA-Za-z0-9]", s):
+        return (text or "").strip()
+    return s
 
 
 def get_emotion_ref(emotion):
@@ -191,6 +227,43 @@ sys.path.insert(0, os.path.join(ROOT, "shims"))
 os.environ.setdefault(
     "PYTHONPATH", REPO + os.pathsep + os.path.join(REPO, "GPT_SoVITS"))
 
+# ---- 启动守卫 1：解释器必须是 env311 里的 python ----
+# 背景：用系统 python（D:\Program Files (x86)\python.exe）跑本脚本时，
+# 会加载到与解释器不匹配的 torch 二进制（c10.dll），Python 层还没来得及
+# 报任何错就直接段错误：0xc0000005「指令引用了 0x... 内存。该内存不能为
+# written」。这个崩溃无法被 try/except 捕获，只能在加载 torch 之前拦下。
+_EXPECTED_PY = os.path.join(ROOT, "env311", "Scripts", "python.exe")
+if os.path.normcase(os.path.abspath(sys.executable)) != \
+        os.path.normcase(_EXPECTED_PY):
+    sys.stderr.write(
+        "[gptsovits] 拒绝启动：解释器不对。\n"
+        "  当前解释器: %s\n"
+        "  要求的解释器: %s\n"
+        "  请用「启动GPT语音服务.bat」启动（它强制用上面的解释器）。\n"
+        "  用系统 python 跑会加载不匹配的 torch，导致 c10.dll 崩溃。\n"
+        % (sys.executable, _EXPECTED_PY))
+    sys.exit(1)
+
+# ---- 启动守卫 2：端口已被占用就退出，避免双实例 ----
+# 两个实例会争抢 9882，请求随机落到某个实例上；其中一个用错解释器时
+# 还会周期性弹「应用程序错误」框，抢游戏/桌面的焦点。
+import socket
+def _port_busy(port, host="127.0.0.1"):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.5)
+    try:
+        return s.connect_ex((host, port)) == 0
+    except Exception:
+        return False
+    finally:
+        s.close()
+
+if _port_busy(PORT):
+    sys.stderr.write(
+        "[gptsovits] 端口 %d 已被占用，服务可能已在运行，本实例退出。\n"
+        "  避免双实例争抢端口。\n" % PORT)
+    sys.exit(1)
+
 from fastapi import FastAPI, HTTPException, Request, Response  # noqa: E402
 from fastapi.responses import StreamingResponse  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
@@ -200,15 +273,75 @@ _state = {"tts": None, "loaded": False, "loading": False}
 _load_lock = threading.Lock()      # 只保护加载
 _run_lock = threading.Lock()       # 推理串行：prompt_cache 是共享状态
 
-# 精调采样参数（A/B 盲听实测：稳语调、自然停顿、无重复/漂移）
+# 自然采样参数：speed_factor 保持在 0.96（靠近 1.0 不触发插值拖音失真），靠 0.28s 句间换气控节奏
 TUNED_PARAMS = {
     "top_k": int(os.environ.get("GPT_TOP_K", "12")),
     "top_p": float(os.environ.get("GPT_TOP_P", "0.85")),
-    "temperature": float(os.environ.get("GPT_TEMP", "0.75")),
+    "temperature": float(os.environ.get("GPT_TEMP", "0.72")),
     "repetition_penalty": float(os.environ.get("GPT_REP_PENALTY", "1.35")),
-    "fragment_interval": float(os.environ.get("GPT_FRAG_INTERVAL", "0.20")),
-    "speed_factor": float(os.environ.get("GPT_SPEED", "1.0")),
+    "fragment_interval": float(os.environ.get("GPT_FRAG_INTERVAL", "0.28")),
+    "speed_factor": float(os.environ.get("GPT_SPEED", "0.96")),
 }
+
+# 各情绪围绕 0.96 做极轻微调（全部落在 0.93~1.00，杜绝 <0.90 的慢放拖音怪声）
+_EMOTION_SPEED_MULT = {
+    "neutral":  1.00,
+    "calm":     1.00,
+    "happy":    0.98,
+    "excited":  0.98,
+    "gentle":   1.00,
+    "surprise": 0.99,
+    "sad":      1.02,
+    "fearful":  1.02,
+    "angry":    1.02,
+    "serious":  1.02,
+}
+
+
+def _effective_speed(emotion, base_speed=None):
+    if base_speed is not None:
+        try:
+            base = max(0.85, min(1.10, float(base_speed)))
+        except Exception:
+            base = float(TUNED_PARAMS.get("speed_factor", 0.96))
+    else:
+        base = float(TUNED_PARAMS.get("speed_factor", 0.96))
+    mult = _EMOTION_SPEED_MULT.get((emotion or "neutral").lower(), 1.0)
+    return round(max(0.85, min(1.12, base * mult)), 3)
+
+
+def _speech_rate_cps(speech_text, n_samples, sr):
+    """估算实际朗读语速（有效字/秒）；文本太短返回 (0, 0.0)。"""
+    n_ch = len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", speech_text or ""))
+    dur = float(n_samples) / float(sr or 32000)
+    if n_ch < 4 or dur <= 0.05:
+        return n_ch, 0.0
+    return n_ch, n_ch / dur
+
+
+def _is_speed_abnormal(speech_text, n_samples, sr):
+    """检测 GPT 自回归采样偶发语速跑偏（过快吞字 / 过慢拖腔）。"""
+    n_ch, cps = _speech_rate_cps(speech_text, n_samples, sr)
+    if n_ch < 4 or cps <= 0.0:
+        return False, cps
+    lo = 1.8 if n_ch <= 8 else 2.4
+    hi = 6.2 if n_ch <= 8 else 5.6
+    return (cps < lo or cps > hi), cps
+
+
+def _aux_refs_for(main_ref_path):
+    """取同目录下其余纯净参考音频供 v2Pro 多参考融合，稳定锚定原声声纹。"""
+    out = []
+    main_abs = os.path.normcase(os.path.abspath(main_ref_path)) if main_ref_path else ""
+    for emo in ("neutral", "happy", "gentle"):
+        item = EMOTION_REFS.get(emo)
+        if not item:
+            continue
+        p = os.path.join(EMOTION_DIR, item[0])
+        if os.path.exists(p) and os.path.normcase(os.path.abspath(p)) != main_abs:
+            if p not in out:
+                out.append(p)
+    return out[:2]
 
 # 常用短句 LRU 内存+磁盘缓存（命中 <5ms，免重复 CPU 推理）
 from collections import OrderedDict  # noqa: E402
@@ -225,7 +358,7 @@ _CACHE_DIR = os.path.join(
 os.makedirs(_CACHE_DIR, exist_ok=True)
 
 
-def _cache_key(text, emo, ref_wav, ref_txt):
+def _cache_key(text, emo, ref_wav, ref_txt, speed=None):
     sig = "|".join([
         VOICE_NAME,
         os.path.basename(GPT_WEIGHTS),
@@ -236,7 +369,7 @@ def _cache_key(text, emo, ref_wav, ref_txt):
         str(TUNED_PARAMS["temperature"]),
         str(TUNED_PARAMS["top_p"]),
         str(TUNED_PARAMS["top_k"]),
-        str(TUNED_PARAMS["speed_factor"]),
+        str(_effective_speed(emo, speed)),
         text,
     ])
     return hashlib.sha1(sig.encode("utf-8")).hexdigest()[:24]
@@ -293,8 +426,27 @@ def _cache_put(key, pcm_bytes, text_len):
         pass
 
 
-def _polish_pcm(pcm, sr=32000):
-    """轻量录音棚后处理（<1ms）：去直流 + 70Hz 高通去低频杂音 + 响度统一 + 柔和 tanh 限幅。"""
+def _trim_edges_pcm(y, sr, pad_head_ms=40, pad_tail_ms=50, thresh=0.008):
+    """裁掉句首/句尾多余死寂静音，保留自然呼吸余量（纯 numpy，<0.3ms）。"""
+    import numpy as np
+    win = max(1, int(sr * 0.01))
+    n_fr = y.size // win
+    if n_fr < 4:
+        return y
+    frames = y[:n_fr * win].reshape(n_fr, win)
+    rms = np.sqrt(np.mean(frames ** 2, axis=1))
+    pk = float(rms.max()) if rms.size else 0.0
+    cut = max(thresh, pk * 0.02)
+    idx = np.where(rms >= cut)[0]
+    if idx.size == 0:
+        return y
+    i0 = max(0, int(idx[0]) * win - int(sr * pad_head_ms / 1000.0))
+    i1 = min(y.size, int(idx[-1] + 1) * win + int(sr * pad_tail_ms / 1000.0))
+    return y[i0:i1]
+
+
+def _polish_pcm(pcm, sr=32000, trim_silence=True):
+    """轻量录音棚后处理（<1ms）：去直流 + 70Hz 高通 + 首尾静音精修 + 活跃响度统一(0.14) + 柔和限幅。"""
     import numpy as np
     x = np.asarray(pcm, dtype=np.float32)
     if x.size == 0:
@@ -311,11 +463,25 @@ def _polish_pcm(pcm, sr=32000):
         y = lfilter([alpha, -alpha], [1.0, -alpha], x).astype(np.float32)
     except Exception:
         y = x
-    rms = float(np.sqrt(np.mean(y ** 2)))
-    if rms > 1e-5:
-        gain = min(0.16 / rms, 4.0)
+    if trim_silence:
+        y = _trim_edges_pcm(y, sr)
+    # 按活跃语音帧算 RMS（对齐翻唱人声 0.14 目标响度，停顿长时不虚抬）
+    active = y[np.abs(y) > 0.015]
+    rms = float(np.sqrt(np.mean(active ** 2))) if active.size >= 128 else float(
+        np.sqrt(np.mean(y ** 2)))
+    if rms > 0.015:
+        gain = min(0.14 / rms, 2.2)
         y = y * gain
-    y = np.tanh(y * 1.15) / np.tanh(1.15) * 0.90
+    # 透明峰值保护：去掉全程 tanh 软削波（tanh 会引入电子发闷谐波），还原原声通透高频
+    pk = float(np.max(np.abs(y))) if y.size else 0.0
+    if pk > 0.92:
+        y = y * (0.92 / pk)
+    fn = min(int(0.012 * sr), y.size // 4)
+    if fn > 0:
+        t = np.linspace(0.0, np.pi, fn, dtype=np.float32)
+        fi = 0.5 * (1.0 - np.cos(t))
+        y[:fn] *= fi
+        y[-fn:] *= fi[::-1]
     return np.clip(y * 32767.0, -32768, 32767).astype(np.int16)
 
 
@@ -337,8 +503,68 @@ def _write_err(where, ex):
         pass
 
 
+def _patch_fast_langdetect():
+    """避免 split_lang 加载 130MB full fasttext 模型触发 Windows MemoryError: bad allocation。"""
+    try:
+        import fast_langdetect as _fld
+        _orig = getattr(_fld, "detect", None)
+        if not callable(_orig) or getattr(_fld, "_dfy_patched", False):
+            return
+
+        def _safe_detect(text, *a, **kw):
+            t = str(text or "")
+            zh = len(re.findall(r"[\u4e00-\u9fff]", t))
+            jp = len(re.findall(r"[\u3040-\u30ff]", t))
+            ko = len(re.findall(r"[\uac00-\ud7af]", t))
+            en = len(re.findall(r"[A-Za-z]", t))
+            if jp > 0 and jp >= zh:
+                lang = "ja"
+            elif ko > 0 and ko >= zh:
+                lang = "ko"
+            elif zh > 0 or en == 0:
+                lang = "zh"
+            else:
+                lang = "en"
+            return [{"lang": lang, "score": 1.0}]
+
+        _fld.detect = _safe_detect
+        _fld._dfy_patched = True
+    except Exception:
+        pass
+
+
+def _patch_g2pw_safe():
+    """限制 ONNX 线程与内存池，避免 g2pW.onnx 触发 Windows bad allocation；
+    若极端低内存下仍加载失败，自动降级 pypinyin，保证语音链路不断。
+    """
+    try:
+        import onnxruntime as _ort
+        if getattr(_ort, "_dfy_patched", False):
+            return
+        _orig_sess = _ort.InferenceSession
+
+        def _safe_sess(path_or_bytes, sess_options=None, *a, **kw):
+            if sess_options is None:
+                sess_options = _ort.SessionOptions()
+            try:
+                sess_options.intra_op_num_threads = 2
+                sess_options.inter_op_num_threads = 1
+                sess_options.enable_cpu_mem_arena = False
+                sess_options.enable_mem_pattern = False
+            except Exception:
+                pass
+            return _orig_sess(path_or_bytes, sess_options=sess_options, *a, **kw)
+
+        _ort.InferenceSession = _safe_sess
+        _ort._dfy_patched = True
+    except Exception:
+        pass
+
+
 def _build_tts():
     """构建 TTS 实例（CPU 模式，version=v2Pro 对应训练时的版本）。"""
+    _patch_fast_langdetect()
+    _patch_g2pw_safe()
     from GPT_SoVITS.TTS_infer_pack.TTS import TTS, TTS_Config
     cfg = TTS_Config({"custom": {
         "device": "cpu",          # 本机无 NVIDIA 显卡，只能 CPU
@@ -403,7 +629,41 @@ def _wav_bytes(pcm, sr):
     return buf.getvalue()
 
 
-def _synthesize(text, emotion=None, ref_path="", ref_text=None):
+def _run_tts_once(tts, req_inputs):
+    """执行一次串行合成并释放中间张量；遇 g2pW 内存不足自动降级 pypinyin 重试。"""
+    import gc
+    import numpy as np
+
+    def _exec():
+        with _run_lock:
+            out_chunks = []
+            out_sr = 32000
+            for out_sr, audio in tts.run(req_inputs):
+                out_chunks.append(audio)
+        if not out_chunks:
+            raise RuntimeError("推理没有产出音频")
+        out_pcm = _polish_pcm(np.concatenate([np.asarray(c) for c in out_chunks]), out_sr)
+        del out_chunks
+        gc.collect()
+        return out_pcm, out_sr
+
+    try:
+        return _exec()
+    except Exception as ex:
+        msg = str(ex)
+        if "g2pW" in msg or "bad allocation" in msg:
+            disabled = False
+            for mname, mod in list(sys.modules.items()):
+                if (mname == "chinese2" or mname.endswith(".chinese2")) and getattr(mod, "is_g2pw", False):
+                    setattr(mod, "is_g2pw", False)
+                    disabled = True
+            if disabled:
+                _log("g2pW 内存不足，已自动降级 pypinyin 重试")
+                return _exec()
+        raise
+
+
+def _synthesize(text, emotion=None, ref_path="", ref_text=None, speed=None):
     """合成语音。emotion 为空则自动从文本猜；猜不出用 neutral。
 
     ref_path：强制参考音频（单一音色模式）。给了且存在就用它；
@@ -414,8 +674,9 @@ def _synthesize(text, emotion=None, ref_path="", ref_text=None):
     if tts is None:
         raise RuntimeError("模型未加载")
 
-    # 情绪：显式指定优先，否则按文本猜
+    # 情绪：显式指定优先，否则按原文猜（保留“嘿嘿/嘻嘻”等触发 happy 情绪）
     _emo = (emotion or "").strip().lower() or detect_emotion(text)
+    speech_text = _clean_for_speech(text)
     if ref_path and os.path.exists(ref_path):
         _ref_wav = ref_path
         _ref_txt = REF_TEXT if ref_text is None else str(ref_text)
@@ -424,9 +685,9 @@ def _synthesize(text, emotion=None, ref_path="", ref_text=None):
         if _emo not in EMOTION_REFS:
             _emo = "neutral"
         _ref_wav, _ref_txt = get_emotion_ref(_emo)
-    _log("情绪=%s 参考=%s" % (_emo, os.path.basename(_ref_wav)))
+    _log("情绪=%s 参考=%s 朗读=%s" % (_emo, os.path.basename(_ref_wav), speech_text[:30]))
 
-    ckey = _cache_key(text, _emo, _ref_wav, _ref_txt)
+    ckey = _cache_key(speech_text, _emo, _ref_wav, _ref_txt, speed=speed)
     cached = _cache_get(ckey)
     if cached is not None:
         import numpy as np
@@ -434,37 +695,55 @@ def _synthesize(text, emotion=None, ref_path="", ref_text=None):
         _log("缓存命中 (<5ms) %d 采样点" % len(pcm))
         return _wav_bytes(pcm, 32000)
 
+    # 短单句（<=16 字且无句末标点）用 cut0；多句/较长文本按句号切（cut3），
+    # 大幅降低 VITS conv_transpose1d 单次峰值内存，杜绝 Windows bad allocation。
+    has_sent_sep = bool(re.search(r"[。！？!?]", speech_text[:-1]))
+    split_method = "cut0" if (len(speech_text) <= 16 and not has_sent_sep) else "cut3"
+    aux_refs = _aux_refs_for(_ref_wav) if not (ref_path and os.path.exists(ref_path)) else []
+    eff_speed = _effective_speed(_emo, speed)
     inputs = {
-        "text": text,
+        "text": speech_text,
         "text_lang": "zh",
         "ref_audio_path": _ref_wav,
+        "aux_ref_audio_paths": aux_refs,
         "prompt_text": _ref_txt,
         "prompt_lang": "zh",
-        "text_split_method": "cut5",
+        "text_split_method": split_method,
         "batch_size": 1,
-        "seed": 42,
+        "seed": -1,
         # CPU 上并行推理容易把内存吃满，串行更稳
         "parallel_infer": False,
         **TUNED_PARAMS,
+        "speed_factor": eff_speed,
     }
 
-    t0 = time.time()
-    # prompt_cache 是共享状态，并发会互相污染，这里串行
-    with _run_lock:
-        chunks = []
-        sr = 32000
-        for sr, audio in tts.run(inputs):
-            chunks.append(audio)
-    if not chunks:
-        raise RuntimeError("推理没有产出音频")
-
     import numpy as np
-    pcm = _polish_pcm(np.concatenate([np.asarray(c) for c in chunks]), sr)
+
+    t0 = time.time()
+    pcm, sr = _run_tts_once(tts, inputs)
+    abnormal, cps = _is_speed_abnormal(speech_text, len(pcm), sr)
+    if abnormal:
+        _log("语速异常（%.1f 字/秒，speed=%.2f），稳态重试一次" % (cps, eff_speed))
+        retry_inputs = dict(inputs)
+        retry_inputs["temperature"] = 0.55
+        retry_inputs["top_k"] = 8
+        retry_inputs["top_p"] = 0.80
+        retry_inputs["speed_factor"] = round(
+            eff_speed * (0.90 if cps > 5.2 else 1.08), 3)
+        try:
+            pcm2, sr2 = _run_tts_once(tts, retry_inputs)
+            _, cps2 = _speech_rate_cps(speech_text, len(pcm2), sr2)
+            # 选更接近从容自然语速（4.2 字/秒）的一版
+            if cps2 > 0 and abs(cps2 - 4.2) < abs(cps - 4.2):
+                pcm, sr, cps = pcm2, sr2, cps2
+                _log("稳态重试采用（%.1f 字/秒）" % cps)
+        except Exception:
+            pass
     if sr == 32000:
         _cache_put(ckey, pcm.tobytes(), len(text))
     dt = time.time() - t0
-    _log("合成完成 %.1f 秒  %d Hz  %d 采样点  峰值 %.3f RMS %.4f" % (
-        dt, sr, len(pcm), float(np.abs(pcm).max())/32768,
+    _log("合成完成 %.1f 秒  %d Hz  %d 采样点  %.1f字/秒  峰值 %.3f RMS %.4f" % (
+        dt, sr, len(pcm), cps, float(np.abs(pcm).max())/32768,
         float(np.sqrt((pcm.astype(np.float64)**2).mean()))/32768))
     return _wav_bytes(pcm, sr)
 
@@ -494,17 +773,9 @@ def health():
     }
 
 
-@app.post("/tts")
-async def tts(request: Request):
-    """接受 JSON {"text": ..., "emotion": "happy"}，也兼容 audio/plain 直传文本。
-
-    emotion 可选：不传则按文本关键词自动猜（0 成本）。
-    可选值：neutral/happy/excited/gentle/calm/sad/angry/surprise/fearful/serious
-    """
-    text = ""
-    emotion = ""
-    ref_path = ""
-    ref_text = None
+async def _parse_tts_req(request):
+    """解析 /tts 与 /tts_stream 的请求体，返回 (text, emotion, ref_path, ref_text, speed)。"""
+    text, emotion, ref_path, ref_text, speed = "", "", "", None, None
     ctype = (request.headers.get("content-type") or "").lower()
     if "application/json" in ctype:
         try:
@@ -514,21 +785,33 @@ async def tts(request: Request):
             ref_path = (body or {}).get("ref_path") or ""
             if isinstance(body, dict) and "ref_text" in body:
                 ref_text = body.get("ref_text")
+            if isinstance(body, dict) and body.get("speed") is not None:
+                speed = float(body.get("speed"))
         except Exception:
             raise HTTPException(400, "bad json")
     else:
         raw = await request.body()
         text = raw.decode("utf-8", errors="ignore")
-
     text = (text or "").strip()
     if not text:
         raise HTTPException(400, "empty text")
     if len(text) > MAX_LEN:
         _log("文本过长 %d 字，截断到 %d 字" % (len(text), MAX_LEN))
         text = text[:MAX_LEN]
+    return text, emotion, ref_path, ref_text, speed
 
+
+@app.post("/tts")
+async def tts(request: Request):
+    """接受 JSON {"text": ..., "emotion": "happy"}，也兼容 audio/plain 直传文本。
+
+    emotion 可选：不传则按文本关键词自动猜（0 成本）。
+    可选值：neutral/happy/excited/gentle/calm/sad/angry/surprise/fearful/serious
+    """
+    text, emotion, ref_path, ref_text, speed = await _parse_tts_req(request)
     try:
-        out = _synthesize(text, emotion=emotion, ref_path=ref_path, ref_text=ref_text)
+        out = _synthesize(text, emotion=emotion, ref_path=ref_path,
+                          ref_text=ref_text, speed=speed)
     except Exception as ex:
         _write_err("tts", ex)
         raise HTTPException(500, "gptsovits failed: %s" % ex)
@@ -542,37 +825,15 @@ async def tts_stream(request: Request):
     客户端拿到第一块就能开始播，不必等整句合成完。
     末尾返回 0 字节块表示结束；出错时中断连接（客户端按已收到的播放）。
     """
-    text = ""
-    emotion = ""
-    ref_path = ""
-    ref_text = None
-    ctype = (request.headers.get("content-type") or "").lower()
-    if "application/json" in ctype:
-        try:
-            body = await request.json()
-            text = (body or {}).get("text") or ""
-            emotion = (body or {}).get("emotion") or ""
-            ref_path = (body or {}).get("ref_path") or ""
-            if isinstance(body, dict) and "ref_text" in body:
-                ref_text = body.get("ref_text")
-        except Exception:
-            raise HTTPException(400, "bad json")
-    else:
-        raw = await request.body()
-        text = raw.decode("utf-8", errors="ignore")
-
-    text = (text or "").strip()
-    if not text:
-        raise HTTPException(400, "empty text")
-    if len(text) > MAX_LEN:
-        text = text[:MAX_LEN]
+    text, emotion, ref_path, ref_text, speed = await _parse_tts_req(request)
 
     _load_model()
     tts = _state["tts"]
     if tts is None:
         raise HTTPException(500, "model not loaded")
 
-    # 参考音频：强制 ref_path 优先（单一音色），否则按情绪查表
+    # 参考音频：强制 ref_path 优先（单一音色），否则按原文猜情绪再清洗朗读文本
+    speech_text = _clean_for_speech(text)
     if ref_path and os.path.exists(ref_path):
         _ref_wav = ref_path
         _ref_txt = REF_TEXT if ref_text is None else str(ref_text)
@@ -582,11 +843,11 @@ async def tts_stream(request: Request):
         if _emo not in EMOTION_REFS:
             _emo = "neutral"
         _ref_wav, _ref_txt = get_emotion_ref(_emo)
-    _log("流式情绪=%s 参考=%s" % (_emo, os.path.basename(_ref_wav)))
+    _log("流式情绪=%s 参考=%s 朗读=%s" % (_emo, os.path.basename(_ref_wav), speech_text[:30]))
 
     def gen():
         import numpy as np
-        ckey = _cache_key(text, _emo, _ref_wav, _ref_txt)
+        ckey = _cache_key(speech_text, _emo, _ref_wav, _ref_txt, speed=speed)
         cached = _cache_get(ckey)
         if cached is not None:
             _log("流式缓存命中 (<5ms) %d 字节" % len(cached))
@@ -595,19 +856,22 @@ async def tts_stream(request: Request):
                 yield cached[off: off + step]
             return
 
+        aux_refs = []
         inputs = {
-            "text": text,
+            "text": speech_text,
             "text_lang": "zh",
             "ref_audio_path": _ref_wav,
+            "aux_ref_audio_paths": aux_refs,
             "prompt_text": _ref_txt,
             "prompt_lang": "zh",
-            "text_split_method": "cut5",
+            "text_split_method": "cut3",
             "batch_size": 1,
-            "seed": 42,
+            "seed": -1,
             "parallel_infer": False,
             # 关键：逐片段返回，而不是等整句
             "return_fragment": True,
             **TUNED_PARAMS,
+            "speed_factor": _effective_speed(_emo, speed),
         }
         t0 = time.time()
         n_chunk = 0
@@ -632,6 +896,11 @@ async def tts_stream(request: Request):
         if raw_parts:
             _cache_put(ckey, b"".join(raw_parts), len(text))
         _log("流式完成 %.1f 秒  %d 块" % (time.time() - t0, n_chunk))
+        try:
+            import gc
+            gc.collect()
+        except Exception:
+            pass
 
     return StreamingResponse(
         gen(),
@@ -655,6 +924,14 @@ if __name__ == "__main__":
     _log("参考音频: %s（存在=%s）"
          % (REF_AUDIO, os.path.exists(REF_AUDIO)))
     _log("监听: http://%s:%d" % (HOST, PORT))
+    if os.environ.get("GPT_PRELOAD", "1").strip() != "0":
+        def _bg_preload():
+            time.sleep(2.0)
+            try:
+                _load_model()
+            except Exception as ex:
+                _log("后台预热跳过: %s" % ex)
+        threading.Thread(target=_bg_preload, daemon=True).start()
     # 后台预加载，让首个请求不必等太久
     threading.Thread(target=_load_model, daemon=True).start()
     cfg = uvicorn.Config(app, host=HOST, port=PORT, log_level="info")

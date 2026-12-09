@@ -435,6 +435,11 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         self._balance_coordinator = BalanceCoordinator(
             self, lambda *args, **kwargs: BalanceWorker(*args, **kwargs))
         self._voice_coordinator = VoiceCoordinator(self, lambda: VOICE, APP_DIR)
+        if not TEST_MODE:
+            try:
+                QTimer.singleShot(2000, self._voice_coordinator.ensure_voice_service_async)
+            except Exception:
+                pass
         # 后台静默定位一次城市：设置页「自动定位」点击时秒回（跨区出口
         # 实测要 2-6 秒，点击才等就太慢）。定位失败不影响任何功能。
         self._located_city = None
@@ -1070,8 +1075,9 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
     def save_voice_cfg(self, patch=None):
         return self._voice_coordinator.save_voice_cfg(patch)
 
-    def make_voice_file(self, text, emotion=""):
-        return self._voice_coordinator.make_voice_file(text, emotion=emotion)
+    def make_voice_file(self, text, emotion="", stream_play=False):
+        return self._voice_coordinator.make_voice_file(
+            text, emotion=emotion, stream_play=stream_play)
 
     def speak_voice(self, text, emotion=""):
         return self._voice_coordinator.speak_voice(text, emotion=emotion)
