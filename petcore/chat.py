@@ -1504,7 +1504,19 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         side.addLayout(head)
 
     def _build_session_list(self, side):
-        """左栏中部：会话列表（右键菜单 + 选中联动）。"""
+        """左栏中部：跨会话搜索框 + 会话列表（右键菜单 + 选中联动）。"""
+        self.session_search = QLineEdit(self.sidebar)
+        self.session_search.setObjectName("SessionSearch")
+        self.session_search.setPlaceholderText("搜索会话与消息…")
+        self.session_search.setClearButtonEnabled(True)
+        self.session_search.setFixedHeight(28)
+        self.session_search.setStyleSheet(
+            "QLineEdit{background:#f5f7fb;border:1px solid #e1e6f0;"
+            "border-radius:7px;padding:0 8px;font-size:12px;}"
+            "QLineEdit:focus{border-color:#7aa2f7;background:#ffffff;}")
+        self.session_search.textChanged.connect(lambda _t: self._refresh_combo())
+        side.addWidget(self.session_search)
+
         self.session_list = QListWidget(self.sidebar)
         self.session_list.setObjectName("SessionList")
         self.session_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -1834,13 +1846,16 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             self.session_list.blockSignals(True)
             self.session_list.clear()
             ordered = sorted(self.sessions, key=lambda s: s.get("updated") or "", reverse=True)
-            cur_row = 0
+            _q = self.session_search.text().strip() if hasattr(self, "session_search") else ""
+            from petcore.chat_search_export import search_sessions as _search_sessions
+            matched = _search_sessions(ordered, _q)
+            cur_row = -1
             # 侧栏可用宽度 → 单行省略号（保留完整标题在 tooltip）
             _avail = max(80, CHAT_LEFT_WIDTH - 34)
             _fm = self.session_list.fontMetrics()
             _last_group = None
             _row = 0
-            for s in ordered:
+            for s, _hit in matched:
                 # 分组标题
                 _grp = self._session_group(s.get("updated") or "")
                 if _grp != _last_group:
@@ -1861,12 +1876,12 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
                 item = QListWidgetItem("  " + _shown)
                 item.setData(Qt.ItemDataRole.UserRole, s.get("id"))
                 item.setData(Qt.ItemDataRole.UserRole + 1, _full)
-                item.setToolTip(_full)
+                item.setToolTip(f"{_full}\n{_hit}" if _hit else _full)
                 self.session_list.addItem(item)
                 if s.get("id") == self.current_id:
                     cur_row = _row
                 _row += 1
-            if ordered:
+            if cur_row >= 0:
                 self.session_list.setCurrentRow(cur_row)
             self.session_list.blockSignals(False)
         except Exception as ex:
@@ -3301,6 +3316,23 @@ class MemoryDialog(QDialog):
         tip.setWordWrap(True)
         tip.setStyleSheet(ui_style.NOTE)
         lay.addWidget(tip)
+        frow = QHBoxLayout()
+        frow.setSpacing(6)
+        self.search_edit = QLineEdit(self)
+        self.search_edit.setPlaceholderText("搜索记忆关键词…")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.textChanged.connect(lambda _t: self.reload())
+        frow.addWidget(self.search_edit, 1)
+        self.kind_combo = QComboBox(self)
+        for lbl, val in (("全部", "all"), ("★ 核心", "pinned"), ("手动", "manual"), ("自动", "auto")):
+            self.kind_combo.addItem(lbl, val)
+        self.kind_combo.currentIndexChanged.connect(lambda _i: self.reload())
+        frow.addWidget(self.kind_combo)
+        self.count_lab = QLabel("", self)
+        self.count_lab.setStyleSheet(ui_style.NOTE)
+        frow.addWidget(self.count_lab)
+        lay.addLayout(frow)
+        self._shown_items = []
         self.list = QListWidget(self)
         self.list.setWordWrap(True)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -3343,7 +3375,15 @@ class MemoryDialog(QDialog):
         self.list.clear()
         mem = self.app.memory
         now = time.localtime()
-        for m in mem.sorted_items():
+        all_items = mem.sorted_items()
+        from petcore.chat_search_export import filter_memories as _filter_memories
+        q = self.search_edit.text() if hasattr(self, "search_edit") else ""
+        k = self.kind_combo.currentData() if hasattr(self, "kind_combo") else "all"
+        shown = _filter_memories(all_items, q, k)
+        self._shown_items = shown
+        if hasattr(self, "count_lab"):
+            self.count_lab.setText(f"{len(shown)}/{len(all_items)} 条")
+        for m in shown:
             is_pinned = bool(m.get("pinned"))
             if is_pinned:
                 src = "[★核心]"
@@ -3373,7 +3413,9 @@ class MemoryDialog(QDialog):
 
     def _current(self):
         row = self.list.currentRow()
-        items = self.app.memory.sorted_items()
+        items = getattr(self, "_shown_items", None)
+        if items is None:
+            items = self.app.memory.sorted_items()
         if row < 0 or row >= len(items):
             return None
         return items[row]
@@ -3389,7 +3431,7 @@ class MemoryDialog(QDialog):
         self.reload()
         # 保持选中同一行
         try:
-            items = self.app.memory.sorted_items()
+            items = getattr(self, "_shown_items", None) or self.app.memory.sorted_items()
             for i, x in enumerate(items):
                 if x.get("id") == m["id"]:
                     self.list.setCurrentRow(i)

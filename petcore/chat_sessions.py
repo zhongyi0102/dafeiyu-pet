@@ -208,6 +208,9 @@ class ChatSessionDomain:
         if not is_header:
             a1 = m.addAction("重命名", lambda: self._rename_session(sid))
             a2 = m.addAction("删除", lambda: self._delete_session(sid))
+            exp_m = m.addMenu("导出对话")
+            exp_m.addAction("导出为 Markdown (.md)…", lambda: self._export_session(sid, "md"))
+            exp_m.addAction("导出为纯文本 (.txt)…", lambda: self._export_session(sid, "txt"))
         else:
             a1 = a2 = None
         m.addSeparator()
@@ -226,6 +229,32 @@ class ChatSessionDomain:
                 if a is not None:
                     a.setEnabled(False)
         m.exec(self.session_list.viewport().mapToGlobal(pos))
+
+    def _export_session(self, sid, fmt="md"):
+        """把指定会话导出为 Markdown 或 TXT 文件。"""
+        try:
+            sess = next((s for s in self.sessions if s.get("id") == sid), None)
+            if sess is None:
+                return
+            from PySide6.QtWidgets import QFileDialog, QMessageBox
+            from petcore import chat_search_export as CSE
+            pet_name = self._chat_runtime['pet_name_from_cfg'](self.pet.cfg)
+            default_name = CSE.safe_export_filename(sess.get("title") or "聊天记录", fmt)
+            flt = "Markdown 文件 (*.md)" if fmt == "md" else "文本文件 (*.txt)"
+            path, _ = QFileDialog.getSaveFileName(self, "导出对话", default_name, flt)
+            if not path:
+                return
+            content = (
+                CSE.export_session_markdown(sess, pet_name=pet_name)
+                if fmt == "md"
+                else CSE.export_session_txt(sess, pet_name=pet_name)
+            )
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(content)
+            QMessageBox.information(self, "导出完成", "已导出到：\n%s" % path)
+        except Exception as ex:
+            self._chat_runtime['log']("[聊天] 导出对话失败: %s" % ex,
+                                      self._chat_runtime['logging'].WARNING)
 
     # ---------- 多选批量删除 ----------
 

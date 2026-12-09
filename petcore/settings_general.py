@@ -23,6 +23,8 @@ class GeneralSettingsPage:
         self._build_general_autostart(lay)
         lay.addWidget(self._hsep())
         self._build_general_update(lay)
+        lay.addWidget(self._hsep())
+        self._build_general_health(lay)
         lay.addStretch(1)
         self._refresh_general_values()
 
@@ -132,6 +134,49 @@ class GeneralSettingsPage:
         self._update_link.linkActivated.connect(self._on_update_link)
         self._update_link.hide()
         lay.addWidget(self._update_link)
+
+    def _build_general_health(self, lay):
+        """⑤ 运行健康体检：异步红绿灯检查 6 项核心能力，不卡界面。"""
+        _r5 = self._settings_runtime['QHBoxLayout']()
+        self._health_btn = self._settings_runtime['QPushButton']("运行健康体检")
+        self._health_btn.setFixedWidth(112)
+        self._health_btn.clicked.connect(self._run_health_check_async)
+        _r5.addWidget(self._health_btn)
+        _hint = self._settings_runtime['QLabel']("一键检查聊天、视觉、9882 语音、OCR、天气与缓存占用")
+        _hint.setStyleSheet(ui_style.HINT)
+        _r5.addWidget(_hint)
+        _r5.addStretch(1)
+        lay.addLayout(_r5)
+        self._health_result = self._settings_runtime['QLabel']("")
+        self._health_result.setWordWrap(True)
+        self._health_result.setStyleSheet(ui_style.NOTE)
+        lay.addWidget(self._health_result)
+
+    def _run_health_check_async(self):
+        import threading as _th
+        self._health_btn.setEnabled(False)
+        self._health_result.setText("正在后台体检 6 项运行状态…")
+
+        def _job():
+            try:
+                from petcore.health_check import format_health_report, run_health_checks
+                txt = format_health_report(run_health_checks(self.app))
+            except Exception as ex:
+                txt = "体检异常：%s" % ex
+            try:
+                self._settings_runtime['QTimer'].singleShot(
+                    0, lambda t=txt: self._finish_health_check(t))
+            except Exception:
+                pass
+
+        _th.Thread(target=_job, daemon=True, name="settings-health-check").start()
+
+    def _finish_health_check(self, text: str):
+        try:
+            self._health_result.setText(text)
+            self._health_btn.setEnabled(True)
+        except Exception:
+            pass
 
     def _toggle_birthday_editor(self):
         """展开/收起生日编辑区，展开时用当前值填好并聚焦月。"""
