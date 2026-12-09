@@ -23,9 +23,10 @@ class ContextSettingsPage:
         self._title(lay, "上下文与感知",
                     "城市、时间、天气怎么喂给聊天模型：静态信息进系统提示词，"
                     "动态信息每轮追加在对话末尾（不破坏前缀缓存）。")
-        self._build_ctx_static(lay)
-        self._build_ctx_dynamic(lay)
-        self._build_ctx_rules(lay)
+        self._build_ctx_static(self._card(lay, "静态环境（进系统提示词）"))
+        self._build_ctx_dynamic(self._card(lay, "动态环境（每轮追加在对话末尾）"))
+        self._build_ctx_rules(self._card(lay, "功能规则文案"))
+        lay.addStretch(1)
 
     # ── 读取 / 保存 ─────────────────────────────────────────────
 
@@ -47,35 +48,17 @@ class ContextSettingsPage:
             return False
 
     def _ctx_checkbox(self, lay, title, desc, key, default=True):
-        """一行开关：复选框 + 右侧说明图标。"""
-        R = self._settings_runtime
-        _row = R['QHBoxLayout']()
-        _row.setContentsMargins(0, 0, 0, 0)
-        cb = R['QCheckBox'](title)
-        cb.setChecked(bool(self._ctx_cfg().get(key, default)))
-        confirmed = [cb.isChecked()]
-
-        def changed(on):
-            saved = self._ctx_save({key: on})
-            if not saved:
-                blocked = cb.blockSignals(True)
-                cb.setChecked(confirmed[0])
-                cb.blockSignals(blocked)
-            else:
-                confirmed[0] = cb.isChecked()
-
-        cb.toggled.connect(changed)
-        _row.addWidget(cb)
-        _row.addStretch(1)
-        _row.addWidget(self._info_btn(title, desc))
-        lay.addLayout(_row)
+        """标准设置行：左名称+说明，右统一对齐滑动开关。"""
+        self._check(
+            lay, title, bool(self._ctx_cfg().get(key, default)),
+            lambda on: self._ctx_save({key: on}),
+            desc=desc)
 
     # ── ① 静态环境 ──────────────────────────────────────────────
 
     def _build_ctx_static(self, lay):
         """① 静态环境块：城市、生日当天提示（进 system）。"""
-        lay.addWidget(self._group_hdr("静态环境（进系统提示词）"))
-        lay.addWidget(self._hint_label(
+        lay.addWidget(self._sub_hint(
             "城市与「今天是主人生日」这类几乎不变的信息，拼进系统提示词。"
             "只有改设置才会变，不破坏前缀缓存。"))
         self._ctx_checkbox(
@@ -83,14 +66,12 @@ class ContextSettingsPage:
             "开启后，她聊天时知道主人常在城市（如重庆），\n"
             "而不是说「我看不到窗外」。生日当天会自动加一句提示。",
             "static_env", True)
-        lay.addWidget(self._sep_line())
 
     # ── ② 动态环境 ──────────────────────────────────────────────
 
     def _build_ctx_dynamic(self, lay):
         """② 动态环境块：时间/城市/天气（每轮追加在对话末尾）。"""
-        lay.addWidget(self._group_hdr("动态环境（每轮追加在对话末尾）"))
-        lay.addWidget(self._hint_label(
+        lay.addWidget(self._sub_hint(
             "当前时间、主人所在城市、今日天气摘要，每轮作为一条"
             "「环境背景」消息追加在对话历史末尾（用完即弃，不写入长期记忆）。"
             "不进系统提示词——那里一变整个前缀缓存就没了。"))
@@ -100,22 +81,20 @@ class ContextSettingsPage:
             "凌晨两点能自然催你睡觉，聊天气不再是瞎猜。\n"
             "天气来自「通用」页设置的城市（wttr.in）。",
             "dynamic_env", True)
-        lay.addWidget(self._sep_line())
 
     # ── ③ 功能规则文案 ──────────────────────────────────────────
 
     def _build_ctx_rules(self, lay):
         """③ 功能规则：覆盖默认规则文案。"""
         R = self._settings_runtime
-        lay.addWidget(self._group_hdr("功能规则文案"))
-        lay.addWidget(self._hint_label(
+        lay.addWidget(self._sub_hint(
             "拼在系统提示词末尾的功能性规则。留空 = 用代码默认"
             "（「陪在主人电脑屏幕这一端，没被告知的事不要编造」）。"
             "想微调措辞直接改这里。"))
         _wrap = R['QWidget']()
         _v = R['QVBoxLayout'](_wrap)
         _v.setContentsMargins(0, 0, 0, 0)
-        _v.setSpacing(3)
+        _v.setSpacing(6)
         self._ctx_rules = R['QTextEdit']()
         self._ctx_rules.setPlainText(
             str(self._ctx_cfg().get("func_rules") or ""))
@@ -126,11 +105,11 @@ class ContextSettingsPage:
             "没有被告知的事不要编造。」")
         _v.addWidget(self._ctx_rules)
         _save = R['QPushButton']("保存文案")
-        _save.setFixedWidth(88)
+        _save.setProperty("btnRole", "primary")
+        _save.setFixedWidth(92)
         _save.clicked.connect(self._ctx_save_rules)
         _v.addWidget(_save)
         lay.addWidget(_wrap)
-        lay.addWidget(self._sep_line())
 
     def _ctx_save_rules(self):
         """保存功能规则覆盖文本（空串 = 回落默认）。"""

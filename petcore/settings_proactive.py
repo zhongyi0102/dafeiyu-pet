@@ -21,16 +21,15 @@ class ProactiveSettingsPage:
           ⑤ _build_pro_privacy  隐私与过滤
           ⑥ _build_pro_test     测试区 + 状态刷新 + 主动看屏
         """
-        self._title(lay, "主动搭话")
+        self._title(lay, "主动搭话", "工作时间段内发现你发呆，宠物会主动说一句；关闭后不检测、不调用模型。")
         cfg = self.app.proactive_cfg()
-        self._build_pro_top(lay, cfg)
-        self._pro_line(lay)
-        self._build_screen_watch_section(lay)
-        self._build_pro_sessions(lay, cfg)
-        self._build_pro_freq(lay, cfg)
-        self._build_pro_content(lay, cfg)
-        self._build_pro_privacy(lay, cfg)
-        self._build_pro_test(lay, cfg)
+        self._build_pro_top(self._card(lay), cfg)
+        self._build_screen_watch_section(self._card(lay))
+        self._build_pro_sessions(self._card(lay), cfg)
+        self._build_pro_freq(self._card(lay), cfg)
+        self._build_pro_content(self._card(lay), cfg)
+        self._build_pro_privacy(self._card(lay), cfg)
+        self._build_pro_test(self._card(lay), cfg)
 
     def _build_pro_top(self, lay, cfg):
         """① 顶部：开关 + 状态摘要。"""
@@ -512,9 +511,8 @@ class ProactiveSettingsPage:
                 pass
 
     def _pro_line(self, lay):
-        f = self._settings_runtime['QFrame']()
-        f.setFrameShape(self._settings_runtime['QFrame'].Shape.HLine)
-        lay.addWidget(f)
+        """各段已由独立卡片分隔，不再额外插入横线。"""
+        return
 
     def _pro_section(self, lay, title, expanded=True):
         sec = self._settings_runtime['CollapsibleSection'](title, expanded=expanded)
@@ -523,7 +521,8 @@ class ProactiveSettingsPage:
 
     def _pro_sub_title(self, text):
         w = self._settings_runtime['QLabel'](text)
-        w.setStyleSheet("color:#2f3542;font-size:11px;font-weight:bold;")
+        fg = self._theme().get("fg", "#2c3040")
+        w.setStyleSheet("color:%s;font-size:12px;font-weight:600;margin-top:4px;" % fg)
         return w
 
     def _pro_threshold_pair(self, sec, cfg):
@@ -752,22 +751,26 @@ class ProactiveSettingsPage:
         return box
 
     def _pro_form_row(self, label, widget, desc=""):
-        """一行：左标签（固定宽）+ 控件 + 可选 i 说明图标。
-
-        desc 非空时在控件右侧加一个 i 图标，点开弹完整说明，
-        不再单独占一行（避免说明文字与控件错位）。
-        """
-        row = self._settings_runtime['QWidget']()
-        h = self._settings_runtime['QHBoxLayout'](row)
+        """一行：左标签（固定宽）+ 左对齐控件 + 柔和说明。"""
+        R = self._settings_runtime
+        row = R['QWidget']()
+        h = R['QHBoxLayout'](row)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(10)
-        lab = self._settings_runtime['QLabel'](label)
+        lab = R['QLabel'](label)
         lab.setFixedWidth(96)
-        lab.setAlignment(self._settings_runtime['Qt'].AlignmentFlag.AlignRight | self._settings_runtime['Qt'].AlignmentFlag.AlignVCenter)
+        lab.setAlignment(R['Qt'].AlignmentFlag.AlignLeft | R['Qt'].AlignmentFlag.AlignVCenter)
         h.addWidget(lab)
-        h.addWidget(widget, 1)
+        fixed_w = widget.maximumWidth() < 1000000
+        h.addWidget(widget, 0 if fixed_w else 1)
         if desc:
-            h.addWidget(self._info_btn(label, desc), 0)
+            if fixed_w:
+                hint = self._sub_hint(desc)
+                h.addWidget(hint, 1)
+            else:
+                h.addWidget(self._info_btn(label, desc), 0)
+        elif fixed_w:
+            h.addStretch(1)
         return row
 
     def _pro_word_editor(self, lay, words, on_save):

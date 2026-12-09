@@ -124,21 +124,21 @@ class DataSettingsPage:
         """数据管理页：只展示路径与大小，不提供删除。"""
         self._title(lay, "数据管理",
                     "桌宠产生的所有数据都在这里。每项都可直接打开所在目录。")
-        lay.addWidget(self._hsep())
 
         # 统计缓存：{key: (path, size)}
         self._data_size_cache = {}
 
         # ① 运行数据（可变）
-        self._data_section(lay, "数据目录", self._data_rows())
-        lay.addWidget(self._hsep())
+        c_data = self._card(lay)
+        self._data_section(c_data, "数据目录", self._data_rows())
         # ② 只读资源（模型/素材）
-        self._data_section(lay, "语音资源与素材（请勿删除）", self._resource_rows())
-        lay.addWidget(self._hsep())
-        # ③ 主配置（单独一行，因为它不是目录）
-        self._data_config_row(lay)
+        c_res = self._card(lay)
+        self._data_section(c_res, "语音资源与素材（请勿删除）", self._resource_rows())
+        # ③ 主配置与操作
+        c_cfg = self._card(lay, "配置文件与维护")
+        self._data_config_row(c_cfg)
 
-        lay.addSpacing(6)
+        c_cfg.addSpacing(4)
         # ④ 底部操作行
         row = self._settings_runtime['QHBoxLayout']()
         row.setSpacing(8)
@@ -148,6 +148,7 @@ class DataSettingsPage:
         row.addWidget(self._data_total_lab, 1)
 
         b_open = self._settings_runtime['QPushButton']("打开数据根目录")
+        b_open.setProperty("btnRole", "primary")
         b_open.setToolTip("在资源管理器里打开 data 目录")
         b_open.clicked.connect(self._data_open_root)
         row.addWidget(b_open)
@@ -161,10 +162,10 @@ class DataSettingsPage:
         b_diag.setToolTip("把路径、大小与配置摘要写成 txt，排查问题时发给开发者")
         b_diag.clicked.connect(self._data_export_diag)
         row.addWidget(b_diag)
-        lay.addLayout(row)
+        c_cfg.addLayout(row)
 
         self._data_result_lab = self._sub_hint("")
-        lay.addWidget(self._data_result_lab)
+        c_cfg.addWidget(self._data_result_lab)
         lay.addStretch(1)
 
         # 首次进页就统计一遍

@@ -12,144 +12,132 @@ import time
 class GeneralSettingsPage:
 
     def _build_general_page(self, lay):
-        """通用页：生日、城市、开机自启、检查更新。
-
-        控件创建顺序与拆分前逐行一致。
-        """
+        """通用页：生日、城市、开机自启、检查更新与系统自检。"""
         self._title(lay, "通用", "生日、城市、开机自启与版本更新。")
-        self._build_general_birthday(lay)
-        self._build_general_city(lay)
-        lay.addWidget(self._hsep())
-        self._build_general_autostart(lay)
-        lay.addWidget(self._hsep())
-        self._build_general_update(lay)
-        lay.addWidget(self._hsep())
-        self._build_general_health(lay)
+        c_profile = self._card(lay, "个人偏好")
+        self._build_general_birthday(c_profile)
+        self._build_general_city(c_profile)
+        c_sys = self._card(lay, "启动与更新")
+        self._build_general_autostart(c_sys)
+        self._build_general_update(c_sys)
+        c_health = self._card(lay, "系统自检")
+        self._build_general_health(c_health)
         lay.addStretch(1)
         self._refresh_general_values()
 
     def _build_general_birthday(self, lay):
-        """① 生日：按钮行 + 内联编辑区（月/日/保存/取消）。"""
-        _BTN_W = 100
-        _r1 = self._settings_runtime['QHBoxLayout']()
-        self._birthday_btn = self._settings_runtime['QPushButton']("设置生日")
-        self._birthday_btn.setFixedWidth(_BTN_W)
+        """① 生日：左标题+状态，右设置按钮 + 可展开内联编辑区。"""
+        R = self._settings_runtime
+        self._birthday_btn = R['QPushButton']("设置生日")
+        self._birthday_btn.setFixedWidth(96)
         self._birthday_btn.clicked.connect(self._toggle_birthday_editor)
-        _r1.addWidget(self._birthday_btn)
-        self._birthday_state_lab = self._settings_runtime['QLabel']("")
-        self._birthday_state_lab.setStyleSheet(ui_style.HINT)
-        _r1.addWidget(self._birthday_state_lab)
-        _r1.addStretch(1)
-        lay.addLayout(_r1)
+        row_w = R['SettingControlRow']("生日", control=self._birthday_btn, desc="未设置")
+        self._birthday_state_lab = row_w._desc_lab
+        self._add_setting_row(lay, row_w)
 
-        # 生日内联编辑区（默认隐藏，与按钮左对齐，上下各留 8px）
-        self._birthday_editor = self._settings_runtime['QWidget']()
-        _be = self._settings_runtime['QHBoxLayout'](self._birthday_editor)
-        _be.setContentsMargins(0, 8, 0, 8)
+        # 生日内联编辑区（默认隐藏）
+        self._birthday_editor = R['QWidget']()
+        _be = R['QHBoxLayout'](self._birthday_editor)
+        _be.setContentsMargins(10, 4, 4, 6)
         _be.setSpacing(8)
         _BD_H = 28
-        self._bd_month = self._settings_runtime['QSpinBox']()
+        self._bd_month = R['QSpinBox']()
         self._bd_month.setRange(1, 12)
         self._bd_month.setSuffix(" 月")
-        self._bd_month.setFixedWidth(84)      # 保证「12 月」完整显示
+        self._bd_month.setFixedWidth(84)
         self._bd_month.setMinimumHeight(_BD_H)
-        self._bd_month.setAlignment(self._settings_runtime['Qt'].AlignmentFlag.AlignRight
-                                    | self._settings_runtime['Qt'].AlignmentFlag.AlignVCenter)
+        self._bd_month.setAlignment(R['Qt'].AlignmentFlag.AlignRight | R['Qt'].AlignmentFlag.AlignVCenter)
         self._bd_month.valueChanged.connect(self._on_bd_month_changed)
         _be.addWidget(self._bd_month)
-        self._bd_day = self._settings_runtime['QSpinBox']()
+        self._bd_day = R['QSpinBox']()
         self._bd_day.setRange(1, 31)
-        self._bd_day.setSuffix(" 日")         # 与月对称
-        self._bd_day.setFixedWidth(84)        # 保证「12 日」完整显示
+        self._bd_day.setSuffix(" 日")
+        self._bd_day.setFixedWidth(84)
         self._bd_day.setMinimumHeight(_BD_H)
-        self._bd_day.setAlignment(self._settings_runtime['Qt'].AlignmentFlag.AlignRight
-                                  | self._settings_runtime['Qt'].AlignmentFlag.AlignVCenter)
+        self._bd_day.setAlignment(R['Qt'].AlignmentFlag.AlignRight | R['Qt'].AlignmentFlag.AlignVCenter)
         _be.addWidget(self._bd_day)
-        _bd_save = self._settings_runtime['QPushButton']("保存")
+        _bd_save = R['QPushButton']("保存")
+        _bd_save.setProperty("btnRole", "primary")
         _bd_save.setFixedWidth(64)
         _bd_save.setMinimumHeight(_BD_H)
         _bd_save.clicked.connect(self._save_birthday_inline)
         _be.addWidget(_bd_save)
-        _bd_cancel = self._settings_runtime['QPushButton']("取消")
+        _bd_cancel = R['QPushButton']("取消")
         _bd_cancel.setFixedWidth(64)
         _bd_cancel.setMinimumHeight(_BD_H)
         _bd_cancel.clicked.connect(self._hide_birthday_editor)
         _be.addWidget(_bd_cancel)
         _be.addStretch(1)
         self._birthday_editor.hide()
-        # 键盘跳转：月在满两位或首位 2-9 时跳日；月回车跳日，日回车保存
         self._bd_month.lineEdit().textEdited.connect(self._on_bd_month_typed)
         self._bd_month.lineEdit().returnPressed.connect(self._focus_bd_day)
         self._bd_day.lineEdit().returnPressed.connect(self._save_birthday_inline)
         lay.addWidget(self._birthday_editor)
 
     def _build_general_city(self, lay):
-        """② 城市：按钮 + 状态标签。"""
-        _BTN_W = 100
-        _r2 = self._settings_runtime['QHBoxLayout']()
-        b2 = self._settings_runtime['QPushButton']("设置城市")
-        b2.setFixedWidth(_BTN_W)
-        b2.clicked.connect(self._open_city_dialog)
-        _r2.addWidget(b2)
-        _auto = self._settings_runtime['QPushButton']("自动定位")
-        _auto.setFixedWidth(_BTN_W)
+        """② 城市：左标题+状态，右自动定位/设置城市按钮。"""
+        R = self._settings_runtime
+        ctrl = R['QWidget']()
+        hl = R['QHBoxLayout'](ctrl)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(6)
+        _auto = R['QPushButton']("自动定位")
+        _auto.setFixedWidth(84)
         _auto.setToolTip("按当前网络出口 IP 自动定位所在城市（ip-api.com）")
         _auto.clicked.connect(self._auto_locate_city)
-        _r2.addWidget(_auto)
-        self._city_state_lab = self._settings_runtime['QLabel']("")
-        self._city_state_lab.setStyleSheet(ui_style.HINT)
-        _r2.addWidget(self._city_state_lab)
-        _r2.addStretch(1)
-        lay.addLayout(_r2)
+        hl.addWidget(_auto)
+        b2 = R['QPushButton']("设置城市")
+        b2.setFixedWidth(84)
+        b2.clicked.connect(self._open_city_dialog)
+        hl.addWidget(b2)
+        row_w = R['SettingControlRow']("所在城市", control=ctrl, desc="未设置")
+        self._city_state_lab = row_w._desc_lab
+        self._add_setting_row(lay, row_w)
 
     def _build_general_autostart(self, lay):
         """③ 开机自启开关。"""
         cfg = self.app.cfg
         self._check(lay, "开机自启", bool(cfg.get("autostart", False)),
                     lambda on: self.app.set_autostart(on),
+                    desc="登录 Windows 后自动启动大肥鱼桌宠",
                     failure_message=lambda: getattr(self.app, "_autostart_error", ""))
 
     def _build_general_update(self, lay):
-        """④ 检查更新：按钮 + 版本号 + 结果行 + 下载链接。"""
-        _BTN_W = 100
-        _r4 = self._settings_runtime['QHBoxLayout']()
-        self._update_btn = self._settings_runtime['QPushButton']("检查更新")
-        self._update_btn.setFixedWidth(_BTN_W)
+        """④ 检查更新：左标题+当前版本，右检查更新按钮。"""
+        R = self._settings_runtime
+        self._update_btn = R['QPushButton']("检查更新")
+        self._update_btn.setFixedWidth(96)
         self._update_btn.clicked.connect(self._check_update)
-        _r4.addWidget(self._update_btn)
-        self._version_lab = self._settings_runtime['QLabel']("")
-        self._version_lab.setStyleSheet(ui_style.HINT)
-        _r4.addWidget(self._version_lab)
-        _r4.addStretch(1)
-        lay.addLayout(_r4)
-        # 结果显示在按钮下方一行
-        self._update_result = self._settings_runtime['QLabel']("")
+        row_w = R['SettingControlRow']("版本更新", control=self._update_btn, desc="当前版本")
+        self._version_lab = row_w._desc_lab
+        self._add_setting_row(lay, row_w)
+        self._update_result = R['QLabel']("")
         self._update_result.setWordWrap(True)
         self._update_result.setStyleSheet(ui_style.HINT)
+        self._update_result.setContentsMargins(10, 0, 4, 0)
         lay.addWidget(self._update_result)
-        # 「前往下载」链接（默认隐藏，有新版本时才显示）
-        self._update_link = self._settings_runtime['QLabel']("")
+        self._update_link = R['QLabel']("")
         self._update_link.setOpenExternalLinks(False)
-        self._update_link.setStyleSheet("font-size:11px;")
+        self._update_link.setStyleSheet("font-size:11px;margin-left:10px;")
         self._update_link.linkActivated.connect(self._on_update_link)
         self._update_link.hide()
         lay.addWidget(self._update_link)
 
     def _build_general_health(self, lay):
-        """⑤ 运行健康体检：异步红绿灯检查 6 项核心能力，不卡界面。"""
-        _r5 = self._settings_runtime['QHBoxLayout']()
-        self._health_btn = self._settings_runtime['QPushButton']("运行健康体检")
+        """⑤ 运行健康体检：左标题+说明，右体检按钮。"""
+        R = self._settings_runtime
+        self._health_btn = R['QPushButton']("运行健康体检")
+        self._health_btn.setProperty("btnRole", "primary")
         self._health_btn.setFixedWidth(112)
         self._health_btn.clicked.connect(self._run_health_check_async)
-        _r5.addWidget(self._health_btn)
-        _hint = self._settings_runtime['QLabel']("一键检查聊天、视觉、9882 语音、OCR、天气与缓存占用")
-        _hint.setStyleSheet(ui_style.HINT)
-        _r5.addWidget(_hint)
-        _r5.addStretch(1)
-        lay.addLayout(_r5)
-        self._health_result = self._settings_runtime['QLabel']("")
+        row_w = R['SettingControlRow'](
+            "运行健康体检", control=self._health_btn,
+            desc="一键检查聊天、视觉、9882 语音、OCR、天气与缓存占用")
+        self._add_setting_row(lay, row_w)
+        self._health_result = R['QLabel']("")
         self._health_result.setWordWrap(True)
         self._health_result.setStyleSheet(ui_style.NOTE)
+        self._health_result.setContentsMargins(10, 2, 4, 2)
         lay.addWidget(self._health_result)
 
     def _run_health_check_async(self):

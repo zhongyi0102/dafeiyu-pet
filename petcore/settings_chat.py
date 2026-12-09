@@ -75,12 +75,12 @@ class ChatSettingsPage:
           ④ _build_chat_tokens  状态行 + 缓存提示 + 单次输出上限
           ⑤ 收尾：入布局 + 刷新提示
         """
-        self._title(lay, "聊天", "选模型、写人设、配视觉。人设决定说话风格。四组可点标题展开。")
+        self._title(lay, "聊天", "选模型、写人设、配视觉。人设决定说话风格。")
         self._build_chat_group()
         self._build_chat_fields()
         self._build_chat_buttons()
         self._build_chat_tokens()
-        lay.addWidget(self._chat_section)
+        self._card(lay).addWidget(self._chat_section)
         # 长期记忆入口已移到聊天窗口的「设置」菜单
         # 视觉已拆成独立导航页（见 _build_vision_page）
         # 人设保留在聊天页（已有聊天窗口的「人设…」弹窗做快捷入口）
@@ -162,6 +162,7 @@ class ChatSettingsPage:
         _cbtn = self._settings_runtime['QHBoxLayout']()
         _cbtn.addSpacing(22)
         self._chat_save_btn = self._settings_runtime['QPushButton']("保存")
+        self._chat_save_btn.setProperty("btnRole", "primary")
         self._chat_save_btn.clicked.connect(self._save_chat_cfg)
         _cbtn.addWidget(self._chat_save_btn)
         self._chat_test_btn = self._settings_runtime['QPushButton']("测试")
@@ -182,6 +183,7 @@ class ChatSettingsPage:
         self._chat_cancel_btn.hide()
         _cbtn.addWidget(self._chat_cancel_btn)
         self._chat_clear_btn = self._settings_runtime['QPushButton']("清空")
+        self._chat_clear_btn.setProperty("btnRole", "danger")
         self._chat_clear_btn.setToolTip("清掉 Key、地址、模型")
         self._chat_clear_btn.clicked.connect(self._clear_chat_cfg)
         _cbtn.addWidget(self._chat_clear_btn)
@@ -238,7 +240,7 @@ class ChatSettingsPage:
             "看看屏幕用的视觉模型。支持多服务多 Key，切换服务自动填充。")
         self._vision_section = self._settings_runtime['_VisionGroup'](app=self.app)
         self._build_vision_into(self._vision_section.body_layout)
-        lay.addWidget(self._vision_section)
+        self._card(lay).addWidget(self._vision_section)
         lay.addStretch(1)
         try:
             self._refresh_vision_summary()

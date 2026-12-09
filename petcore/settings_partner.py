@@ -35,15 +35,14 @@ class PartnerSettingsPage:
         R = self._settings_runtime
 
         outer = lay
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(8)
+        self._title(outer, "伙伴", "定义她的身份、说话方式与对你的了解，修改后点击底部保存生效。")
 
         # 宿主已经提供了滚动容器（scroll → inner → lay），
         # 这里直接往 lay 里加分组，不再套第二层 scroll。
         inner = R['QWidget']()
         ilay = R['QVBoxLayout'](inner)
         ilay.setContentsMargins(0, 0, 0, 0)
-        ilay.setSpacing(8)
+        ilay.setSpacing(10)
         lay.addWidget(inner)
 
         self._pt = PT.normalize(self.app.cfg.get("partner") or {})
@@ -118,6 +117,7 @@ class PartnerSettingsPage:
         _rb.clicked.connect(self._pt_rollback_self)
         _srow.addWidget(_rb, 0)
         _cl = R['QPushButton']("清空自省")
+        _cl.setProperty("btnRole", "danger")
         _cl.setFixedWidth(88)
         _cl.clicked.connect(self._pt_clear_self)
         _srow.addWidget(_cl, 0)
@@ -140,7 +140,8 @@ class PartnerSettingsPage:
         _lines.clicked.connect(self._pt_open_lines)
         _foot.addWidget(_lines, 0)
         _save = R['QPushButton']("保存")
-        _save.setFixedWidth(80)
+        _save.setProperty("btnRole", "primary")
+        _save.setFixedWidth(84)
         _save.clicked.connect(self._pt_save)
         _foot.addWidget(_save, 0)
         outer.addLayout(_foot)
@@ -149,10 +150,11 @@ class PartnerSettingsPage:
     # ── 控件工厂 ────────────────────────────────────────────────
 
     def _pt_group(self, parent_lay, title, desc):
-        """一个可折叠分组（复用项目已有的 CollapsibleSection）。"""
+        """一个可折叠卡片分组（统一套用 SettingsCard）。"""
         R = self._settings_runtime
+        card_lay = self._card(parent_lay)
         sec = R['CollapsibleSection'](title, expanded=True)
-        parent_lay.addWidget(sec)
+        card_lay.addWidget(sec)
         if desc:
             d = R['QLabel'](desc)
             d.setWordWrap(True)

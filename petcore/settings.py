@@ -32,6 +32,9 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QSystemTrayIcon,
 
 from petcore.consts import *          # noqa: F401,F403
 from petcore.form_layout import form_sizing_qss
+from petcore.qss_settings import settings_qss
+from petcore.settings_nav import SettingsNavPanel
+from petcore.toggle_switch import ToggleSwitch, SettingControlRow, SettingToggleRow, ValuePill
 import petcore.proactive_screen as PS   # noqa: F401  主动看屏配置（设置页要用）
 import petcore.vision_services as VS    # noqa: F401  多服务多 Key（设置页要用）
 import petcore.llm_services as LS       # noqa: F401  通用多服务（聊天侧要用）
@@ -533,14 +536,16 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
     _persona_gen_result = Signal(object)   # 台词池生成结果（dict）
 
     def __init__(self, app, page=None):
-        self._settings_runtime = globals()
+        self._settings_runtime = dict(globals())
+        self._settings_runtime["QCheckBox"] = ToggleSwitch
         super().__init__(app.main_pet)
         self.app = app
         self.pet = app.main_pet
+        self.setObjectName("SettingsWindow")
         self.setWindowTitle("大肥鱼桌宠 · 设置")
         self.setMinimumSize(760, 560)
-        # 恢复上次的位置/尺寸（多屏安全，不合法则居中 820x600）
-        restore_window_geometry(app.cfg, "win_settings", self, 820, 600,
+        # 恢复上次的位置/尺寸（多屏安全，不合法则居中 860x640）
+        restore_window_geometry(app.cfg, "win_settings", self, 860, 640,
                                 min_w=760, min_h=560)
         # P2-1：应用全局基础控件 QSS（theme_qss）+ 窗口专属规则。
         # theme_qss 不含 objectName 选择器，不会覆盖下面的 #DialogInfoBtn。
@@ -580,129 +585,18 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             return {}
 
     def _apply_window_qss(self):
-        """窗口级样式：theme_qss（基础控件） + 设置窗口专属规则。
-
-        P2-1：与聊天窗口共用同一套设计系统。
-        theme_qss 只含基础控件选择器，不含 objectName，
-        因此不会覆盖下方的 #DialogInfoBtn / #SettingsNav 等专属规则。
-        """
-        try:
-            t = _CHAT_THEME or {}
-        except Exception:
-            t = {}
+        """窗口级样式：统一使用 petcore.qss_settings（支持亮/暗双主题）。"""
+        t = self._theme()
         if not t:
             try:
                 t = CHAT_THEME_LIGHT
             except Exception:
                 t = {}
-        # 语义色（带回落）
-        sub = t.get("sub", "#8a8f9c")
-        accent = t.get("accent", "#5686fe")
-        accent_fg = t.get("accent_fg", "#ffffff")
-        accent_hover = t.get("accent_hover", accent)
-        card = t.get("card", "#ffffff")
-        border = t.get("border", "#e4e7ef")
-        focus_bg = t.get("focus_bg", t.get("secondary_bg", "#eef0fd"))
-        fg = t.get("fg", "#2c3040")
-        # Token
-        r_lg = RADIUS["lg"]
-        r_md = RADIUS["md"]
-        fs_xs = FONT_SIZE["xs"]
-        px_1 = SPACE[1]
-        px_2 = SPACE[2]
-
-        own = (
-            # ---- 说明图标 i（窗口级，所有页生效）----
-            "QPushButton#DialogInfoBtn {"
-            "  background: %(focus_bg)s; color: %(sub)s;"
-            "  border: 1px solid %(border)s; border-radius: %(r_lg)dpx;"
-            "  font-size: %(fs_xs)dpx; font-weight: 700; padding: 0 0 1px 0;"
-            "  font-family: 'Segoe UI', 'Microsoft YaHei UI';"
-            "}"
-            "QPushButton#DialogInfoBtn:hover {"
-            "  background: %(accent)s; color: %(accent_fg)s;"
-            "  border-color: %(accent)s;"
-            "}"
-            "QPushButton#DialogInfoBtn:pressed {"
-            "  background: %(accent_hover)s; border-color: %(accent_hover)s;"
-            "}"
-            # ---- 左侧导航列表 ----
-            "QListWidget#SettingsNav {"
-            "  background: %(card)s; color: %(fg)s;"
-            "  border: 1px solid %(border)s; border-radius: %(r_lg)dpx;"
-            "  padding: %(px_1)dpx; outline: none;"
-            "}"
-            "QListWidget#SettingsNav::item {"
-            "  padding: 7px %(px_2)dpx; margin: 1px 0; border-radius: %(r_md)dpx;"
-            "  color: %(fg)s;"
-            "}"
-            "QListWidget#SettingsNav::item:hover { background: %(focus_bg)s; }"
-            "QListWidget#SettingsNav::item:selected {"
-            "  background: %(accent)s; color: %(accent_fg)s; font-weight: 600;"
-            "}"
-            # ---- 滑块（P2-2-3：theme_qss 未覆盖，设置窗口自己补）----
-            "QSlider::groove:horizontal {"
-            "  height: %(groove_h)dpx; background: %(border)s;"
-            "  border-radius: %(groove_r)dpx;"
-            "}"
-            "QSlider::sub-page:horizontal {"
-            "  background: %(accent)s; border-radius: %(groove_r)dpx;"
-            "}"
-            "QSlider::handle:horizontal {"
-            "  background: %(card)s; border: 2px solid %(accent)s;"
-            "  width: %(handle_w)dpx; height: %(handle_h)dpx;"
-            "  margin: -%(handle_margin)dpx 0; border-radius: %(handle_r)dpx;"
-            "}"
-            "QSlider::handle:horizontal:hover {"
-            "  background: %(accent)s; border-color: %(accent)s;"
-            "}"
-            "QSlider::handle:horizontal:pressed {"
-            "  background: %(accent_hover)s; border-color: %(accent_hover)s;"
-            "}"
-            "QSlider::groove:horizontal:disabled { background: %(bg_disabled)s; }"
-            "QSlider::sub-page:horizontal:disabled { background: %(fg_disabled)s; }"
-            "QSlider::handle:horizontal:disabled {"
-            "  background: %(bg_disabled)s; border-color: %(border)s;"
-            "}"
-        ) % {
-            "sub": sub, "accent": accent, "accent_fg": accent_fg,
-            "accent_hover": accent_hover, "card": card, "border": border,
-            "focus_bg": focus_bg, "fg": fg,
-            "bg_disabled": t.get("bg_disabled", t.get("secondary_bg", "#f2f4f8")),
-            "fg_disabled": t.get("fg_disabled", sub),
-            "r_lg": r_lg, "r_md": r_md, "fs_xs": fs_xs,
-            "px_1": px_1, "px_2": px_2,
-            "groove_h": 6, "groove_r": 3,
-            "handle_w": 16, "handle_h": 16, "handle_r": 8,
-            "handle_margin": 5,
-        }
         try:
             base = theme_qss(t) if callable(globals().get("theme_qss")) else ""
         except Exception:
             base = ""
-        self.setStyleSheet((base or "") + "\n" + own + "\n" + self._card_and_spin_qss(t))
-
-    @staticmethod
-    def _card_and_spin_qss(t):
-        """统一圆角设置卡片 + 规整数字输入框按钮样式。"""
-        card = t.get("card", "#ffffff")
-        border = t.get("border", "#e4e7ef")
-        focus_bg = t.get("focus_bg", t.get("secondary_bg", "#eef0fd"))
-        fg = t.get("fg", "#2c3040")
-        r_lg, r_md = RADIUS["lg"], RADIUS["md"]
-        return (
-            f"QFrame#SettingsCard{{background:{card};border:1px solid {border};border-radius:{r_lg}px;}}"
-            f"QSpinBox,QDoubleSpinBox{{min-height:28px;padding:2px 6px;border:1px solid {border};"
-            f"border-radius:{r_md}px;background:{card};color:{fg};}}"
-            f"QSpinBox::up-button,QDoubleSpinBox::up-button{{subcontrol-origin:border;"
-            f"subcontrol-position:top right;width:20px;border-left:1px solid {border};"
-            f"border-top-right-radius:{r_md}px;background:transparent;}}"
-            f"QSpinBox::down-button,QDoubleSpinBox::down-button{{subcontrol-origin:border;"
-            f"subcontrol-position:bottom right;width:20px;border-left:1px solid {border};"
-            f"border-top:1px solid {border};border-bottom-right-radius:{r_md}px;background:transparent;}}"
-            f"QSpinBox::up-button:hover,QSpinBox::down-button:hover,"
-            f"QDoubleSpinBox::up-button:hover,QDoubleSpinBox::down-button:hover{{background:{focus_bg};}}"
-        )
+        self.setStyleSheet((base or "") + "\n" + settings_qss(t))
 
     def _remember_geometry(self):
         """记住窗口位置/尺寸（closeEvent / hideEvent 共用）。"""
@@ -719,20 +613,23 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         root = QHBoxLayout(self)
         # 小逻辑屏由页面原滚动区承接，不能让布局重新抬高已夹取的整窗下限。
         root.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
-        root.setContentsMargins(10, 10, 10, 10)
-        root.setSpacing(10)
+        root.setContentsMargins(14, 14, 14, 14)
+        root.setSpacing(14)
 
+        # 隐藏的索引列表与 PAGES 保持 1:1 映射，兼容外部/测试调用 setCurrentRow()
         self.list = QListWidget(self)
-        # P2-1：样式由 _apply_window_qss 的 QListWidget#SettingsNav 提供
         self.list.setObjectName("SettingsNav")
-        self.list.setFixedWidth(144)
         for key, label in self.PAGES:
             self.list.addItem(label)
         self.list.currentRowChanged.connect(self._on_page_changed)
-        root.addWidget(self.list)
+        self.list.hide()
+
+        self._nav_panel = SettingsNavPanel(self.PAGES, self)
+        self._nav_panel.page_selected.connect(self._select_page)
+        root.addWidget(self._nav_panel)
 
         right = QVBoxLayout()
-        right.setSpacing(8)
+        right.setSpacing(10)
         self.stack = QStackedWidget(self)
         self._pages = {}
         # 主动搭话测试结果（一次性连接，避免重复触发）
@@ -741,32 +638,29 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         self._update_done.connect(self._on_update_done)
         # 台词池生成结果（后台线程 → 主线程）
         self._persona_gen_result.connect(self._on_persona_gen_result)
-        for key, label in self.PAGES:
-            w = QWidget()
-            lay = QVBoxLayout(w)
-            lay.setContentsMargins(14, 12, 14, 12)
-            lay.setSpacing(9)
-            scroll = QScrollArea(w)
-            scroll.setWidgetResizable(True)
-            scroll.setFrameShape(QFrame.Shape.NoFrame)
-            inner = QWidget()
-            inner.setLayout(lay)
-            scroll.setWidget(inner)
-            outer = QVBoxLayout(w)
-            outer.setContentsMargins(0, 0, 0, 0)
-            outer.addWidget(scroll)
+        for key, _label in self.PAGES:
+            page_w, lay = self._make_page_container()
             self._pages[key] = lay
-            self.stack.addWidget(w)
+            self.stack.addWidget(page_w)
         right.addWidget(self.stack, 1)
 
+        footer_sep = QFrame()
+        footer_sep.setObjectName("SettingsFooterSep")
+        footer_sep.setFrameShape(QFrame.Shape.HLine)
+        right.addWidget(footer_sep)
+
         btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(4, 2, 4, 0)
+        btn_row.setSpacing(10)
         self._settings_save_hint = QLabel("")
+        self._settings_save_hint.setObjectName("SettingsSaveHint")
+        self._settings_save_hint.setProperty("saveState", "idle")
         self._settings_save_hint.setWordWrap(True)
         self._settings_save_hint.setAccessibleName("设置保存结果")
         self._settings_save_hint.setTextFormat(Qt.TextFormat.PlainText)
         btn_row.addWidget(self._settings_save_hint, 1)
-        btn_row.addStretch(1)
         close = QPushButton("关闭")
+        close.setMinimumWidth(80)
         close.clicked.connect(self.close)
         btn_row.addWidget(close)
         right.addLayout(btn_row)
@@ -796,6 +690,37 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         first_key = self.PAGES[0][0] if self.PAGES else ""
         if first_key:
             self._ensure_page_built(first_key)
+            self._nav_panel.set_active_key(first_key)
+            self.list.blockSignals(True)
+            self.list.setCurrentRow(0)
+            self.list.blockSignals(False)
+
+    @staticmethod
+    def _make_page_container():
+        """构建单个设置页的限宽滚动容器，返回 (page_widget, content_layout)。"""
+        w = QWidget()
+        lay = QVBoxLayout()
+        lay.setContentsMargins(18, 12, 18, 20)
+        lay.setSpacing(10)
+        scroll = QScrollArea(w)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        inner = QWidget()
+        inner.setObjectName("SettingsPageInner")
+        inner.setMaximumWidth(820)
+        inner.setLayout(lay)
+        wrap = QWidget()
+        wrap.setObjectName("SettingsPageInner")
+        wlay = QHBoxLayout(wrap)
+        wlay.setContentsMargins(0, 0, 0, 0)
+        wlay.setSpacing(0)
+        wlay.addWidget(inner, 1)
+        wlay.addStretch(0)
+        scroll.setWidget(wrap)
+        outer = QVBoxLayout(w)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+        return w, lay
 
     def _ensure_page_built(self, key):
         """首次访问某页时才构建它的控件树。已建过直接返回。"""
@@ -830,6 +755,8 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             key = self.PAGES[row][0] if row < len(self.PAGES) else ""
             self._ensure_page_built(key)
             self.stack.setCurrentIndex(row)
+            if hasattr(self, "_nav_panel"):
+                self._nav_panel.set_active_key(key)
         # 切到宠物页时刷新一次（列表状态可能已变）
         try:
             if row >= 0 and self.PAGES[row][0] == "pet":
@@ -846,8 +773,15 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
     # ---------- 通用小组件 ----------
     def _setting_feedback(self, saved, message=None):
         if hasattr(self, "_settings_save_hint"):
-            self._settings_save_hint.setText(message or ("已保存。" if saved else
-                "保存失败，原设置仍生效；输入未清空，可重试。"))
+            lab = self._settings_save_hint
+            text = message or ("已保存" if saved else
+                "保存失败，原设置仍生效；输入未清空，可重试。")
+            lab.setText(text)
+            lab.setProperty("saveState", "ok" if saved else "error")
+            st = lab.style()
+            if st is not None:
+                st.unpolish(lab)
+                st.polish(lab)
         return saved
 
     def _save_settings(self, changes):
@@ -873,60 +807,73 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         return True  # 尚未迁移的旧回调返回None，保留兼容，不猜已落盘。
 
     def _title(self, lay, text, desc=None):
-        """页面标题。desc 不为空时，改为标题行右侧的可点击 i 图标。
-
-        P2-1：字号用 FONT_SIZE Token（像素制，与聊天窗口一致），
-        颜色走主题 fg，不再硬编码。
-        """
+        """页面标题区：清晰主标题 + 柔和副标题（超长说明保留右侧 i 图标）。"""
         t = self._theme()
         title_fg = t.get("fg", "#2c3040")
-        if desc:
-            row = QHBoxLayout()
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(SPACE[1] + SPACE[0.5])
-            lab = QLabel(text)
-            f = QFont()
-            f.setPixelSize(FONT_SIZE["sm"])
-            f.setBold(True)
-            lab.setFont(f)
-            lab.setStyleSheet("color:%s;" % title_fg)
-            row.addWidget(lab)
-            row.addStretch(1)
+        sub_fg = t.get("sub", "#8a8f9c")
+        hdr = QVBoxLayout()
+        hdr.setContentsMargins(2, 0, 2, 4)
+        hdr.setSpacing(4)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(SPACE[2])
+        lab = QLabel(text)
+        f = QFont()
+        f.setPixelSize(FONT_SIZE["xl"])
+        f.setBold(True)
+        lab.setFont(f)
+        lab.setStyleSheet("color:%s;" % title_fg)
+        row.addWidget(lab)
+        row.addStretch(1)
+
+        long_desc = bool(desc and ("\n" in desc or len(desc) > 52))
+        if long_desc:
             row.addWidget(self._info_btn(text, desc))
-            lay.addLayout(row)
-        else:
-            lab = QLabel(text)
-            f = QFont()
-            f.setPixelSize(FONT_SIZE["sm"])
-            f.setBold(True)
-            lab.setFont(f)
-            lab.setStyleSheet("color:%s;" % title_fg)
-            lay.addWidget(lab)
+        hdr.addLayout(row)
+
+        if desc:
+            sub_text = desc.splitlines()[0].strip() if long_desc else desc.strip()
+            if sub_text:
+                sub_lab = QLabel(sub_text)
+                sub_lab.setWordWrap(True)
+                sub_lab.setStyleSheet(
+                    "color:%s;font-size:%dpx;" % (sub_fg, FONT_SIZE["xs"]))
+                hdr.addWidget(sub_lab)
+        lay.addLayout(hdr)
 
     def _card(self, lay, title=""):
-        """统一圆角白卡片容器，返回内部 QVBoxLayout。"""
+        """WinUI 3 风格设置卡片：分组标题外置在卡片上方，卡片内纯粹承载设置项。"""
+        if title:
+            sec_lab = QLabel(title)
+            sec_lab.setObjectName("SettingsSectionTitle")
+            lay.addWidget(sec_lab)
         box = QFrame()
         box.setObjectName("SettingsCard")
         clay = QVBoxLayout(box)
-        clay.setContentsMargins(14, 12, 14, 12)
-        clay.setSpacing(8)
-        if title:
-            t = self._theme()
-            lab = QLabel(title)
-            f = QFont()
-            f.setPixelSize(FONT_SIZE["xs"])
-            f.setBold(True)
-            lab.setFont(f)
-            lab.setStyleSheet("color:%s;" % t.get("fg", "#2c3040"))
-            clay.addWidget(lab)
+        clay.setContentsMargins(14, 10, 14, 10)
+        clay.setSpacing(6)
         lay.addWidget(box)
         return clay
 
+    def _add_setting_row(self, lay, row_w):
+        """往布局添加标准设置行；相邻设置行间自动插入极浅细分隔线。"""
+        if lay.count() > 0:
+            prev_item = lay.itemAt(lay.count() - 1)
+            prev_w = prev_item.widget() if prev_item is not None else None
+            if isinstance(prev_w, SettingControlRow):
+                sep = QFrame()
+                sep.setObjectName("SettingRowSep")
+                sep.setFrameShape(QFrame.Shape.HLine)
+                lay.addWidget(sep)
+        lay.addWidget(row_w)
+
     def _check(self, lay, label, checked, on_toggle, desc=None, note=None,
                indent=0, failure_message=None):
-        """复选框。desc 改为复选框右侧的可点击 i 图标。"""
-        cb = QCheckBox(label)
-        cb.setChecked(bool(checked))
+        """标准现代设置行：左名称+浅灰说明，右统一对齐滑动开关。"""
+        row_w = SettingToggleRow(
+            label, checked=bool(checked), desc=desc, note=note, indent=indent)
+        cb = row_w.switch
         def changed(value):
             def restore():
                 blocked = cb.blockSignals(True)
@@ -934,30 +881,7 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
                 cb.blockSignals(blocked)
             self._run_setting(on_toggle, value, restore, failure_message)
         cb.toggled.connect(changed)
-        if desc:
-            wrap = QHBoxLayout()
-            wrap.setContentsMargins(int(indent), 0, 0, 0)
-            wrap.setSpacing(6)
-            wrap.addWidget(cb)
-            wrap.addWidget(self._info_btn(label, desc), 0)
-            wrap.addStretch(1)
-            lay.addLayout(wrap)
-        elif indent:
-            wrap = QHBoxLayout()
-            wrap.setContentsMargins(int(indent), 0, 0, 0)
-            wrap.addWidget(cb)
-            wrap.addStretch(1)
-            lay.addLayout(wrap)
-        else:
-            lay.addWidget(cb)
-        if note:
-            n = QLabel(note)
-            t = self._theme()
-            n.setStyleSheet(
-                "color:%s;font-size:%dpx;margin-left:%dpx;"
-                % (t.get("warning_fg", "#d08a00"), FONT_SIZE["2xs"],
-                   22 + int(indent)))
-            lay.addWidget(n)
+        self._add_setting_row(lay, row_w)
         return cb
 
     def _slider_row(self, lay, label, value, lo, hi, step, fmt, on_change, suffix=""):
@@ -989,18 +913,11 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             s.setValue(int(value))
         s.setMinimumWidth(220)
         row.addWidget(s, 1)
-        box = QDoubleSpinBox()
-        box.setRange(lo, hi)
-        box.setSingleStep(step)
-        box.setDecimals(2 if is_float_step else 0)
-        box.setValue(float(value))
-        box.setFixedWidth(96)
+        box = ValuePill(
+            value=float(value), lo=lo, hi=hi, step=step,
+            decimals=(2 if is_float_step else 0), suffix=suffix)
+        box.setFixedWidth(116)
         row.addWidget(box)
-        unit = QLabel(suffix)
-        _t = self._theme()
-        unit.setStyleSheet("color:%s;font-size:%dpx;"
-                           % (_t.get("sub", "#8a8f9c"), FONT_SIZE["2xs"]))
-        row.addWidget(unit)
         lay.addLayout(row)
 
         def slider_to_val(iv):
@@ -1052,11 +969,10 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         return w
 
     def _sep_line(self):
-        """分组之间的水平分隔线（P2-2：颜色随主题 border）。"""
-        t = self._theme()
+        """分组之间的水平分隔线（统一使用 SettingsSep 样式）。"""
         f = QFrame()
+        f.setObjectName("SettingsSep")
         f.setFrameShape(QFrame.Shape.HLine)
-        f.setStyleSheet("color:%s;" % t.get("border", "#e4e7ef"))
         return f
 
     def _hint_label(self, text):
@@ -1117,19 +1033,11 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         s.setMinimumWidth(200)
         h.addWidget(s, 1)
 
-        box = QDoubleSpinBox()
-        box.setRange(lo, hi)
-        box.setSingleStep(step)
-        box.setDecimals(0)
-        box.setValue(float(value))
-        box.setFixedWidth(96)
+        box = ValuePill(
+            value=float(value), lo=lo, hi=hi, step=step,
+            decimals=0, suffix=suffix)
+        box.setFixedWidth(116)
         h.addWidget(box)
-
-        unit = QLabel(suffix)
-        _t = self._theme()
-        unit.setStyleSheet("color:%s;font-size:%dpx;"
-                           % (_t.get("sub", "#8a8f9c"), FONT_SIZE["2xs"]))
-        h.addWidget(unit)
 
         def from_slider(v):
             if abs(box.value() - v) > 1e-9:
@@ -1151,12 +1059,9 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         return w, s, box
 
 
-    def _combo_row(self, lay, label, items, current, on_change):
-        row = QHBoxLayout()
-        name = QLabel(label)
-        name.setFixedWidth(96)
-        row.addWidget(name)
+    def _combo_row(self, lay, label, items, current, on_change, desc=None):
         cb = QComboBox()
+        cb.setFixedWidth(200)
         for text, value in items:
             cb.addItem(text, value)
         for i in range(cb.count()):
@@ -1173,8 +1078,8 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             if self._run_setting(on_change, cb.currentData(), restore):
                 confirmed[0] = cb.currentIndex()
         cb.currentIndexChanged.connect(changed)
-        row.addWidget(cb, 1)
-        lay.addLayout(row)
+        row_w = SettingControlRow(label, control=cb, desc=desc)
+        self._add_setting_row(lay, row_w)
         return cb
 
     # ---------- 功能开关页 ----------
@@ -1188,16 +1093,15 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
                     used = self.app._care.live_gen_used_today()
             except Exception:
                 pass
-            _lg_tip = (
-                "关闭时固定台词只从缓存池或中性池抽取（0 token）。\n"
-                "开启后弹提醒时现场生成一句，每天最多 %d 次，"
-                "超时 3 秒或失败自动回落。\n今日已用 %d 次。"
+            _lg_desc = (
+                "开启后弹提醒时现场生成一句（每天最多 %d 次，今日已用 %d 次），"
+                "关闭时只从缓存池抽取（0 token）。"
                 % (LIVE_GEN_DAILY_MAX, used))
-            # 复选框 + 右侧说明图标，同一行
-            _lg_row = QHBoxLayout()
-            _lg_row.setContentsMargins(0, 0, 0, 0)
-            cb = QCheckBox("提醒也实时生成（耗 token）")
-            cb.setChecked(bool(self.app.is_enabled("care_live_generate")))
+            row_w = SettingToggleRow(
+                "提醒也实时生成（耗 token）",
+                checked=bool(self.app.is_enabled("care_live_generate")),
+                desc=_lg_desc)
+            cb = row_w.switch
             confirmed = [cb.isChecked()]
             def changed(on):
                 saved = self.app.set_feature("care_live_generate", on)
@@ -1209,10 +1113,7 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
                     confirmed[0] = cb.isChecked()
                 self._setting_feedback(bool(saved))
             cb.toggled.connect(changed)
-            _lg_row.addWidget(cb)
-            _lg_row.addStretch(1)
-            _lg_row.addWidget(self._info_btn("提醒也实时生成", _lg_tip))
-            lay.addLayout(_lg_row)
+            lay.addWidget(row_w)
         except Exception as ex:
             log("[设置] 实时生成开关失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
@@ -1241,10 +1142,6 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
     def _build_features_page(self, lay):
         self._title(lay, "功能开关",
                     "关掉的功能不会再触发。带「重启生效」的要重启程序。")
-        # P2-2-1：颜色全部取自主题，支持 Light / Dark
-        _t = self._theme()
-        _accent = _t.get("accent", "#5686fe")
-        _border = _t.get("border", "#e4e7ef")
         self._feature_boxes = {}
         groups = {}
         for key, spec in FEATURES.items():
@@ -1253,27 +1150,19 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             groups.setdefault(spec.get("group", "其它"), []).append((key, spec))
         order = [g for g in FEATURE_GROUP_ORDER if g in groups]
         order += [g for g in groups if g not in order]
-        for gi, gname in enumerate(order):
-            if gi > 0:
-                line = QFrame()
-                line.setFrameShape(QFrame.Shape.HLine)
-                line.setStyleSheet("color:%s;" % _border)
-                lay.addWidget(line)
-            h = QLabel(gname)
-            h.setStyleSheet(
-                "color:%s;font-weight:bold;font-size:%dpx;margin-top:%dpx;"
-                % (_accent, FONT_SIZE["2xs"], SPACE[1]))
-            lay.addWidget(h)
+        for gname in order:
+            card_lay = self._card(lay, gname)
             for key, spec in groups[gname]:
                 if key == "care_live_generate":
                     continue        # 已由 _build_live_gen_row 显示（带今日计数），不重复
                 note = "重启生效" if spec.get("needs_restart") else None
                 cb = self._check(
-                    lay, spec["name"], self.app.is_enabled(key),
+                    card_lay, spec["name"], self.app.is_enabled(key),
                     lambda on, k=key: self.app.set_feature(k, on),
                     spec.get("desc"), note)
                 self._feature_boxes[key] = cb
-        self._build_live_gen_row(lay)
+        live_card = self._card(lay, "实时台词")
+        self._build_live_gen_row(live_card)
         lay.addStretch(1)
 
     # ---------- 宠物页 ----------
@@ -1282,16 +1171,16 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
         控件创建顺序与拆分前逐行一致。
         """
-        self._build_pet_list_group(lay)
-        self._build_pet_selected_group(lay)
-        self._build_pet_physics_group(lay)
-        self._build_pet_window_group(lay)
+        self._title(lay, "宠物管理", "可以养多只。至少要留一只。")
+        self._build_pet_list_group(self._card(lay, "已养宠物"))
+        self._build_pet_selected_group(self._card(lay, "选中的宠物"))
+        self._build_pet_physics_group(self._card(lay, "物理与重力"))
+        self._build_pet_window_group(self._card(lay, "窗口显示"))
         lay.addStretch(1)
         self._refresh_pet_physics_state()
 
     def _build_pet_list_group(self, lay):
         """① 宠物管理：列表 + 添加/删除按钮。"""
-        self._title(lay, "宠物管理", "可以养多只。至少要留一只。")
         self.pet_list = QListWidget()
         # P2-2：复用 SettingsNav 的主题化列表样式（原来用 Qt 默认，深色不协调）
         self.pet_list.setObjectName("SettingsNav")
@@ -1301,8 +1190,10 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
         row = QHBoxLayout()
         add = QPushButton("添加宠物")
+        add.setProperty("btnRole", "primary")
         add.clicked.connect(self._on_add_pet)
         rm = QPushButton("删除选中")
+        rm.setProperty("btnRole", "danger")
         rm.clicked.connect(self._delete_selected_pet)
         row.addWidget(add)
         row.addWidget(rm)
@@ -1311,8 +1202,6 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
     def _build_pet_selected_group(self, lay):
         """② 选中的宠物：大小 / 模式 / 位置 / 显隐。"""
-        lay.addWidget(self._sep_line())
-        lay.addWidget(self._group_hdr("选中的宠物"))
 
         self._pet_size_row = QHBoxLayout()
         self.pet_size_box = self._combo_row(
@@ -1358,8 +1247,6 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
     def _build_pet_physics_group(self, lay):
         """③ 物理：甩抛物理 / 顶部反弹 / 撞飞彩蛋 / 宠物互撞。"""
-        lay.addWidget(self._sep_line())
-        lay.addWidget(self._group_hdr("物理"))
 
         _ph = self.app._physics_cfg()
         self._feature_boxes["physics"] = self._check(
@@ -1380,34 +1267,17 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
             indent=22)
 
         # 宠物互撞：只有一只时置灰
-        _col_row = QHBoxLayout()
-        _col_row.setContentsMargins(22, 0, 0, 0)
-        _col_row.setSpacing(6)
-        self._pet_collision_box = QCheckBox("宠物互撞")
-        self._pet_collision_box.setChecked(bool(_ph.get("pet_collision", False)))
-
-        def collision_changed(on):
-            if not self.app.set_physics("pet_collision", bool(on)):
-                blocked = self._pet_collision_box.blockSignals(True)
-                self._pet_collision_box.setChecked(not on)
-                self._pet_collision_box.blockSignals(blocked)
-                self._setting_feedback(False)
-
-        self._pet_collision_box.toggled.connect(collision_changed)
-        _col_row.addWidget(self._pet_collision_box)
-        _col_row.addWidget(self._info_btn(
-            "宠物互撞",
-            "多只宠物碰到会互相弹开。\n只有一只宠物时此项不可用。"), 0)
-        self._collision_hint = QLabel("多只时生效")
-        self._collision_hint.setStyleSheet(self._hint_style())
-        _col_row.addWidget(self._collision_hint)
-        _col_row.addStretch(1)
-        lay.addLayout(_col_row)
+        self._pet_collision_box = self._check(
+            lay, "宠物互撞", bool(_ph.get("pet_collision", False)),
+            lambda on: self.app.set_physics("pet_collision", bool(on)),
+            "多只宠物碰到会互相弹开（只有一只宠物时不可用）",
+            note="多只时生效",
+            indent=22)
+        self._collision_hint = QLabel("")
+        self._collision_hint.hide()
 
     def _build_pet_window_group(self, lay):
         """④ 窗口：置顶 / 鼠标穿透 / 截屏时隐藏。"""
-        lay.addWidget(self._sep_line())
-        lay.addWidget(self._group_hdr("窗口"))
 
         cfg = self.app.cfg
         self._check(lay, "窗口置顶", bool(cfg.get("topmost", True)),
@@ -1475,12 +1345,12 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         """
         self._title(lay, "物理 · 动画", "物理：拖拽手感和反弹。动画：动作频率和帧素材。改完立即生效。\n"
                     "「顶部反弹 / 宠物互撞 / 隐藏时暂停动画 / 撞飞彩蛋」在「宠物」页。")
-        self._build_motion_physics(lay)
-        self._build_motion_anim(lay)
-        self._build_motion_frame(lay)
-        self._build_motion_strength(lay)
-        self._build_motion_tiers(lay)
-        self._build_motion_debug(lay)
+        self._build_motion_physics(self._card(lay, "物理参数"))
+        self._build_motion_anim(self._card(lay, "动画与气泡"))
+        self._build_motion_frame(self._card(lay))
+        self._build_motion_strength(self._card(lay))
+        self._build_motion_tiers(self._card(lay))
+        self._build_motion_debug(self._card(lay))
 
     def _build_motion_physics(self, lay):
         """① 物理滑块：重力 / 弹性 / 摩擦 / 总力度 / 弹簧刚度 / 弹簧阻尼。"""
@@ -1502,13 +1372,16 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
         # 「顶部反弹 / 宠物互撞」已移到「宠物」页（用户指定）
 
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 4, 0, 0)
         btn = QPushButton("恢复默认（物理）")
         btn.clicked.connect(self._reset_physics)
-        lay.addWidget(btn)
+        btn_row.addWidget(btn)
+        btn_row.addStretch(1)
+        lay.addLayout(btn_row)
 
     def _build_motion_anim(self, lay):
         """② 动画：待机/转向/移动权重 + 减少动效 + 播放速率 + 气泡文字。"""
-        lay.addWidget(self._sep_line())
         self._anim_sliders = {}
         weights = self.app.cfg.get("animation_weights") or {}
         labels = {"idle": "待机权重", "turn": "转向权重", "move": "移动权重"}
@@ -1545,7 +1418,6 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
     def _build_motion_frame(self, lay):
         """③ 帧序列动画（可收缩）：开关 + 重新扫描 / 释放缓存。"""
-        lay.addWidget(self._sep_line())
         fa = self.app.cfg.get("frame_anim")
         if not isinstance(fa, dict):
             fa = {}
@@ -1582,7 +1454,6 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
     def _build_motion_strength(self, lay):
         """④ 强度：转向强度 + 代码动作强度。"""
-        lay.addWidget(self._sep_line())
         self._combo_row(
             lay, "转向强度",
             [(label, v) for label, v in TURN_STRENGTH_CHOICES],
@@ -1596,7 +1467,6 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
     def _build_motion_tiers(self, lay):
         """⑤ 待机 tier 概率：小 / 中 / 大动作。"""
-        lay.addWidget(self._sep_line())
         tiers = self.app.cfg.get("animation_tiers") or {}
         self._tier_sliders = {}
         tier_labels = {"small": "小动作概率", "medium": "中动作概率", "large": "大动作概率"}
@@ -1608,7 +1478,6 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
     def _build_motion_debug(self, lay):
         """⑥ 当前状态（折叠组）+ 自动刷新定时器 + 恢复默认 + 首次刷新。"""
-        lay.addWidget(self._sep_line())
         self._debug_section = CollapsibleSection(
             "当前状态", expanded=False, state_key="sec_debug", app=self.app)
         _dbgbody = self._debug_section.body_layout
@@ -1690,6 +1559,7 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
     def _hsep(self):
         """通用页用的分隔线。"""
         line = QFrame()
+        line.setObjectName("SettingsSep")
         line.setFrameShape(QFrame.Shape.HLine)
         return line
 
@@ -1698,8 +1568,20 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
 
 
     def keyPressEvent(self, e):
-        """生日编辑区打开时，Esc 收起。"""
+        """快捷键：Ctrl+F 聚焦搜索；Esc 优先清空搜索或收起生日编辑区。"""
         try:
+            if (e.key() == Qt.Key.Key_F
+                    and e.modifiers() & Qt.KeyboardModifier.ControlModifier
+                    and hasattr(self, "_nav_panel")):
+                self._nav_panel.search_edit.setFocus()
+                self._nav_panel.search_edit.selectAll()
+                e.accept()
+                return
+            if (e.key() == Qt.Key.Key_Escape
+                    and hasattr(self, "_nav_panel")
+                    and self._nav_panel.clear_search()):
+                e.accept()
+                return
             if (e.key() == Qt.Key.Key_Escape
                     and getattr(self, "_birthday_editor", None) is not None
                     and self._birthday_editor.isVisible()):

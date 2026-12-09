@@ -42,23 +42,23 @@ class ServiceSettingsPages:
         section._title_lab.setFont(heading_font)
 
     def _build_rem_header(self, lay):
-        """① 标题 + 提醒总开关 + 实时状态汇总行。"""
-        self._title(lay, "提醒")
-        hrow = self._settings_runtime['QHBoxLayout']()
-        hrow.setContentsMargins(0, 0, 0, 0)
-        hrow.setSpacing(10)
-        self._rem_master_cb = self._settings_runtime['QCheckBox']("提醒总开关")
-        self._rem_master_cb.setChecked(bool(self.app.is_enabled("reminders")))
+        """① 标题 + 提醒总开关卡片（左标题+实时状态，右对齐滑动开关）。"""
+        R = self._settings_runtime
+        self._title(lay, "提醒", "健康提醒、待办、定时与免打扰设置。")
+        c_top = self._card(lay)
+        row_w = R['SettingToggleRow'](
+            "提醒总开关",
+            checked=bool(self.app.is_enabled("reminders")),
+            desc="当前提醒投递状态")
+        self._rem_master_cb = row_w.switch
+        self._rem_master_cb.setAccessibleName("提醒总开关")
         self._rem_master_cb.toggled.connect(
             lambda checked: self._on_rem_feature_changed("reminders", checked))
-        hrow.addWidget(self._rem_master_cb)
-        self._rem_delivery = self._settings_runtime['QLabel']()
+        self._rem_delivery = row_w._desc_lab
         self._rem_delivery.setObjectName("ReminderStatus")
         self._rem_delivery.setWordWrap(True)
-        self._rem_delivery.setTextFormat(
-            self._settings_runtime['Qt'].TextFormat.PlainText)
-        hrow.addWidget(self._rem_delivery, 1)
-        lay.addLayout(hrow)
+        self._rem_delivery.setTextFormat(R['Qt'].TextFormat.PlainText)
+        self._add_setting_row(c_top, row_w)
 
     def _build_rem_health(self, lay):
         """② 健康提醒：喝水 / 起身 / 护眼 三行开关 + 间隔。"""
@@ -403,39 +403,43 @@ class ServiceSettingsPages:
             self._settings_runtime['log']("刷新定时列表/提醒设置失败: %s" % ex, self._settings_runtime['logging'].WARNING)
 
     def _build_local_ocr_page(self, lay):
+        R = self._settings_runtime
         self._title(lay, "本地取字", "原 F2 截图取字工具，与看看屏幕独立；保留 Tkinter 框选与结果窗口。")
         service = self.app._ocr_service
-        self._ocr_enabled = self._settings_runtime['QCheckBox']("启用本地取字")
+        c_main = self._card(lay, "基础开关")
+        row_w = R['SettingToggleRow'](
+            "启用本地取字",
+            checked=service.enabled,
+            desc="开启后按快捷键即可框选截图取字；关闭后停止取字服务并释放热键。")
+        self._ocr_enabled = row_w.switch
         self._ocr_enabled.setAccessibleName("启用本地取字")
-        self._ocr_enabled.setToolTip("开启后取字快捷键可用；关闭后停止取字服务并释放热键。")
-        self._ocr_enabled.setChecked(service.enabled)
         self._ocr_enabled.toggled.connect(self._set_ocr_enabled)
-        lay.addWidget(self._ocr_enabled)
-        self._ocr_capture_btn = self._settings_runtime['QPushButton']("开始取字")
-        self._ocr_capture_btn.setAccessibleName("开始本地截图取字")
-        self._ocr_capture_btn.clicked.connect(lambda _=False: self.app.open_local_ocr())
-        row = self._settings_runtime['QHBoxLayout']()
-        row.addWidget(self._ocr_capture_btn)
-        row.addStretch(1)
-        lay.addLayout(row)
-        row = self._settings_runtime['QHBoxLayout']()
-        label = self._settings_runtime['QLabel']("取字快捷键")
-        self._ocr_hotkey_edit = self._settings_runtime['QLineEdit'](service.config()["hotkey"].upper())
+        self._add_setting_row(c_main, row_w)
+        self._ocr_capture_btn = None
+
+        c_key = self._card(lay, "快捷键")
+        hk_ctrl = R['QWidget']()
+        hk_lay = R['QHBoxLayout'](hk_ctrl)
+        hk_lay.setContentsMargins(0, 0, 0, 0)
+        hk_lay.setSpacing(6)
+        self._ocr_hotkey_edit = R['QLineEdit'](service.config()["hotkey"].upper())
         self._ocr_hotkey_edit.setAccessibleName("取字快捷键")
         self._ocr_hotkey_edit.setPlaceholderText("F2 或 Ctrl+Shift+O")
-        self._ocr_hotkey_edit.setMaximumWidth(210)
-        label.setBuddy(self._ocr_hotkey_edit)
-        row.addWidget(label)
-        row.addWidget(self._ocr_hotkey_edit)
-        self._ocr_hotkey_save = self._settings_runtime['QPushButton']("保存快捷键")
+        self._ocr_hotkey_edit.setFixedWidth(150)
+        hk_lay.addWidget(self._ocr_hotkey_edit)
+        self._ocr_hotkey_save = R['QPushButton']("保存")
+        self._ocr_hotkey_save.setProperty("btnRole", "primary")
+        self._ocr_hotkey_save.setFixedWidth(68)
         self._ocr_hotkey_save.clicked.connect(self._save_ocr_hotkey)
         self._ocr_hotkey_edit.returnPressed.connect(self._save_ocr_hotkey)
-        row.addWidget(self._ocr_hotkey_save)
-        row.addStretch(1)
-        lay.addLayout(row)
-        lay.addWidget(self._sub_hint("开启后按 F2 取字（或已保存的快捷键）；Ctrl+F2 退出并关闭取字开关。修改快捷键不改变原复制方式。"))
+        hk_lay.addWidget(self._ocr_hotkey_save)
+        hk_row = R['SettingControlRow'](
+            "取字快捷键", control=hk_ctrl,
+            desc="开启后按快捷键取字；Ctrl+F2 退出并关闭取字开关")
+        self._add_setting_row(c_key, hk_row)
         self._ocr_hotkey_status = self._sub_hint(service.status)
-        lay.addWidget(self._ocr_hotkey_status)
+        self._ocr_hotkey_status.setContentsMargins(10, 2, 4, 2)
+        c_key.addWidget(self._ocr_hotkey_status)
         service.hotkey_result.connect(self._ocr_hotkey_done)
         service.status_changed.connect(self._refresh_ocr_status)
         self._refresh_ocr_status(service.status)
@@ -452,11 +456,13 @@ class ServiceSettingsPages:
         self._ocr_enabled.setChecked(service.enabled)
         self._ocr_enabled.blockSignals(False)
         self._ocr_hotkey_status.setText(text)
-        label = "重新取字" if service.retryable else "开始取字"
-        self._ocr_capture_btn.setText(label)
-        self._ocr_capture_btn.setEnabled(service.enabled and not service.busy)
-        self._ocr_capture_btn.setToolTip(text if service.busy or not service.enabled else "重新框选，不重复使用上次截图")
-        self._ocr_capture_btn.setAccessibleName(label + "：本地截图取字")
+        btn = getattr(self, "_ocr_capture_btn", None)
+        if btn is not None:
+            label = "重新取字" if service.retryable else "开始取字"
+            btn.setText(label)
+            btn.setEnabled(service.enabled and not service.busy)
+            btn.setToolTip(text if service.busy or not service.enabled else "重新框选，不重复使用上次截图")
+            btn.setAccessibleName(label + "：本地截图取字")
 
     def _build_island_page(self, lay):
         """灵动岛设置页。
@@ -469,31 +475,25 @@ class ServiceSettingsPages:
           ⑤ _bind_island_signals   全部信号接线
         """
         self._title(lay, "灵动岛", "由桌宠控制的屏幕边缘信息入口，不增加独立 EXE。")
-        self._build_island_switch(lay)
-        lay.addWidget(self._hsep())
-        self._build_island_display(lay)
-        lay.addWidget(self._hsep())
-        self._build_island_avoid(lay)
-        self._build_island_status(lay)
+        self._build_island_switch(self._card(lay, "基础开关"))
+        self._build_island_display(self._card(lay, "显示与位置"))
+        c_avoid = self._card(lay, "应用避让")
+        self._build_island_avoid(c_avoid)
+        self._build_island_status(c_avoid)
         self._bind_island_signals()
         lay.addStretch(1)
 
     def _build_island_switch(self, lay):
-        """① 启用开关 + 打开灵动岛按钮 + 两条说明。"""
-        self._island_enabled = self._settings_runtime['QCheckBox']("启用灵动岛")
-        self._island_enabled.setChecked(self.app._island.state.data["enabled"])
+        """① 启用开关（开启即显示灵动岛，关闭后提醒回到原宠物气泡）。"""
+        R = self._settings_runtime
+        row_w = R['SettingToggleRow'](
+            "启用灵动岛",
+            checked=self.app._island.state.data["enabled"],
+            desc="短按胶囊展开/收起，长按半秒后沿边拖动；关闭后提醒回到原宠物气泡。")
+        self._island_enabled = row_w.switch
+        self._island_enabled.setAccessibleName("启用灵动岛")
         self._island_enabled.toggled.connect(self._set_island_enabled)
-        lay.addWidget(self._island_enabled)
-        self._island_open_btn = self._settings_runtime['QPushButton']("打开灵动岛")
-        self._island_open_btn.setAccessibleName("打开灵动岛")
-        self._island_open_btn.setToolTip("关闭时会先启用；不改变待办或健康提醒开关")
-        self._island_open_btn.clicked.connect(self._open_island)
-        row = self._settings_runtime['QHBoxLayout']()
-        row.addWidget(self._island_open_btn)
-        row.addStretch(1)
-        lay.addLayout(row)
-        lay.addWidget(self._sub_hint("短按胶囊展开/收起，长按半秒后沿边拖动；悬停不展开。天气只主动查询。"))
-        lay.addWidget(self._sub_hint("关闭岛后，待办和健康提醒回到原宠物气泡；间隔与免打扰仍在「提醒」页设置。"))
+        self._add_setting_row(lay, row_w)
 
     def _build_island_display(self, lay):
         """② 显示设置：主题 / 停靠位置 / 显示屏 / 岛体大小 / 水平位置。"""
