@@ -12,6 +12,10 @@ class ActionScheduler:
                 v = raw.get(k)
                 if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
                     out[k] = float(v)
+        # 若加载了自定义动作包，给 custom 分类默认权重使其自然参与待机轮播
+        if "custom" not in out:
+            if any((s or {}).get("custom") for s in self._pet_runtime['ACTIONS'].values()):
+                out["custom"] = 1.2
         return out
 
     def _tier_weights(self):
@@ -65,6 +69,51 @@ class ActionScheduler:
         if tod == "any":
             return 1.0
         return 2.2 if self._pet_runtime['time_matches'](tod) else 1.0
+
+    def _context_action_weight(self, name):
+        """情境动作联动加权：播歌→音乐/跳舞、写代码→敲键盘、深夜→犯困睡觉。"""
+        try:
+            from petcore import custom_actions as _CA
+            mul = 1.0
+            # 1) 灵动岛「歌单」正在播歌 → 音乐/跳舞类大幅加权
+            isl = getattr(self.app, "_island", None)
+            mp = getattr(getattr(isl, "window", None), "music_page", None)
+            if mp is not None and getattr(mp, "_playing", False):
+                if name in _CA.slot_actions("music", ("idle_music", "idle_dance", "idle_hum")):
+                    mul *= 5.0
+            # 2) 前台在写代码/终端 → idle_code 加权
+            fg = self._foreground_title_lower()
+            if fg and any(k in fg for k in (
+                "visual studio code", "vscode", "cursor", "pycharm",
+                "windsurf", "intellij", "powershell", "windows terminal",
+            )):
+                if name in _CA.slot_actions("coding", ("idle_code",)):
+                    mul *= 3.5
+            # 3) 深夜 23:00–05:00 → 犯困/揉眼/睡觉加权
+            hour = int(self._pet_runtime['time'].localtime().tm_hour)
+            if hour >= 23 or hour < 5:
+                if name in _CA.slot_actions("night", ("idle_yawn", "idle_rubeye", "idle_sleep")):
+                    mul *= 3.5
+            return mul
+        except Exception:
+            return 1.0
+
+    def _foreground_title_lower(self):
+        """低开销读取当前前台窗口标题（小写），测试模式/异常返回空串。"""
+        try:
+            import os as _os
+            if _os.environ.get("DFY_TEST_MODE") == "1":
+                return getattr(self, "_test_fg_title", "")
+            import ctypes as _ct
+            u32 = _ct.windll.user32
+            hwnd = u32.GetForegroundWindow()
+            if not hwnd:
+                return ""
+            buf = _ct.create_unicode_buffer(256)
+            u32.GetWindowTextW(hwnd, buf, 256)
+            return (buf.value or "").lower()
+        except Exception:
+            return ""
 
     def _idle_weight(self, name):
         """久无互动时提高犯困/坐下/睡觉类权重。"""
@@ -170,7 +219,9 @@ class ActionScheduler:
                 # 有帧动画的动作优先：代码变形版本权重打折
                 if self._pet_runtime['action_has_frames'](name):
                     w *= self._pet_runtime['FRAME_CODE_WEIGHT']
-                w *= self._time_weight(name) * self._idle_weight(name)
+                w *= (self._time_weight(name)
+                      * self._idle_weight(name)
+                      * self._context_action_weight(name))
                 pool.append(name)
                 weights.append(w)
             return pool, weights

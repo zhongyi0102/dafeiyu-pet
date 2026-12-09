@@ -17,7 +17,13 @@ class AppActionDomain:
             pet._pick_move_target()
         self._app_runtime['log']("[动作] 点播 %s（%s）" % (name, spec.get("category")))
         label = self._app_runtime['ACTION_LABELS'].get(name) or name
-        pet.say("播放：" + label)
+        try:
+            import random as _rnd
+            from petcore.custom_actions import custom_lines as _clines
+            lines = _clines(name)
+            pet.say(_rnd.choice(lines) if lines else ("播放：" + label))
+        except Exception:
+            pet.say("播放：" + label)
 
     def _build_action_menu(self, menu, pet):
         """动作 → 分类 → 具体动作；新增动作只要登记 ACTIONS 就自动出现。
@@ -59,7 +65,38 @@ class AppActionDomain:
             fx_sub.addAction(fspec["label"],
                              lambda _=False, n=fname: self.play_fx(n))
         action_menu.addAction("停止当前特效", self.stop_fx)
+        action_menu.addSeparator()
+        action_menu.addAction("重新加载动作包", self._reload_custom_actions_from_menu)
+        action_menu.addAction("打开动作素材目录", self._open_anim_dir_from_menu)
         return action_menu
+
+    def _reload_custom_actions_from_menu(self):
+        """热重载 sprites/anim 下的新动作与 custom_actions.json，无需重启。"""
+        try:
+            from petcore import consts as _C, custom_actions as _CA
+            self._app_runtime['_FRAME_CACHE'].clear()
+            for w in self.pets:
+                w._stop_frame_anim()
+            info = _CA.reload_custom_actions(
+                _C.FRAME_ANIM_DIR, _C.ACTIONS,
+                _C.ACTION_LABELS, _C.ACTION_CATEGORY_LABELS,
+            )
+            self.say_main("动作包已重载（自定义 %d 个）" % info.get("count", 0))
+            self._app_runtime['log']("[动作包] 热重载完成: %s" % info)
+        except Exception as ex:
+            self._app_runtime['log']("[动作包] 重载失败: %s" % ex)
+
+    def _open_anim_dir_from_menu(self):
+        """在资源管理器打开 sprites/anim/，方便直接放入新动作 PNG 序列帧。"""
+        try:
+            import os as _os
+            from PySide6.QtCore import QUrl as _QUrl
+            from PySide6.QtGui import QDesktopServices as _QDS
+            from petcore import consts as _C
+            _os.makedirs(_C.FRAME_ANIM_DIR, exist_ok=True)
+            _QDS.openUrl(_QUrl.fromLocalFile(_C.FRAME_ANIM_DIR))
+        except Exception:
+            pass
 
     def _reload_frames_from_menu(self):
         self._app_runtime['_FRAME_CACHE'].clear()

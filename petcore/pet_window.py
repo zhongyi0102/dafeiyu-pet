@@ -91,7 +91,10 @@ from petcore.action_scheduler import ActionScheduler
 
 from petcore.action_playback import ActionPlayback
 
-class PetWindow(ActionPlayback, ActionScheduler, QWidget):
+from petcore.pet_interactions import PetInteractionMixin
+
+
+class PetWindow(ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
     """单只宠物：精灵、位置、移动与动画、绘制、鼠标交互、气泡。
 
     全局唯一的东西（托盘/菜单/聊天/记忆/提醒/节日/截屏/监控/游戏/用量/配置）
@@ -110,6 +113,7 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         # 提醒气泡期间需要接键盘（Enter = 知道了），因此允许获取焦点
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAcceptDrops(True)
         self.setWindowTitle("大肥鱼桌宠" if self.pet_id == "main"
                             else "大肥鱼桌宠-%s" % self.pet_id)
 
@@ -298,6 +302,7 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
         # 提醒气泡字体：比普通气泡大约 1.3 倍
         self.remind_font = QFont("Microsoft YaHei UI", 0)
         self.remind_font.setPixelSize(int(15 * REMIND_BUBBLE_SCALE))
+        self._init_desktop_behaviors()
 
     def _place_initial(self, initially_hidden):
         """首次定位 + 按配置显示 + 吸附屏内 + 穿透。"""
@@ -2309,6 +2314,7 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
     def leaveEvent(self, e):
         if self.remind_hover:
             self.remind_hover = False
+        self._on_leave_edge_peek()
         super().leaveEvent(e)
 
     def _zone_at(self, pt):
@@ -2329,11 +2335,12 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
     def _touch_head(self):
         log("[触摸] 摸头")
         self.mark_interact()
-        self._play_temp("pat", total=1.5)
+        act, clines = self._pick_slot_anim("head_pat", ("shy", "happy_jump"))
+        self._play_temp(act, total=3.2, squash=True) if act else self._play_temp("pat", total=1.5)
         self.jump_t = 0.0
         self.app.chat_paused = False
-        self.say(self.app._pick_line(PAT_LINES, "pat",
-                                     pool_name="PAT_LINES"))
+        self.say(random.choice(clines) if clines else self.app._pick_line(
+            PAT_LINES, "pat", pool_name="PAT_LINES"))
 
     def _touch_poke(self):
         log("[触摸] 戳脸")
@@ -2507,6 +2514,7 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
             if not self.dragging and self._update_stroke(e):
                 return
             if not self.dragging and delta.manhattanLength() > DRAG_THRESHOLD:
+                self._cancel_edge_dock()
                 self._begin_action_transition()
                 self.dragging = True
                 # 被打断：停止连招/转身，切到「被抓起」姿势
@@ -2556,6 +2564,7 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
                     thrown = False
                 if not thrown:
                     self._set_dir("down", 1)
+                    self._maybe_dock_edge()
                 if random.random() < 0.5:
                     self.say(random.choice(DRAG_LINES))
                 self.app.chat_paused = False
@@ -2581,6 +2590,7 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
                 self.app.chat_paused = False
             else:
                 zone = self._press_zone
+                self._last_click_zone = zone
                 self._stroke = None
                 if zone == "head":
                     self._click_timer.stop()
@@ -2611,6 +2621,8 @@ class PetWindow(ActionPlayback, ActionScheduler, QWidget):
             # 关闭点击回应：只轻轻蹦一下，不播动作和台词
             self.jump_t = 1.0
             self.app.chat_paused = False
+            return
+        if self._try_belly_click():
             return
         names = [n for n in CLICK_RESPONSES if n != self.last_click_action]
         if not names:

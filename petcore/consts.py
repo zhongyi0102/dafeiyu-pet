@@ -2969,3 +2969,10 @@ UPDATE_TIMEOUT_SEC = 5
 
 
 # ===== 开发模式（调试控件显隐的唯一判断入口）=====
+
+# ===== 启动时自动加载自定义动作包（sprites/anim/custom_actions.json 及新 PNG 目录）=====
+try:
+    from petcore.custom_actions import reload_custom_actions as _reload_custom_actions
+    _reload_custom_actions(FRAME_ANIM_DIR, ACTIONS, ACTION_LABELS, ACTION_CATEGORY_LABELS)
+except Exception:
+    pass
