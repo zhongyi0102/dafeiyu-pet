@@ -19,9 +19,12 @@ def compute_perch_target(
 ):
     """根据前台窗口逻辑坐标 (l, t, r, b) 与屏幕可用区 (sl, st, sr, sb) 计算趴窗目标 (tx, ty)。
 
-    - 全屏/最大化/靠顶窗口：优先落到窗口右上角标题栏下方安全区（避开关闭按钮，100% 完整在屏内）。
-    - 普通非全屏窗口且上方空间足够：脚底精准坐在窗口顶边上。
-    - 极窄小弹窗：返回 None 忽略。
+    优先级（保证非全屏内屏始终趴在窗口外面，绝不进入窗口内部遮挡内容）：
+    1. 窗口上方有足够空间 → 坐在窗口顶边外侧。
+    2. 窗口靠顶但右侧外面有空间 → 贴在窗口右侧外面（不进内屏）。
+    3. 窗口靠顶且右侧满，但左侧外面有空间 → 贴在窗口左侧外面（不进内屏）。
+    4. 窗口下方外面有空间 → 贴在窗口底边外侧。
+    5. 真正全屏 / 最大化（四周外面都放不下）→ 落到右上角标题栏下方安全区。
     """
     wl, wt, wr, wb = win_rect
     sl, st, sr, sb = screen_rect
@@ -29,16 +32,31 @@ def compute_perch_target(
     w_height = wb - wt
     if w_width < max(220, int(pet_w * 0.9)) or w_height < 140:
         return None
-    sprite_h = max(80, pet_h - max(0, int(bubble_h)))
-    # 全屏 / 最大化 / 靠顶窗口：优先稳落在右上角安全区（不再退避跳过）
-    is_full_or_top = (wt - st < int(sprite_h * 0.55)) or (wl <= sl and wt <= st and wr >= sr)
-    if is_full_or_top:
-        tx = max(sl, min(sr - pet_w, wr - pet_w - 24))
-        ty = max(st, wt + 44 - max(0, int(bubble_h)))
-    else:
+    bh = max(0, int(bubble_h))
+    sprite_h = max(80, pet_h - bh)
+
+    # 1) 顶边外侧空间足够 → 坐在窗口顶边上
+    if wt - st >= int(sprite_h * 0.55):
         tx = max(sl, min(sr - pet_w, wr - pet_w - 44))
         ty = wt - pet_h + foot_pad
-    ty = max(st - max(0, int(bubble_h)), min(sb - pet_h, ty))
+    # 2) 右侧外面空间足够 → 趴在内屏右侧外面，绝不进入内屏
+    elif sr - wr >= pet_w - 8:
+        tx = min(sr - pet_w, wr + 6)
+        ty = wt + 44 - bh
+    # 3) 左侧外面空间足够 → 趴在内屏左侧外面，绝不进入内屏
+    elif wl - sl >= pet_w - 8:
+        tx = max(sl, wl - pet_w - 6)
+        ty = wt + 44 - bh
+    # 4) 底边外侧空间足够 → 趴在内屏下方外面
+    elif sb - wb >= int(sprite_h * 0.65):
+        tx = max(sl, min(sr - pet_w, wr - pet_w - 44))
+        ty = wb - bh + 4
+    # 5) 真全屏 / 最大化窗口（四周外面均无空间）→ 落到右上角安全区
+    else:
+        tx = max(sl, min(sr - pet_w, wr - pet_w - 24))
+        ty = max(st, wt + 44 - bh)
+
+    ty = max(st - bh, min(sb - pet_h, ty))
     return int(tx), int(ty)
 
 
@@ -55,7 +73,9 @@ class PetInteractionMixin:
         self._perch_timer.setInterval(350)
         self._perch_timer.timeout.connect(self._tick_perch)
         if self.perch_enabled() and os.environ.get("DFY_TEST_MODE") != "1":
+            self._perch_active = True
             self._perch_timer.start()
+            QTimer.singleShot(250, self._tick_perch)
 
     # ---- 整套服装换装（outfits） ----
     def current_outfit_id(self) -> str:

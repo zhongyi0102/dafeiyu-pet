@@ -109,8 +109,20 @@ def test_window_perch_geometry():
     pos_max = compute_perch_target((0, 0, 1920, 1040), 200, 320, (0, 0, 1920, 1040), bubble_h=100)
     assert pos_max is not None and pos_max[0] == 1920 - 200 - 24
 
-    # 3) 极窄小弹窗忽略返回 None
+    # 3) 靠顶贴边内屏（如微信叠在全屏上）必须落在内屏外面，绝不进入内屏
+    pos_left_inner = compute_perch_target((0, 60, 520, 960), 200, 320, (0, 0, 1920, 1040), bubble_h=100)
+    assert pos_left_inner is not None and pos_left_inner[0] >= 520
+    pos_right_inner = compute_perch_target((1400, 60, 1920, 960), 200, 320, (0, 0, 1920, 1040), bubble_h=100)
+    assert pos_right_inner is not None and pos_right_inner[0] + 200 <= 1400
+
+    # 4) 极窄小弹窗忽略返回 None
     assert compute_perch_target((300, 300, 450, 500), 200, 320, (0, 0, 1920, 1040), bubble_h=100) is None
+
+    # 5) 趴在窗边开关重启迁移后必须保留
+    from petcore.config_validate import migrate_and_validate
+    cfg, _changed, _issues = migrate_and_validate({"pet_perch_enabled": True, "pet_outfit": "maid"})
+    assert cfg.get("pet_perch_enabled") is True
+    assert cfg.get("pet_outfit") == "maid"
 
 
 def test_builtin_custom_actions_loaded():

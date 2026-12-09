@@ -73,14 +73,14 @@ def _migrate_scalars(ctx):
     """2) 标量字段：布尔 / 字符串 / 动画 / 物理 / 余额 / 季节特效"""
     raw, cfg, issues = ctx.raw, ctx.cfg, ctx.issues
 
-    for key in ("topmost", "passthrough", "autostart"):
+    for key in ("topmost", "passthrough", "autostart", "pet_perch_enabled"):
         v = raw.get(key, cfg[key])
         if isinstance(v, bool):
             cfg[key] = v
         else:
             issues.append(key)
 
-    for key in ("ds_api_key", "city", "birthday"):
+    for key in ("ds_api_key", "city", "birthday", "pet_outfit"):
         v = raw.get(key, cfg[key])
         if isinstance(v, str):
             cfg[key] = v

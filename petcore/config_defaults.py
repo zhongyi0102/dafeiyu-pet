@@ -112,6 +112,8 @@ def default_config():
         "topmost": True,
         "passthrough": False,
         "autostart": False,
+        "pet_perch_enabled": False,
+        "pet_outfit": "default",
         "ds_api_key": "",
         "chat_base": "",          # 聊天接口地址（空则用 DS_BASE_URL）
         "chat_model": "",         # 聊天模型（空则用 DS_MODEL）
