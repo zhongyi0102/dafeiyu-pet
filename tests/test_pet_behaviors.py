@@ -92,33 +92,62 @@ def test_context_action_weight_music_coding_night():
     assert s_night._context_action_weight("idle_code") == 1.0
 
 
-def test_edge_dock_and_window_perch_geometry():
-    """验证贴边半身躲藏/探头坐标与趴活动窗口顶栏计算（含全屏/窄窗自动退避）。"""
-    from petcore.pet_interactions import (
-        compute_edge_dock,
-        compute_edge_target_x,
-        compute_perch_target,
-    )
+def test_window_perch_geometry():
+    """验证趴活动窗口顶栏计算（普通窗坐顶边、最大化窗落右上角安全区、真全屏/窄窗退避）。"""
+    from petcore.pet_interactions import compute_perch_target
 
-    # 1) 贴边判定与坐标
-    assert compute_edge_dock(4, 200, 0, 1920) == "left"
-    assert compute_edge_dock(1715, 200, 0, 1920) == "right"
-    assert compute_edge_dock(600, 200, 0, 1920) is None
-    assert compute_edge_target_x("left", 200, 0, 1920, peeking=False) < 0
-    assert compute_edge_target_x("left", 200, 0, 1920, peeking=True) == 0
-    assert compute_edge_target_x("right", 200, 0, 1920, peeking=False) > 1920 - 200
-    assert compute_edge_target_x("right", 200, 0, 1920, peeking=True) == 1920 - 200
-
-    # 2) 正常普通窗口 → 落在顶边右偏位置
-    pos = compute_perch_target((300, 260, 1400, 900), 200, 220, (0, 0, 1920, 1040))
+    # 1) 正常普通窗口 → 脚底坐在窗口顶边（含气泡区高度扣除）
+    pos = compute_perch_target((300, 320, 1400, 900), 200, 320, (0, 0, 1920, 1040), bubble_h=100)
     assert pos is not None
     tx, ty = pos
-    assert tx == 1400 - 200 - 48
-    assert ty == 260 - 220 + 18
+    assert tx == 1400 - 200 - 44
+    assert ty == 320 - 320 + 14
 
-    # 3) 最大化/全屏窗口或顶边空间不足 → 自动退避返回 None
-    assert compute_perch_target((0, 0, 1920, 1040), 200, 220, (0, 0, 1920, 1040)) is None
-    assert compute_perch_target((300, 20, 1200, 800), 200, 220, (0, 0, 1920, 1040)) is None
-    assert compute_perch_target((300, 300, 450, 500), 200, 220, (0, 0, 1920, 1040)) is None
+    # 2) 全屏窗口（盖住任务栏）与最大化窗口均优先落到右上角安全区
+    pos_full = compute_perch_target((0, 0, 1920, 1080), 200, 320, (0, 0, 1920, 1040), bubble_h=100)
+    assert pos_full is not None and pos_full[0] == 1920 - 200 - 24
+    pos_max = compute_perch_target((0, 0, 1920, 1040), 200, 320, (0, 0, 1920, 1040), bubble_h=100)
+    assert pos_max is not None and pos_max[0] == 1920 - 200 - 24
+
+    # 3) 极窄小弹窗忽略返回 None
+    assert compute_perch_target((300, 300, 450, 500), 200, 320, (0, 0, 1920, 1040), bubble_h=100) is None
+
+
+def test_builtin_custom_actions_loaded():
+    """验证刚安装的扒边探头与窗边晃腿 3 套动作已正确加载进运行时 ACTIONS。"""
+    from petcore import consts as C, custom_actions as CA
+
+    CA.reload_custom_actions(C.FRAME_ANIM_DIR, C.ACTIONS, C.ACTION_LABELS, C.ACTION_CATEGORY_LABELS)
+    for name in (
+        "edge_peek_right", "edge_peek_left", "perch_sit",
+        "drink_milktea", "listen_headphones", "play_handheld", "blush_shy",
+    ):
+        assert name in C.ACTIONS
+        assert isinstance(C.ACTIONS[name]["duration"], float)
+    assert "perch_sit" in CA.slot_actions("perch")
+    assert "listen_headphones" in CA.slot_actions("music")
+    assert "blush_shy" in CA.slot_actions("head_pat")
+    assert len(CA.custom_lines("edge_peek_right")) >= 1
+
+
+def test_emotion_particle_lifecycle_and_cap():
+    """验证情绪粒子发射、上限裁剪、向上飘动与到期自动回收。"""
+    from petcore.pet_particles import EmotionParticleSystem, _MAX_PARTICLES
+
+    ps = EmotionParticleSystem()
+    ps.emit("heart", 100, 120, count=5)
+    assert len(ps.particles) == 5
+    y0 = ps.particles[0]["y"]
+    assert ps.step(0.2) is True
+    assert ps.particles[0]["y"] < y0  # 向上飘起
+
+    # 超出上限自动裁剪
+    ps.emit("note", 100, 120, count=50)
+    assert len(ps.particles) <= _MAX_PARTICLES
+
+    # 推进超过最大生命周期后全部回收
+    for _ in range(20):
+        ps.step(0.2)
+    assert ps.particles == []
 
 

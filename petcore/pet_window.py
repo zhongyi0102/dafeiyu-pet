@@ -130,17 +130,17 @@ class PetWindow(ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
         self._place_initial(initially_hidden)
 
     def _load_sprites(self):
-        """按尺寸档位加载三视图精灵，并算窗口尺寸。"""
+        """按尺寸档位与当前衣橱套装加载三视图精灵，并算窗口尺寸。"""
+        from petcore import outfits as _OF
+        oid = self.current_outfit_id()
         self.sprites = {}
         for label, mult in SIZE_LEVELS.items():
             h = int(340 * mult)
             for name in ["正面", "侧面", "背面"]:
-                sized = os.path.join(SPRITE_DIR, f"{name}_{h}.png")
-                if os.path.exists(sized):
-                    pix = QPixmap(sized)
-                else:
-                    pix = QPixmap(os.path.join(SPRITE_DIR, f"{name}.png")).scaledToHeight(
-                        h, Qt.TransformationMode.SmoothTransformation)
+                p = _OF.resolve_sprite_path(SPRITE_DIR, oid, name, h)
+                pix = QPixmap(p)
+                if not pix.isNull() and pix.height() != h:
+                    pix = pix.scaledToHeight(h, Qt.TransformationMode.SmoothTransformation)
                 self.sprites[(name, h)] = pix
 
         self.cur_h = int(340 * self.pet["size"])
@@ -570,7 +570,11 @@ class PetWindow(ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
         return want == cur
 
     def _frame_list(self, action):
-        """取（并按需加载）该动作的帧；失败返回 None 并写 error.log。"""
+        """取（并按需加载）该动作的帧；非默认套装无专属帧时返回 None 防穿帮。"""
+        from petcore import outfits as _OF
+        oid = self.current_outfit_id()
+        if oid != _OF.DEFAULT_OUTFIT_ID and not _OF.outfit_has_action_frames(SPRITE_DIR, oid, action):
+            return None
         spec = self._frame_spec(action)
         if spec is None:
             return None
@@ -818,8 +822,12 @@ class PetWindow(ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
             bw = max(fm.horizontalAdvance(l) for l in lines) + 20
             bh = len(lines) * fm.height() + 14
             bx = (self.width() - bw) / 2
-            by = 6.0
+            age = max(0.0, now - float(getattr(self, "_bubble_born", 0.0)))
+            fade = min(1.0, age / 0.18) if self._anim_enabled() else 1.0
+            by = 6.0 + (1.0 - fade) * 6.0
             self._speech_rect = QRectF(bx, by, bw, bh)
+            p.save()
+            p.setOpacity(0.15 + 0.85 * fade)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(bg)
             p.drawRoundedRect(QRectF(bx, by, bw, bh), 10, 10)
@@ -830,6 +838,7 @@ class PetWindow(ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
             for i, l in enumerate(lines):
                 p.drawText(QRectF(bx, by + 7 + i * fm.height(), bw, fm.height()),
                            Qt.AlignmentFlag.AlignCenter, l)
+            p.restore()
 
         # 气泡和特效不进入动作过渡的快照。
         fx = self._fx
@@ -839,6 +848,7 @@ class PetWindow(ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
             fx.paint(p)
             p.restore()
         self._paint_character(p)
+        self._paint_emotion_particles(p)
         try:
             self._paint_remind_bubble(p)
         except Exception as _ex:
@@ -1479,8 +1489,9 @@ class PetWindow(ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
 
         self._tick_timers(dt)
         self._tick_remind_bubble()
-        # 时节特效推进（不受 chat_paused 影响）
+        # 时节特效与情绪粒子推进（不受 chat_paused 影响）
         self._step_fx(dt)
+        self._step_emotion_particles(dt)
         self._tick_wobble(dt)
 
         # 拖拽 / 甩抛：物理优先于动画链，命中即结束本帧
@@ -2307,14 +2318,14 @@ class PetWindow(ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
         self.bubble_inner = inner
         self.bubble_text = f"（{text}）" if inner else text
         self._speech_rect = QRectF()
-        self.bubble_until = self.t * TICK / 1000.0 + 2.8
+        self._bubble_born = self.t * TICK / 1000.0
+        self.bubble_until = self._bubble_born + 2.8
         self.update()
 
     # ---------- 触摸区域 ----------
     def leaveEvent(self, e):
         if self.remind_hover:
             self.remind_hover = False
-        self._on_leave_edge_peek()
         super().leaveEvent(e)
 
     def _zone_at(self, pt):
@@ -2337,6 +2348,7 @@ class PetWindow(ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
         self.mark_interact()
         act, clines = self._pick_slot_anim("head_pat", ("shy", "happy_jump"))
         self._play_temp(act, total=3.2, squash=True) if act else self._play_temp("pat", total=1.5)
+        self.emit_emotion_particles("heart", count=4)
         self.jump_t = 0.0
         self.app.chat_paused = False
         self.say(random.choice(clines) if clines else self.app._pick_line(
@@ -2514,7 +2526,6 @@ class PetWindow(ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
             if not self.dragging and self._update_stroke(e):
                 return
             if not self.dragging and delta.manhattanLength() > DRAG_THRESHOLD:
-                self._cancel_edge_dock()
                 self._begin_action_transition()
                 self.dragging = True
                 # 被打断：停止连招/转身，切到「被抓起」姿势
@@ -2564,7 +2575,7 @@ class PetWindow(ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
                     thrown = False
                 if not thrown:
                     self._set_dir("down", 1)
-                    self._maybe_dock_edge()
+                    self._maybe_play_edge_peek_anim()
                 if random.random() < 0.5:
                     self.say(random.choice(DRAG_LINES))
                 self.app.chat_paused = False
@@ -2637,6 +2648,7 @@ class PetWindow(ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
     def on_food(self, food):
         self.food_panel.hide()
         self.jump_t = 0.6
+        self.emit_emotion_particles("heart", count=5)
         lines = FOOD_LINES.get(food, ["好吃！"])
         self.say(random.choice(lines))
         # 播对应的吃饭动画（画师原画）

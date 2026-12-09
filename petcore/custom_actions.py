@@ -21,6 +21,7 @@ VALID_SLOTS = (
     "music",
     "coding",
     "night",
+    "rain",
     "edge_peek",
     "perch",
 )
@@ -44,17 +45,18 @@ def _dir_has_png(path: str) -> bool:
     return False
 
 
-def _norm_duration(val) -> tuple[float, float]:
+def _norm_duration(val) -> float:
+    """ACTIONS['duration'] 约定为单个秒数 float；若配置了 [lo, hi] 则取区间均值。"""
     if isinstance(val, (list, tuple)) and len(val) == 2:
         try:
             lo, hi = float(val[0]), float(val[1])
             if lo > 0 and hi >= lo:
-                return (lo, hi)
+                return round((lo + hi) / 2.0, 2)
         except (TypeError, ValueError):
             pass
     elif isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
-        return (float(val), float(val))
-    return (4.0, 8.0)
+        return float(val)
+    return 8.0
 
 
 def _build_spec(name: str, raw: dict) -> tuple[dict, str, list[str], list[str]]:

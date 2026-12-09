@@ -75,7 +75,10 @@ class ActionPlayback:
         self._temp_resume_frame = None
         self.prev_action_key = self._sprite_key()
         self.chain_action = name
-        self.chain_dur = max(0.1, float(spec.get("duration", 1.0)))
+        _raw_dur = spec.get("duration", 1.0)
+        if isinstance(_raw_dur, (list, tuple)) and len(_raw_dur) == 2:
+            _raw_dur = self._pet_runtime['random'].uniform(float(_raw_dur[0]), float(_raw_dur[1]))
+        self.chain_dur = max(0.1, float(_raw_dur))
         self.chain_elapsed = 0.0
         # 有帧序列就用帧播放，没有则沿用代码变形
         if not self._start_frame_anim(name, transition=False):

@@ -94,6 +94,12 @@ class ActionScheduler:
             if hour >= 23 or hour < 5:
                 if name in _CA.slot_actions("night", ("idle_yawn", "idle_rubeye", "idle_sleep")):
                     mul *= 3.5
+            # 4) 雨天天气联动 → rain 槽位加权
+            st = getattr(self.app, "state", None)
+            wdata = (st.data("weather") or {}) if st is not None and hasattr(st, "data") else {}
+            wdesc = str(((wdata.get("snapshot") or {}).get("description")) or "")
+            if "雨" in wdesc and name in _CA.slot_actions("rain", ()):
+                mul *= 4.0
             return mul
         except Exception:
             return 1.0

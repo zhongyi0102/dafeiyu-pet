@@ -151,13 +151,28 @@ class ControlsDomain:
         return nowm >= start or nowm < end      # 跨午夜
 
     def _notification_paused(self):
-        """系统忙碌 / 全屏 / 演示保护独立于用户设置的免打扰时段。"""
+        """系统忙碌 / 全屏 / 演示保护 + 会议/游戏自动静默（独立于用户免打扰时段）。"""
         try:
             # QUNS_BUSY(2) / QUNS_RUNNING_D3D_FULL_SCREEN(3) / QUNS_PRESENTATION_MODE(4)
             state = self._app_runtime['ctypes'].c_int(0)
             hr = self._app_runtime['ctypes'].windll.shell32.SHQueryUserNotificationState(self._app_runtime['ctypes'].byref(state))
             if hr == 0 and state.value in (2, 3, 4):
                 return True
+        except Exception:
+            pass
+        # 会议 / 游戏自动静默（腾讯会议 / Zoom / 钉钉 / 飞书 / 常见游戏）
+        try:
+            if self.cfg.get("meeting_auto_quiet", True) and not self._app_runtime.get("TEST_MODE"):
+                from petcore.scene_automation import detect_quiet_app
+                ct = self._app_runtime['ctypes']
+                u32 = ct.windll.user32
+                hwnd = u32.GetForegroundWindow()
+                if hwnd:
+                    buf = ct.create_unicode_buffer(256)
+                    u32.GetWindowTextW(hwnd, buf, 256)
+                    hit, _reason = detect_quiet_app(buf.value or "")
+                    if hit:
+                        return True
         except Exception:
             pass
         return False
@@ -793,13 +808,10 @@ class ControlsDomain:
         a_perch.setCheckable(True)
         a_perch.setChecked(bool(getattr(pet, "perch_enabled", lambda: False)()))
         a_perch.triggered.connect(lambda on, p=pet: p.set_perch_enabled(on))
-        a_edge = mode_menu.addAction("贴边探头躲藏")
-        a_edge.setCheckable(True)
-        a_edge.setChecked(bool(getattr(pet, "edge_peek_enabled", lambda: True)()))
-        a_edge.triggered.connect(lambda on, p=pet: p.set_edge_peek_enabled(on))
 
         m.addAction("聊天", self._open_chat)
         self._build_action_menu(m, pet)
+        self._build_outfit_menu(m, pet)
 
         if self._look_request is not None:
             action = m.addAction("正在结束看屏…" if self._look_request["cancel"].is_set() else "取消看看屏幕",
@@ -813,6 +825,22 @@ class ControlsDomain:
         m.addAction("设置…", lambda: self.open_settings())
         m.addAction("退出", self.quit_app)
         return m
+
+    def _build_outfit_menu(self, menu, pet):
+        """右键「换装」子菜单：一键切换 sprites/outfits/ 下的整套现成衣服。"""
+        try:
+            from petcore import consts as _C, outfits as _OF
+            om = menu.addMenu("换装")
+            cur = pet.current_outfit_id() if hasattr(pet, "current_outfit_id") else _OF.DEFAULT_OUTFIT_ID
+            for item in _OF.list_outfits(_C.SPRITE_DIR):
+                act = om.addAction(item["label"])
+                act.setCheckable(True)
+                act.setChecked(item["id"] == cur)
+                act.triggered.connect(lambda _=False, oid=item["id"], p=pet: p.set_outfit(oid))
+            om.addSeparator()
+            om.addAction("打开衣橱目录", lambda p=pet: p.open_outfits_dir())
+        except Exception:
+            pass
 
     def _add_tray_ocr_action(self, menu):
         """托盘里显示本地取字状态，点它直接取字。
