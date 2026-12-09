@@ -72,8 +72,6 @@ FUNC_EXEMPT = {
     ("petcore/config_fields.py", "_merge_remind_extras"): 140,
     # 聊天参数迁移的字段清单（同上）。
     ("petcore/config_validate.py", "_migrate_chat_params"): 140,
-    # 窗口 QSS 应用（字符串拼接为主）。
-    ("petcore/settings.py", "_apply_window_qss"): 115,
     # 模型能力判定表（纯映射数据 + 少量判断）。
     ("petcore/vision.py", "model_caps"): 120,
     # 物理积分主循环：顺序敏感，拆开会把中间量暴露成参数，
@@ -92,7 +90,7 @@ FILE_EXEMPT = {
     "petcore/chat.py": 3500,
     "petcore/consts.py": 3000,
     "petcore/pet_window.py": 2800,
-    "petcore/settings.py": 2150,
+    "petcore/settings.py": 1100,
 }
 
 # 纯逻辑层：必须不依赖 Qt，且能被单独 import

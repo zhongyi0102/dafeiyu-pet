@@ -1,0 +1,463 @@
+# -*- coding: utf-8 -*-
+"""设置窗口核心页：功能开关 / 宠物 / 物理·动画（从 settings.py 拆出）。"""
+import logging
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QSpinBox,
+)
+from petcore.consts import (
+    ACTION_CATEGORY_WEIGHTS, ACTION_STRENGTH_CHOICES, ACTION_STRENGTH_DEFAULT,
+    ANIM_RATE_CHOICES, ANIM_RATE_DEFAULT,
+    ANIMATION_MODE_CHOICES, ANIMATION_TIERS_DEFAULT, DEFAULT_PHYSICS,
+    FEATURES, FEATURE_GROUP_ORDER, FEATURE_HIDDEN_IN_LIST, FONT_SIZE,
+    SIZE_LEVELS, SPACE, TURN_STRENGTH_CHOICES, TURN_STRENGTH_DEFAULT,
+    _CHAT_THEME, log,
+)
+from petcore.settings_widgets import CollapsibleSection
+from petcore.toggle_switch import SettingToggleRow
+
+
+class CoreSettingsPages:
+
+    def _build_live_gen_row(self, lay):
+        """「提醒也实时生成」开关 + 今日已用次数。"""
+        try:
+            from petcore.consts import LIVE_GEN_DAILY_MAX
+            used = 0
+            try:
+                if getattr(self.app, "_care", None) is not None:
+                    used = self.app._care.live_gen_used_today()
+            except Exception:
+                pass
+            _lg_desc = (
+                "开启后弹提醒时现场生成一句（每天最多 %d 次，今日已用 %d 次），"
+                "关闭时只从缓存池抽取（0 token）。"
+                % (LIVE_GEN_DAILY_MAX, used))
+            row_w = SettingToggleRow(
+                "提醒也实时生成（耗 token）",
+                checked=bool(self.app.is_enabled("care_live_generate")),
+                desc=_lg_desc)
+            cb = row_w.switch
+            confirmed = [cb.isChecked()]
+            def changed(on):
+                saved = self.app.set_feature("care_live_generate", on)
+                if not saved:
+                    blocked = cb.blockSignals(True)
+                    cb.setChecked(confirmed[0])
+                    cb.blockSignals(blocked)
+                else:
+                    confirmed[0] = cb.isChecked()
+                self._setting_feedback(bool(saved))
+            cb.toggled.connect(changed)
+            lay.addWidget(row_w)
+        except Exception as ex:
+            log("[设置] 实时生成开关失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+
+    def _info_btn(self, title, text, size=18):
+        """创建一个可点击的说明图标：点开弹出 text。"""
+        b = QPushButton("i")
+        b.setObjectName("DialogInfoBtn")
+        # 图标会被移入人设等弹窗；局部零内边距不能依赖原父窗口的样式。
+        t = _CHAT_THEME or {}
+        b.setStyleSheet(
+            "QPushButton#DialogInfoBtn { padding: 0; font-size: 12px; font-weight: 700;"
+            "border: 1px solid %s; border-radius: %dpx; background: %s; color: %s; }"
+            "QPushButton#DialogInfoBtn:hover { background: %s; color: %s; }"
+            % (t.get("border", "#e4e7ef"), size // 2, t.get("focus_bg", "#eef0fd"),
+               t.get("sub", "#8a8f9c"), t.get("accent", "#5686fe"), t.get("accent_fg", "#ffffff")))
+        b.setFixedSize(size, size)
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        b.setToolTip(text)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.clicked.connect(
+            lambda _=False, t=text, n=title:
+            QMessageBox.information(self, n, t))
+        return b
+
+    def _build_features_page(self, lay):
+        self._title(lay, "功能开关",
+                    "关掉的功能不会再触发。带「重启生效」的要重启程序。")
+        self._feature_boxes = {}
+        groups = {}
+        for key, spec in FEATURES.items():
+            if key in FEATURE_HIDDEN_IN_LIST:
+                continue        # 只在专属页显示，不在总开关页重复
+            groups.setdefault(spec.get("group", "其它"), []).append((key, spec))
+        order = [g for g in FEATURE_GROUP_ORDER if g in groups]
+        order += [g for g in groups if g not in order]
+        for gname in order:
+            card_lay = self._card(lay, gname)
+            for key, spec in groups[gname]:
+                if key == "care_live_generate":
+                    continue        # 已由 _build_live_gen_row 显示（带今日计数），不重复
+                note = "重启生效" if spec.get("needs_restart") else None
+                cb = self._check(
+                    card_lay, spec["name"], self.app.is_enabled(key),
+                    lambda on, k=key: self.app.set_feature(k, on),
+                    spec.get("desc"), note)
+                self._feature_boxes[key] = cb
+        live_card = self._card(lay, "实时台词")
+        self._build_live_gen_row(live_card)
+        lay.addStretch(1)
+
+    # ---------- 宠物页 ----------
+    def _build_pet_page(self, lay):
+        """宠物页：四组 —— 宠物管理 / 选中的宠物 / 物理 / 窗口。
+
+        控件创建顺序与拆分前逐行一致。
+        """
+        self._title(lay, "宠物管理", "可以养多只。至少要留一只。")
+        self._build_pet_list_group(self._card(lay, "已养宠物"))
+        self._build_pet_selected_group(self._card(lay, "选中的宠物"))
+        self._build_pet_physics_group(self._card(lay, "物理与重力"))
+        self._build_pet_window_group(self._card(lay, "窗口显示"))
+        lay.addStretch(1)
+        self._refresh_pet_physics_state()
+
+    def _build_pet_list_group(self, lay):
+        """① 宠物管理：列表 + 添加/删除按钮。"""
+        self.pet_list = QListWidget()
+        # P2-2：复用 SettingsNav 的主题化列表样式（原来用 Qt 默认，深色不协调）
+        self.pet_list.setObjectName("SettingsNav")
+        self.pet_list.setFixedHeight(120)
+        self.pet_list.currentRowChanged.connect(lambda _r: self.refresh_pet_page())
+        lay.addWidget(self.pet_list)
+
+        row = QHBoxLayout()
+        add = QPushButton("添加宠物")
+        add.setProperty("btnRole", "primary")
+        add.clicked.connect(self._on_add_pet)
+        rm = QPushButton("删除选中")
+        rm.setProperty("btnRole", "danger")
+        rm.clicked.connect(self._delete_selected_pet)
+        row.addWidget(add)
+        row.addWidget(rm)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+    def _build_pet_selected_group(self, lay):
+        """② 选中的宠物：大小 / 模式 / 位置 / 显隐。"""
+
+        self._pet_size_row = QHBoxLayout()
+        self.pet_size_box = self._combo_row(
+            lay, "大小", [(k, v) for k, v in SIZE_LEVELS.items()], 0.7,
+            lambda v: self._apply_to_selected("size", v))
+        self.pet_mode_box = self._combo_row(
+            lay, "模式",
+            [("自由散步", "wander"), ("跟随鼠标", "follow"), ("原地待着", "still")], "wander",
+            lambda v: self._apply_to_selected("mode", v))
+
+        # 位置：X / Y / 应用位置 / 居中 全在一行
+        pos = QHBoxLayout()
+        name = QLabel("位置")
+        name.setFixedWidth(96)
+        pos.addWidget(name)
+        self.pos_x = QSpinBox()
+        self.pos_x.setRange(-10000, 10000)
+        self.pos_y = QSpinBox()
+        self.pos_y.setRange(-10000, 10000)
+        pos.addWidget(QLabel("X"))
+        pos.addWidget(self.pos_x)
+        pos.addWidget(QLabel("Y"))
+        pos.addWidget(self.pos_y)
+        apply_pos = QPushButton("应用位置")
+        apply_pos.clicked.connect(self._apply_position)
+        pos.addWidget(apply_pos)
+        center = QPushButton("居中")
+        center.clicked.connect(lambda _=False: self._apply_position(center=True))
+        pos.addWidget(center)
+        pos.addStretch(1)
+        lay.addLayout(pos)
+
+        vis_row = QHBoxLayout()
+        vis_row.addSpacing(96)
+        self.pet_vis_btn = QPushButton("隐藏这只")
+        self.pet_vis_btn.clicked.connect(self._toggle_selected_visible)
+        vis_row.addWidget(self.pet_vis_btn)
+        snap = QPushButton("回到屏幕内")
+        snap.clicked.connect(lambda _=False: self._apply_position(snap=True))
+        vis_row.addWidget(snap)
+        vis_row.addStretch(1)
+        lay.addLayout(vis_row)
+
+    def _build_pet_physics_group(self, lay):
+        """③ 物理：甩抛物理 / 顶部反弹 / 撞飞彩蛋 / 宠物互撞。"""
+
+        _ph = self.app._physics_cfg()
+        self._feature_boxes["physics"] = self._check(
+            lay, "甩抛物理", self.app.is_enabled("physics"),
+            lambda on: self._on_physics_toggle(on),
+            "拖拽用弹簧跟随、松手按速度甩抛、落地反弹与挤压")
+
+        # 缩进的子项：甩抛物理关闭时置灰
+        self._top_bounce_box = self._check(
+            lay, "顶部反弹", bool(_ph.get("top_bounce", True)),
+            lambda on: self.app.set_physics("top_bounce", bool(on)),
+            "撞到屏幕顶部时反弹；关闭则贴顶停住",
+            indent=22)
+        self._smash_spin_box = self._check(
+            lay, "撞飞彩蛋", bool(self.app.cfg.get("smash_spin", True)),
+            lambda on: self._set_anim_cfg("smash_spin", bool(on)),
+            "高速甩飞撞到屏幕边缘时，头部跟随速度方向旋转，停稳后回正",
+            indent=22)
+
+        # 宠物互撞：只有一只时置灰
+        self._pet_collision_box = self._check(
+            lay, "宠物互撞", bool(_ph.get("pet_collision", False)),
+            lambda on: self.app.set_physics("pet_collision", bool(on)),
+            "多只宠物碰到会互相弹开（只有一只宠物时不可用）",
+            note="多只时生效",
+            indent=22)
+        self._collision_hint = QLabel("")
+        self._collision_hint.hide()
+
+    def _build_pet_window_group(self, lay):
+        """④ 窗口：置顶 / 鼠标穿透 / 截屏时隐藏。"""
+
+        cfg = self.app.cfg
+        self._check(lay, "窗口置顶", bool(cfg.get("topmost", True)),
+                    lambda on: self.app.set_topmost(on))
+        self._check(lay, "鼠标穿透（点不到它）", bool(cfg.get("passthrough", False)),
+                    lambda on: self.app.set_passthrough(on),
+                    "开启后只能从托盘菜单取消")
+        self._feature_boxes["capture_hide"] = self._check(
+            lay, "截屏时隐藏",
+            self.app.is_enabled("capture_hide"),
+            lambda on: self.app.set_feature("capture_hide", bool(on)),
+            "从系统截图 / 录屏里排除，并在截图工具出现时自动隐藏（关闭后就能被拍到）")
+
+    def _hint_style(self):
+        """P2-2：hint 小字的主题化 QSS（sub 色 + 2xs 字号）。"""
+        t = self._theme()
+        return "color:%s;font-size:%dpx;" % (
+            t.get("sub", "#8a8f9c"), FONT_SIZE["2xs"])
+
+
+    def _refresh_pet_physics_state(self):
+        """物理组联动：主开关关 → 子项置灰；宠物只有一只 → 互撞置灰。"""
+        try:
+            physics_on = self.app.is_enabled("physics")
+            for w in (getattr(self, "_top_bounce_box", None),
+                      getattr(self, "_smash_spin_box", None)):
+                if w is not None:
+                    w.setEnabled(physics_on)
+            box = getattr(self, "_pet_collision_box", None)
+            hint = getattr(self, "_collision_hint", None)
+            if box is not None:
+                n = len(self.app.cfg.get("pets") or [])
+                multi = n > 1
+                # 互撞要同时满足：有甩抛物理 + 多只宠物
+                box.setEnabled(physics_on and multi)
+                if hint is not None:
+                    if not multi:
+                        hint.setText("多只时生效")
+                        hint.setStyleSheet(self._hint_style())
+                    elif not physics_on:
+                        hint.setText("需先开启甩抛物理")
+                        hint.setStyleSheet(self._hint_style())
+                    else:
+                        hint.setText("多只时生效")
+                        hint.setStyleSheet(self._hint_style())
+        except Exception as ex:
+            log("[设置] 刷新物理组状态失败: %s: %s"
+                % (type(ex).__name__, ex), logging.WARNING)
+
+
+    # 兼容旧名字（别处可能还在调）
+
+
+    # ---------- 物理·动画页 ----------
+    def _build_motion_page(self, lay):
+        """物理 · 动画设置页。
+
+        按职责分六段，控件创建顺序与拆分前逐行一致：
+          ① _build_motion_physics   物理滑块 + 恢复默认
+          ② _build_motion_anim      动画权重 / 减少动效 / 播放速率 / 气泡文字
+          ③ _build_motion_frame     帧序列动画（可收缩）
+          ④ _build_motion_strength  转向 / 代码动作强度
+          ⑤ _build_motion_tiers     待机 tier 概率
+          ⑥ _build_motion_debug     当前状态面板 + 定时器 + 收尾刷新
+        """
+        self._title(lay, "物理 · 动画", "物理：拖拽手感和反弹。动画：动作频率和帧素材。改完立即生效。\n"
+                    "「顶部反弹 / 宠物互撞 / 隐藏时暂停动画 / 撞飞彩蛋」在「宠物」页。")
+        self._build_motion_physics(self._card(lay, "物理参数"))
+        self._build_motion_anim(self._card(lay, "动画与气泡"))
+        self._build_motion_frame(self._card(lay))
+        self._build_motion_strength(self._card(lay))
+        self._build_motion_tiers(self._card(lay))
+        self._build_motion_debug(self._card(lay))
+
+    def _build_motion_physics(self, lay):
+        """① 物理滑块：重力 / 弹性 / 摩擦 / 总力度 / 弹簧刚度 / 弹簧阻尼。"""
+        ph = self.app._physics_cfg()
+        self._physics_sliders = {}
+        specs = [
+            ("gravity", "重力", 200, 6000, 50, "像素/秒²"),
+            ("elasticity", "弹性", 0.0, 1.0, 0.05, "0~1"),
+            ("friction", "摩擦", 0.0, 20.0, 0.5, ""),
+            ("power", "总力度", 0.2, 3.0, 0.1, "倍率"),
+            ("spring_stiffness", "弹簧刚度", 20, 1200, 20, ""),
+            ("spring_damping", "弹簧阻尼", 2, 120, 2, ""),
+        ]
+        for key, label, lo, hi, step, suffix in specs:
+            cur = ph.get(key, DEFAULT_PHYSICS.get(key, lo))
+            self._physics_sliders[key] = self._slider_row(
+                lay, label, cur, lo, hi, step, None,
+                lambda v, k=key: self.app.set_physics(k, v), suffix)
+
+        # 「顶部反弹 / 宠物互撞」已移到「宠物」页（用户指定）
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 4, 0, 0)
+        btn = QPushButton("恢复默认（物理）")
+        btn.clicked.connect(self._reset_physics)
+        btn_row.addWidget(btn)
+        btn_row.addStretch(1)
+        lay.addLayout(btn_row)
+
+    def _build_motion_anim(self, lay):
+        """② 动画：待机/转向/移动权重 + 减少动效 + 播放速率 + 气泡文字。"""
+        self._anim_sliders = {}
+        weights = self.app.cfg.get("animation_weights") or {}
+        labels = {"idle": "待机权重", "turn": "转向权重", "move": "移动权重"}
+        for key in ("idle", "turn", "move"):
+            cur = weights.get(key, ACTION_CATEGORY_WEIGHTS.get(key, 5))
+            self._anim_sliders[key] = self._slider_row(
+                lay, labels[key], cur, 0, 50, 1, None,
+                lambda v, k=key: self._set_anim_weight(k, v), "")
+
+        lay.addWidget(self._sep_line())
+        self._combo_row(
+            lay, "减少动效",
+            [(label, key) for label, key in ANIMATION_MODE_CHOICES],
+            self.app.cfg.get("animation_mode", "auto"),
+            lambda v: self.app.set_animation_mode(str(v)))
+
+        # ---- 播放速率 ----
+        lay.addWidget(self._sep_line())
+        self._combo_row(
+            lay, "播放速率",
+            [("%.2gx" % r, r) for r in ANIM_RATE_CHOICES],
+            self.app.cfg.get("anim_rate", ANIM_RATE_DEFAULT),
+            lambda v: self._set_anim_rate(float(v)))
+
+        # ---- 气泡文字大小 ----
+        self._bubble_scale_row = self._slider_row(
+            lay, "气泡文字", int(round(float(self.app.cfg.get("bubble_scale", 1.0)) * 100)),
+            50, 300, 10, None,
+            lambda v: self._set_bubble_scale(int(v)), "%")
+
+        # 「隐藏时暂停动画 / 撞飞彩蛋」已移到「宠物」页（用户指定）
+
+        # 主动搭话已独立成页（见「主动搭话」）
+
+    def _build_motion_frame(self, lay):
+        """③ 帧序列动画（可收缩）：开关 + 重新扫描 / 释放缓存。"""
+        fa = self.app.cfg.get("frame_anim")
+        if not isinstance(fa, dict):
+            fa = {}
+        self._frame_section = CollapsibleSection("帧序列动画", expanded=True, state_key="sec_frame", app=self.app)
+        _fbody = self._frame_section.body_layout
+
+        # 说明改为「启用帧序列动画」右侧的 i 图标
+        self._frame_anim_box = self._check(
+            _fbody, "启用帧序列动画", bool(fa.get("enabled", True)),
+            lambda on: self._set_frame_anim(on),
+            "桌宠有两套动画引擎：\n"
+            "· 代码变形——实时拉伸/旋转一张图，省内存但略僵。\n"
+            "· 帧序列动画——每个动作一整套手绘 PNG 逐帧播放（12 fps），"
+            "像看动画一样流畅。\n"
+            "动作目录 sprites/anim/<动作名>/ 里有 png 就走帧序列，"
+            "没有的仍用代码变形。\n\n"
+            "关掉后所有动作退回代码变形，画面变糙但能省内存"
+            "（缓存 4 个动作约 92 MB）。")
+
+        row = QHBoxLayout()
+        row.addSpacing(22)
+        reload_btn = QPushButton("重新扫描帧目录")
+        reload_btn.setToolTip("往 sprites/anim/ 加了新动作文件夹后点这里，不用重启")
+        reload_btn.clicked.connect(lambda _=False: self._reload_frames())
+        row.addWidget(reload_btn)
+        clear_btn = QPushButton("释放帧缓存")
+        clear_btn.setToolTip("立刻清空内存里的帧图，下次播放时再从磁盘加载")
+        clear_btn.clicked.connect(lambda _=False: self._clear_frames())
+        row.addWidget(clear_btn)
+        row.addStretch(1)
+        _fbody.addLayout(row)
+
+        lay.addWidget(self._frame_section)
+
+    def _build_motion_strength(self, lay):
+        """④ 强度：转向强度 + 代码动作强度。"""
+        self._combo_row(
+            lay, "转向强度",
+            [(label, v) for label, v in TURN_STRENGTH_CHOICES],
+            self.app.cfg.get("turn_strength", TURN_STRENGTH_DEFAULT),
+            lambda v: self._set_strength("turn_strength", v))
+        self._combo_row(
+            lay, "代码动作强度",
+            [(label, v) for label, v in ACTION_STRENGTH_CHOICES],
+            self.app.cfg.get("action_strength", ACTION_STRENGTH_DEFAULT),
+            lambda v: self._set_strength("action_strength", v))
+
+    def _build_motion_tiers(self, lay):
+        """⑤ 待机 tier 概率：小 / 中 / 大动作。"""
+        tiers = self.app.cfg.get("animation_tiers") or {}
+        self._tier_sliders = {}
+        tier_labels = {"small": "小动作概率", "medium": "中动作概率", "large": "大动作概率"}
+        for key in ("small", "medium", "large"):
+            cur = float(tiers.get(key, ANIMATION_TIERS_DEFAULT.get(key, 0)) or 0) * 100.0
+            self._tier_sliders[key] = self._slider_row(
+                lay, tier_labels[key], cur, 0, 100, 5, None,
+                lambda v, k=key: self._set_tier_weight(k, v), "%")
+
+    def _build_motion_debug(self, lay):
+        """⑥ 当前状态（折叠组）+ 自动刷新定时器 + 恢复默认 + 首次刷新。"""
+        self._debug_section = CollapsibleSection(
+            "当前状态", expanded=False, state_key="sec_debug", app=self.app)
+        _dbgbody = self._debug_section.body_layout
+        self._idle_state = QLabel("")
+        self._idle_state.setWordWrap(True)
+        _t = self._theme()
+        self._idle_state.setStyleSheet(
+            "color:%s;font-size:%dpx;margin-left:%dpx;"
+            % (_t.get("sub", "#8a8f9c"), FONT_SIZE["2xs"], SPACE[2]))
+        _dbgbody.addWidget(self._idle_state)
+        self._action_log = QLabel("")
+        self._action_log.setWordWrap(True)
+        self._action_log.setStyleSheet(
+            "color:%s;font-size:%dpx;margin-left:%dpx;"
+            "font-family:Consolas,monospace;"
+            % (_t.get("sub", "#8a8f9c"), FONT_SIZE["2xs"], SPACE[2]))
+        _dbgbody.addWidget(self._action_log)
+        lay.addWidget(self._debug_section)
+
+        # 自动刷新定时器：只在展开时运行
+        self._debug_timer = QTimer(self)
+        self._debug_timer.setInterval(2000)
+        self._debug_timer.timeout.connect(self._refresh_debug)
+        self._debug_section.toggled.connect(self._on_debug_toggled)
+
+        btn = QPushButton("恢复默认（动画）")
+        btn.clicked.connect(self._reset_anim)
+        lay.addWidget(btn)
+        self._refresh_frame_stat()
+        self._refresh_debug()
+
+
+    # ---- 强度 / tier / 调试 ----
+
+
+    def _set_bubble_scale(self, percent):
+        v = max(50, min(150, int(percent))) / 100.0
+        if not self._save_settings({"bubble_scale": v}):
+            return False
+        # 立即生效：重设窗口尺寸（气泡区跟着变）
+        for w in self.app.pets:
+            try:
+                w.apply_bubble_scale()
+            except Exception:
+                pass
+        return True
+
