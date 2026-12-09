@@ -12,8 +12,6 @@
 mixin 到 SettingsWindow，页面键 "context"。
 """
 
-from petcore import ui_style
-
 
 class ContextSettingsPage:
     """上下文与感知页（mixin 到 SettingsWindow）。"""

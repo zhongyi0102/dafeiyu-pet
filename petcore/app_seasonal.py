@@ -174,17 +174,6 @@ class SeasonalDomain:
         self._last_festival_hour = now.hour
         self._festival_say()
 
-    def _set_birthday_dialog(self):
-        """设置生日：打开设置窗口「通用」页的页内编辑区（不再弹窗）。"""
-        try:
-            self.open_settings("general")
-            sw = self.settings_window
-            if sw is not None and not sw._birthday_editor.isVisible():
-                sw._toggle_birthday_editor()
-        except Exception as ex:
-            self._app_runtime['log']("[设置] 打开生日编辑失败: %s: %s"
-                % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
-
     def _fx_screens_for_pet(self, pet):
         """特效区域：**宠物窗口周围一圈**（不是整屏）。
 

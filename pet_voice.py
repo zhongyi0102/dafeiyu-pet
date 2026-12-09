@@ -183,32 +183,6 @@ _SING_QUESTION_WORDS = (
 )
 
 
-def _has_song_object(text):
-    """剥掉动词/客套词后，是否还剩「像歌名的内容」。
-
-    「唱歌」「来一首」「哼一段」这类没有指明对象的 → False；
-    「唱指纹」「来一首晴天」→ True。
-    """
-    t = strip_actions(text)
-    if not t:
-        return False
-    for w in ("唱一首", "唱个", "唱一段", "唱首", "唱一曲",
-              "来一首", "来首", "来一曲",
-              "哼一首", "哼一段", "哼个", "哼一句", "哼一下",
-              "唱唱歌", "唱歌", "唱唱", "清唱", "翻唱",
-              "给我听", "给我", "放一首", "放首",
-              "念一下", "念一段", "放一下", "看一下", "一下",
-              "吧", "好吗", "好不好", "可以吗", "行吗",
-              "一首", "一曲", "一句",
-              "唱", "哼", "听", "来"):
-        t = t.replace(w, " ")
-    t = " ".join(t.split()).strip()
-    # 剩 1~20 个字的「东西」才算点歌；纯标点/空白不算
-    if not t or len(t) > 20:
-        return False
-    return any(ch.isalnum() or "\u4e00" <= ch <= "\u9fff" for ch in t)
-
-
 def _pass_question_filter(blob):
     """疑问句过滤：返回 True 表示放行（不是疑问句，或明确点歌）。"""
     if not any(w in blob for w in _SING_QUESTION_WORDS):

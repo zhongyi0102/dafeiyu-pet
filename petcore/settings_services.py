@@ -742,10 +742,6 @@ class ServiceSettingsPages:
             controller.toggle_enabled()
         self._refresh_island_controls("开关保存失败，未改变。" if bool(enabled) != controller.state.data["enabled"] else None)
 
-    def _open_island(self):
-        self.app._island.open()
-        self._refresh_island_controls(None if self.app._island.state.data["enabled"] else "启用保存失败，请重试。")
-
     def _save_ocr_hotkey(self):
         if not self._ocr_hotkey_save.isEnabled():
             return

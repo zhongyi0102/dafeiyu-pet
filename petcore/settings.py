@@ -956,18 +956,6 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         box.valueChanged.connect(from_box)
         return s, box
 
-    def _group_hdr(self, text):
-        """分组小标题（P2-2：accent 色 + Token 字号/间距，随主题）。
-
-        与 Features 页分组标题同一套视觉：accent + 粗体 + 2xs 字号 + 4px 上边距。
-        """
-        t = self._theme()
-        w = QLabel(text)
-        w.setStyleSheet(
-            "color:%s;font-weight:bold;font-size:%dpx;margin-top:%dpx;"
-            % (t.get("accent", "#5686fe"), FONT_SIZE["2xs"], SPACE[1]))
-        return w
-
     def _sep_line(self):
         """分组之间的水平分隔线（统一使用 SettingsSep 样式）。"""
         f = QFrame()
@@ -1555,13 +1543,6 @@ class SettingsWindow(PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, 
         except Exception as ex:
             log("保存区块状态失败: %s" % ex, logging.WARNING)
 
-
-    def _hsep(self):
-        """通用页用的分隔线。"""
-        line = QFrame()
-        line.setObjectName("SettingsSep")
-        line.setFrameShape(QFrame.Shape.HLine)
-        return line
 
 
     # ---- 生日：页内内联编辑 ----

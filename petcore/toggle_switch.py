@@ -226,11 +226,6 @@ class SettingControlRow(QFrame):
         if control is not None:
             self._row_lay.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
 
-    def set_desc(self, text):
-        """动态更新副说明文字（如通用页生日/城市状态）。"""
-        if self._desc_lab is not None:
-            self._desc_lab.setText(text or "")
-
 
 class SettingToggleRow(SettingControlRow):
     """标准开关设置行：左标题+说明，右平滑滑动开关，支持整行点击切换。"""

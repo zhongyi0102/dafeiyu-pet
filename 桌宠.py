@@ -853,32 +853,6 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
     def _health_reminder_reason(self, kind, value, now, extras, pause_reason=""):
         return self._reminder_status_reader._health_reminder_reason(kind, value, now, extras, pause_reason)
 
-    def test_reminder(self, kind, finished):
-        """源码设置的受规则约束预览，确认/稍后都只关闭，不写正式记录。"""
-        completed = False
-        def result(shown, reason=""):
-            nonlocal completed
-            if not completed:
-                completed = True
-                finished(bool(shown), reason)
-        if kind not in REMINDERS:
-            result(False, "不支持的提醒类型")
-            return False
-        reason = self.reminder_status()["health"][kind]["reason"]
-        if not reason:
-            blocked, reason = self._remind_blocked()
-            if not blocked:
-                reason = "截图期间暂停显示" if self._capture_hidden else ""
-        if not reason and (getattr(self, "_remind_firing", False) or self._reminder_spacing_blocked()):
-            reason = "已有提醒或提醒之间的缓冲间隔"
-        if reason:
-            result(False, reason)
-            return False
-        received = self._fire_reminder(kind, test=True, on_result=result)
-        if not received:
-            result(False, "当前显示条件不允许，请稍后重试")
-        return received
-
     def reminder_snooze_minutes(self):
         return self._reminder_status_reader.reminder_snooze_minutes()
 
@@ -994,18 +968,6 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
     def _next_due(self, hhmm, repeat, now=None):
         return self._todo_commands._next_due(hhmm, repeat, now)
 
-    def _todo_mark_done(self, todo_id):
-        for t in (self._rem_extras().get("todos") or []):
-            if t.get("id") == todo_id:
-                if TE.is_event(t):
-                    return  # 旧确认入口不能完成整件多提醒事件。
-                # 重复待办已在显示成功时推进 due，确认不能终止整个规则。
-                t["done"] = t.get("repeat") == "once"
-                t["completed_at"] = time.time()
-                t.pop("snoozed_until", None)
-                self.save_cfg()
-                return
-
     def add_todo(self, text, due_ts, repeat="once", at="12:00", *, notify="sound"):
         return self._todo_commands.add_todo(text, due_ts, repeat, at, notify=notify)
 
@@ -1030,14 +992,6 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
 
     # ---- 自定义定时提醒 ----
 
-
-    def _schedule_mark_done(self, sid):
-        for it in (self._rem_extras().get("schedules") or []):
-            if it.get("id") == sid and it.get("repeat") == "once":
-                it["done"] = True
-                it.pop("snoozed_until", None)
-                self.save_cfg()
-                return
 
 
     @staticmethod

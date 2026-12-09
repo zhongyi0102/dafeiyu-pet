@@ -349,66 +349,6 @@ def _probe_once(name, base, key, timeout):
         return base, name, [], "401（Key 无效）"
     return base, name, models, ""
 
-def detect_provider(key, log=None):
-    """确定服务商地址。返回 (base, provider_name, err)。
-
-    策略（关键修复）：
-      1. 先按 Key 格式精确识别（智谱 32hex.xx / Gemini AIza / OpenRouter sk-or-）
-         → 命中就直接用，0 秒出结果
-      2. 格式识别不出（多数 sk- 开头的 Key）：**并行**探测全部候选地址
-      3. **401 不再中止循环** —— 各服务商对陌生 Key 都回 401，
-         不能用它判断「Key 无效」；只有全部失败才算失败
-    """
-    from petcore.consts import (VISION_PROVIDERS, 
-                                VISION_PROBE_TIMEOUT)
-
-    def _log(m):
-        if log:
-            log(m)
-
-    # ---- 1) 格式精确识别 ----
-    base = guess_base_by_prefix(key)
-    if base:
-        _log("按 Key 格式识别到服务商：%s" % base)
-        return base, _provider_name(base), ""
-
-    # ---- 2) 并行探测（VISION_PROVIDERS 是 (名称, 地址)）----
-    _log("格式识别不出，并行探测 %d 个候选服务商…" % len(VISION_PROVIDERS))
-    results = []
-    lock = threading.Lock()
-
-    def _one(name, base):
-        r = _probe_once(name, base, key, VISION_PROBE_TIMEOUT)
-        with lock:
-            results.append(r)
-
-    threads = []
-    for name, base in VISION_PROVIDERS:
-        t = threading.Thread(target=_one, args=(name, base), daemon=True)
-        threads.append(t)
-        t.start()
-    for t in threads:
-        t.join()
-
-    # 谁成功就用谁（保持候选表顺序，结果可预期）
-    ok_list = [r for r in results if not r[3]]
-    if ok_list:
-        # 按 VISION_PROVIDERS 的顺序挑第一个成功的
-        for name, base in VISION_PROVIDERS:
-            for b, n, models, err in ok_list:
-                if b == base:
-                    _log("探测成功：%s（%s）" % (n, b))
-                    return b, n, ""
-
-    # ---- 3) 全部失败 ----
-    errs = [(r[1], r[3]) for r in results if r[3]]
-    if errs and all("401" in e for _n, e in errs):
-        return "", "", ("所有候选服务商都返回 401：Key 无效，"
-                        "或这是一家不在候选表里的服务商")
-    if errs:
-        return "", "", errs[0][1]
-    return "", "", "无法识别这个 Key 属于哪家服务商"
-
 def _provider_name(base):
     """把地址映射成服务商名。
 
@@ -544,13 +484,6 @@ def filter_and_rank(models, for_chat=False):
     return [n for _t, _v, _s, n in out]
 
 
-# 未选中模型时优先自动挑这些厂商的（都是便宜/免费额度友好的）
-_AUTO_PICK_VENDORS = (
-    ("deepseek", ("deepseek",)),
-    ("gemini", ("gemini", "gemma")),
-)
-
-
 def pick_auto_models_any(models, log=None, max_n=2):
     """未选模型时，从候选里挑前几个来验证（不限厂商、不限 flash）。
 
@@ -566,42 +499,6 @@ def pick_auto_models_any(models, log=None, max_n=2):
     if log:
         for m, _s in picked:
             log("未选中模型，自动挑：%s" % m)
-    return picked
-
-
-def pick_auto_models(models, log=None, max_n=2):
-    """未选模型时，从候选里挑「每个厂商各一个 flash 模型」来验证。
-
-    规则（严格）：只挑名字带 flash 的。
-      - deepseek 系 → 第一个 flash；没有 flash 就跳过该厂商
-      - gemini 系   → 第一个 flash；没有 flash 就跳过该厂商
-    两个厂商都没有 flash 时返回空列表（调用方应提示用户手动选，
-    不要自动退回去测别的模型，免得白烧额度）。
-
-    返回 [(模型名, 来源标签), ...]。
-    """
-    cand = [m for m in (models or []) if m]
-    if not cand:
-        return []
-    picked = []
-    seen = set()
-    for label, keys in _AUTO_PICK_VENDORS:
-        vendor_flash = [m for m in cand
-                        if any(k in m.lower() for k in keys)
-                        and "flash" in m.lower()]
-        if not vendor_flash:
-            if log:
-                log("未选中模型：%s 系没有 flash 模型，跳过" % label)
-            continue
-        chosen = vendor_flash[0]
-        if chosen in seen:
-            continue
-        picked.append((chosen, "auto:%s" % label))
-        seen.add(chosen)
-        if log:
-            log("未选中模型，自动挑 %s 的 flash：%s" % (label, chosen))
-        if len(picked) >= max_n:
-            break
     return picked
 
 

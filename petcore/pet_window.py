@@ -196,7 +196,6 @@ class PetWindow(ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
         self._frame_fps = FRAME_ANIM_FPS_DEFAULT
         self._frame_loop = True
         self._frame_hold = True
-        self._cam_ref_cache = {}
         self._camera_fix = True      # 镜头推近补偿（素材带特写时按比例缩小）
 
     def _init_turn_state(self):
@@ -611,27 +610,6 @@ class PetWindow(ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
         except Exception:
             return 0, 0
 
-
-    def _camera_ref(self, action, frames):
-        """该动作的「脚底线基准」：首帧不透明内容的最下 y。
-
-        有些素材（如「开心跃动」）是镜头跟着跳，脚底在画面里上下移动 40+ px。
-        以首帧脚底为基准，后续帧按差值平移回去，宠物始终踩在同一条线上。
-        """
-        key = (action, self.cur_h)
-        cached = self._cam_ref_cache.get(key)
-        if cached is not None:
-            return cached
-        ref = None
-        try:
-            pm = frames[0] if frames else None
-            if pm is not None and not pm.isNull():
-                bottom, _top = self._frame_alpha_bounds(pm)
-                ref = float(bottom)
-        except Exception:
-            ref = None
-        self._cam_ref_cache[key] = ref
-        return ref
 
     def _start_frame_anim(self, action, start_index=0, transition=True):
         """开始播放某动作的帧序列（返回是否成功）。
