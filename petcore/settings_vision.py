@@ -5,6 +5,9 @@
 """
 
 
+from petcore import ui_style
+
+
 class VisionSettingsPage:
 
     def _build_vision_into(self, lay):
@@ -213,7 +216,7 @@ class VisionSettingsPage:
         # ── 保存到聊天记录（小标题，让这组复选框有归属）──
         _save_title = self._settings_runtime['QLabel']("保存到聊天记录")
         _save_title.setStyleSheet(
-            "color:#2f3542;font-size:11px;font-weight:bold;margin-top:6px;")
+            ui_style.fg_qss(bold=True, margin_top=6))
         try:
             self._advanced_section.body_add(_save_title)
         except Exception:
@@ -301,7 +304,7 @@ class VisionSettingsPage:
         self._vision_hint = self._settings_runtime['QLabel']("")
         self._vision_hint.setWordWrap(True)
         self._vision_hint.setStyleSheet(
-            "color:#8a8f9c;font-size:11px;margin-left:22px;")
+            ui_style.hint_qss(22))
         lay.addWidget(self._vision_hint)
         self._vision_fill_from_cfg()
         self._refresh_advanced_summary()
@@ -310,7 +313,7 @@ class VisionSettingsPage:
         _keywarn = self._settings_runtime['QLabel']("配置文件（config.json）含明文 Key，请勿分享该文件")
         _keywarn.setWordWrap(True)
         _keywarn.setStyleSheet(
-            "color:#8a8f9c;font-size:11px;margin-left:22px;")
+            ui_style.hint_qss(22))
         lay.addWidget(_keywarn)
 
         # 高级设置放最后：展开时只影响它自己下方的区域，
@@ -387,7 +390,7 @@ class VisionSettingsPage:
 
         self._vs_hint = RT['QLabel']("")
         self._vs_hint.setWordWrap(True)
-        self._vs_hint.setStyleSheet("color:#8a8f9c;font-size:11px;padding-left:22px;")
+        self._vs_hint.setStyleSheet(ui_style.hint_qss(22))
         lay.addWidget(self._vs_hint)
 
         self._vs_refresh(services, active_id)
@@ -1120,9 +1123,9 @@ class VisionSettingsPage:
     def _set_vision_status(self, text, kind="info"):
         """状态栏文字 + 颜色。kind: info(灰) / ok(绿) / err(红)"""
         colors = {
-            "info": "color:#8a8f9c;font-size:11px;margin-left:22px;",
-            "ok": "color:#1a7f37;font-size:11px;margin-left:22px;",
-            "err": "color:#c0392b;font-size:11px;margin-left:22px;",
+            "info": ui_style.hint_qss(22),
+            "ok": ui_style.ok_qss(22),
+            "err": ui_style.err_qss(22),
         }
         self._vision_hint.setText(text)
         self._vision_hint.setStyleSheet(colors.get(kind, colors["info"]))

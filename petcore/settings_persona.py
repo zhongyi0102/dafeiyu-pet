@@ -5,6 +5,9 @@
 """
 
 
+from petcore import ui_style
+
+
 class PersonaSettingsPage:
 
     def _init_persona_widgets(self):
@@ -20,21 +23,17 @@ class PersonaSettingsPage:
         R = self._settings_runtime
         self._persona_hint = R['QLabel']("", self)
         self._persona_hint.setWordWrap(True)
-        self._persona_hint.setStyleSheet(
-            "color:#d08a00;font-size:11px;margin-left:2px;")
+        self._persona_hint.setStyleSheet(ui_style.warn_qss(2))
         self._persona_hint.hide()
 
         self._persona_lines_status = R['QLabel']("", self)
         self._persona_lines_status.setWordWrap(True)
-        self._persona_lines_status.setStyleSheet(
-            "color:#8a8f9c;font-size:11px;")
+        self._persona_lines_status.setStyleSheet(ui_style.hint_qss())
         self._persona_lines_status.hide()
 
         self._persona_reasons = R['QLabel']("", self)
         self._persona_reasons.setWordWrap(True)
-        self._persona_reasons.setStyleSheet(
-            "color:#8a8f9c;font-size:11px;background:#f7f8fa;"
-            "border-radius:6px;padding:8px;")
+        self._persona_reasons.setStyleSheet(ui_style.box_qss(muted=True))
         self._persona_reasons.hide()
 
         # 动作按钮（弹窗里显示，写进设置页也能用）

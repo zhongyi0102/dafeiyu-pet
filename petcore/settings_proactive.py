@@ -237,9 +237,7 @@ class ProactiveSettingsPage:
         self._pro_test_out.setWordWrap(True)
         self._pro_test_out.setTextInteractionFlags(
             self._settings_runtime['Qt'].TextInteractionFlag.TextSelectableByMouse)
-        self._pro_test_out.setStyleSheet(
-            "color:#2f3542;font-size:11px;background:#f5f7fb;"
-            "border-radius:6px;padding:8px;")
+        self._pro_test_out.setStyleSheet(ui_style.box_qss(muted=False))
         self._pro_test_out.hide()
         _sec4.body_add(self._pro_test_out)
 
@@ -498,8 +496,8 @@ class ProactiveSettingsPage:
                              cooldown_left=cooldown, used_today=used,
                              daily_max=dmax)
             if not html:
-                html = ('<span style="color:#8a8f9c;font-size:11px;">'
-                        '暂无数据（她还没开始计时，或主动搭话未启用）</span>')
+                html = (('<span style="color:%s;font-size:11px;">' % ui_style.theme_colors()["sub"])
+                        + '暂无数据（她还没开始计时，或主动搭话未启用）</span>')
             self._pro_mood.setText(html)
         except Exception as ex:
             try:
@@ -630,7 +628,7 @@ class ProactiveSettingsPage:
         self._pro_drives_hint = self._settings_runtime['QLabel']("")
         self._pro_drives_hint.setWordWrap(True)
         self._pro_drives_hint.setStyleSheet(
-            "color:#8a8f9c;font-size:11px;margin-left:2px;")
+            ui_style.hint_qss(2))
         sec.body_add(self._pro_drives_hint)
 
         def _collect():
@@ -704,7 +702,7 @@ class ProactiveSettingsPage:
         self._pro_real_prob_hint = self._settings_runtime['QLabel']("")
         self._pro_real_prob_hint.setWordWrap(True)
         self._pro_real_prob_hint.setStyleSheet(
-            "color:#8a8f9c;font-size:11px;margin-left:2px;")
+            ui_style.hint_qss(2))
         sec.body_add(self._pro_real_prob_hint)
         self._pro_refresh_real_prob(s.value())
 
@@ -844,11 +842,7 @@ class ProactiveSettingsPage:
                 b.setFixedSize(28, 24)
                 b.setChecked(di in days)
                 b.setCursor(self._settings_runtime['Qt'].CursorShape.PointingHandCursor)
-                b.setStyleSheet(
-                    "QPushButton{border:1px solid #dfe3ec;border-radius:4px;"
-                    "font-size:11px;background:#ffffff;color:#5a6070;padding:0;}"
-                    "QPushButton:checked{background:#5686fe;color:#ffffff;"
-                    "border:1px solid #5686fe;}")
+                b.setStyleSheet(ui_style.day_pill_qss())
                 b.toggled.connect(
                     lambda on, i=idx, d=di: self._pro_toggle_day(i, d, on))
                 day_buttons.append(b)
@@ -968,7 +962,7 @@ class ProactiveSettingsPage:
     def _pro_save_error(self, message="保存失败，原主动搭话设置仍生效；文本输入已保留，请重试。"):
         self._setting_feedback(False, message)
         self._pro_status.setText(message)
-        self._pro_status.setStyleSheet("color:#c0392b;font-size:11px;")
+        self._pro_status.setStyleSheet(ui_style.err_qss())
         self._pro_status.setWordWrap(True)
 
     def _pro_sync_values(self):

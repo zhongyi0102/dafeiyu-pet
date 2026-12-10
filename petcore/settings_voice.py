@@ -2,6 +2,7 @@
 """设置窗口 —— 语音页（从 settings_services.py 拆出）。"""
 
 import os
+from petcore import ui_style
 from petcore.timeouts import PROBE_HTTP_SHORT
 
 
@@ -545,7 +546,7 @@ class VoiceSettingsPage:
         self._voice_status = self._settings_runtime['QLabel']("")
         self._voice_status.setWordWrap(True)
         self._voice_status.setStyleSheet(
-            "color:#8a8f9c;font-size:11px;margin-left:22px;")
+            ui_style.hint_qss(22))
         lay.addWidget(self._voice_status)
         self._refresh_voice_status()
 

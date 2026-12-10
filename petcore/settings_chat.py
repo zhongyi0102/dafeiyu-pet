@@ -46,15 +46,15 @@ class ChatSettingsPage:
                 if not parts:
                     self._balance_result.setText("未配置")
                     self._balance_result.setStyleSheet(
-                        "color:#8a8f9c;font-size:11px;")
+                        ui_style.hint_qss())
                 elif ok_count == 0:
                     self._balance_result.setText("查询失败")
                     self._balance_result.setStyleSheet(
-                        "color:#d93025;font-size:11px;")
+                        ui_style.err_qss())
                 else:
                     self._balance_result.setText(" · ".join(parts))
                     self._balance_result.setStyleSheet(
-                        "color:#2f3542;font-size:11px;")
+                        ui_style.fg_qss())
             except Exception:
                 pass
 
@@ -198,7 +198,7 @@ class ChatSettingsPage:
         self._chat_status = self._settings_runtime['QLabel']("")
         self._chat_status.setWordWrap(True)
         self._chat_status.setStyleSheet(
-            "color:#8a8f9c;font-size:11px;margin-left:22px;")
+            ui_style.hint_qss(22))
         _body.addWidget(self._chat_status)
 
         # 缓存提示
