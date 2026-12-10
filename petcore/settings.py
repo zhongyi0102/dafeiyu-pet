@@ -948,6 +948,10 @@ class SettingsWindow(CoreSettingsPages, PartnerSettingsPage, ChatSettingsPage, V
         self.show()
         self.raise_()
         self.activateWindow()
+        dbg_sec = getattr(self, "_debug_section", None)
+        dbg_tm = getattr(self, "_debug_timer", None)
+        if dbg_sec is not None and dbg_tm is not None and dbg_sec.is_expanded() and not dbg_tm.isActive():
+            dbg_tm.start()
 
     # ---------- 生命周期：识别状态必须复位 ----------
     def hideEvent(self, e):
@@ -966,6 +970,9 @@ class SettingsWindow(CoreSettingsPages, PartnerSettingsPage, ChatSettingsPage, V
         except Exception as ex:
             log("[设置] hideEvent 复位聊天识别失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
+        dbg_tm = getattr(self, "_debug_timer", None)
+        if dbg_tm is not None and dbg_tm.isActive():
+            dbg_tm.stop()
         self._remember_geometry()
         super().hideEvent(e)
 

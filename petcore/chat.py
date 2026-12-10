@@ -186,7 +186,6 @@ class ChatWindow(ChatUiMixin, ChatMemoryDomain, ChatSessionDomain, ChatRequestDo
         self._voice_health_timer = QTimer(self)
         self._voice_health_timer.setInterval(15000)
         self._voice_health_timer.timeout.connect(self._probe_voice_service_async)
-        self._voice_health_timer.start()
 
     def _after_build(self):
         """构造收尾：恢复几何、加载历史、刷新各区块、订阅主题变化。"""
@@ -1015,13 +1014,22 @@ class ChatWindow(ChatUiMixin, ChatMemoryDomain, ChatSessionDomain, ChatRequestDo
         self.show()
         self.raise_()
         self.activateWindow()
+        if hasattr(self, "_voice_health_timer") and not self._voice_health_timer.isActive():
+            self._voice_health_timer.start()
         self.input.setFocus()
         self._refresh_combo()
         self._update_empty_state()
         QTimer.singleShot(50, self._scroll_bottom)
 
+    def hideEvent(self, e):
+        if hasattr(self, "_voice_health_timer") and self._voice_health_timer.isActive():
+            self._voice_health_timer.stop()
+        super().hideEvent(e)
+
     def closeEvent(self, e):
-        # 关闭只是隐藏，内容和历史都保留
+        # 关闭只是隐藏，内容和历史都保留；隐藏期间暂停语音健康轮询避免后台空转
+        if hasattr(self, "_voice_health_timer") and self._voice_health_timer.isActive():
+            self._voice_health_timer.stop()
         self._save_geometry()
         self._sync_session(touch=False)
         self._write_sessions()
