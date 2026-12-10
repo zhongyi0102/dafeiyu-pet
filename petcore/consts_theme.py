@@ -225,11 +225,19 @@ CHAT_THEME_DARK = {
     "focus_bg": "#2f3446",
 }
 
-_CHAT_THEME = CHAT_THEME_LIGHT
+THEME_MODE_CHOICES = (
+    ("跟随系统", "auto"),
+    ("浅色模式", "light"),
+    ("深色模式", "dark"),
+)
+
+_THEME_MODE = "auto"
+# 使用共享可变字典作为全应用唯一事实来源：原地 update() 后所有模块的引用自动同步
+_CHAT_THEME = dict(CHAT_THEME_LIGHT)
 
 
-def chat_detect_theme():
-    """按系统调色板判断深浅色（尽量跟随系统）"""
+def _detect_system_theme():
+    """按系统调色板判断深浅色。"""
     try:
         app = QApplication.instance()
         if app is not None:
@@ -239,6 +247,27 @@ def chat_detect_theme():
     except Exception:
         pass
     return CHAT_THEME_LIGHT
+
+
+def apply_theme_mode(mode=None):
+    """切换并原地刷新全局 _CHAT_THEME（auto / light / dark），返回当前主题字典。"""
+    global _THEME_MODE
+    if mode in ("auto", "light", "dark"):
+        _THEME_MODE = mode
+    if _THEME_MODE == "dark":
+        target = CHAT_THEME_DARK
+    elif _THEME_MODE == "light":
+        target = CHAT_THEME_LIGHT
+    else:
+        target = _detect_system_theme()
+    _CHAT_THEME.clear()
+    _CHAT_THEME.update(target)
+    return _CHAT_THEME
+
+
+def chat_detect_theme():
+    """返回当前生效主题（优先尊重用户手动选择的 light/dark，auto 时跟随系统）。"""
+    return apply_theme_mode(_THEME_MODE)
 
 
 # chat_qss 已抽到 petcore/qss_chat.py（纯 QSS 字符串，与配置无关）。

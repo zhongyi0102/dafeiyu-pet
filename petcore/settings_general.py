@@ -15,6 +15,7 @@ class GeneralSettingsPage:
         """通用页：生日、城市、开机自启、检查更新与系统自检。"""
         self._title(lay, "通用", "生日、城市、开机自启与版本更新。")
         c_profile = self._card(lay, "个人偏好")
+        self._build_general_theme(c_profile)
         self._build_general_birthday(c_profile)
         self._build_general_city(c_profile)
         c_sys = self._card(lay, "启动与更新")
@@ -24,6 +25,15 @@ class GeneralSettingsPage:
         self._build_general_health(c_health)
         lay.addStretch(1)
         self._refresh_general_values()
+
+    def _build_general_theme(self, lay):
+        """⓪ 外观主题：跟随系统 / 浅色模式 / 深色模式，实时生效。"""
+        choices = self._settings_runtime['THEME_MODE_CHOICES']
+        cur = str(self.app.cfg.get("ui_theme", "auto") or "auto")
+        self._ui_theme_box = self._combo_row(
+            lay, "外观主题", list(choices), cur,
+            self._on_ui_theme_changed,
+            desc="切换设置与聊天窗口的浅色/深色外观，立即生效")
 
     def _build_general_birthday(self, lay):
         """① 生日：左标题+状态，右设置按钮 + 可展开内联编辑区。"""

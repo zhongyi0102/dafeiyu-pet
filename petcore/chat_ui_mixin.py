@@ -376,9 +376,12 @@ class ChatUiMixin:
 
     # ---------- 主题 / 头像 / 空状态 ----------
     def _apply_theme(self):
-        global _CHAT_THEME
-        _CHAT_THEME = chat_detect_theme()
-        t = _CHAT_THEME
+        mode = "auto"
+        try:
+            mode = self.app.cfg.get("ui_theme", "auto")
+        except Exception:
+            pass
+        t = apply_theme_mode(mode)
         try:
             self.setStyleSheet(chat_qss(t))
         except Exception:

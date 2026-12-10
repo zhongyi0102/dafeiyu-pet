@@ -108,6 +108,8 @@ class SettingsWindow(CoreSettingsPages, PartnerSettingsPage, ChatSettingsPage, V
         # 恢复上次的位置/尺寸（多屏安全，不合法则居中 860x640）
         restore_window_geometry(app.cfg, "win_settings", self, 860, 640,
                                 min_w=760, min_h=560)
+        # 先同步当前主题模式（确保未开聊天窗口时也能正确跟随系统或用户偏好）
+        apply_theme_mode(app.cfg.get("ui_theme", "auto"))
         # P2-1：应用全局基础控件 QSS（theme_qss）+ 窗口专属规则。
         # theme_qss 不含 objectName 选择器，不会覆盖下面的 #DialogInfoBtn。
         self._apply_window_qss()
@@ -157,7 +159,28 @@ class SettingsWindow(CoreSettingsPages, PartnerSettingsPage, ChatSettingsPage, V
             base = theme_qss(t) if callable(globals().get("theme_qss")) else ""
         except Exception:
             base = ""
-        self.setStyleSheet((base or "") + "\n" + settings_qss(t))
+        self.setStyleSheet((base or "") + "\n" + settings_qss(t) + "\n" + form_sizing_qss())
+
+    def _on_ui_theme_changed(self, mode):
+        """切换外观主题（跟随系统 / 浅色 / 深色）并跨窗口实时热刷新。"""
+        mode = mode if mode in ("auto", "light", "dark") else "auto"
+        if not self._save_settings({"ui_theme": mode}):
+            return False
+        apply_theme_mode(mode)
+        self._apply_window_qss()
+        if hasattr(self, "_nav_panel"):
+            self._nav_panel.refresh_icons()
+        for sec in self.findChildren(CollapsibleSection):
+            sec._apply_header_qss()
+        for sw in self.findChildren(ToggleSwitch):
+            sw.update()
+        cw = getattr(self.app, "chat_window", None)
+        if cw is not None and hasattr(cw, "_apply_theme"):
+            try:
+                cw._apply_theme()
+            except Exception:
+                pass
+        return True
 
     def _remember_geometry(self):
         """记住窗口位置/尺寸（closeEvent / hideEvent 共用）。"""

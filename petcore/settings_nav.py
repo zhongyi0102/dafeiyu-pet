@@ -185,3 +185,11 @@ class SettingsNavPanel(QFrame):
             self.search_edit.clear()
             return True
         return False
+
+    def refresh_icons(self):
+        """主题切换时同步刷新全部侧边栏矢量图标配色。"""
+        t = _CHAT_THEME or {}
+        norm_c = t.get("sub", "#6c7486")
+        act_c = t.get("accent", "#5686fe")
+        for key, btn in self._buttons.items():
+            btn.setIcon(make_nav_icon(key, norm_c, act_c, px=15))

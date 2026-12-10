@@ -87,14 +87,15 @@ def _migrate_scalars(ctx):
         else:
             issues.append(key)
 
-    # animation_mode: auto/on/off
-    am = raw.get("animation_mode")
-    if am in ("auto", "on", "off"):
-        cfg["animation_mode"] = am
-    else:
-        if am is not None:
-            issues.append("animation_mode")
-        ctx.changed = True   # 缺省时补写进配置，方便用户直接改
+    for key, valid in (("ui_theme", ("auto", "light", "dark")),
+                       ("animation_mode", ("auto", "on", "off"))):
+        val = raw.get(key)
+        if val in valid:
+            cfg[key] = val
+        else:
+            if val is not None:
+                issues.append(key)
+            ctx.changed = True   # 缺省时补写进配置，方便用户直接改
 
     # animation_weights: idle/turn/move 三个非负数
     aw = raw.get("animation_weights")

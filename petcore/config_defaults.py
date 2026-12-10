@@ -114,6 +114,7 @@ def default_config():
         "autostart": False,
         "pet_perch_enabled": False,
         "pet_outfit": "default",
+        "ui_theme": "auto",
         "ds_api_key": "",
         "chat_base": "",          # 聊天接口地址（空则用 DS_BASE_URL）
         "chat_model": "",         # 聊天模型（空则用 DS_MODEL）
