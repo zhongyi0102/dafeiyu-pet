@@ -58,7 +58,7 @@ BUDGET_FUNC = 100
 
 # 文件行数预算。现有 15 个文件超 1000 行，逐批拆分中；
 # 先按当前实测设预算，拆分后应同步下调。
-BUDGET_FILE = 1900
+BUDGET_FILE = 1500
 
 # ---- 豁免清单（写明原因，不许默默放行）----
 # 单函数豁免：行数来自「数据量」而非「职责混杂」。
@@ -220,6 +220,9 @@ SYMBOL_AUDIT_MODULES = (
     "petcore.settings", "petcore.settings_widgets", "petcore.settings_core_pages",
     "petcore.settings_reminder", "petcore.settings_ocr_island", "petcore.settings_voice",
     "petcore.island", "petcore.island_todo_table", "petcore.island_controller",
+    "petcore.settings_vision", "petcore.settings_vision_test",
+    "petcore.todo_manager", "petcore.todo_form",
+    "petcore.app_reminders", "petcore.app_reminder_delivery",
 )
 # 允许的防御性 globals() / 条件探测符号
 _SYMBOL_AUDIT_ALLOW = frozenset(("theme_qss",))
