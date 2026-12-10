@@ -125,6 +125,50 @@ def test_window_perch_geometry():
     assert cfg.get("pet_outfit") == "maid"
 
 
+def test_perch_does_not_override_other_actions():
+    """验证趴在窗口上后，_tick_perch 只锚定位置，不会打断/覆盖正在播放的其他动作或动画链。"""
+    from petcore.pet_interactions import PetInteractionMixin
+
+    class _DummyScreen:
+        def availableGeometry(self):
+            class _G:
+                def left(self): return 0
+                def top(self): return 0
+                def right(self): return 1920
+                def bottom(self): return 1040
+            return _G()
+
+    class _DummyPet(PetInteractionMixin):
+        def __init__(self):
+            self._perch_active = True
+            self.dragging = False
+            self.action = None
+            self.chain_action = "drink_milktea"
+            self._combo = None
+            self.target = None
+            self._x, self._y = 1156, 14
+            self.played = []
+            self.app = type("A", (), {"cfg": {"pet_perch_enabled": True}})()
+
+        def isVisible(self): return True
+        def _foreground_win_rect(self): return (300, 320, 1400, 900)
+        def screen(self): return _DummyScreen()
+        def width(self): return 200
+        def height(self): return 320
+        def _bubble_area_h(self): return 100
+        def x(self): return self._x
+        def y(self): return self._y
+        def move(self, x, y): self._x, self._y = x, y
+        def _body_state(self): pass
+        def _pick_slot_anim(self, slot, fallback): return "perch_sit", []
+        def _play_temp(self, act, total=10.0): self.played.append((act, total))
+
+    pet = _DummyPet()
+    pet._tick_perch()
+    assert pet.played == [], f"趴窗不应强行打断其他动作，却播放了: {pet.played}"
+    assert pet.chain_action == "drink_milktea"
+
+
 def test_builtin_custom_actions_loaded():
     """验证刚安装的扒边探头与窗边晃腿 3 套动作已正确加载进运行时 ACTIONS。"""
     from petcore import consts as C, custom_actions as CA

@@ -757,6 +757,10 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
 
     def _tick_move(self):
         """⑤ 跟随 / 散步移动 + 速度平滑。"""
+        # 趴在窗口上时位置由 _tick_perch 锚定，不与自主散步/跟随抢坐标，但保留所有其他动作正常播放
+        if self.perch_enabled() and getattr(self, "_perch_active", False):
+            self.target = None
+            return
         if self.mode == "follow":
             cursor = self.cursor().pos()
             screen = QApplication.screenAt(cursor) or self.screen() or QApplication.primaryScreen()

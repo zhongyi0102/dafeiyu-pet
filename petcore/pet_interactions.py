@@ -274,11 +274,13 @@ class PetInteractionMixin:
             self.target = None
             self.move(nx, ny)
             self._body_state()
-        if not self._perch_active or (not self.action and self.chain_action != "perch_sit"):
+        if not self._perch_active:
             self._perch_active = True
-            act, _cl = self._pick_slot_anim("perch", ("perch_sit", "idle_squat"))
-            if act:
-                self._play_temp(act, total=10.0)
+            # 仅在刚进入趴窗且当前无其他动作/连招时，播一次默认趴窗姿态，不抢占其他动作
+            if not getattr(self, "action", None) and getattr(self, "_combo", None) is None:
+                act, _cl = self._pick_slot_anim("perch", ("perch_sit", "idle_squat"))
+                if act:
+                    self._play_temp(act, total=10.0)
 
     # ---- 分部位槽位与拖文件 ----
     def _pick_slot_anim(self, slot, fallback):
