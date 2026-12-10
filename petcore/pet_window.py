@@ -1085,6 +1085,8 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
                 # 位置记忆：松手后 2 秒写盘（甩抛的落点会在物理 tick 里更新，
                 # 防抖期间再动会重置计时，最终记的是稳定后的位置）
                 self._schedule_pos_save()
+                if hasattr(self, "_on_perch_manual_drag_end"):
+                    self._on_perch_manual_drag_end()
             elif self._stroke is not None and self._stroke.get("active"):
                 # 抚摸结束
                 self._stroke = None

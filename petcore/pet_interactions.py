@@ -67,6 +67,7 @@ class PetInteractionMixin:
         """初始化趴活动窗口低频定时器与情绪粒子系统（桌宠始终完整留在屏内）。"""
         from petcore.pet_particles import EmotionParticleSystem
         self._perch_active = False
+        self._perch_manual_hold_rect = None
         self._particles = EmotionParticleSystem()
         self._ambient_particle_cd = 0.0
         self._perch_timer = QTimer(self)
@@ -169,6 +170,7 @@ class PetInteractionMixin:
         except Exception:
             pass
         if on:
+            self._perch_manual_hold_rect = None
             if os.environ.get("DFY_TEST_MODE") != "1":
                 self._perch_timer.start()
             self._perch_active = True
@@ -180,7 +182,15 @@ class PetInteractionMixin:
         else:
             self._perch_timer.stop()
             self._perch_active = False
+            self._perch_manual_hold_rect = None
             self.say("那我先下来自由活动啦。")
+
+    def _on_perch_manual_drag_end(self):
+        """用户在趴窗模式下手动拖动松手：暂不硬拉回原位，直到切换或移动前台窗口。"""
+        if not self.perch_enabled():
+            return
+        self._perch_manual_hold_rect = self._foreground_win_rect() or ()
+        self._perch_active = False
 
     # ---- 专用素材贴边探头（不裁切窗口位置，仅切换专用扒边动画） ----
     def _maybe_play_edge_peek_anim(self):
@@ -248,10 +258,19 @@ class PetInteractionMixin:
     def _tick_perch(self):
         if not self.perch_enabled() or getattr(self, "dragging", False) or not self.isVisible():
             return
+        # 甩抛物理运动期间绝不抢坐标，避免与重力/反弹拉扯抽搐
+        body = getattr(self, "body", None)
+        if body is not None and getattr(body, "active", False):
+            return
         wrect = self._foreground_win_rect()
         if not wrect:
             self._perch_active = False
             return
+        hold = getattr(self, "_perch_manual_hold_rect", None)
+        if hold is not None:
+            if len(hold) == 4 and all(abs(wrect[i] - hold[i]) <= 8 for i in range(4)):
+                return
+            self._perch_manual_hold_rect = None
         geo = (self.screen() or QApplication.primaryScreen()).availableGeometry()
         bh = int(self._bubble_area_h()) if hasattr(self, "_bubble_area_h") else 0
         target = compute_perch_target(

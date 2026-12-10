@@ -168,6 +168,22 @@ def test_perch_does_not_override_other_actions():
     assert pet.played == [], f"趴窗不应强行打断其他动作，却播放了: {pet.played}"
     assert pet.chain_action == "drink_milktea"
 
+    # 甩抛物理活跃时，_tick_perch 不应抢坐标
+    pet._x, pet._y = 500, 500
+    pet.body = type("B", (), {"active": True})()
+    pet._tick_perch()
+    assert (pet._x, pet._y) == (500, 500)
+    pet.body.active = False
+
+    # 手动拖动松手后，当前窗口未切换/未移动时不硬拉回原位；切到新窗口后自动恢复趴窗
+    pet._on_perch_manual_drag_end()
+    pet._x, pet._y = 600, 600
+    pet._tick_perch()
+    assert (pet._x, pet._y) == (600, 600), "手动移动后不应立刻弹回原位"
+    pet._foreground_win_rect = lambda: (100, 320, 1200, 900)
+    pet._tick_perch()
+    assert (pet._x, pet._y) != (600, 600), "切换/移动窗口后应恢复自动趴窗"
+
 
 def test_builtin_custom_actions_loaded():
     """验证刚安装的扒边探头与窗边晃腿 3 套动作已正确加载进运行时 ACTIONS。"""
