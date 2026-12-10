@@ -10,16 +10,8 @@ import time
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
-# 趴在窗口上时的丰富陪伴动作池（按本机实际有帧素材自动过滤，去重轮换）
-_PERCH_TOP_POOL = (
-    "perch_sit", "idle_lie", "drink_milktea", "listen_headphones",
-    "play_handheld", "idle_look", "idle_hum", "idle_tail",
-    "idle_bubble", "idle_snack", "idle_code", "idle_squat", "idle_swing",
-)
-_PERCH_SIDE_EXTRAS = (
-    "perch_sit", "drink_milktea", "listen_headphones",
-    "idle_look", "idle_tail", "idle_hum", "idle_snack",
-)
+# 趴窗动作池中需排除的系统内部/非陪伴动作前缀
+_PERCH_EXCLUDE_PREFIXES = ("fx_", "bal_", "work_", "drag")
 
 
 def compute_perch_pose(
@@ -98,6 +90,7 @@ class PetInteractionMixin:
         self._perch_target = None
         self._perch_side = None
         self._perch_last_action = None
+        self._perch_recent = []
         self._perch_next_switch_at = 0.0
         self._perch_fx = None
         self._perch_fy = None
@@ -341,41 +334,55 @@ class PetInteractionMixin:
             act = self._pick_perch_action(side, prefer_peek=(just_entered or side_changed))
             if act:
                 self._perch_last_action = act
+                recent = list(getattr(self, "_perch_recent", []))
+                recent.append(act)
+                self._perch_recent = recent[-6:]
                 dur = random.uniform(8.0, 12.0)
                 self._play_temp(act, total=dur)
-            self._perch_next_switch_at = now + random.uniform(18.0, 32.0)
+            self._perch_next_switch_at = now + random.uniform(16.0, 28.0)
         elif next_at <= 0:
-            self._perch_next_switch_at = now + random.uniform(18.0, 32.0)
+            self._perch_next_switch_at = now + random.uniform(16.0, 28.0)
 
     def _pick_perch_action(self, side: str, prefer_peek: bool = False) -> str:
-        """按趴窗方位与本机帧素材池挑选不单调的窗边陪伴动作（去重轮换）。"""
+        """动态汇集全部可用非位移/非系统动作（含新增自定义动作），按方位防穿帮并去重轮换。"""
         has_frames = getattr(self, "_frame_list", None)
         avail_fn = (lambda a: bool(has_frames(a))) if callable(has_frames) else (lambda _a: False)
 
-        # 贴在窗口左侧/右侧外面时，优先用对应的扒窗探头专属动作
+        # 贴在窗口左侧/右侧外面时，刚切换方位优先播对应方向的扒窗探头
         peek_act = "edge_peek_right" if side == "left" else ("edge_peek_left" if side == "right" else "")
         if peek_act and prefer_peek and avail_fn(peek_act):
             return peek_act
 
-        base_pool = list(_PERCH_SIDE_EXTRAS) if side in ("left", "right") else list(_PERCH_TOP_POOL)
-        if peek_act:
-            base_pool.insert(0, peek_act)
-        # 合并自定义 perch 槽位动作
+        # 按方位过滤会穿帮的反向扒边动作
+        wrong_peeks = {"edge_peek_left", "edge_peek_right"} - ({peek_act} if peek_act else set())
+
+        pool = []
         try:
-            from petcore import custom_actions as _CA
-            for a in _CA.slot_actions("perch", ("perch_sit",)):
-                if a not in base_pool:
-                    base_pool.append(a)
+            from petcore import consts as _C
+            for name, spec in (_C.ACTIONS or {}).items():
+                if name in wrong_peeks or name.startswith(_PERCH_EXCLUDE_PREFIXES):
+                    continue
+                if isinstance(spec, dict) and spec.get("moves"):
+                    continue
+                pool.append(name)
         except Exception:
             pass
+        if not pool:
+            pool = ["perch_sit", "idle_lie", "drink_milktea"]
 
-        avail = [a for a in base_pool if avail_fn(a)]
+        avail = [a for a in pool if avail_fn(a)]
         if not avail:
             act, _cl = self._pick_slot_anim("perch", ("perch_sit", "idle_squat"))
             return act
+
+        recent = set(getattr(self, "_perch_recent", []) or [])
         last = getattr(self, "_perch_last_action", None)
-        non_repeat = [a for a in avail if a != last]
-        return random.choice(non_repeat or avail)
+        if last:
+            recent.add(last)
+        fresh = [a for a in avail if a not in recent]
+        if not fresh:
+            fresh = [a for a in avail if a != last] or avail
+        return random.choice(fresh)
 
     def _step_perch_motion(self, dt: float):
         """在主渲染循环中以 60 FPS 指数缓动平滑追随 _perch_target，消除 350ms 跳帧卡顿。"""
