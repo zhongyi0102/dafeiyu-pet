@@ -2,6 +2,7 @@
 """桌宠扩展交互 Mixin：自定义动作槽位选择、分部位触摸、拖文件喂她、贴边探头与趴窗口。"""
 import ctypes
 import logging
+import math
 import os
 import random
 
@@ -68,10 +69,13 @@ class PetInteractionMixin:
         from petcore.pet_particles import EmotionParticleSystem
         self._perch_active = False
         self._perch_manual_hold_rect = None
+        self._perch_target = None
+        self._perch_fx = None
+        self._perch_fy = None
         self._particles = EmotionParticleSystem()
         self._ambient_particle_cd = 0.0
         self._perch_timer = QTimer(self)
-        self._perch_timer.setInterval(350)
+        self._perch_timer.setInterval(200)
         self._perch_timer.timeout.connect(self._tick_perch)
         if self.perch_enabled() and os.environ.get("DFY_TEST_MODE") != "1":
             self._perch_active = True
@@ -183,6 +187,9 @@ class PetInteractionMixin:
             self._perch_timer.stop()
             self._perch_active = False
             self._perch_manual_hold_rect = None
+            self._perch_target = None
+            self._perch_fx = None
+            self._perch_fy = None
             self.say("那我先下来自由活动啦。")
 
     def _on_perch_manual_drag_end(self):
@@ -191,6 +198,9 @@ class PetInteractionMixin:
             return
         self._perch_manual_hold_rect = self._foreground_win_rect() or ()
         self._perch_active = False
+        self._perch_target = None
+        self._perch_fx = None
+        self._perch_fy = None
 
     # ---- 专用素材贴边探头（不裁切窗口位置，仅切换专用扒边动画） ----
     def _maybe_play_edge_peek_anim(self):
@@ -280,19 +290,10 @@ class PetInteractionMixin:
         )
         if target is None:
             self._perch_active = False
+            self._perch_target = None
             return
-        tx, ty = target
-        cx, cy = self.x(), self.y()
-        if abs(tx - cx) > 3 or abs(ty - cy) > 3:
-            nx = int(cx + (tx - cx) * 0.55)
-            ny = int(cy + (ty - cy) * 0.55)
-            if abs(tx - nx) <= 3:
-                nx = tx
-            if abs(ty - ny) <= 3:
-                ny = ty
-            self.target = None
-            self.move(nx, ny)
-            self._body_state()
+        self._perch_target = target
+        self._step_perch_motion(0.032)
         if not self._perch_active:
             self._perch_active = True
             # 仅在刚进入趴窗且当前无其他动作/连招时，播一次默认趴窗姿态，不抢占其他动作
@@ -300,6 +301,39 @@ class PetInteractionMixin:
                 act, _cl = self._pick_slot_anim("perch", ("perch_sit", "idle_squat"))
                 if act:
                     self._play_temp(act, total=10.0)
+
+    def _step_perch_motion(self, dt: float):
+        """在主渲染循环中以 60 FPS 指数缓动平滑追随 _perch_target，消除 350ms 跳帧卡顿。"""
+        target = getattr(self, "_perch_target", None)
+        if target is None or not self.perch_enabled() or getattr(self, "dragging", False):
+            return
+        body = getattr(self, "body", None)
+        if body is not None and getattr(body, "active", False):
+            return
+        tx, ty = float(target[0]), float(target[1])
+        cx, cy = float(self.x()), float(self.y())
+        fx = getattr(self, "_perch_fx", None)
+        fy = getattr(self, "_perch_fy", None)
+        if fx is None or fy is None or abs(fx - cx) > 3.0 or abs(fy - cy) > 3.0:
+            fx, fy = cx, cy
+        dx, dy = tx - fx, ty - fy
+        dist = math.hypot(dx, dy)
+        if dist <= 1.0:
+            self._perch_fx, self._perch_fy = tx, ty
+            if int(round(tx)) != self.x() or int(round(ty)) != self.y():
+                self.target = None
+                self.move(int(round(tx)), int(round(ty)))
+                self._body_state()
+            return
+        alpha = 1.0 - math.exp(-11.0 * max(0.008, min(0.08, float(dt))))
+        fx += dx * alpha
+        fy += dy * alpha
+        self._perch_fx, self._perch_fy = fx, fy
+        nx, ny = int(round(fx)), int(round(fy))
+        if nx != self.x() or ny != self.y():
+            self.target = None
+            self.move(nx, ny)
+            self._body_state()
 
     # ---- 分部位槽位与拖文件 ----
     def _pick_slot_anim(self, slot, fallback):

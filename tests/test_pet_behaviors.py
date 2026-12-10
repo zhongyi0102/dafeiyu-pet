@@ -183,6 +183,10 @@ def test_perch_does_not_override_other_actions():
     pet._foreground_win_rect = lambda: (100, 320, 1200, 900)
     pet._tick_perch()
     assert (pet._x, pet._y) != (600, 600), "切换/移动窗口后应恢复自动趴窗"
+    # 连续多帧 60fps 步进应平滑收敛到最终目标点
+    for _ in range(45):
+        pet._step_perch_motion(1.0 / 60.0)
+    assert abs(pet._x - pet._perch_target[0]) <= 1 and abs(pet._y - pet._perch_target[1]) <= 1
 
 
 def test_combo_cooldown_and_sleep_guard():
