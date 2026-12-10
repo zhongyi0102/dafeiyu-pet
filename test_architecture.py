@@ -213,6 +213,79 @@ def check_file_budget():
     return bad
 
 
+# 需做真实运行态符号审计的拆分/通配导入模块（防止 import * 掩盖漏导入）
+SYMBOL_AUDIT_MODULES = (
+    "petcore.chat", "petcore.chat_dialogs", "petcore.chat_widgets", "petcore.chat_ui_mixin",
+    "petcore.pet_window", "petcore.pet_render_mixin", "petcore.pet_remind_bubble",
+    "petcore.settings", "petcore.settings_widgets", "petcore.settings_core_pages",
+    "petcore.settings_reminder", "petcore.settings_ocr_island", "petcore.settings_voice",
+    "petcore.island", "petcore.island_todo_table", "petcore.island_controller",
+)
+# 允许的防御性 globals() / 条件探测符号
+_SYMBOL_AUDIT_ALLOW = frozenset(("theme_qss",))
+
+
+def _collect_fn_locals(node):
+    locs = set()
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
+            locs.add(a.arg)
+        if node.args.vararg:
+            locs.add(node.args.vararg.arg)
+        if node.args.kwarg:
+            locs.add(node.args.kwarg.arg)
+    for ch in ast.walk(node):
+        if ch is not node and isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            locs.add(ch.name)
+        elif isinstance(ch, ast.Name) and isinstance(ch.ctx, ast.Store):
+            locs.add(ch.id)
+        elif isinstance(ch, ast.ExceptHandler) and ch.name:
+            locs.add(ch.name)
+        elif isinstance(ch, ast.alias):
+            locs.add(ch.asname or ch.name.split(".")[0])
+        elif isinstance(ch, ast.comprehension):
+            for t in ast.walk(ch.target):
+                if isinstance(t, ast.Name):
+                    locs.add(t.id)
+    return locs
+
+
+def check_runtime_symbols():
+    """红线 4：核心/拆分模块真实运行态无漏导入符号（弥补 import * 下 ruff F821 盲区）。"""
+    import builtins
+    import importlib
+
+    bad = []
+    base_names = set(dir(builtins)) | _SYMBOL_AUDIT_ALLOW
+    for mname in SYMBOL_AUDIT_MODULES:
+        try:
+            mod = importlib.import_module(mname)
+        except Exception as ex:
+            bad.append("%s 导入失败: %s" % (mname, ex))
+            continue
+        tree = _parse_or_none(open(mod.__file__, encoding="utf-8").read())
+        if tree is None:
+            continue
+        scopes = [base_names | set(vars(mod).keys())]
+        missing = []
+
+        class _V(ast.NodeVisitor):
+            def visit_FunctionDef(self, n):
+                scopes.append(_collect_fn_locals(n))
+                self.generic_visit(n)
+                scopes.pop()
+            visit_AsyncFunctionDef = visit_FunctionDef
+            visit_Lambda = visit_FunctionDef
+            def visit_Name(self, n):
+                if isinstance(n.ctx, ast.Load) and not any(n.id in s for s in scopes):
+                    missing.append((n.lineno, n.id))
+
+        _V().visit(tree)
+        for ln, nm in missing:
+            bad.append("%s:%d 未定义符号 %s" % (mname, ln, nm))
+    return bad
+
+
 def check_exempt_entries_valid():
     """豁免清单本身要有效：条目指向的函数/文件必须还存在。
 
@@ -239,6 +312,7 @@ def main():
         ("红线1 纯逻辑层不依赖 Qt", check_no_qt_in_pure_logic),
         ("红线2 单函数行数预算", check_func_budget),
         ("红线3 文件行数预算", check_file_budget),
+        ("红线4 拆分模块运行态符号完整", check_runtime_symbols),
         ("附加 豁免清单有效性", check_exempt_entries_valid),
     ]
     failed = 0

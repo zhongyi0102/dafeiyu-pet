@@ -258,24 +258,35 @@ class ActionScheduler:
             self._action_history = self._action_history[-20:]
 
     def _pick_combo(self):
-        """按 tier 概率挑一个连招（large 动作整体播放）。"""
+        """按 tier 概率挑一个连招（large 动作整体播放，带冷却、去重与睡觉态保护）。"""
         if not self._pet_runtime['COMBOS']:
+            return None
+        if getattr(self, "_idle_stage", "normal") == "sleep":
             return None
         now = self._now_s()
         peer_actions, peer_combos = self._visible_peer_actions()
+        last_combo = getattr(self, "_last_combo", None)
         avail = []
         for name, spec in self._pet_runtime['COMBOS'].items():
             if name in peer_combos or peer_actions.intersection(spec.get("steps") or []):
                 continue
             tier = spec.get("tier", "large")
             gap = self._pet_runtime['TIER_GLOBAL_GAP'].get(tier, 0.0)
-            last = self._tier_last.get(tier)
-            if gap > 0 and last is not None and now - last < gap:
+            last_t = self._tier_last.get(tier)
+            if gap > 0 and last_t is not None and now - last_t < gap:
+                continue
+            cd = max(180.0, float(spec.get("cooldown", 180.0)))
+            last_c = self._action_last.get(name)
+            if last_c is not None and now - last_c < cd:
                 continue
             avail.append((name, spec))
         if not avail:
             return None
         if self._pet_runtime['random'].random() > self._tier_weights().get("large", 0.05):
             return None
-        name, spec = self._pet_runtime['random'].choice(avail)
+        non_repeat = [it for it in avail if it[0] != last_combo]
+        name, spec = self._pet_runtime['random'].choice(non_repeat or avail)
+        self._action_last[name] = now
+        self._tier_last[spec.get("tier", "large")] = now
+        self._last_combo = name
         return name

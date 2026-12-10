@@ -185,6 +185,42 @@ def test_perch_does_not_override_other_actions():
     assert (pet._x, pet._y) != (600, 600), "切换/移动窗口后应恢复自动趴窗"
 
 
+def test_combo_cooldown_and_sleep_guard():
+    """验证连招带冷却不复读，且 sleep 态下不触发清醒连招。"""
+    from petcore.action_scheduler import ActionScheduler
+
+    class _Dummy(ActionScheduler):
+        def __init__(self):
+            self._t = 1000.0
+            self._idle_stage = "normal"
+            self._action_last = {}
+            self._tier_last = {}
+            self._pet_runtime = {
+                "COMBOS": {"yawn_rub_stretch": {"steps": ["yawn"], "tier": "large"}},
+                "TIER_GLOBAL_GAP": {"large": 30.0},
+                "random": type("R", (), {
+                    "random": staticmethod(lambda: 0.0),
+                    "choice": staticmethod(lambda seq: seq[0]),
+                })(),
+            }
+        def _now_s(self): return self._t
+        def _visible_peer_actions(self): return set(), set()
+        def _tier_weights(self): return {"large": 1.0}
+
+    p = _Dummy()
+    # sleep 态禁止触发连招
+    p._idle_stage = "sleep"
+    assert p._pick_combo() is None
+
+    # normal 态首次可触发，随后 180s 冷却内不复读，超过冷却可再触发
+    p._idle_stage = "normal"
+    assert p._pick_combo() == "yawn_rub_stretch"
+    p._t += 60.0
+    assert p._pick_combo() is None
+    p._t += 130.0
+    assert p._pick_combo() == "yawn_rub_stretch"
+
+
 def test_builtin_custom_actions_loaded():
     """验证刚安装的扒边探头与窗边晃腿 3 套动作已正确加载进运行时 ACTIONS。"""
     from petcore import consts as C, custom_actions as CA
