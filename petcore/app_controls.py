@@ -796,6 +796,13 @@ class ControlsDomain:
         """
         pet = pet or self.main_pet
         m = self._app_runtime['QMenu'](pet)
+        try:
+            from petcore import ui_style as _US
+            from petcore.consts import apply_theme_mode
+            t = apply_theme_mode(self.cfg.get("ui_theme", "auto"))
+            m.setStyleSheet(_US.menu_qss(t))
+        except Exception:
+            pass
 
         mode_menu = m.addMenu("模式")
         for label, key in [("自由散步", "wander"), ("跟随鼠标", "follow"), ("原地待着", "still")]:

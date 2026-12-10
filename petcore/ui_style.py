@@ -94,3 +94,27 @@ def day_pill_qss():
         f"QPushButton:checked{{background:{c['accent']};color:{c['accent_fg']};"
         f"border:1px solid {c['accent']};}}"
     )
+
+
+def menu_qss(t=None):
+    """宠物右键菜单的统一圆角深浅主题样式（复用 CHAT_THEME menu_* 语义色）。"""
+    if t is None:
+        try:
+            from petcore.consts import _CHAT_THEME
+            t = _CHAT_THEME or {}
+        except Exception:
+            t = {}
+    c = theme_colors(t)
+    bg = t.get("menu_bg", c["card"])
+    bd = t.get("menu_border", c["border"])
+    fg = t.get("menu_item_fg", c["fg"])
+    hov = t.get("menu_item_hover", c["secondary_bg"])
+    sep = t.get("menu_sep", c["border"])
+    return (
+        f"QMenu{{background:{bg};color:{fg};border:1px solid {bd};"
+        f"border-radius:10px;padding:6px;font-family:'Microsoft YaHei UI','Segoe UI';font-size:12px;}}"
+        f"QMenu::item{{padding:6px 22px 6px 14px;border-radius:6px;background:transparent;}}"
+        f"QMenu::item:selected{{background:{hov};color:{c['accent']};}}"
+        f"QMenu::item:disabled{{color:{c['sub']};}}"
+        f"QMenu::separator{{height:1px;background:{sep};margin:4px 8px;}}"
+    )
