@@ -5,12 +5,24 @@ import logging
 import math
 import os
 import random
+import time
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
+# 趴在窗口上时的丰富陪伴动作池（按本机实际有帧素材自动过滤，去重轮换）
+_PERCH_TOP_POOL = (
+    "perch_sit", "idle_lie", "drink_milktea", "listen_headphones",
+    "play_handheld", "idle_look", "idle_hum", "idle_tail",
+    "idle_bubble", "idle_snack", "idle_code", "idle_squat", "idle_swing",
+)
+_PERCH_SIDE_EXTRAS = (
+    "perch_sit", "drink_milktea", "listen_headphones",
+    "idle_look", "idle_tail", "idle_hum", "idle_snack",
+)
 
-def compute_perch_target(
+
+def compute_perch_pose(
     win_rect,
     pet_w: int,
     pet_h: int,
@@ -18,14 +30,14 @@ def compute_perch_target(
     bubble_h: int = 0,
     foot_pad: int = 14,
 ):
-    """根据前台窗口逻辑坐标 (l, t, r, b) 与屏幕可用区 (sl, st, sr, sb) 计算趴窗目标 (tx, ty)。
+    """计算趴窗目标与方位 (tx, ty, side)，side ∈ {top, right, left, bottom, corner}。
 
     优先级（保证非全屏内屏始终趴在窗口外面，绝不进入窗口内部遮挡内容）：
-    1. 窗口上方有足够空间 → 坐在窗口顶边外侧。
-    2. 窗口靠顶但右侧外面有空间 → 贴在窗口右侧外面（不进内屏）。
-    3. 窗口靠顶且右侧满，但左侧外面有空间 → 贴在窗口左侧外面（不进内屏）。
-    4. 窗口下方外面有空间 → 贴在窗口底边外侧。
-    5. 真正全屏 / 最大化（四周外面都放不下）→ 落到右上角标题栏下方安全区。
+    1. 窗口上方有足够空间 → 坐在窗口顶边外侧 (top)
+    2. 窗口靠顶但右侧外面有空间 → 贴在窗口右侧外面 (right)
+    3. 窗口靠顶且右侧满，但左侧外面有空间 → 贴在窗口左侧外面 (left)
+    4. 窗口下方外面有空间 → 贴在窗口底边外侧 (bottom)
+    5. 真正全屏 / 最大化（四周外面都放不下）→ 落到右上角安全区 (corner)
     """
     wl, wt, wr, wb = win_rect
     sl, st, sr, sb = screen_rect
@@ -36,29 +48,43 @@ def compute_perch_target(
     bh = max(0, int(bubble_h))
     sprite_h = max(80, pet_h - bh)
 
-    # 1) 顶边外侧空间足够 → 坐在窗口顶边上
     if wt - st >= int(sprite_h * 0.55):
         tx = max(sl, min(sr - pet_w, wr - pet_w - 44))
         ty = wt - pet_h + foot_pad
-    # 2) 右侧外面空间足够 → 趴在内屏右侧外面，绝不进入内屏
+        side = "top"
     elif sr - wr >= pet_w - 8:
         tx = min(sr - pet_w, wr + 6)
         ty = wt + 44 - bh
-    # 3) 左侧外面空间足够 → 趴在内屏左侧外面，绝不进入内屏
+        side = "right"
     elif wl - sl >= pet_w - 8:
         tx = max(sl, wl - pet_w - 6)
         ty = wt + 44 - bh
-    # 4) 底边外侧空间足够 → 趴在内屏下方外面
+        side = "left"
     elif sb - wb >= int(sprite_h * 0.65):
         tx = max(sl, min(sr - pet_w, wr - pet_w - 44))
         ty = wb - bh + 4
-    # 5) 真全屏 / 最大化窗口（四周外面均无空间）→ 落到右上角安全区
+        side = "bottom"
     else:
         tx = max(sl, min(sr - pet_w, wr - pet_w - 24))
         ty = max(st, wt + 44 - bh)
+        side = "corner"
 
     ty = max(st - bh, min(sb - pet_h, ty))
-    return int(tx), int(ty)
+    return int(tx), int(ty), side
+
+
+def compute_perch_target(
+    win_rect,
+    pet_w: int,
+    pet_h: int,
+    screen_rect,
+    bubble_h: int = 0,
+    foot_pad: int = 14,
+):
+    """兼容旧签名：仅返回 (tx, ty) 或 None。"""
+    pose = compute_perch_pose(
+        win_rect, pet_w, pet_h, screen_rect, bubble_h=bubble_h, foot_pad=foot_pad)
+    return (pose[0], pose[1]) if pose is not None else None
 
 
 class PetInteractionMixin:
@@ -70,6 +96,9 @@ class PetInteractionMixin:
         self._perch_active = False
         self._perch_manual_hold_rect = None
         self._perch_target = None
+        self._perch_side = None
+        self._perch_last_action = None
+        self._perch_next_switch_at = 0.0
         self._perch_fx = None
         self._perch_fy = None
         self._particles = EmotionParticleSystem()
@@ -283,24 +312,70 @@ class PetInteractionMixin:
             self._perch_manual_hold_rect = None
         geo = (self.screen() or QApplication.primaryScreen()).availableGeometry()
         bh = int(self._bubble_area_h()) if hasattr(self, "_bubble_area_h") else 0
-        target = compute_perch_target(
+        pose = compute_perch_pose(
             wrect, self.width(), self.height(),
             (geo.left(), geo.top(), geo.right(), geo.bottom()),
             bubble_h=bh,
         )
-        if target is None:
+        if pose is None:
             self._perch_active = False
             self._perch_target = None
             return
-        self._perch_target = target
+        tx, ty, side = pose
+        prev_side = getattr(self, "_perch_side", None)
+        self._perch_side = side
+        self._perch_target = (tx, ty)
         self._step_perch_motion(0.032)
-        if not self._perch_active:
-            self._perch_active = True
-            # 仅在刚进入趴窗且当前无其他动作/连招时，播一次默认趴窗姿态，不抢占其他动作
-            if not getattr(self, "action", None) and getattr(self, "_combo", None) is None:
-                act, _cl = self._pick_slot_anim("perch", ("perch_sit", "idle_squat"))
-                if act:
-                    self._play_temp(act, total=10.0)
+
+        now = time.time()
+        next_at = float(getattr(self, "_perch_next_switch_at", 0.0) or 0.0)
+        just_entered = not self._perch_active
+        side_changed = (prev_side is not None and prev_side != side)
+        due_rotate = (self._perch_active and next_at > 0 and now >= next_at)
+        self._perch_active = True
+
+        # 仅在刚进入趴窗、换了窗边方位、或到了柔和轮换周期，且当前无手动动作/连招/睡觉态时切换
+        busy = bool(getattr(self, "action", None)) or (getattr(self, "_combo", None) is not None)
+        sleeping = getattr(self, "_idle_stage", "normal") == "sleep"
+        if (just_entered or side_changed or due_rotate) and not busy and not sleeping:
+            act = self._pick_perch_action(side, prefer_peek=(just_entered or side_changed))
+            if act:
+                self._perch_last_action = act
+                dur = random.uniform(8.0, 12.0)
+                self._play_temp(act, total=dur)
+            self._perch_next_switch_at = now + random.uniform(18.0, 32.0)
+        elif next_at <= 0:
+            self._perch_next_switch_at = now + random.uniform(18.0, 32.0)
+
+    def _pick_perch_action(self, side: str, prefer_peek: bool = False) -> str:
+        """按趴窗方位与本机帧素材池挑选不单调的窗边陪伴动作（去重轮换）。"""
+        has_frames = getattr(self, "_frame_list", None)
+        avail_fn = (lambda a: bool(has_frames(a))) if callable(has_frames) else (lambda _a: False)
+
+        # 贴在窗口左侧/右侧外面时，优先用对应的扒窗探头专属动作
+        peek_act = "edge_peek_right" if side == "left" else ("edge_peek_left" if side == "right" else "")
+        if peek_act and prefer_peek and avail_fn(peek_act):
+            return peek_act
+
+        base_pool = list(_PERCH_SIDE_EXTRAS) if side in ("left", "right") else list(_PERCH_TOP_POOL)
+        if peek_act:
+            base_pool.insert(0, peek_act)
+        # 合并自定义 perch 槽位动作
+        try:
+            from petcore import custom_actions as _CA
+            for a in _CA.slot_actions("perch", ("perch_sit",)):
+                if a not in base_pool:
+                    base_pool.append(a)
+        except Exception:
+            pass
+
+        avail = [a for a in base_pool if avail_fn(a)]
+        if not avail:
+            act, _cl = self._pick_slot_anim("perch", ("perch_sit", "idle_squat"))
+            return act
+        last = getattr(self, "_perch_last_action", None)
+        non_repeat = [a for a in avail if a != last]
+        return random.choice(non_repeat or avail)
 
     def _step_perch_motion(self, dt: float):
         """在主渲染循环中以 60 FPS 指数缓动平滑追随 _perch_target，消除 350ms 跳帧卡顿。"""

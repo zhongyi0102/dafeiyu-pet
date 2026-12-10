@@ -188,6 +188,20 @@ def test_perch_does_not_override_other_actions():
         pet._step_perch_motion(1.0 / 60.0)
     assert abs(pet._x - pet._perch_target[0]) <= 1 and abs(pet._y - pet._perch_target[1]) <= 1
 
+    # 方位感知 + 窗边动作去重轮换
+    from petcore.pet_interactions import compute_perch_pose
+    assert compute_perch_pose((300, 320, 1400, 900), 200, 320, (0, 0, 1920, 1040), bubble_h=100)[2] == "top"
+    assert compute_perch_pose((0, 60, 520, 960), 200, 320, (0, 0, 1920, 1040), bubble_h=100)[2] == "right"
+    assert compute_perch_pose((1400, 60, 1920, 960), 200, 320, (0, 0, 1920, 1040), bubble_h=100)[2] == "left"
+    assert compute_perch_pose((0, 0, 1920, 1040), 200, 320, (0, 0, 1920, 1040), bubble_h=100)[2] == "corner"
+
+    pet._frame_list = lambda a: [a] if a in ("edge_peek_left", "edge_peek_right", "perch_sit", "drink_milktea", "idle_lie") else []
+    assert pet._pick_perch_action("right", prefer_peek=True) == "edge_peek_left"
+    assert pet._pick_perch_action("left", prefer_peek=True) == "edge_peek_right"
+    pet._perch_last_action = "perch_sit"
+    nxt = pet._pick_perch_action("top", prefer_peek=False)
+    assert nxt in ("drink_milktea", "idle_lie") and nxt != "perch_sit"
+
 
 def test_combo_cooldown_and_sleep_guard():
     """验证连招带冷却不复读，且 sleep 态下不触发清醒连招。"""
