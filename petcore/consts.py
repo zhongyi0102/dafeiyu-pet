@@ -460,6 +460,13 @@ def _setup_logging():
     if _LOG_READY:
         return
     _LOG_READY = True
+    # pytest / 测试态且未切到临时目录时，禁止写入生产 error.log，避免测试假报错污染真实日志
+    if os.environ.get("PYTEST_CURRENT_TEST") or (
+        TEST_MODE and os.path.abspath(APP_DIR) == os.path.abspath(BUNDLE_DIR)
+    ):
+        LOG.addHandler(logging.NullHandler())
+        LOG.setLevel(logging.INFO)
+        return
     try:
         handler = RotatingFileHandler(LOG_PATH, maxBytes=1024 * 1024, backupCount=1,
                                       encoding="utf-8")

@@ -74,7 +74,7 @@ CARE_STATE_NAME = "care_state.json"
 
 # 实时生成（阶段③）：每次调用的约束
 LIVE_GEN_DAILY_MAX = 30      # 每天最多实时生成几次
-LIVE_GEN_TIMEOUT_SEC = 3.0   # 超时秒数，超时回落固定台词
+LIVE_GEN_TIMEOUT_SEC = 6.0   # 超时秒数（后台异步执行，放宽至 6s 降低偶发 ReadTimeout 回落）
 LIVE_GEN_MAX_LEN = 30        # 生成句子的最大字数
 LIVE_GEN_MIN_LEN = 4         # 最小字数
 

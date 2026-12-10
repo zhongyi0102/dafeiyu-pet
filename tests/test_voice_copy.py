@@ -91,22 +91,40 @@ class TestMenuItems:
 # 剪贴板：必须是文件，不是文字
 # ============================================================
 
+class _FakeClipboard:
+    """隔离系统剪贴板：既完整验证 _copy_voice_file 写入的 QMimeData，又不污染用户真实剪贴板。"""
+    def __init__(self):
+        self._mime = None
+
+    def setMimeData(self, md):
+        self._mime = md
+
+    def mimeData(self):
+        return self._mime
+
+
+@pytest.fixture
+def fake_clipboard(monkeypatch):
+    from PySide6.QtGui import QGuiApplication
+    cb = _FakeClipboard()
+    monkeypatch.setattr(QGuiApplication, "clipboard", staticmethod(lambda: cb))
+    return cb
+
+
 class TestClipboardFile:
-    def test_剪贴板有文件URL(self, bubble, wav):
-        from PySide6.QtGui import QGuiApplication
+    def test_剪贴板有文件URL(self, bubble, wav, fake_clipboard):
         assert bubble._copy_voice_file(wav) is True
-        md = QGuiApplication.clipboard().mimeData()
+        md = fake_clipboard.mimeData()
         assert md.hasUrls(), "剪贴板里没有文件 URL（粘贴不出文件）"
         urls = md.urls()
         assert len(urls) >= 1
         got = urls[0].toLocalFile().replace("\\", "/")
         assert got.endswith("voice.wav"), got
 
-    def test_剪贴板同时有文本形式(self, bubble, wav):
+    def test_剪贴板同时有文本形式(self, bubble, wav, fake_clipboard):
         """有些程序只认 text/uri-list 文本，所以两种都要带。"""
-        from PySide6.QtGui import QGuiApplication
-        bubble._copy_voice_file(wav)
-        md = QGuiApplication.clipboard().mimeData()
+        assert bubble._copy_voice_file(wav) is True
+        md = fake_clipboard.mimeData()
         assert md.hasText()
         assert "file://" in md.text().lower(), md.text()
 
@@ -117,11 +135,10 @@ class TestClipboardFile:
     def test_空路径返回False(self, bubble):
         assert bubble._copy_voice_file("") is False
 
-    def test_路径是绝对路径(self, bubble, wav):
+    def test_路径是绝对路径(self, bubble, wav, fake_clipboard):
         """相对路径粘出去别人打不开。"""
-        from PySide6.QtGui import QGuiApplication
-        bubble._copy_voice_file(wav)
-        md = QGuiApplication.clipboard().mimeData()
+        assert bubble._copy_voice_file(wav) is True
+        md = fake_clipboard.mimeData()
         got = md.urls()[0].toLocalFile()
         assert os.path.isabs(got)
 

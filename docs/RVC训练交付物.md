@@ -1,15 +1,25 @@
 # RVC 音色训练 · 交付物与续接说明
 
 > 生成时间：2026-11-27 21:5x
+> **更新时间：2026-11-28 01:1x —— 训练已完成并拉回本机**
 > 用途：在新对话里从零继续训练，不用重走已经打通的环节。
 
 ---
 
 ## 一、一句话现状
 
-**上传通道已完全打通，云端素材已就位，只差「装依赖 → 预处理 → 训练 → 导出」四步。**
+**✅ 训练完成，模型已在本机并通过推理冒烟测试。**
 
-尚未开始训练。魔搭 GPU 实例已用掉约 1 小时（剩余约 7 小时）。
+| 项 | 值 |
+|---|---|
+| 训练轮次 | 200 epoch / 6600 步 |
+| 训练时长 | 约 50 分钟（A10，GPU 利用率 92-99%） |
+| 产出模型 | `E:\dafeiyu-pet\voice-server\models\rvc\qingqiu.pth`（52.7 MB） |
+| 检索索引 | `...\models\rvc\indices\added_IVF837_Flat_nprobe_1_qingqiu_v2.index`（98.4 MB） |
+| 模型规格 | sr=40k，f0=1，version=v2 |
+| 冒烟测试 | 推理通过，输出 1.0s / 40kHz 音频，峰值 0.66 |
+
+**还剩**：接入桌宠推理服务（改 `RVC_MODEL` 环境变量指向 qingqiu，见第十一节）。
 
 ---
 
@@ -276,29 +286,81 @@ E:\Caches\temp\rvc-training-pack\rvc-src\logs\qingqiu\
 
 ## 八、已知问题与对策
 
+### 8.1 本次实际踩到的坑（2026-11-28 训练实录）
+
+| 问题 | 原因 | 对策（已验证） |
+|---|---|---|
+| hf-mirror 下载卡 0 字节 | 302 跳到 `cas-bridge.xethub.hf.co`，境内不通 | **改走魔搭数据集内网**，240MB/s，4 个底模 4 秒拉完 |
+| 数据集 commit 报 429 | 单仓库每小时 200 次 commit 上限 | 打包成单个 tar.gz 再传，不要逐文件上传 |
+| `ModuleNotFoundError: ffmpeg` | `infer/audio.py` 需要 Python 模块 | `pip install ffmpeg-python`（系统 `/usr/bin/ffmpeg` 已有） |
+| `pyworld` 报 `No module named 'pkg_resources'` | setuptools 84 移除了该模块 | `pip install "setuptools<81"` |
+| `No such file or directory: 'logs/qingqiu/preprocess.log'` | 预处理不自动建目录 | 先 `mkdir -p logs/qingqiu/{0_gt_wavs,1_16k_wavs,2a_f0,2b-f0nsf,3_feature768}` |
+| `ImportError: cannot import name 'utils' from 'train'` | 循环导入 | 用 `python -m train.train`（不是 `python train/train.py`） |
+| `FileNotFoundError: logs/qingqiu/config.json` | **`configs/v2/40k.json` 不存在**，webui 才会生成 | 手工生成 `config.json` + `filelist.txt`（见 8.2） |
+| `ValueError: invalid literal for int(): 'qingqiu'` | filelist 第 5 列必须是整数说话人 ID | 写 `0`，不是名字 |
+| `tensor a(17280) vs b(17200)` | 40k 用了 48k 的 `segment_size` | **40k 必须用 12800**，不是 17280 |
+| `DataLoader worker killed by signal: Aborted` | `num_workers=4` 在容器里不稳 | 改 `num_workers=2`，并删掉 `persistent_workers` / `prefetch_factor` |
+| `ValueError: persistent_workers requires num_workers > 0` | 改 0 又触发另一个限制 | 同上：2 + 去掉那两个参数 |
+| `train_index.py` IndexError | 参数顺序是 `exp version outside_root n_cpu` | `python train/train_index.py qingqiu v2 "" 4` |
+| `train_oneshot.py` 秒失败 | 内部写死 `-sr 4ok`（OCR 误读实为 40k）且底模取 48k | 直接调 `python -m train.train`，参数见 8.3 |
+
+### 8.2 必须手工生成的两个文件
+
+`logs/qingqiu/config.json` —— 40k v2 配置，关键值：
+
+```json
+{
+  "train": { "segment_size": 12800, "batch_size": 4, "learning_rate": 1e-4 },
+  "data": { "sampling_rate": 40000, "hop_length": 400, "n_mel_channels": 125 },
+  "model": {
+    "upsample_rates": [10, 10, 2, 2],
+    "upsample_kernel_sizes": [16, 16, 4, 4],
+    "gin_channels": 256, "spk_embed_dim": 109
+  }
+}
+```
+
+`logs/qingqiu/filelist.txt` —— 每行：
+
+```
+<0_gt_wavs/x.wav>|<3_feature768/x.npy>|<2a_f0/x.wav.npy>|<2b-f0nsf/x.wav.npy>|0|0
+```
+
+第 5 列 = 说话人 ID（整数），第 6 列 = 0。本次生成 257 行（266 段中 9 段音高全 0 被跳过）。
+
+### 8.3 实际跑通的训练命令
+
+```bash
+cd /mnt/workspace/up/rvc/src
+export PYTHONPATH=/mnt/workspace/up/rvc/src
+export PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:256
+
+python -m train.train -e qingqiu -sr 40k -f0 1 -bs 8 -g 0 -te 200 -se 10 \
+  -pg assets/pretrained_v2/f0G40k.pth -pd assets/pretrained_v2/f0D40k.pth \
+  -l 0 -c 0 -sw 1 -v v2
+```
+
+### 8.4 旧记录（本机 Windows 环境）
+
 | 问题 | 原因 | 对策 |
 |---|---|---|
-| `ImportError: cannot import name 'utils' from partially initialized module 'train'` | `train/` 目录与 `train/train.py` 同名冲突 | 用 `python -m train.preprocess` |
-| `ModuleNotFoundError: No module named 'i18n'` | `sys.path` 没含项目根 | `export PYTHONPATH=<项目根>` |
 | `WinError 1455 页面文件太小` | 并行进程耗尽内存 | 并行数改 1 |
 | `fairseq` 装不上 | Python 3.12 不兼容 | 跳过，不影响训练 |
-| hf-mirror 下不来底模 | 路径或镜像问题 | 用第七节的本机底模上传 |
 | 实例被自动关闭 | 空闲 1 小时 | 及时操作或重新启动（额度按实际使用扣） |
 
 ---
 
 ## 九、新对话里怎么开始
 
-**最简单的一句**：
+**训练已完成，不需要再跑。** 若日后要重训（换音色 / 调参）：
 
-> 我要在魔搭 GPU 实例上训练 RVC 音色模型，素材已经传到数据集 `zyyyya/rvc-qingqiu-pack`，
-> Token 是 `ms-984e5faa-20ff-4a7a-83d8-0e08dced7e0f`，实例已经启动。
-> 按 `E:\dafeiyu-pet\docs\RVC训练交付物.md` 里的步骤继续，从「补底模」开始。
+> 帮我继续跑 RVC 训练。数据集 zyyyya/rvc-qingqiu-pack，云端已有 /mnt/workspace/up/。
+> 细节看 `E:\dafeiyu-pet\RVC训练交付物.md`，**重点看第八节「已知问题与对策」**，
+> 里面所有坑都已踩过并有对策。
 
-**或者更直接**：
+**接入桌宠**：
 
-> 帮我继续跑 RVC 训练。数据集 zyyyya/rvc-qingqiu-pack，云端已有 /mnt/workspace/up/，
-> 接着装依赖、预处理、训练、导出。细节看 E:\dafeiyu-pet\docs\RVC训练交付物.md
+> 把 `voice-server\models\rvc\qingqiu.pth` 接进桌宠语音，改 `RVC_MODEL` 指向它。
 
 ---
 
