@@ -203,6 +203,10 @@ class ActionScheduler:
         cats = self._category_weights()
         now = self._now_s()
         still = (self.mode == "still")
+        perched = bool(
+            getattr(self, "perch_enabled", lambda: False)()
+            and getattr(self, "_perch_active", False)
+        )
         peer_actions, _peer_combos = self._visible_peer_actions()
 
         def pool_for(tier):
@@ -211,6 +215,8 @@ class ActionScheduler:
                 if name == self.chain_action:
                     continue
                 if still and spec.get("category") == "turn":
+                    continue
+                if perched and spec.get("moves"):
                     continue
                 if self._tier_of(name) != tier:
                     continue

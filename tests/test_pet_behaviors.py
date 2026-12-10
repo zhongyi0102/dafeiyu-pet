@@ -195,12 +195,11 @@ def test_perch_does_not_override_other_actions():
     assert compute_perch_pose((1400, 60, 1920, 960), 200, 320, (0, 0, 1920, 1040), bubble_h=100)[2] == "left"
     assert compute_perch_pose((0, 0, 1920, 1040), 200, 320, (0, 0, 1920, 1040), bubble_h=100)[2] == "corner"
 
-    pet._frame_list = lambda a: [a] if a in ("edge_peek_left", "edge_peek_right", "perch_sit", "drink_milktea", "idle_lie") else []
-    assert pet._pick_perch_action("right", prefer_peek=True) == "edge_peek_left"
-    assert pet._pick_perch_action("left", prefer_peek=True) == "edge_peek_right"
-    pet._perch_last_action = "perch_sit"
-    nxt = pet._pick_perch_action("top", prefer_peek=False)
-    assert nxt in ("drink_milktea", "idle_lie") and nxt != "perch_sit"
+    pet._frame_list = lambda a: [a] if a in ("edge_peek_left", "edge_peek_right", "perch_sit") else []
+    assert pet._perch_side_peek_action("right") == "edge_peek_left"
+    assert pet._perch_side_peek_action("left") == "edge_peek_right"
+    assert pet._perch_side_peek_action("top") == ""
+    assert 2.5 <= pet._perch_action_duration("perch_sit") <= 5.0
 
 
 def test_combo_cooldown_and_sleep_guard():

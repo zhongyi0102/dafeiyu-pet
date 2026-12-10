@@ -5,13 +5,9 @@ import logging
 import math
 import os
 import random
-import time
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
-
-# 趴窗动作池中需排除的系统内部/非陪伴动作前缀
-_PERCH_EXCLUDE_PREFIXES = ("fx_", "bal_", "work_", "drag")
 
 
 def compute_perch_pose(
@@ -89,9 +85,6 @@ class PetInteractionMixin:
         self._perch_manual_hold_rect = None
         self._perch_target = None
         self._perch_side = None
-        self._perch_last_action = None
-        self._perch_recent = []
-        self._perch_next_switch_at = 0.0
         self._perch_fx = None
         self._perch_fy = None
         self._particles = EmotionParticleSystem()
@@ -202,7 +195,7 @@ class PetInteractionMixin:
             self._perch_active = True
             act, clines = self._pick_slot_anim("perch", ("perch_sit", "idle_squat"))
             if act:
-                self._play_temp(act, total=10.0)
+                self._play_temp(act, total=self._perch_action_duration(act, default=4.0))
             self.say(random.choice(clines) if clines else "好呀，我趴在你窗口上看你忙～")
             QTimer.singleShot(80, self._tick_perch)
         else:
@@ -320,69 +313,38 @@ class PetInteractionMixin:
         self._perch_target = (tx, ty)
         self._step_perch_motion(0.032)
 
-        now = time.time()
-        next_at = float(getattr(self, "_perch_next_switch_at", 0.0) or 0.0)
         just_entered = not self._perch_active
         side_changed = (prev_side is not None and prev_side != side)
-        due_rotate = (self._perch_active and next_at > 0 and now >= next_at)
         self._perch_active = True
 
-        # 仅在刚进入趴窗、换了窗边方位、或到了柔和轮换周期，且当前无手动动作/连招/睡觉态时切换
+        # 动作完全交给原生 ActionScheduler 自然轮播（绝不定格/锁死）；
+        # 仅在刚贴到窗口左/右侧外面时，按真实时长轻播一次扒窗探头彩蛋。
         busy = bool(getattr(self, "action", None)) or (getattr(self, "_combo", None) is not None)
         sleeping = getattr(self, "_idle_stage", "normal") == "sleep"
-        if (just_entered or side_changed or due_rotate) and not busy and not sleeping:
-            act = self._pick_perch_action(side, prefer_peek=(just_entered or side_changed))
-            if act:
-                self._perch_last_action = act
-                recent = list(getattr(self, "_perch_recent", []))
-                recent.append(act)
-                self._perch_recent = recent[-6:]
-                dur = random.uniform(8.0, 12.0)
-                self._play_temp(act, total=dur)
-            self._perch_next_switch_at = now + random.uniform(16.0, 28.0)
-        elif next_at <= 0:
-            self._perch_next_switch_at = now + random.uniform(16.0, 28.0)
+        if (just_entered or side_changed) and side in ("left", "right") and not busy and not sleeping:
+            peek_act = self._perch_side_peek_action(side)
+            if peek_act:
+                self._play_temp(peek_act, total=self._perch_action_duration(peek_act, default=4.0))
 
-    def _pick_perch_action(self, side: str, prefer_peek: bool = False) -> str:
-        """动态汇集全部可用非位移/非系统动作（含新增自定义动作），按方位防穿帮并去重轮换。"""
+    def _perch_side_peek_action(self, side: str) -> str:
+        """返回贴在左/右侧窗外时的专属扒窗探头动作（本机无帧则跳过）。"""
+        act = "edge_peek_right" if side == "left" else ("edge_peek_left" if side == "right" else "")
         has_frames = getattr(self, "_frame_list", None)
-        avail_fn = (lambda a: bool(has_frames(a))) if callable(has_frames) else (lambda _a: False)
+        if act and callable(has_frames) and has_frames(act):
+            return act
+        return ""
 
-        # 贴在窗口左侧/右侧外面时，刚切换方位优先播对应方向的扒窗探头
-        peek_act = "edge_peek_right" if side == "left" else ("edge_peek_left" if side == "right" else "")
-        if peek_act and prefer_peek and avail_fn(peek_act):
-            return peek_act
-
-        # 按方位过滤会穿帮的反向扒边动作
-        wrong_peeks = {"edge_peek_left", "edge_peek_right"} - ({peek_act} if peek_act else set())
-
-        pool = []
+    @staticmethod
+    def _perch_action_duration(act: str, default: float = 4.0) -> float:
+        """按动作真实配置时长（夹取 2.5~5.0s），避免短动作在末帧定格僵住。"""
         try:
             from petcore import consts as _C
-            for name, spec in (_C.ACTIONS or {}).items():
-                if name in wrong_peeks or name.startswith(_PERCH_EXCLUDE_PREFIXES):
-                    continue
-                if isinstance(spec, dict) and spec.get("moves"):
-                    continue
-                pool.append(name)
+            raw = (_C.ACTIONS.get(act) or {}).get("duration", default)
+            if isinstance(raw, (list, tuple)) and len(raw) == 2:
+                raw = (float(raw[0]) + float(raw[1])) * 0.5
+            return max(2.5, min(5.0, float(raw)))
         except Exception:
-            pass
-        if not pool:
-            pool = ["perch_sit", "idle_lie", "drink_milktea"]
-
-        avail = [a for a in pool if avail_fn(a)]
-        if not avail:
-            act, _cl = self._pick_slot_anim("perch", ("perch_sit", "idle_squat"))
-            return act
-
-        recent = set(getattr(self, "_perch_recent", []) or [])
-        last = getattr(self, "_perch_last_action", None)
-        if last:
-            recent.add(last)
-        fresh = [a for a in avail if a not in recent]
-        if not fresh:
-            fresh = [a for a in avail if a != last] or avail
-        return random.choice(fresh)
+            return default
 
     def _step_perch_motion(self, dt: float):
         """在主渲染循环中以 60 FPS 指数缓动平滑追随 _perch_target，消除 350ms 跳帧卡顿。"""
