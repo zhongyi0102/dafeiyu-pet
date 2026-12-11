@@ -175,11 +175,11 @@ def test_perch_does_not_override_other_actions():
     assert (pet._x, pet._y) == (500, 500)
     pet.body.active = False
 
-    # 手动拖动松手后，当前窗口未切换/未移动时不硬拉回原位；切到新窗口后自动恢复趴窗
-    pet._on_perch_manual_drag_end()
+    # 手动拖远（距窗边 > 120px）松手后，当前窗口未切换/未移动时不硬拉回原位；切到新窗口后自动恢复趴窗
     pet._x, pet._y = 600, 600
+    pet._on_perch_manual_drag_end()
     pet._tick_perch()
-    assert (pet._x, pet._y) == (600, 600), "手动移动后不应立刻弹回原位"
+    assert (pet._x, pet._y) == (600, 600), "拖远放到桌面后不应立刻弹回原位"
     pet._foreground_win_rect = lambda: (100, 320, 1200, 900)
     pet._tick_perch()
     assert (pet._x, pet._y) != (600, 600), "切换/移动窗口后应恢复自动趴窗"
@@ -200,6 +200,37 @@ def test_perch_does_not_override_other_actions():
     assert pet._perch_side_peek_action("left") == "edge_peek_right"
     assert pet._perch_side_peek_action("top") == ""
     assert 2.5 <= pet._perch_action_duration("perch_sit") <= 5.0
+
+
+def test_perch_direction_and_snap_memory():
+    """验证方案 B：手动指定上下左右 + 放不下回退 + 窗边拖拽吸附记住边与比例 + 配置迁移保留。"""
+    from petcore.pet_interactions import compute_perch_pose, detect_perch_snap
+    from petcore.config_validate import migrate_and_validate
+
+    scr = (0, 0, 1920, 1040)
+    win = (350, 260, 1350, 740)  # 四周外侧空间都充足
+
+    # 1) 可手动指定上/下/左/右四条边，且沿边比例生效
+    tx_l, _ty, s_top = compute_perch_pose(win, 200, 320, scr, bubble_h=100, prefer_side="top", ratio=0.0)
+    tx_r, _ty, _ = compute_perch_pose(win, 200, 320, scr, bubble_h=100, prefer_side="top", ratio=1.0)
+    assert s_top == "top" and tx_l == 350 and tx_r == 1350 - 200
+
+    assert compute_perch_pose(win, 200, 320, scr, bubble_h=100, prefer_side="left")[2] == "left"
+    assert compute_perch_pose(win, 200, 320, scr, bubble_h=100, prefer_side="right")[2] == "right"
+    assert compute_perch_pose(win, 200, 320, scr, bubble_h=100, prefer_side="bottom")[2] == "bottom"
+
+    # 2) 指定边放不下时自动回退（贴左窗选 left → 自动回退到 top）
+    left_edge_win = (0, 260, 1000, 740)
+    assert compute_perch_pose(left_edge_win, 200, 320, scr, bubble_h=100, prefer_side="left")[2] == "top"
+
+    # 3) 窗边拖拽吸附检测：靠近右侧窗边返回 ("right", ratio)；拖远返回 None
+    snapped = detect_perch_snap((1370, 300, 200, 320), win, scr, bubble_h=100)
+    assert snapped is not None and snapped[0] == "right" and 0.0 <= snapped[1] <= 1.0
+    assert detect_perch_snap((50, 800, 200, 320), win, scr, bubble_h=100) is None
+
+    # 4) 配置迁移保留 pet_perch_side 与 pet_perch_ratio
+    cfg, _c, _i = migrate_and_validate({"pet_perch_side": "left", "pet_perch_ratio": 0.25})
+    assert cfg["pet_perch_side"] == "left" and abs(cfg["pet_perch_ratio"] - 0.25) < 1e-6
 
 
 def test_combo_cooldown_and_sleep_guard():

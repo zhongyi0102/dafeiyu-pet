@@ -10,6 +10,23 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 
+PERCH_SIDES = ("auto", "top", "right", "left", "bottom")
+
+
+def _perch_side_caps(win_rect, pet_w, pet_h, screen_rect, bubble_h=0):
+    """返回窗口四条外边在屏内是否有足够空间放下桌宠。"""
+    wl, wt, wr, wb = win_rect
+    sl, st, sr, sb = screen_rect
+    bh = max(0, int(bubble_h))
+    sprite_h = max(80, pet_h - bh)
+    return {
+        "top": (wt - st) >= int(sprite_h * 0.55),
+        "right": (sr - wr) >= (pet_w - 8),
+        "left": (wl - sl) >= (pet_w - 8),
+        "bottom": (sb - wb) >= int(sprite_h * 0.65),
+    }
+
+
 def compute_perch_pose(
     win_rect,
     pet_w: int,
@@ -17,48 +34,88 @@ def compute_perch_pose(
     screen_rect,
     bubble_h: int = 0,
     foot_pad: int = 14,
+    prefer_side: str = "auto",
+    ratio: float = -1.0,
 ):
     """计算趴窗目标与方位 (tx, ty, side)，side ∈ {top, right, left, bottom, corner}。
 
-    优先级（保证非全屏内屏始终趴在窗口外面，绝不进入窗口内部遮挡内容）：
-    1. 窗口上方有足够空间 → 坐在窗口顶边外侧 (top)
-    2. 窗口靠顶但右侧外面有空间 → 贴在窗口右侧外面 (right)
-    3. 窗口靠顶且右侧满，但左侧外面有空间 → 贴在窗口左侧外面 (left)
-    4. 窗口下方外面有空间 → 贴在窗口底边外侧 (bottom)
-    5. 真正全屏 / 最大化（四周外面都放不下）→ 落到右上角安全区 (corner)
+    - 若 prefer_side 指定了 top/right/left/bottom 且该边外侧有空间，优先使用指定边；
+    - 否则按 top → right → left → bottom → corner 自动回退；
+    - 若 0.0 <= ratio <= 1.0，沿所选边按比例定位（0=左/上端，1=右/下端）。
     """
     wl, wt, wr, wb = win_rect
     sl, st, sr, sb = screen_rect
-    w_width = wr - wl
-    w_height = wb - wt
-    if w_width < max(220, int(pet_w * 0.9)) or w_height < 140:
+    if (wr - wl) < max(220, int(pet_w * 0.9)) or (wb - wt) < 140:
         return None
     bh = max(0, int(bubble_h))
-    sprite_h = max(80, pet_h - bh)
+    caps = _perch_side_caps(win_rect, pet_w, pet_h, screen_rect, bubble_h=bh)
 
-    if wt - st >= int(sprite_h * 0.55):
-        tx = max(sl, min(sr - pet_w, wr - pet_w - 44))
-        ty = wt - pet_h + foot_pad
-        side = "top"
-    elif sr - wr >= pet_w - 8:
-        tx = min(sr - pet_w, wr + 6)
-        ty = wt + 44 - bh
-        side = "right"
-    elif wl - sl >= pet_w - 8:
-        tx = max(sl, wl - pet_w - 6)
-        ty = wt + 44 - bh
-        side = "left"
-    elif sb - wb >= int(sprite_h * 0.65):
-        tx = max(sl, min(sr - pet_w, wr - pet_w - 44))
-        ty = wb - bh + 4
-        side = "bottom"
+    if prefer_side in ("top", "right", "left", "bottom") and caps[prefer_side]:
+        side = prefer_side
+    else:
+        side = next((s for s in ("top", "right", "left", "bottom") if caps[s]), "corner")
+
+    has_ratio = (0.0 <= float(ratio) <= 1.0)
+    r = max(0.0, min(1.0, float(ratio))) if has_ratio else 0.0
+
+    if side in ("top", "bottom"):
+        lo_x = max(sl, wl)
+        hi_x = max(lo_x, min(sr - pet_w, wr - pet_w))
+        tx = (lo_x + (hi_x - lo_x) * r) if has_ratio else max(sl, min(sr - pet_w, wr - pet_w - 44))
+        ty = (wt - pet_h + foot_pad) if side == "top" else (wb - bh + 4)
+    elif side in ("right", "left"):
+        lo_y = max(st - bh, wt - bh)
+        hi_y = max(lo_y, min(sb - pet_h, wb - pet_h))
+        tx = min(sr - pet_w, wr + 6) if side == "right" else max(sl, wl - pet_w - 6)
+        ty = (lo_y + (hi_y - lo_y) * r) if has_ratio else (wt + 44 - bh)
     else:
         tx = max(sl, min(sr - pet_w, wr - pet_w - 24))
         ty = max(st, wt + 44 - bh)
-        side = "corner"
 
     ty = max(st - bh, min(sb - pet_h, ty))
-    return int(tx), int(ty), side
+    return int(round(tx)), int(round(ty)), side
+
+
+def detect_perch_snap(pet_rect, win_rect, screen_rect, bubble_h: int = 0, foot_pad: int = 14, max_dist: int = 120):
+    """松手时检测桌宠是否靠近某条可趴窗边（≤ max_dist px），命中返回 (side, ratio)，否则返回 None。"""
+    px, py, pw, ph = pet_rect
+    wl, wt, wr, wb = win_rect
+    sl, st, sr, sb = screen_rect
+    if (wr - wl) < max(220, int(pw * 0.9)) or (wb - wt) < 140:
+        return None
+    bh = max(0, int(bubble_h))
+    caps = _perch_side_caps(win_rect, pw, ph, screen_rect, bubble_h=bh)
+
+    pcx = px + pw * 0.5
+    pcy = py + bh + max(40.0, (ph - bh) * 0.5)
+    cands = []
+    if caps["top"] and (wl - pw * 0.5 <= pcx <= wr + pw * 0.5):
+        dist = abs((py + ph - foot_pad) - wt)
+        lo_x, hi_x = max(sl, wl), max(max(sl, wl), min(sr - pw, wr - pw))
+        ratio = (px - lo_x) / max(1.0, hi_x - lo_x)
+        cands.append((dist, "top", max(0.0, min(1.0, ratio))))
+    if caps["bottom"] and (wl - pw * 0.5 <= pcx <= wr + pw * 0.5):
+        dist = abs((py + bh) - wb)
+        lo_x, hi_x = max(sl, wl), max(max(sl, wl), min(sr - pw, wr - pw))
+        ratio = (px - lo_x) / max(1.0, hi_x - lo_x)
+        cands.append((dist, "bottom", max(0.0, min(1.0, ratio))))
+    if caps["right"] and (wt - ph * 0.5 <= pcy <= wb + ph * 0.5):
+        dist = abs(px - wr)
+        lo_y, hi_y = max(st - bh, wt - bh), max(max(st - bh, wt - bh), min(sb - ph, wb - ph))
+        ratio = (py - lo_y) / max(1.0, hi_y - lo_y)
+        cands.append((dist, "right", max(0.0, min(1.0, ratio))))
+    if caps["left"] and (wt - ph * 0.5 <= pcy <= wb + ph * 0.5):
+        dist = abs((px + pw) - wl)
+        lo_y, hi_y = max(st - bh, wt - bh), max(max(st - bh, wt - bh), min(sb - ph, wb - ph))
+        ratio = (py - lo_y) / max(1.0, hi_y - lo_y)
+        cands.append((dist, "left", max(0.0, min(1.0, ratio))))
+
+    if not cands:
+        return None
+    dist, side, ratio = min(cands, key=lambda x: x[0])
+    if dist <= max_dist:
+        return side, round(ratio, 3)
+    return None
 
 
 def compute_perch_target(
@@ -180,6 +237,40 @@ class PetInteractionMixin:
         except Exception:
             return False
 
+    def perch_side(self) -> str:
+        try:
+            s = str(self.app.cfg.get("pet_perch_side", "auto") or "auto")
+            return s if s in PERCH_SIDES else "auto"
+        except Exception:
+            return "auto"
+
+    def perch_ratio(self) -> float:
+        try:
+            return float(self.app.cfg.get("pet_perch_ratio", -1.0))
+        except Exception:
+            return -1.0
+
+    def set_perch_side(self, side: str, *, reset_ratio: bool = True):
+        """切换趴窗偏好方位（auto / top / right / left / bottom），自动开启趴窗并平滑归位。"""
+        side = side if side in PERCH_SIDES else "auto"
+        try:
+            self.app.cfg["pet_perch_side"] = side
+            if reset_ratio:
+                self.app.cfg["pet_perch_ratio"] = -1.0
+            self.app.cfg["pet_perch_enabled"] = True
+            if hasattr(self.app, "save_cfg"):
+                self.app.save_cfg()
+        except Exception:
+            pass
+        self._perch_manual_hold_rect = None
+        if os.environ.get("DFY_TEST_MODE") != "1" and not self._perch_timer.isActive():
+            self._perch_timer.start()
+        QTimer.singleShot(50, self._tick_perch)
+
+    def reset_perch_position(self):
+        """重置趴窗方位为自动，并清除沿边偏移记忆。"""
+        self.set_perch_side("auto", reset_ratio=True)
+
     def set_perch_enabled(self, on: bool):
         on = bool(on)
         try:
@@ -208,10 +299,32 @@ class PetInteractionMixin:
             self.say("那我先下来自由活动啦。")
 
     def _on_perch_manual_drag_end(self):
-        """用户在趴窗模式下手动拖动松手：暂不硬拉回原位，直到切换或移动前台窗口。"""
+        """用户在趴窗模式下手动拖动松手：靠近窗边 ≤120px 自动吸附并记住边与比例；拖远则暂留桌面。"""
         if not self.perch_enabled():
             return
-        self._perch_manual_hold_rect = self._foreground_win_rect() or ()
+        wrect = self._foreground_win_rect()
+        if wrect:
+            geo = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+            bh = int(self._bubble_area_h()) if hasattr(self, "_bubble_area_h") else 0
+            snapped = detect_perch_snap(
+                (self.x(), self.y(), self.width(), self.height()),
+                wrect,
+                (geo.left(), geo.top(), geo.right(), geo.bottom()),
+                bubble_h=bh,
+            )
+            if snapped is not None:
+                side, ratio = snapped
+                try:
+                    self.app.cfg["pet_perch_side"] = side
+                    self.app.cfg["pet_perch_ratio"] = ratio
+                    if hasattr(self.app, "save_cfg"):
+                        self.app.save_cfg()
+                except Exception:
+                    pass
+                self._perch_manual_hold_rect = None
+                QTimer.singleShot(30, self._tick_perch)
+                return
+        self._perch_manual_hold_rect = wrect or ()
         self._perch_active = False
         self._perch_target = None
         self._perch_fx = None
@@ -302,6 +415,8 @@ class PetInteractionMixin:
             wrect, self.width(), self.height(),
             (geo.left(), geo.top(), geo.right(), geo.bottom()),
             bubble_h=bh,
+            prefer_side=self.perch_side(),
+            ratio=self.perch_ratio(),
         )
         if pose is None:
             self._perch_active = False

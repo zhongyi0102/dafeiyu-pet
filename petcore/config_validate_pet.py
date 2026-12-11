@@ -88,7 +88,8 @@ def _migrate_scalars(ctx):
             issues.append(key)
 
     for key, valid in (("ui_theme", ("auto", "light", "dark")),
-                       ("animation_mode", ("auto", "on", "off"))):
+                       ("animation_mode", ("auto", "on", "off")),
+                       ("pet_perch_side", ("auto", "top", "right", "left", "bottom"))):
         val = raw.get(key)
         if val in valid:
             cfg[key] = val
@@ -96,6 +97,12 @@ def _migrate_scalars(ctx):
             if val is not None:
                 issues.append(key)
             ctx.changed = True   # 缺省时补写进配置，方便用户直接改
+
+    pr = raw.get("pet_perch_ratio")
+    if _is_number(pr) and (-1.0 <= float(pr) <= 1.0):
+        cfg["pet_perch_ratio"] = float(pr)
+    elif pr is not None:
+        issues.append("pet_perch_ratio")
 
     # animation_weights: idle/turn/move 三个非负数
     aw = raw.get("animation_weights")

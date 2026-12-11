@@ -816,6 +816,16 @@ class ControlsDomain:
         a_perch.setChecked(bool(getattr(pet, "perch_enabled", lambda: False)()))
         a_perch.triggered.connect(lambda on, p=pet: p.set_perch_enabled(on))
 
+        side_menu = mode_menu.addMenu("趴窗方位")
+        cur_side = pet.perch_side() if hasattr(pet, "perch_side") else "auto"
+        for slabel, skey in (("自动（默认）", "auto"), ("上方", "top"), ("右侧", "right"), ("左侧", "left"), ("下方", "bottom")):
+            sa = side_menu.addAction(slabel)
+            sa.setCheckable(True)
+            sa.setChecked(cur_side == skey)
+            sa.triggered.connect(lambda _=False, s=skey, p=pet: p.set_perch_side(s))
+        side_menu.addSeparator()
+        side_menu.addAction("重置沿边位置", lambda p=pet: p.reset_perch_position())
+
         m.addAction("聊天", self._open_chat)
         self._build_action_menu(m, pet)
         self._build_outfit_menu(m, pet)
