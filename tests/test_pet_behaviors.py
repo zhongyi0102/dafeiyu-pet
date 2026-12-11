@@ -233,6 +233,53 @@ def test_perch_direction_and_snap_memory():
     assert cfg["pet_perch_side"] == "left" and abs(cfg["pet_perch_ratio"] - 0.25) < 1e-6
 
 
+def test_gentle_move_does_not_drop_from_high():
+    """验证方案 A：高处轻移松手原地稳停不掉落，趴窗模式下防误坠，真正猛甩才触发甩抛。"""
+    from petcore.pet_window import PetWindow
+
+    class _FakeBody:
+        def __init__(self):
+            self.placed = None
+            self.thrown = None
+        def place(self, x, y):
+            self.placed = (x, y)
+        def throw(self, vx, vy, power=1.0):
+            self.thrown = (vx, vy, power)
+
+    class _DummyPet:
+        _release_drag_physics = PetWindow._release_drag_physics
+        def __init__(self, perched=False, origin=(1500, 40), end=(1540, 50), vel=(260.0, 20.0)):
+            self._dragging_physics = True
+            self._perched = perched
+            self._drag_origin_xy = origin
+            self._x, self._y = end
+            self.body = _FakeBody()
+            self.spring = type("S", (), {"pos": end})()
+            self.tracker = type("T", (), {
+                "velocity": staticmethod(lambda _t: vel),
+                "clear": staticmethod(lambda: None),
+            })()
+        def _physics_cfg(self): return {"power": 1.0}
+        def perch_enabled(self): return self._perched
+        def x(self): return self._x
+        def y(self): return self._y
+        def move(self, x, y): self._x, self._y = x, y
+        def _body_state(self): pass
+        def _clamp_into_work_area(self): pass
+
+    # 1) 高处轻微挪动（位移 ~41px，速度 ~260px/s）→ 稳停不掉落
+    p1 = _DummyPet(perched=False, origin=(1500, 40), end=(1540, 50), vel=(260.0, 20.0))
+    assert p1._release_drag_physics() is False and p1.body.thrown is None and p1.body.placed == (1540.0, 50.0)
+
+    # 2) 趴窗模式下中等力度微调（位移 100px，速度 480px/s）→ 稳停不掉落
+    p2 = _DummyPet(perched=True, origin=(1500, 40), end=(1600, 40), vel=(480.0, 0.0))
+    assert p2._release_drag_physics() is False and p2.body.thrown is None
+
+    # 3) 真正用力猛甩（位移 220px，速度 850px/s）→ 正常触发甩抛
+    p3 = _DummyPet(perched=True, origin=(1500, 40), end=(1280, 40), vel=(-850.0, 0.0))
+    assert p3._release_drag_physics() is True and p3.body.thrown is not None
+
+
 def test_combo_cooldown_and_sleep_guard():
     """验证连招带冷却不复读，且 sleep 态下不触发清醒连招。"""
     from petcore.action_scheduler import ActionScheduler

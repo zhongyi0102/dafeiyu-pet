@@ -405,6 +405,7 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         self.body.vy = 0.0
         self._body_state()
         px, py = press_gpos.x(), press_gpos.y()
+        self._drag_origin_xy = (self.x(), self.y())
         self._drag_offset = (px - self.x(), py - self.y())
         self.spring = SpringFollower(ph["spring_stiffness"], ph["spring_damping"])
         self.spring.start((self.x(), self.y()), (self.x(), self.y()))
@@ -446,8 +447,13 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
             pass
         self._body_state()
         speed = (vx * vx + vy * vy) ** 0.5
-        if speed < PHYS.STOP_SPEED * 3:
-            # 原地放下：位置保持当前窗口位置，清空速度与休眠
+        ox, oy = getattr(self, "_drag_origin_xy", (self.x(), self.y()))
+        drag_dist = math.hypot(self.x() - ox, self.y() - oy)
+        perched = bool(getattr(self, "perch_enabled", lambda: False)())
+        min_throw_speed = 600.0 if perched else 420.0
+        min_throw_dist = 120.0 if perched else 80.0
+        if speed < min_throw_speed or drag_dist < min_throw_dist:
+            # 轻放微调：原地稳停在当前高度，清空速度并休眠，绝不从高处摔落
             self.body.place(float(self.x()), float(self.y()))
             self._clamp_into_work_area()
             self._body_state()
