@@ -228,9 +228,88 @@ def test_perch_direction_and_snap_memory():
     assert snapped is not None and snapped[0] == "right" and 0.0 <= snapped[1] <= 1.0
     assert detect_perch_snap((50, 800, 200, 320), win, scr, bubble_h=100) is None
 
-    # 4) 配置迁移保留 pet_perch_side 与 pet_perch_ratio
-    cfg, _c, _i = migrate_and_validate({"pet_perch_side": "left", "pet_perch_ratio": 0.25})
+    # 4) 配置迁移保留 pet_perch_side、pet_perch_ratio 与 pet_perch_corner_offset
+    cfg, _c, _i = migrate_and_validate({
+        "pet_perch_side": "left",
+        "pet_perch_ratio": 0.25,
+        "pet_perch_corner_offset": [-280.0, 120.0],
+    })
     assert cfg["pet_perch_side"] == "left" and abs(cfg["pet_perch_ratio"] - 0.25) < 1e-6
+    assert cfg["pet_perch_corner_offset"] == [-280.0, 120.0]
+
+
+def test_perch_drag_memory_when_pet_foreground():
+    """验证拖桌宠松手时（桌宠短暂为前台窗，_foreground_win_rect=None）仍能记住位置且切回窗口不恢复原状。"""
+    from petcore.pet_interactions import PetInteractionMixin
+
+    class _DummyGeo:
+        def left(self): return 0
+        def top(self): return 0
+        def right(self): return 1920
+        def bottom(self): return 1040
+
+    class _DummyScreen:
+        def availableGeometry(self): return _DummyGeo()
+
+    class _DummyPet(PetInteractionMixin):
+        def __init__(self, ext_rect):
+            self._perch_active = True
+            self._last_ext_wrect = ext_rect
+            self._fg = ext_rect
+            self._perch_manual_hold_rect = None
+            self._perch_target = None
+            self._perch_side = None
+            self._perch_fx = None
+            self._perch_fy = None
+            self.dragging = False
+            self.action = None
+            self.chain_action = None
+            self._combo = None
+            self.target = None
+            self._x, self._y = 1696, -56
+            self.saved = 0
+            self.app = type("A", (), {
+                "cfg": {"pet_perch_enabled": True, "pet_perch_side": "auto", "pet_perch_ratio": -1.0,
+                        "pet_perch_corner_offset": None},
+                "save_cfg": lambda _self=None: setattr(self, "saved", self.saved + 1),
+            })()
+
+        def isVisible(self): return True
+        def _foreground_win_rect(self): return self._fg
+        def screen(self): return _DummyScreen()
+        def width(self): return 200
+        def height(self): return 320
+        def _bubble_area_h(self): return 100
+        def x(self): return self._x
+        def y(self): return self._y
+        def move(self, x, y): self._x, self._y = x, y
+        def _body_state(self): pass
+        def _frame_list(self, _a): return []
+
+    # 1) 全屏窗口：拖桌宠到新位置松手时 _foreground_win_rect() 返回 None（桌宠自身为前台）
+    full_win = (0, 0, 1920, 1040)
+    pet = _DummyPet(full_win)
+    pet._tick_perch()  # 记录 _last_ext_wrect
+    pet._fg = None     # 模拟点击/拖动桌宠导致前台窗为自身
+    pet._x, pet._y = 1520, 88
+    pet._on_perch_manual_drag_end()
+    assert pet.app.cfg["pet_perch_corner_offset"] == [-400.0, 88.0]
+    assert pet.saved >= 1
+
+    # 点回全屏窗口后 _tick_perch 必须保持在微调后的位置，不能弹回默认右上角
+    pet._fg = full_win
+    pet._tick_perch()
+    assert pet._perch_target == (1520, 88), f"切回全屏窗不应恢复原状，实际 target={pet._perch_target}"
+
+    # 2) 普通窗口：拖到左侧窗边松手时 _foreground_win_rect() 返回 None，仍回落 _last_ext_wrect 记住边与比例
+    norm_win = (350, 260, 1350, 740)
+    pet2 = _DummyPet(norm_win)
+    pet2._tick_perch()
+    pet2._fg = None
+    pet2._x, pet2._y = 155, 320
+    pet2._on_perch_manual_drag_end()
+    assert pet2.app.cfg["pet_perch_side"] == "left"
+    assert 0.0 <= pet2.app.cfg["pet_perch_ratio"] <= 1.0
 
 
 def test_gentle_move_does_not_drop_from_high():

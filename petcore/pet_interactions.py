@@ -36,12 +36,14 @@ def compute_perch_pose(
     foot_pad: int = 14,
     prefer_side: str = "auto",
     ratio: float = -1.0,
+    corner_offset=None,
 ):
     """计算趴窗目标与方位 (tx, ty, side)，side ∈ {top, right, left, bottom, corner}。
 
     - 若 prefer_side 指定了 top/right/left/bottom 且该边外侧有空间，优先使用指定边；
     - 否则按 top → right → left → bottom → corner 自动回退；
-    - 若 0.0 <= ratio <= 1.0，沿所选边按比例定位（0=左/上端，1=右/下端）。
+    - 若 0.0 <= ratio <= 1.0，沿所选边按比例定位（0=左/上端，1=右/下端）；
+    - 若处于全屏/最大化 (corner) 且提供了 corner_offset=(ox, oy)，按用户微调位置停靠。
     """
     wl, wt, wr, wb = win_rect
     sl, st, sr, sb = screen_rect
@@ -69,8 +71,12 @@ def compute_perch_pose(
         tx = min(sr - pet_w, wr + 6) if side == "right" else max(sl, wl - pet_w - 6)
         ty = (lo_y + (hi_y - lo_y) * r) if has_ratio else (wt + 44 - bh)
     else:
-        tx = max(sl, min(sr - pet_w, wr - pet_w - 24))
-        ty = max(st, wt + 44 - bh)
+        if isinstance(corner_offset, (list, tuple)) and len(corner_offset) == 2:
+            tx = max(sl, min(sr - pet_w, wr + float(corner_offset[0])))
+            ty = max(st - bh, min(sb - pet_h, wt + float(corner_offset[1])))
+        else:
+            tx = max(sl, min(sr - pet_w, wr - pet_w - 24))
+            ty = max(st, wt + 44 - bh)
 
     ty = max(st - bh, min(sb - pet_h, ty))
     return int(round(tx)), int(round(ty)), side
@@ -140,6 +146,7 @@ class PetInteractionMixin:
         from petcore.pet_particles import EmotionParticleSystem
         self._perch_active = False
         self._perch_manual_hold_rect = None
+        self._last_ext_wrect = None
         self._perch_target = None
         self._perch_side = None
         self._perch_fx = None
@@ -250,6 +257,15 @@ class PetInteractionMixin:
         except Exception:
             return -1.0
 
+    def perch_corner_offset(self):
+        try:
+            v = self.app.cfg.get("pet_perch_corner_offset")
+            if isinstance(v, (list, tuple)) and len(v) == 2:
+                return (float(v[0]), float(v[1]))
+        except Exception:
+            pass
+        return None
+
     def set_perch_side(self, side: str, *, reset_ratio: bool = True):
         """切换趴窗偏好方位（auto / top / right / left / bottom），自动开启趴窗并平滑归位。"""
         side = side if side in PERCH_SIDES else "auto"
@@ -257,6 +273,7 @@ class PetInteractionMixin:
             self.app.cfg["pet_perch_side"] = side
             if reset_ratio:
                 self.app.cfg["pet_perch_ratio"] = -1.0
+                self.app.cfg["pet_perch_corner_offset"] = None
             self.app.cfg["pet_perch_enabled"] = True
             if hasattr(self.app, "save_cfg"):
                 self.app.save_cfg()
@@ -299,18 +316,22 @@ class PetInteractionMixin:
             self.say("那我先下来自由活动啦。")
 
     def _on_perch_manual_drag_end(self):
-        """用户在趴窗模式下手动拖动松手：靠近窗边 ≤120px 自动吸附并记住边与比例；拖远则暂留桌面。"""
+        """用户在趴窗模式下手动拖动松手：
+        - 拖动时桌宠自身会短暂成为前台窗口，因此回落使用 _last_ext_wrect；
+        - 靠近普通窗边 ≤120px 自动吸附并记住边与比例；
+        - 全屏/最大化窗口（四边无外侧空间）直接记住相对右上角偏移，切回窗口也不恢复原状；
+        - 普通窗拖远（>120px）暂留桌面，直到切换或移动窗口。
+        """
         if not self.perch_enabled():
             return
-        wrect = self._foreground_win_rect()
+        wrect = self._foreground_win_rect() or getattr(self, "_last_ext_wrect", None)
         if wrect:
             geo = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+            srect = (geo.left(), geo.top(), geo.right(), geo.bottom())
             bh = int(self._bubble_area_h()) if hasattr(self, "_bubble_area_h") else 0
             snapped = detect_perch_snap(
                 (self.x(), self.y(), self.width(), self.height()),
-                wrect,
-                (geo.left(), geo.top(), geo.right(), geo.bottom()),
-                bubble_h=bh,
+                wrect, srect, bubble_h=bh,
             )
             if snapped is not None:
                 side, ratio = snapped
@@ -323,6 +344,20 @@ class PetInteractionMixin:
                     pass
                 self._perch_manual_hold_rect = None
                 QTimer.singleShot(30, self._tick_perch)
+                return
+            # 全屏/最大化窗口（四边外部均放不下）：记住用户微调后的相对位置，绝不恢复原状
+            caps = _perch_side_caps(wrect, self.width(), self.height(), srect, bubble_h=bh)
+            if not any(caps.values()):
+                ox, oy = float(self.x() - wrect[2]), float(self.y() - wrect[1])
+                try:
+                    self.app.cfg["pet_perch_corner_offset"] = [round(ox, 1), round(oy, 1)]
+                    if hasattr(self.app, "save_cfg"):
+                        self.app.save_cfg()
+                except Exception:
+                    pass
+                self._perch_manual_hold_rect = None
+                self._perch_target = (self.x(), self.y())
+                self._perch_fx, self._perch_fy = float(self.x()), float(self.y())
                 return
         self._perch_manual_hold_rect = wrect or ()
         self._perch_active = False
@@ -404,6 +439,7 @@ class PetInteractionMixin:
         if not wrect:
             self._perch_active = False
             return
+        self._last_ext_wrect = wrect
         hold = getattr(self, "_perch_manual_hold_rect", None)
         if hold is not None:
             if len(hold) == 4 and all(abs(wrect[i] - hold[i]) <= 8 for i in range(4)):
@@ -417,6 +453,7 @@ class PetInteractionMixin:
             bubble_h=bh,
             prefer_side=self.perch_side(),
             ratio=self.perch_ratio(),
+            corner_offset=self.perch_corner_offset(),
         )
         if pose is None:
             self._perch_active = False
