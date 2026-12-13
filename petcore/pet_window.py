@@ -1102,6 +1102,8 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
                 self._schedule_pos_save()
                 if hasattr(self, "_on_perch_manual_drag_end"):
                     self._on_perch_manual_drag_end()
+                if not thrown and hasattr(self.app, "trigger_pet_social"):
+                    self.app.trigger_pet_social(self, manual=True)
             elif self._stroke is not None and self._stroke.get("active"):
                 # 抚摸结束
                 self._stroke = None
@@ -1176,6 +1178,8 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
             duration = float(ACTIONS.get(act, {}).get("duration", 10.0))
             self._play_temp(act, total=duration)
         self.mark_interact()
+        if hasattr(self.app, "notify_pet_fed"):
+            self.app.notify_pet_fed(self, food)
 
     def contextMenuEvent(self, e):
         self.app.build_menu(self).exec(e.globalPos())

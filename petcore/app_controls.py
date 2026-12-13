@@ -946,6 +946,89 @@ class ControlsDomain:
         except Exception:
             pass
 
+    def _social_cooldown(self):
+        cd = getattr(self, "_pet_social_cd", None)
+        if cd is None:
+            from petcore.pet_social import SocialCooldown
+            cd = SocialCooldown()
+            self._pet_social_cd = cd
+        return cd
+
+    def _nearest_peer(self, pet_a, max_dist: float | None = None):
+        ax = pet_a.x() + pet_a.width() * 0.5
+        ay = pet_a.y() + pet_a.height() * 0.5
+        best, best_d = None, 1e9
+        for p in (self.pets or []):
+            if p is None or p is pet_a or not p.isVisible():
+                continue
+            bx = p.x() + p.width() * 0.5
+            by = p.y() + p.height() * 0.5
+            d = ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
+            if d < best_d:
+                best, best_d = p, d
+        if best is None:
+            return None
+        if max_dist is not None and best_d > max_dist:
+            return None
+        return best
+
+    def trigger_pet_social(self, pet_a, pet_b=None, *, manual: bool = False, force: bool = False) -> bool:
+        """触发两只可见宠物的双人微剧场互动（角色专属接力台词 + 通用动作 + 粒子）。"""
+        import time as _time
+        from PySide6.QtCore import QTimer as _QT
+        from petcore import outfits as _OF, pet_social as _PS
+        if pet_a is None or not pet_a.isVisible():
+            return False
+        limit = None if force else (max(pet_a.width(), 200) + (160 if manual else 120))
+        peer = pet_b or self._nearest_peer(pet_a, max_dist=limit)
+        if peer is None or peer is pet_a:
+            return False
+        now = _time.monotonic()
+        cd = self._social_cooldown()
+        if not force and not cd.can_interact(pet_a.pet_id, peer.pet_id, now, manual=manual):
+            return False
+        cd.mark_interacted(pet_a.pet_id, peer.pet_id, now)
+        ra = _OF.outfit_role(pet_a.current_outfit_id())
+        rb = _OF.outfit_role(peer.current_outfit_id())
+        la, lb, aa, ab, pkind = _PS.pick_pair_dialogue(
+            ra, rb, self.pet_name(pet_a.pet_id), self.pet_name(peer.pet_id),
+        )
+        pet_a.play_proc_action(aa, particle=pkind)
+        pet_a.say(la)
+
+        def _reply(_p=peer, _line=lb, _act=ab, _pk=pkind):
+            if _p is not None and _p.isVisible():
+                _p.play_proc_action(_act, particle=_pk)
+                _p.say(_line)
+
+        _QT.singleShot(1600, _reply)
+        return True
+
+    def notify_pet_fed(self, fed_pet, food_label: str) -> bool:
+        """喂食一只宠物时，附近另一只宠物转头围观并冒馋嘴台词（带冷却防刷屏）。"""
+        import time as _time
+        from PySide6.QtCore import QTimer as _QT
+        from petcore import outfits as _OF, pet_social as _PS
+        if fed_pet is None:
+            return False
+        peer = self._nearest_peer(fed_pet, max_dist=900)
+        if peer is None:
+            return False
+        now = _time.monotonic()
+        cd = self._social_cooldown()
+        if not cd.can_feed_envy(now):
+            return False
+        cd.mark_feed_envy(now)
+        line = _PS.pick_feed_envy_line(_OF.outfit_role(peer.current_outfit_id()), food_label)
+
+        def _envy(_p=peer, _line=line):
+            if _p is not None and _p.isVisible():
+                _p.play_proc_action("greet_nod", particle="heart")
+                _p.say(_line)
+
+        _QT.singleShot(1100, _envy)
+        return True
+
     def trigger_group_proc_action(self, action_name: str, wave_ms: int = 90):
         """让屏幕上所有可见宠物按波浪错峰一起播放程序化动作。"""
         from PySide6.QtCore import QTimer as _QT
@@ -962,10 +1045,14 @@ class ControlsDomain:
                 _QT.singleShot(delay, lambda _p=p, _a=action_name: _p.play_proc_action(_a))
 
     def _build_group_interact_menu(self, menu, pet):
-        """右键「全员互动」子菜单：全皮肤通用程序化动作（单宠/多宠全员波浪联动）。"""
+        """右键「全员互动」子菜单：双人聊天微剧场 + 全皮肤通用程序化动作。"""
         try:
             from petcore import proc_actions as _PA
             gm = menu.addMenu("全员互动")
+            chat_act = gm.addAction("让她们聊两句", lambda p=pet: self.trigger_pet_social(p, force=True))
+            vis_cnt = sum(1 for p in (self.pets or []) if p is not None and p.isVisible())
+            chat_act.setEnabled(vis_cnt >= 2)
+            gm.addSeparator()
             for akey in ("spin_360", "sway_dance", "joy_bounce", "greet_nod", "shy_shrink"):
                 lbl = _PA.PROC_ACTIONS[akey]["label"]
                 gm.addAction("全员 · %s" % lbl, lambda _=False, a=akey: self.trigger_group_proc_action(a))

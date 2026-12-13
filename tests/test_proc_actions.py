@@ -53,3 +53,33 @@ def test_proc_action_lifecycle_and_ambient_trigger():
     p._proc_ambient_cd = 0.05
     p._step_proc_action(0.1)
     assert p._proc_action is not None
+
+
+def test_pet_social_dialogues_and_cooldown():
+    from petcore.pet_social import SocialCooldown, pick_feed_envy_line, pick_pair_dialogue
+    from petcore.proc_actions import PROC_ACTIONS
+
+    # 角色专属双人对话（正反顺序都应命中专属台词且返回合法程序化动作）
+    la, lb, aa, ab, pt = pick_pair_dialogue("dafeiyu", "claude", "大肥鱼", "Claude 娘")
+    assert la and lb and aa in PROC_ACTIONS and ab in PROC_ACTIONS and pt in ("heart", "star", "note")
+    la2, lb2, aa2, ab2, _ = pick_pair_dialogue("claude", "dafeiyu", "Claude 娘", "大肥鱼")
+    assert la2 and lb2 and aa2 in PROC_ACTIONS and ab2 in PROC_ACTIONS
+
+    # 喂食围观台词包含食物名称（确定性 rng 选第一句）
+    first_rng = type("R", (), {"choice": staticmethod(lambda seq: seq[0])})()
+    envy = pick_feed_envy_line("gemini", "珍珠奶茶", rng=first_rng)
+    assert "珍珠奶茶" in envy
+
+    # 冷却防刷屏：全局/成对/手动/喂食
+    cd = SocialCooldown(global_gap=45.0, pair_gap=90.0, manual_gap=8.0, feed_gap=25.0)
+    assert cd.can_interact("main", "pet2", 100.0) is True
+    cd.mark_interacted("main", "pet2", 100.0)
+    assert cd.can_interact("main", "pet2", 120.0) is False
+    assert cd.can_interact("main", "pet2", 110.0, manual=True) is True
+    assert cd.can_interact("main", "pet2", 105.0, manual=True) is False
+    assert cd.can_interact("main", "pet2", 200.0) is True
+
+    assert cd.can_feed_envy(100.0) is True
+    cd.mark_feed_envy(100.0)
+    assert cd.can_feed_envy(110.0) is False
+    assert cd.can_feed_envy(130.0) is True
