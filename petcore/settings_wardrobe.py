@@ -3,7 +3,7 @@
 import os
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -27,7 +27,17 @@ from petcore import outfit_importer as _OI
 from petcore import outfits as _OF
 
 
-def _make_thumb_icon(path: str, w: int = 76, h: int = 92) -> QIcon:
+def short_outfit_label(label: str) -> str:
+    """精简卡片显示名，去掉与 [Q版]/[成人版] 徽标重复的前后缀，防止截断。"""
+    s = str(label or "").strip()
+    for token in ("成人版 · ", "成人版·", "Q 版 · ", "Q版 · ", "Q版·", "（成人版）", "(成人版)", "（Q 版）", "（Q版）", "(Q版)", "（默认）", "(默认)"):
+        s = s.replace(token, "")
+    s = s.strip(" ·-")
+    return s or str(label or "").strip()
+
+
+def make_centered_icon(path: str, w: int = 84, h: int = 84) -> QIcon:
+    """将任意宽高比精灵缩放并居中绘入固定透明画布，确保网格文字基线完全对齐。"""
     pix = QPixmap(path) if path and os.path.isfile(path) else QPixmap()
     if pix.isNull():
         return QIcon()
@@ -36,7 +46,12 @@ def _make_thumb_icon(path: str, w: int = 76, h: int = 92) -> QIcon:
         Qt.AspectRatioMode.KeepAspectRatio,
         Qt.TransformationMode.SmoothTransformation,
     )
-    return QIcon(scaled)
+    canvas = QPixmap(w, h)
+    canvas.fill(Qt.GlobalColor.transparent)
+    p = QPainter(canvas)
+    p.drawPixmap((w - scaled.width()) // 2, (h - scaled.height()) // 2, scaled)
+    p.end()
+    return QIcon(canvas)
 
 
 class ImportTurnaroundDialog(QDialog):
@@ -157,12 +172,13 @@ class WardrobeSection(QWidget):
         self.grid.setResizeMode(QListView.ResizeMode.Adjust)
         self.grid.setMovement(QListView.Movement.Static)
         self.grid.setWrapping(True)
-        self.grid.setWordWrap(True)
-        self.grid.setIconSize(QSize(76, 92))
-        self.grid.setGridSize(QSize(112, 136))
+        self.grid.setWordWrap(False)
+        self.grid.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.grid.setIconSize(QSize(84, 84))
+        self.grid.setGridSize(QSize(130, 140))
         self.grid.setSpacing(6)
-        self.grid.setMinimumHeight(165)
-        self.grid.setMaximumHeight(300)
+        self.grid.setMinimumHeight(304)
+        self.grid.setMaximumHeight(340)
         self.grid.itemClicked.connect(self._on_item_clicked)
         lay.addWidget(self.grid)
 
@@ -206,8 +222,9 @@ class WardrobeSection(QWidget):
             self.grid.clear()
             for info in self._items_cache:
                 tag = _OF.FORM_LABELS.get(info["form"], "Q 版")
-                text = f"{info['label']}\n[{tag}]"
-                item = QListWidgetItem(_make_thumb_icon(info.get("preview", "")), text)
+                short_name = short_outfit_label(info["label"])
+                text = f"{short_name}\n[{tag}]"
+                item = QListWidgetItem(make_centered_icon(info.get("preview", ""), 84, 84), text)
                 item.setData(Qt.ItemDataRole.UserRole, info["id"])
                 item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom)
                 item.setToolTip(f"{info['label']}（{tag}）")
@@ -224,7 +241,10 @@ class WardrobeSection(QWidget):
         ok = self._pet.set_outfit(oid)
         if hasattr(self._win, "_setting_feedback"):
             self._win._setting_feedback(ok)
-        self.sync_pet(self._pet)
+        if hasattr(self._win, "refresh_pet_page"):
+            self._win.refresh_pet_page()
+        else:
+            self.sync_pet(self._pet)
 
     def _on_toggle_form(self):
         if self._pet is None:
@@ -232,7 +252,10 @@ class WardrobeSection(QWidget):
         ok = self._pet.toggle_form()
         if hasattr(self._win, "_setting_feedback"):
             self._win._setting_feedback(ok)
-        self.sync_pet(self._pet)
+        if hasattr(self._win, "refresh_pet_page"):
+            self._win.refresh_pet_page()
+        else:
+            self.sync_pet(self._pet)
 
     def _on_import_sheet(self):
         dlg = ImportTurnaroundDialog(self)

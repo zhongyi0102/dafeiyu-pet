@@ -138,6 +138,17 @@ def compute_perch_target(
     return (pose[0], pose[1]) if pose is not None else None
 
 
+def _auto_role_name_for_outfit(outfit_id: str) -> str:
+    low = str(outfit_id or "").lower()
+    if "gemini" in low:
+        return "Gemini 娘"
+    if "claude" in low:
+        return "Claude 娘"
+    if "gpt" in low:
+        return "GPT 娘"
+    return ""
+
+
 class PetInteractionMixin:
     """挂接在 PetWindow 上的轻量交互域，保持 pet_window.py 体积可控。"""
 
@@ -213,6 +224,14 @@ class PetInteractionMixin:
             mem[new_form] = oid
             if isinstance(getattr(self, "pet", None), dict):
                 self.pet["outfit"] = oid
+                # 非主宠若仍为默认名「小鱼 N」，换上 Gemini/GPT/Claude 套装时自动同步角色名
+                cur_nm = str(self.pet.get("name") or "").strip()
+                if getattr(self, "pet_id", "main") != "main" and (not cur_nm or cur_nm.startswith("小鱼")):
+                    auto_nm = _auto_role_name_for_outfit(oid)
+                    if auto_nm:
+                        self.pet["name"] = auto_nm
+                        if hasattr(self.app, "save_pet_changes"):
+                            self.app.save_pet_changes(self.pet_id, {"name": auto_nm})
             if hasattr(self.app, "save_pet_changes") and getattr(self, "pet_id", None):
                 self.app.save_pet_changes(self.pet_id, {"outfit": oid})
             if getattr(self, "pet_id", "main") == "main":
@@ -238,6 +257,18 @@ class PetInteractionMixin:
         except Exception as ex:
             self._pet_runtime["log"]("[换装] 切换失败: %s" % ex, logging.WARNING)
             return False
+
+    def locate_highlight(self):
+        """「找一下」：把这只宠物置顶显眼提示，发射爱心粒子并打招呼。"""
+        try:
+            if not self.isVisible():
+                self.show()
+            self.raise_()
+            self.emit_emotion_particles("heart", count=6)
+            nm = self.app.pet_name(self.pet_id) if hasattr(self.app, "pet_name") else getattr(self, "pet_id", "我")
+            self.say(f"我在这儿呢～（{nm}）")
+        except Exception:
+            pass
 
     def open_outfits_dir(self):
         """在资源管理器打开 sprites/outfits/，方便直接放入整套现成衣服。"""
@@ -493,13 +524,22 @@ class PetInteractionMixin:
             self._perch_manual_hold_rect = None
         geo = (self.screen() or QApplication.primaryScreen()).availableGeometry()
         bh = int(self._bubble_area_h()) if hasattr(self, "_bubble_area_h") else 0
+        slot_idx, slot_total = self._perch_slot_index()
+        use_ratio = self.perch_ratio()
+        if slot_total > 1 and use_ratio < 0:
+            # 多只宠物同时趴窗时自动沿窗边错开比例，避免叠在一起
+            use_ratio = round((slot_idx + 0.5) / float(slot_total), 3)
+        use_corner = self.perch_corner_offset()
+        if slot_total > 1 and slot_idx > 0:
+            base_ox, base_oy = use_corner if use_corner is not None else (-self.width() - 24, 44 - bh)
+            use_corner = (base_ox - slot_idx * (self.width() + 18), base_oy)
         pose = compute_perch_pose(
             wrect, self.width(), self.height(),
             (geo.left(), geo.top(), geo.right(), geo.bottom()),
             bubble_h=bh,
             prefer_side=self.perch_side(),
-            ratio=self.perch_ratio(),
-            corner_offset=self.perch_corner_offset(),
+            ratio=use_ratio,
+            corner_offset=use_corner,
         )
         if pose is None:
             self._perch_active = False
@@ -523,6 +563,16 @@ class PetInteractionMixin:
             peek_act = self._perch_side_peek_action(side)
             if peek_act:
                 self._play_temp(peek_act, total=self._perch_action_duration(peek_act, default=4.0))
+
+    def _perch_slot_index(self) -> tuple[int, int]:
+        """返回本宠物在所有可见趴窗宠物中的序号与总数，用于自动错开防重叠。"""
+        peers = [
+            p for p in (getattr(self.app, "pets", None) or [])
+            if p is not None and p.isVisible() and getattr(p, "perch_enabled", lambda: False)()
+        ]
+        if self in peers:
+            return peers.index(self), len(peers)
+        return 0, 1
 
     def _perch_side_peek_action(self, side: str) -> str:
         """返回贴在左/右侧窗外时的专属扒窗探头动作（本机无帧则跳过）。"""

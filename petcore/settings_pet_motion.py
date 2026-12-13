@@ -71,6 +71,29 @@ class PetMotionSettingsPage:
             self._refresh_pet_controls()
         return saved
 
+    def _on_rename_selected_pet(self):
+        pet = self._selected_pet()
+        if pet is None or not hasattr(self, "pet_name_edit"):
+            return
+        new_name = self.pet_name_edit.text().strip()
+        if not new_name:
+            return
+        saved = self.app.rename_pet(pet.pet_id, new_name) if hasattr(self.app, "rename_pet") else False
+        self._setting_feedback(saved)
+        if saved:
+            self.refresh_pet_page()
+
+    def _on_locate_selected_pet(self):
+        pet = self._selected_pet()
+        if pet is not None and hasattr(pet, "locate_highlight"):
+            pet.locate_highlight()
+
+    def _on_spread_pets(self):
+        if hasattr(self.app, "spread_pets"):
+            ok = self.app.spread_pets()
+            self._setting_feedback(ok)
+            self.refresh_pet_page()
+
     def _toggle_selected_visible(self):
         """按钮只做一件事：按当前状态取反调用 set_visible，不自己改文字。"""
         pet = self._selected_pet()
@@ -90,7 +113,10 @@ class PetMotionSettingsPage:
         列表与按钮**都只通过 get_pet_state + state_text 取状态**，
         不另存字符串或布尔值。
         """
-        # ---- 列表：{名称} · {模式中文} · {状态文字} ----
+        # ---- 列表：带当前衣服头像 {名称} · {衣装} · {模式} · {状态} ----
+        from PySide6.QtWidgets import QListWidgetItem
+        from petcore import consts as _C, outfits as _OF
+        from petcore.settings_wardrobe import make_centered_icon, short_outfit_label
         pets_cfg = self.app.cfg.get("pets") or []
         cur_row = self.pet_list.currentRow()
         try:
@@ -101,16 +127,26 @@ class PetMotionSettingsPage:
                 name = self.app.pet_name(pid)
                 mode_text = self.app.pet_mode_text(pid)
                 state_text = self.app.state_text(self.app.get_pet_state(pid))
-                self.pet_list.addItem("%s · %s · %s" % (name, mode_text, state_text))
+                w = self.app.get_pet(pid)
+                oid = w.current_outfit_id() if (w is not None and hasattr(w, "current_outfit_id")) else (c.get("outfit") or _OF.DEFAULT_OUTFIT_ID)
+                oinfo = _OF.find_outfit(_C.SPRITE_DIR, oid)
+                oshort = short_outfit_label(oinfo["label"])
+                icon = make_centered_icon(oinfo.get("preview", ""), 34, 34)
+                self.pet_list.addItem(QListWidgetItem(icon, "%s  ·  %s  ·  %s  ·  %s" % (name, oshort, mode_text, state_text)))
             if pets_cfg:
                 self.pet_list.setCurrentRow(max(0, min(cur_row, len(pets_cfg) - 1)))
         finally:
             self.pet_list.blockSignals(False)
 
-        # ---- 选中项：按钮文字 + 可用性 + 坐标 ----
+        # ---- 选中项：名称 / 按钮文字 + 可用性 + 坐标 ----
         pet = self._selected_pet()
         if getattr(self, "wardrobe_section", None) is not None:
             self.wardrobe_section.sync_pet(pet)
+        if hasattr(self, "pet_locate_btn"):
+            self.pet_locate_btn.setEnabled(pet is not None)
+        if hasattr(self, "pet_name_edit"):
+            self.pet_name_edit.setEnabled(pet is not None)
+            self.pet_name_edit.setText(self.app.pet_name(pet.pet_id) if pet is not None else "")
         if pet is None:
             self.pet_vis_btn.setText("隐藏这只")
             self.pet_vis_btn.setEnabled(False)

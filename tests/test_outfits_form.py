@@ -124,3 +124,55 @@ def test_wardrobe_section_filter_and_click():
     sec._on_toggle_form()
     assert pet.toggled == 1 and pet.oid == "default"
     sec.close()
+
+
+def test_short_outfit_label_and_multi_pet_perch_no_overlap():
+    """验证衣橱短名去冗余不截断，以及多只宠物同时趴窗时自动错开不叠罗汉。"""
+    from petcore.settings_wardrobe import short_outfit_label
+    from petcore.pet_interactions import PetInteractionMixin
+
+    assert short_outfit_label("经典女仆装（默认）") == "经典女仆装"
+    assert short_outfit_label("成人版 · 黑色晚礼服") == "黑色晚礼服"
+    assert short_outfit_label("Gemini 娘（成人版）") == "Gemini 娘"
+
+    class _Geo:
+        def left(self): return 0
+        def top(self): return 0
+        def right(self): return 1920
+        def bottom(self): return 1040
+
+    class _Scr:
+        def availableGeometry(self): return _Geo()
+
+    class _Pet(PetInteractionMixin):
+        def __init__(self, app):
+            self.app = app
+            self._perch_active = False
+            self._perch_manual_hold_rect = None
+            self._perch_target = None
+            self._perch_side = None
+            self._perch_fx = None
+            self._perch_fy = None
+            self.dragging = False
+            self._x, self._y = 100, 100
+        def isVisible(self): return True
+        def _foreground_win_rect(self): return (0, 0, 1920, 1040)
+        def screen(self): return _Scr()
+        def width(self): return 200
+        def height(self): return 320
+        def _bubble_area_h(self): return 100
+        def x(self): return self._x
+        def y(self): return self._y
+        def move(self, x, y): self._x, self._y = x, y
+        def _body_state(self): pass
+        def _frame_list(self, _a): return []
+
+    app = type("A", (), {"cfg": {"pet_perch_enabled": True}, "pets": []})()
+    p1, p2 = _Pet(app), _Pet(app)
+    app.pets = [p1, p2]
+    p1._tick_perch()
+    p2._tick_perch()
+    assert p1._perch_target is not None and p2._perch_target is not None
+    assert abs(p1._perch_target[0] - p2._perch_target[0]) >= 200, (
+        f"两只宠物全屏趴窗不应重叠：{p1._perch_target} vs {p2._perch_target}"
+    )

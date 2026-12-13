@@ -400,15 +400,27 @@ class ControlsDomain:
         x, y = 300, 300
         if base is not None:
             geo = base._work_area()
-            x = min(geo.right() - 260, base.x() + 240)
-            y = min(geo.bottom() - 340, base.y() + 80)
-            if x < geo.left() + 20:
-                x = geo.left() + 20
-            if y < geo.top() + 20:
-                y = geo.top() + 20
+            step = max(200, int(base.width()) + 24)
+            occupied = [(p.x(), p.y()) for p in (self.pets or []) if p is not None]
+            # 优先向左或向右寻找不与现有宠物重叠的空位，避免靠右边缘时叠在主宠身上
+            cands = []
+            for k in range(1, 8):
+                cands.append((base.x() - step * k, base.y()))
+                cands.append((base.x() + step * k, base.y()))
+            chosen = None
+            for cx, cy in cands:
+                cx = max(geo.left() + 20, min(geo.right() - 260, cx))
+                cy = max(geo.top() + 20, min(geo.bottom() - 340, cy))
+                if all(abs(cx - ox) >= 140 or abs(cy - oy) >= 140 for ox, oy in occupied):
+                    chosen = (cx, cy)
+                    break
+            x, y = chosen if chosen is not None else (
+                max(geo.left() + 20, min(geo.right() - 260, base.x() - step)),
+                max(geo.top() + 20, min(geo.bottom() - 340, base.y())),
+            )
         pet_cfg = {"id": pid, "name": self._app_runtime['default_pet_name'](len(self.cfg.get("pets") or [])),
                    "size": 0.7, "x": int(x), "y": int(y),
-                   "mode": "wander", "display": True}
+                   "mode": "wander", "display": True, "outfit": ""}
         # 构造时不显示，只有成功落盘才加入正在运行的宠物列表。
         try:
             w = self._app_runtime['PetWindow'](self, pet_cfg, initially_hidden=True)
@@ -432,6 +444,43 @@ class ControlsDomain:
         if self.settings_window is not None and self.settings_window.isVisible():
             self.settings_window.reload()
         return w
+
+    def rename_pet(self, pet_id, new_name):
+        """修改指定宠物的显示名称并持久化。"""
+        nm = str(new_name or "").strip()[:24]
+        if not nm:
+            return False
+        ok = self.save_pet_changes(pet_id, {"name": nm})
+        if ok:
+            w = self.get_pet(pet_id)
+            if w is not None and isinstance(getattr(w, "pet", None), dict):
+                w.pet["name"] = nm
+            self._app_runtime['log']("[宠物] 重命名 %s -> %s" % (pet_id, nm))
+        return ok
+
+    def spread_pets(self):
+        """一键散开：将所有可见宠物在当前屏幕横向整齐排开，避免互相重叠。"""
+        vis = [p for p in (self.pets or []) if p is not None and p.isVisible()]
+        if not vis:
+            vis = [p for p in (self.pets or []) if p is not None]
+        if not vis:
+            return False
+        geo = vis[0]._work_area()
+        gap = 28
+        total_w = sum(p.width() for p in vis) + gap * max(0, len(vis) - 1)
+        cur_x = max(geo.left() + 24, geo.right() - 24 - total_w)
+        if total_w > geo.width() - 48:
+            cur_x = geo.left() + 24
+            step_x = max(120, (geo.width() - 48 - vis[-1].width()) // max(1, len(vis) - 1))
+        else:
+            step_x = None
+        for idx, p in enumerate(vis):
+            ty = max(geo.top() + 20, geo.bottom() - p.height() - 12)
+            tx = cur_x if step_x is None else (geo.left() + 24 + idx * step_x)
+            p.set_position(int(tx), int(ty))
+            if step_x is None:
+                cur_x += p.width() + gap
+        return True
 
     def remove_pet(self, pet_id):
         """删除一只宠物；main 不可删，且至少保留一只。"""

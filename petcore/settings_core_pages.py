@@ -120,11 +120,13 @@ class CoreSettingsPages:
         self._refresh_pet_physics_state()
 
     def _build_pet_list_group(self, lay):
-        """① 宠物管理：列表 + 添加/删除按钮。"""
+        """① 宠物管理：带头像列表 + 添加/删除/一键散开按钮。"""
+        from PySide6.QtCore import QSize
         self.pet_list = QListWidget()
-        # P2-2：复用 SettingsNav 的主题化列表样式（原来用 Qt 默认，深色不协调）
         self.pet_list.setObjectName("SettingsNav")
-        self.pet_list.setFixedHeight(120)
+        self.pet_list.setIconSize(QSize(34, 34))
+        self.pet_list.setSpacing(2)
+        self.pet_list.setFixedHeight(176)
         self.pet_list.currentRowChanged.connect(lambda _r: self.refresh_pet_page())
         lay.addWidget(self.pet_list)
 
@@ -135,13 +137,32 @@ class CoreSettingsPages:
         rm = QPushButton("删除选中")
         rm.setProperty("btnRole", "danger")
         rm.clicked.connect(self._delete_selected_pet)
+        spread = QPushButton("一键散开")
+        spread.setToolTip("把多只桌宠横向整齐排开，防止重叠")
+        spread.clicked.connect(self._on_spread_pets)
         row.addWidget(add)
         row.addWidget(rm)
+        row.addWidget(spread)
         row.addStretch(1)
         lay.addLayout(row)
 
     def _build_pet_selected_group(self, lay):
-        """② 选中的宠物：大小 / 模式 / 位置 / 显隐。"""
+        """② 选中的宠物：名称 / 大小 / 模式 / 快捷定位与显隐 / 坐标。"""
+        from PySide6.QtWidgets import QAbstractSpinBox, QLineEdit
+
+        nm_row = QHBoxLayout()
+        nm_lbl = QLabel("名称")
+        nm_lbl.setFixedWidth(96)
+        nm_row.addWidget(nm_lbl)
+        self.pet_name_edit = QLineEdit()
+        self.pet_name_edit.setPlaceholderText("给这只宠物起个名字（最多 24 字）")
+        self.pet_name_edit.setMaxLength(24)
+        self.pet_name_edit.returnPressed.connect(self._on_rename_selected_pet)
+        nm_save = QPushButton("保存名字")
+        nm_save.clicked.connect(self._on_rename_selected_pet)
+        nm_row.addWidget(self.pet_name_edit, 1)
+        nm_row.addWidget(nm_save)
+        lay.addLayout(nm_row)
 
         self._pet_size_row = QHBoxLayout()
         self.pet_size_box = self._combo_row(
@@ -152,38 +173,48 @@ class CoreSettingsPages:
             [("自由散步", "wander"), ("跟随鼠标", "follow"), ("原地待着", "still")], "wander",
             lambda v: self._apply_to_selected("mode", v))
 
-        # 位置：X / Y / 应用位置 / 居中 全在一行
-        pos = QHBoxLayout()
-        name = QLabel("位置")
-        name.setFixedWidth(96)
-        pos.addWidget(name)
-        self.pos_x = QSpinBox()
-        self.pos_x.setRange(-10000, 10000)
-        self.pos_y = QSpinBox()
-        self.pos_y.setRange(-10000, 10000)
-        pos.addWidget(QLabel("X"))
-        pos.addWidget(self.pos_x)
-        pos.addWidget(QLabel("Y"))
-        pos.addWidget(self.pos_y)
-        apply_pos = QPushButton("应用位置")
-        apply_pos.clicked.connect(self._apply_position)
-        pos.addWidget(apply_pos)
-        center = QPushButton("居中")
-        center.clicked.connect(lambda _=False: self._apply_position(center=True))
-        pos.addWidget(center)
-        pos.addStretch(1)
-        lay.addLayout(pos)
-
         vis_row = QHBoxLayout()
-        vis_row.addSpacing(96)
+        act_lbl = QLabel("快捷操作")
+        act_lbl.setFixedWidth(96)
+        vis_row.addWidget(act_lbl)
+        self.pet_locate_btn = QPushButton("找一下")
+        self.pet_locate_btn.setToolTip("让这只宠物在屏幕上跳一下并打招呼")
+        self.pet_locate_btn.clicked.connect(self._on_locate_selected_pet)
+        vis_row.addWidget(self.pet_locate_btn)
         self.pet_vis_btn = QPushButton("隐藏这只")
         self.pet_vis_btn.clicked.connect(self._toggle_selected_visible)
         vis_row.addWidget(self.pet_vis_btn)
+        center = QPushButton("居中")
+        center.clicked.connect(lambda _=False: self._apply_position(center=True))
+        vis_row.addWidget(center)
         snap = QPushButton("回到屏幕内")
         snap.clicked.connect(lambda _=False: self._apply_position(snap=True))
         vis_row.addWidget(snap)
         vis_row.addStretch(1)
         lay.addLayout(vis_row)
+
+        # 精确坐标微调（去掉难看的默认上下箭头，保持简洁）
+        pos = QHBoxLayout()
+        name = QLabel("精确坐标")
+        name.setFixedWidth(96)
+        pos.addWidget(name)
+        self.pos_x = QSpinBox()
+        self.pos_x.setRange(-10000, 10000)
+        self.pos_x.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.pos_x.setFixedWidth(72)
+        self.pos_y = QSpinBox()
+        self.pos_y.setRange(-10000, 10000)
+        self.pos_y.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.pos_y.setFixedWidth(72)
+        pos.addWidget(QLabel("X"))
+        pos.addWidget(self.pos_x)
+        pos.addWidget(QLabel("Y"))
+        pos.addWidget(self.pos_y)
+        apply_pos = QPushButton("应用坐标")
+        apply_pos.clicked.connect(self._apply_position)
+        pos.addWidget(apply_pos)
+        pos.addStretch(1)
+        lay.addLayout(pos)
 
     def _build_pet_physics_group(self, lay):
         """③ 物理：甩抛物理 / 顶部反弹 / 撞飞彩蛋 / 宠物互撞。"""
