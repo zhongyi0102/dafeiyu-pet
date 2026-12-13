@@ -81,3 +81,46 @@ def test_pet_config_preserves_per_pet_outfit():
     assert not any("outfit" in x for x in issues)
     assert cfg["pets"][0]["outfit"] == "adult_maid"
     assert cfg["pets"][1]["outfit"] == "default"
+
+
+def test_wardrobe_section_filter_and_click():
+    """验证设置页 WardrobeSection：缩略图加载、按形态筛选、单击换装与一键变身按钮联动。"""
+    from PySide6.QtWidgets import QApplication
+    from petcore.settings_wardrobe import WardrobeSection
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    class _DummyPet:
+        def __init__(self):
+            self.oid = "default"
+            self.toggled = 0
+        def current_outfit_id(self): return self.oid
+        def current_form(self): return "adult" if self.oid.startswith("adult") else "chibi"
+        def set_outfit(self, oid):
+            self.oid = oid
+            return True
+        def toggle_form(self):
+            self.toggled += 1
+            self.oid = "adult_maid" if self.current_form() == "chibi" else "default"
+            return True
+
+    sec = WardrobeSection(None)
+    pet = _DummyPet()
+    sec.sync_pet(pet)
+    # 至少包含默认 Q 版与内置成人版
+    assert sec.grid.count() >= 2
+    assert sec.toggle_form_btn.text() == "切换成人形态"
+
+    # 切到「仅看成人版」筛选
+    sec.filter_box.setCurrentIndex(2)
+    assert sec.grid.count() >= 1
+    first_item = sec.grid.item(0)
+    sec._on_item_clicked(first_item)
+    assert pet.oid.startswith("adult")
+    assert sec.toggle_form_btn.text() == "切换回 Q 版"
+
+    # 点「切换回 Q 版」
+    sec._on_toggle_form()
+    assert pet.toggled == 1 and pet.oid == "default"
+    sec.close()

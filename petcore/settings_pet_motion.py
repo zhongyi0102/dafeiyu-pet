@@ -109,6 +109,8 @@ class PetMotionSettingsPage:
 
         # ---- 选中项：按钮文字 + 可用性 + 坐标 ----
         pet = self._selected_pet()
+        if getattr(self, "wardrobe_section", None) is not None:
+            self.wardrobe_section.sync_pet(pet)
         if pet is None:
             self.pet_vis_btn.setText("隐藏这只")
             self.pet_vis_btn.setEnabled(False)
