@@ -59,8 +59,8 @@ def test_mask_self_prevents_dodging_own_sprite_and_dark_theme_works():
     # mask_self=True 应抹平自身并保持原地不动，绝不「自己躲自己」
     img = Image.new("RGB", (1200, 720), (255, 255, 255))
     dr = ImageDraw.Draw(img)
-    for y in range(260, 480, 10):
-        dr.line((880, y, 1040, y), fill=(20, 40, 120), width=3)
+    for y in range(280, 455, 10):
+        dr.line((885, y, 1035, y), fill=(20, 40, 120), width=3)
     pets = [{"id": "main", "w": 180, "h": 240, "bubble_h": 40, "x": 870, "y": 230}]
     spots = find_empty_spots(img, (0, 0, 1200, 720), pets, force_move=False, mask_self=True)
     assert spots["main"] == (870, 230), f"开启 mask_self 后不应自己躲自己：{spots}"

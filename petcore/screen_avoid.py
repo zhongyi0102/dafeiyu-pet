@@ -93,7 +93,24 @@ def _overlaps_any(rx: int, ry: int, rw: int, rh: int, taken: list[tuple[int, int
     return False
 
 
-def _pick_spot_for_pet(p, integ, gw, gh, screen_rect, taken, force_move):
+def _ring_mean_edge(integ, gw: int, gh: int, gx0: int, gy0: int, gx1: int, gy1: int, pad: int = 3) -> float:
+    """读取矩形外围环带的边缘密度（当内部被 mask_self 涂白时，靠周围背景判断背后是否压在内容区）。"""
+    ox0, oy0 = max(0, gx0 - pad), max(0, gy0 - pad)
+    ox1, oy1 = min(gw, gx1 + pad), min(gh, gy1 + pad)
+    outer_sum = integ[oy1][ox1] - integ[oy0][ox1] - integ[oy1][ox0] + integ[oy0][ox0]
+    inner_sum = integ[gy1][gx1] - integ[gy0][gx1] - integ[gy1][gx0] + integ[gy0][gx0]
+    ring_area = max(1, (ox1 - ox0) * (oy1 - oy0) - (gx1 - gx0) * (gy1 - gy0))
+    return max(0.0, outer_sum - inner_sum) / float(ring_area)
+
+
+def _cur_pos_edge(integ, gw: int, gh: int, gx0: int, gy0: int, gx1: int, gy1: int, mask_self: bool) -> float:
+    """评估宠物当前位置是否挡字：未涂白直接读内部，已涂白则读外围环带避免恒为 0 的自欺欺人。"""
+    if mask_self:
+        return _ring_mean_edge(integ, gw, gh, gx0, gy0, gx1, gy1, pad=3)
+    return _rect_mean_edge(integ, gx0, gy0, gx1, gy1)
+
+
+def _pick_spot_for_pet(p, integ, gw, gh, screen_rect, taken, force_move, mask_self=False):
     sl, st, sw, sh = screen_rect
     scale_x, scale_y = gw / float(sw), gh / float(sh)
     pw, ph = max(40, int(p["w"])), max(40, int(p["h"]))
@@ -108,7 +125,7 @@ def _pick_spot_for_pet(p, integ, gw, gh, screen_rect, taken, force_move):
 
     cur_gx = max(0, min(gw - bw_g, int(round((cx - sl) * scale_x))))
     cur_gy = max(0, min(gh - bh_g, int(round((cy + body_y_off - st) * scale_y))))
-    cur_edge = _rect_mean_edge(integ, cur_gx, cur_gy, cur_gx + bw_g, cur_gy + bh_g)
+    cur_edge = _cur_pos_edge(integ, gw, gh, cur_gx, cur_gy, cur_gx + bw_g, cur_gy + bh_g, mask_self)
     cur_ok = (
         not force_move
         and cur_edge <= _STAY_EDGE_THRESH
@@ -267,7 +284,7 @@ def find_empty_spots(
             gy0 = max(0, min(gh - 2, int(round((cy + by - st) * scale_y))))
             gx1 = max(gx0 + 1, min(gw, int(round((cx + pw - sl) * scale_x))))
             gy1 = max(gy0 + 1, min(gh, int(round((cy + ph - st) * scale_y))))
-            if _rect_mean_edge(integ, gx0, gy0, gx1, gy1) > _STAY_EDGE_THRESH:
+            if _cur_pos_edge(integ, gw, gh, gx0, gy0, gx1, gy1, mask_self) > _STAY_EDGE_THRESH:
                 all_clean = False
                 break
             cur_taken.append((cx, cy + by, pw, ph - by))
@@ -283,7 +300,7 @@ def find_empty_spots(
     results: dict[str, tuple[int, int]] = {}
     taken: list[tuple[int, int, int, int]] = list(fixed)
     for p in pets:
-        xy, rect = _pick_spot_for_pet(p, integ, gw, gh, screen_rect, taken, force_move)
+        xy, rect = _pick_spot_for_pet(p, integ, gw, gh, screen_rect, taken, force_move, mask_self=mask_self)
         results[str(p["id"])] = xy
         taken.append(rect)
     return results
