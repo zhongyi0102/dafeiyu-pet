@@ -643,6 +643,8 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
             w = PetWindow(self, pet_cfg)
             self.pets.append(w)
         self.main_pet = self.get_pet("main") or self.pets[0]
+        if len(self.pets) > 1 and hasattr(self, "deoverlap_initial_pets"):
+            self.deoverlap_initial_pets()
 
     def _init_timers(self):
         """提醒 / 主动搭话 / 主动看屏 / 自省 / 节日 / 截屏 / 特效 七组定时器。"""

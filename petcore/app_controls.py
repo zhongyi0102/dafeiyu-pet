@@ -458,6 +458,30 @@ class ControlsDomain:
             self._app_runtime['log']("[宠物] 重命名 %s -> %s" % (pet_id, nm))
         return ok
 
+    def deoverlap_initial_pets(self):
+        """启动时检测旧配置中重合的宠物坐标，自动横向错开防止叠在一起。"""
+        placed = []
+        for p in (self.pets or []):
+            if p is None:
+                continue
+            cx, cy = p.x(), p.y()
+            if any(abs(cx - ox) < 130 and abs(cy - oy) < 130 for ox, oy in placed):
+                geo = p._work_area()
+                step = max(180, p.width() + 24)
+                chosen = None
+                for k in range(1, 8):
+                    for tx in (cx - step * k, cx + step * k):
+                        tx = max(geo.left() + 16, min(geo.right() - p.width() - 16, tx))
+                        if all(abs(tx - ox) >= 130 or abs(cy - oy) >= 130 for ox, oy in placed):
+                            chosen = (tx, cy)
+                            break
+                    if chosen is not None:
+                        break
+                if chosen is not None:
+                    p.set_position(int(chosen[0]), int(chosen[1]))
+                    cx, cy = p.x(), p.y()
+            placed.append((cx, cy))
+
     def spread_pets(self):
         """一键散开：将所有可见宠物在当前屏幕横向整齐排开，避免互相重叠。"""
         vis = [p for p in (self.pets or []) if p is not None and p.isVisible()]

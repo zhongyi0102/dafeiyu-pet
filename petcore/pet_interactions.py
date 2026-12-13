@@ -525,27 +525,31 @@ class PetInteractionMixin:
         geo = (self.screen() or QApplication.primaryScreen()).availableGeometry()
         bh = int(self._bubble_area_h()) if hasattr(self, "_bubble_area_h") else 0
         slot_idx, slot_total = self._perch_slot_index()
-        use_ratio = self.perch_ratio()
-        if slot_total > 1 and use_ratio < 0:
-            # 多只宠物同时趴窗时自动沿窗边错开比例，避免叠在一起
-            use_ratio = round((slot_idx + 0.5) / float(slot_total), 3)
-        use_corner = self.perch_corner_offset()
-        if slot_total > 1 and slot_idx > 0:
-            base_ox, base_oy = use_corner if use_corner is not None else (-self.width() - 24, 44 - bh)
-            use_corner = (base_ox - slot_idx * (self.width() + 18), base_oy)
         pose = compute_perch_pose(
             wrect, self.width(), self.height(),
             (geo.left(), geo.top(), geo.right(), geo.bottom()),
             bubble_h=bh,
             prefer_side=self.perch_side(),
-            ratio=use_ratio,
-            corner_offset=use_corner,
+            ratio=self.perch_ratio(),
+            corner_offset=self.perch_corner_offset(),
         )
         if pose is None:
             self._perch_active = False
             self._perch_target = None
             return
         tx, ty, side = pose
+        if slot_total > 1 and slot_idx > 0:
+            # 无论是否已记住沿边比例/偏移，多宠同时趴窗一律按真实尺寸像素级错开，杜绝重叠
+            if side in ("top", "bottom", "corner"):
+                step = self.width() + 18
+                cand_l = tx - slot_idx * step
+                tx = cand_l if cand_l >= geo.left() else (tx + slot_idx * step)
+                tx = max(geo.left(), min(geo.right() - self.width(), tx))
+            else:
+                step = int(getattr(self, "cur_h", max(120, self.height() - bh))) + 18
+                cand_d = ty + slot_idx * step
+                ty = cand_d if cand_d <= geo.bottom() - self.height() else (ty - slot_idx * step)
+                ty = max(geo.top() - bh, min(geo.bottom() - self.height(), ty))
         prev_side = getattr(self, "_perch_side", None)
         self._perch_side = side
         self._perch_target = (tx, ty)

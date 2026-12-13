@@ -167,7 +167,7 @@ def test_short_outfit_label_and_multi_pet_perch_no_overlap():
         def _body_state(self): pass
         def _frame_list(self, _a): return []
 
-    app = type("A", (), {"cfg": {"pet_perch_enabled": True}, "pets": []})()
+    app = type("A", (), {"cfg": {"pet_perch_enabled": True, "pet_perch_ratio": 0.85}, "pets": []})()
     p1, p2 = _Pet(app), _Pet(app)
     app.pets = [p1, p2]
     p1._tick_perch()
@@ -175,4 +175,13 @@ def test_short_outfit_label_and_multi_pet_perch_no_overlap():
     assert p1._perch_target is not None and p2._perch_target is not None
     assert abs(p1._perch_target[0] - p2._perch_target[0]) >= 200, (
         f"两只宠物全屏趴窗不应重叠：{p1._perch_target} vs {p2._perch_target}"
+    )
+
+    # 普通窗 + 已有手动比例 pet_perch_ratio=0.85 时，两只宠物仍必须错开不重叠
+    p1._foreground_win_rect = lambda: (300, 320, 1500, 900)
+    p2._foreground_win_rect = lambda: (300, 320, 1500, 900)
+    p1._tick_perch()
+    p2._tick_perch()
+    assert abs(p1._perch_target[0] - p2._perch_target[0]) >= 200, (
+        f"普通窗带手动比例时两只宠物仍不应重叠：{p1._perch_target} vs {p2._perch_target}"
     )
