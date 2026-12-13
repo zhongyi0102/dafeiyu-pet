@@ -198,10 +198,53 @@ def _find_split_xs(rgba: Image.Image, y0: int, y1: int) -> tuple[int, int, int]:
     return 0, _valley(0.24, 0.44), _valley(0.56, 0.76)
 
 
+def _keep_main_body(panel: Image.Image, min_ratio: float = 0.04) -> Image.Image:
+    """移除与主人物分离的漂浮小装饰/文字碎片（面积 < 最大连通块 min_ratio 的孤立块）。"""
+    w, h = panel.size
+    alpha = panel.getchannel("A").tobytes()
+    visited = bytearray(w * h)
+    comps = []
+    for y in range(h):
+        off = y * w
+        for x in range(w):
+            idx = off + x
+            if visited[idx] or alpha[idx] <= 24:
+                continue
+            visited[idx] = 1
+            q = deque([idx])
+            pts = []
+            while q:
+                cur = q.popleft()
+                pts.append(cur)
+                cy, cx = divmod(cur, w)
+                if cx > 0 and not visited[cur - 1] and alpha[cur - 1] > 24:
+                    visited[cur - 1] = 1; q.append(cur - 1)
+                if cx + 1 < w and not visited[cur + 1] and alpha[cur + 1] > 24:
+                    visited[cur + 1] = 1; q.append(cur + 1)
+                if cy > 0 and not visited[cur - w] and alpha[cur - w] > 24:
+                    visited[cur - w] = 1; q.append(cur - w)
+                if cy + 1 < h and not visited[cur + w] and alpha[cur + w] > 24:
+                    visited[cur + w] = 1; q.append(cur + w)
+            comps.append(pts)
+    if len(comps) <= 1:
+        return panel
+    max_sz = max(len(c) for c in comps)
+    thresh = max(12, int(max_sz * min_ratio))
+    out = panel.copy()
+    px = out.load()
+    for c in comps:
+        if len(c) < thresh:
+            for cur in c:
+                cy, cx = divmod(cur, w)
+                px[cx, cy] = (0, 0, 0, 0)
+    return out
+
+
 def _trim_panel(panel: Image.Image, pad: int = 6, max_h: int = 720) -> Image.Image:
-    """对单视角紧裁剪并按上限等比缩放。"""
-    y0, y1 = _find_main_vertical_band(panel)
-    sub = panel.crop((0, y0, panel.width, y1))
+    """对单视角去孤立噪点、紧裁剪并按上限等比缩放。"""
+    cleaned = _keep_main_body(panel)
+    y0, y1 = _find_main_vertical_band(cleaned)
+    sub = cleaned.crop((0, y0, cleaned.width, y1))
     bbox = sub.getbbox()
     if bbox:
         sub = sub.crop(bbox)
