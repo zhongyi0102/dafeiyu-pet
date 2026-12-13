@@ -76,3 +76,41 @@ def test_mask_self_prevents_dodging_own_sprite_and_dark_theme_works():
         force_move=True, mask_self=False,
     )
     assert dspots["main"][0] >= 580, f"深色主题下也应避开左侧文字区：{dspots}"
+
+
+def test_fixed_rects_and_pos_locked_grace_period():
+    from petcore.screen_avoid import find_empty_spots
+    from petcore.pet_interactions import PetInteractionMixin
+    from petcore.config_validate import migrate_and_validate
+
+    # 1) fixed_rects（鼠标禁区或锁定宠物）必须被严格绕开
+    blank = Image.new("RGB", (1200, 720), (255, 255, 255))
+    fixed = [(900, 260, 200, 220)]
+    spots = find_empty_spots(
+        blank, (0, 0, 1200, 720),
+        [{"id": "main", "w": 180, "h": 240, "bubble_h": 60, "x": 910, "y": 240}],
+        force_move=True, mask_self=False, fixed_rects=fixed,
+    )
+    tx, ty = spots["main"]
+    assert not (tx < 1100 and tx + 180 > 900 and ty + 60 < 480 and ty + 240 > 260)
+
+    # 2) 手动摆放 20s 保护期与位置锁定均阻止自动避让
+    class _P(PetInteractionMixin):
+        def __init__(self):
+            self.dragging = False
+            self.pet = {"id": "main", "pos_locked": False}
+            self._manual_place_until = 0.0
+
+    p = _P()
+    assert p.can_auto_avoid(now=100.0) is True
+    p.mark_manual_placed(20.0)
+    assert p.can_auto_avoid() is False
+    p._manual_place_until = 0.0
+    p.pet["pos_locked"] = True
+    assert p.can_auto_avoid(now=100.0) is False
+
+    # 3) 配置迁移保留 pets[i].pos_locked
+    cfg, _c, issues = migrate_and_validate({
+        "pets": [{"id": "main", "name": "主宠物", "size": 0.7, "mode": "wander", "display": True, "pos_locked": True}],
+    })
+    assert cfg["pets"][0]["pos_locked"] is True and not any("pos_locked" in x for x in issues)

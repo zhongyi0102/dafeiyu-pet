@@ -41,9 +41,105 @@ class SocialAvoidMixin:
     def set_screen_avoid_enabled(self, on: bool):
         self.cfg["pet_screen_avoid"] = bool(on)
         self.save_cfg()
+        self._sync_avoid_watcher()
         if on:
             self.avoid_screen_content(force=True)
         return True
+
+    def _sync_avoid_watcher(self):
+        """开启看屏自动避让时启动 800ms 轻量前台窗/鼠标监听，关闭时停止零开销。"""
+        from PySide6.QtCore import QTimer as _QT
+        if self._app_runtime.get("TEST_MODE"):
+            return
+        tmr = getattr(self, "_avoid_watch_timer", None)
+        if self.screen_avoid_enabled():
+            if tmr is None:
+                tmr = _QT()
+                tmr.setInterval(800)
+                tmr.timeout.connect(self._on_avoid_watch_tick)
+                self._avoid_watch_timer = tmr
+                self._last_avoid_hwnd = 0
+                self._hover_avoid_pet = None
+            if not tmr.isActive():
+                tmr.start()
+        elif tmr is not None and tmr.isActive():
+            tmr.stop()
+
+    def _on_avoid_watch_tick(self):
+        """① 切前台外部窗 0.8s 后自动看屏避让；② 鼠标悬停未锁定的宠物上时单宠自动让位。"""
+        if not self.screen_avoid_enabled():
+            return
+        try:
+            import ctypes, os
+            from PySide6.QtCore import Qt, QTimer as _QT
+            from PySide6.QtGui import QCursor
+            from PySide6.QtWidgets import QApplication
+            u32 = ctypes.windll.user32
+            hwnd = u32.GetForegroundWindow()
+            if hwnd and hwnd != getattr(self, "_last_avoid_hwnd", 0):
+                pid = ctypes.c_ulong(0)
+                u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if pid.value != os.getpid():
+                    self._last_avoid_hwnd = hwnd
+                    _QT.singleShot(800, lambda: self.avoid_screen_content(force=False))
+            # 鼠标靠近单宠自动让位：按住 Alt 或任意鼠标键时不打扰拖拽/点击
+            if (QApplication.mouseButtons() != Qt.MouseButton.NoButton
+                    or (QApplication.keyboardModifiers() & Qt.KeyboardModifier.AltModifier)):
+                self._hover_avoid_pet = None
+                return
+            pt = QCursor.pos()
+            hit = None
+            for p in (self.pets or []):
+                if p is None or not p.isVisible() or not p.can_auto_avoid():
+                    continue
+                bh = int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0
+                if p.x() <= pt.x() <= p.x() + p.width() and p.y() + bh <= pt.y() <= p.y() + p.height():
+                    hit = p
+                    break
+            if hit is not None and hit is getattr(self, "_hover_avoid_pet", None):
+                self._hover_avoid_pet = None
+                self.avoid_single_pet(hit, (pt.x(), pt.y()))
+            else:
+                self._hover_avoid_pet = hit
+        except Exception:
+            pass
+
+    def avoid_single_pet(self, pet, cursor_xy=None) -> bool:
+        """鼠标悬停挡住身后内容时，仅把这一只宠物平滑挪到附近空位（避开鼠标与其他宠物）。"""
+        from PySide6.QtWidgets import QApplication
+        from petcore.screen_avoid import find_empty_spots
+        if pet is None or not pet.isVisible() or not pet.can_auto_avoid():
+            return False
+        scr = pet.screen() or QApplication.primaryScreen()
+        if scr is None or self._is_fullscreen_media_active(scr):
+            return False
+        img = self._grab_screen_pil(scr)
+        if img is None:
+            return False
+        geo = scr.availableGeometry()
+        fixed = []
+        for other in (self.pets or []):
+            if other is None or other is pet or not other.isVisible():
+                continue
+            obh = int(other._bubble_area_h()) if hasattr(other, "_bubble_area_h") else 0
+            fixed.append((other.x(), other.y() + obh, other.width(), max(60, other.height() - obh)))
+        if cursor_xy is not None:
+            fixed.append((int(cursor_xy[0]) - 90, int(cursor_xy[1]) - 90, 180, 180))
+        spec = [{
+            "id": pet.pet_id, "w": pet.width(), "h": pet.height(),
+            "bubble_h": int(pet._bubble_area_h()) if hasattr(pet, "_bubble_area_h") else 0,
+            "x": pet.x(), "y": pet.y(),
+        }]
+        mask_self = not self.is_enabled("capture_hide") if hasattr(self, "is_enabled") else True
+        spots = find_empty_spots(
+            img, (geo.left(), geo.top(), geo.width(), geo.height()),
+            spec, force_move=True, mask_self=mask_self, fixed_rects=fixed,
+        )
+        xy = spots.get(pet.pet_id)
+        if xy and (abs(xy[0] - pet.x()) > 20 or abs(xy[1] - pet.y()) > 20):
+            pet.glide_to(xy[0], xy[1])
+            return True
+        return False
 
     def _grab_screen_pil(self, screen):
         """使用 Qt 原生截屏抓取当前屏并返回 PIL.Image（零外部依赖）。"""
@@ -102,6 +198,14 @@ class SocialAvoidMixin:
         if img is None:
             return False
         geo = scr.availableGeometry()
+        movable = [p for p in vis if force or (hasattr(p, "can_auto_avoid") and p.can_auto_avoid())]
+        if not movable:
+            return False
+        fixed = []
+        for p in vis:
+            if p not in movable:
+                pbh = int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0
+                fixed.append((p.x(), p.y() + pbh, p.width(), max(60, p.height() - pbh)))
         pet_specs = [{
             "id": p.pet_id,
             "w": p.width(),
@@ -109,14 +213,14 @@ class SocialAvoidMixin:
             "bubble_h": int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0,
             "x": p.x(),
             "y": p.y(),
-        } for p in vis]
+        } for p in movable]
         mask_self = not self.is_enabled("capture_hide") if hasattr(self, "is_enabled") else True
         spots = find_empty_spots(
             img, (geo.left(), geo.top(), geo.width(), geo.height()),
-            pet_specs, force_move=force, mask_self=mask_self,
+            pet_specs, force_move=force, mask_self=mask_self, fixed_rects=fixed,
         )
         moved = 0
-        for p in vis:
+        for p in movable:
             xy = spots.get(p.pet_id)
             if not xy:
                 continue
@@ -274,6 +378,11 @@ class SocialAvoidMixin:
             avoid_act.setCheckable(True)
             avoid_act.setChecked(self.screen_avoid_enabled())
             avoid_act.triggered.connect(lambda checked: self.set_screen_avoid_enabled(checked))
+            if hasattr(pet, "pos_locked"):
+                lock_act = gm.addAction("锁定这只位置（不自动避让）")
+                lock_act.setCheckable(True)
+                lock_act.setChecked(pet.pos_locked())
+                lock_act.triggered.connect(lambda checked, p=pet: p.set_pos_locked(checked))
             gm.addSeparator()
             for akey in ("spin_360", "sway_dance", "joy_bounce", "greet_nod", "shy_shrink"):
                 lbl = _PA.PROC_ACTIONS[akey]["label"]

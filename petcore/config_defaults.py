@@ -103,7 +103,8 @@ def _default_pet(pet_id="main", index=0, name=None):
             "size": 0.7, "x": None, "y": None,
             "mode": "wander", "display": True, "outfit": "",
             "perch_enabled": None, "perch_side": "",
-            "perch_ratio": -1.0, "perch_corner_offset": None}
+            "perch_ratio": -1.0, "perch_corner_offset": None,
+            "pos_locked": False}
 
 
 def default_config():

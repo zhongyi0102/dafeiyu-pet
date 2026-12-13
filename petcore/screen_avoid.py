@@ -146,8 +146,12 @@ def find_empty_spots(
     *,
     force_move: bool = False,
     mask_self: bool = True,
+    fixed_rects: list[tuple[int, int, int, int]] | None = None,
 ) -> dict[str, tuple[int, int]]:
-    """为多只宠物寻找屏幕上最空白、互不重叠的落脚点。"""
+    """为多只宠物寻找屏幕上最空白、互不重叠的落脚点。
+
+    fixed_rects: 不可占用的固定禁区列表 [(x, y, w, h), ...]（如已锁定的宠物或当前鼠标区域）。
+    """
     if not pets:
         return {}
     sl, st, sw, sh = screen_rect
@@ -169,7 +173,7 @@ def find_empty_spots(
     integ, gw, gh = _build_edge_integral(screen_img, target_w=240, exclude_rects_norm=excl)
 
     results: dict[str, tuple[int, int]] = {}
-    taken: list[tuple[int, int, int, int]] = []
+    taken: list[tuple[int, int, int, int]] = list(fixed_rects or ())
     for p in pets:
         xy, rect = _pick_spot_for_pet(p, integ, gw, gh, screen_rect, taken, force_move)
         results[str(p["id"])] = xy

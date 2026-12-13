@@ -145,6 +145,12 @@ def _coerce_pet(raw, issues, idx):
         out["perch_corner_offset"] = [float(pco[0]), float(pco[1])]
     elif pco is not None:
         issues.append("pets[%d].perch_corner_offset" % idx)
+
+    pl = raw.get("pos_locked", False)
+    if isinstance(pl, bool):
+        out["pos_locked"] = pl
+    elif pl is not None:
+        issues.append("pets[%d].pos_locked" % idx)
     return out
 
 

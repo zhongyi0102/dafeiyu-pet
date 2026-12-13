@@ -175,6 +175,7 @@ class PetInteractionMixin:
         self._glide_target = None
         self._glide_fx = None
         self._glide_fy = None
+        self._manual_place_until = 0.0
         self._particles = EmotionParticleSystem()
         self._ambient_particle_cd = 0.0
         self._proc_action = None
@@ -742,6 +743,38 @@ class PetInteractionMixin:
             return max(2.5, min(5.0, float(raw)))
         except Exception:
             return default
+
+    def pos_locked(self) -> bool:
+        try:
+            pet_cfg = getattr(self, "pet", None)
+            return bool(pet_cfg.get("pos_locked", False)) if isinstance(pet_cfg, dict) else False
+        except Exception:
+            return False
+
+    def set_pos_locked(self, on: bool):
+        on = bool(on)
+        pet_cfg = getattr(self, "pet", None)
+        if isinstance(pet_cfg, dict):
+            pet_cfg["pos_locked"] = on
+        if hasattr(self.app, "save_pet_changes") and getattr(self, "pet_id", None):
+            self.app.save_pet_changes(self.pet_id, {"pos_locked": on})
+        if on:
+            self._glide_target = None
+            self.say("好哒，我乖乖待在这里不动啦～")
+        else:
+            self.say("位置解锁啦，挡到你时我会自己让开哦～")
+
+    def mark_manual_placed(self, grace_sec: float = 20.0):
+        """记录用户手动摆放时间，保护期内不自动避让挪走它。"""
+        import time as _time
+        self._manual_place_until = _time.monotonic() + max(0.0, float(grace_sec))
+
+    def can_auto_avoid(self, now: float | None = None) -> bool:
+        if getattr(self, "dragging", False) or self.pos_locked():
+            return False
+        import time as _time
+        t = _time.monotonic() if now is None else float(now)
+        return t >= float(getattr(self, "_manual_place_until", 0.0))
 
     def glide_to(self, tx: int, ty: int):
         """启动 60 FPS 平滑滑行到 (tx, ty)（用于看屏让位，不再瞬移闪现）。"""
