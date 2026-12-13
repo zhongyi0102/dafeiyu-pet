@@ -335,7 +335,10 @@ class PetInteractionMixin:
             ps.paint(painter)
 
     # ---- 全皮肤通用程序化动作（spin_360 / sway_dance / joy_bounce / shy_shrink / greet_nod） ----
-    def play_proc_action(self, name: str, duration: float | None = None, particle: str | None = None) -> bool:
+    def play_proc_action(
+        self, name: str, duration: float | None = None,
+        particle: str | None = None, dir_sign: int = 1,
+    ) -> bool:
         """播放全皮肤通用程序化动作（Q 版/成人版/Gemini/GPT/Claude 全支持）。"""
         from petcore import proc_actions as _PA
         spec = _PA.PROC_ACTIONS.get(name)
@@ -346,6 +349,7 @@ class PetInteractionMixin:
         self._proc_action = name
         self._proc_elapsed = 0.0
         self._proc_dur = max(0.4, float(duration if duration is not None else spec["duration"]))
+        self._proc_dir_sign = -1 if int(dir_sign) < 0 else 1
         pkind = particle if particle is not None else spec.get("particle")
         if pkind:
             self.emit_emotion_particles(pkind, count=int(spec.get("count", 3)))
@@ -387,7 +391,8 @@ class PetInteractionMixin:
         if act:
             dur = max(0.001, float(getattr(self, "_proc_dur", 1.0)))
             prog = max(0.0, min(1.0, float(getattr(self, "_proc_elapsed", 0.0)) / dur))
-            return _PA.eval_proc_action(act, prog, strength=strength)
+            sign = int(getattr(self, "_proc_dir_sign", 1))
+            return _PA.eval_proc_action(act, prog, strength=strength, dir_sign=sign)
         # 灵动岛播歌且未拖拽/未播帧动画时：使用统一全局时钟让全屏宠物同步节拍摇摆
         if self._is_music_playing() and not getattr(self, "dragging", False):
             if not (hasattr(self, "_frame_anim_active") and self._frame_anim_active()):

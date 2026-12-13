@@ -31,6 +31,14 @@ class AppActionDomain:
         有帧序列的动作会在菜单里标上「帧」，方便调试每个帧动作。
         """
         action_menu = menu.addMenu("动作")
+        try:
+            from petcore import proc_actions as _PA
+            fun_sub = action_menu.addMenu("趣味动作（全皮肤）")
+            for akey in _PA.MENU_PROC_ACTIONS:
+                lbl = _PA.PROC_ACTIONS[akey]["label"]
+                fun_sub.addAction(lbl, lambda _=False, a=akey, p=pet: p.play_proc_action(a))
+        except Exception:
+            pass
         by_cat = {}
         for name, spec in self._app_runtime['ACTIONS'].items():
             by_cat.setdefault(spec.get("category", "其他"), []).append(name)

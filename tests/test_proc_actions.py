@@ -5,12 +5,20 @@
 def test_proc_actions_all_five_and_spin_views():
     from petcore.proc_actions import PROC_ACTIONS, eval_music_sway, eval_proc_action
 
-    # 5 种动作在起/中/末进度均返回 6 元组且数值合法
+    # 10 种动作在起/中/末进度均返回 6 元组且数值合法
+    assert len(PROC_ACTIONS) >= 10
     for name in PROC_ACTIONS:
         for p in (0.0, 0.25, 0.5, 0.75, 1.0):
             rot, sx, sy, dx, dy, view = eval_proc_action(name, p, strength=1.0)
             assert all(isinstance(v, float) for v in (rot, sx, sy, dx, dy))
             assert view is None or (isinstance(view, tuple) and len(view) == 2)
+
+    # somersault 应产生大角度旋转与起跳；hug_lean 应响应 dir_sign 方向符号
+    s_rot, _, _, _, s_dy, _ = eval_proc_action("somersault", 0.42)
+    assert abs(s_rot) > 120.0 and s_dy < -20.0
+    h_r = eval_proc_action("hug_lean", 0.5, dir_sign=1)
+    h_l = eval_proc_action("hug_lean", 0.5, dir_sign=-1)
+    assert h_r[0] > 0 and h_l[0] < 0 and h_r[3] > 0 and h_l[3] < 0
 
     # spin_360 必须依次经过 正面 -> 侧面(-1) -> 背面 -> 侧面(1) -> 正面
     seq = [eval_proc_action("spin_360", p)[5] for p in (0.05, 0.25, 0.50, 0.75, 0.95)]
