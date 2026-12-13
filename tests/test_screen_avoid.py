@@ -148,3 +148,101 @@ def test_modern_three_pane_layout_nearest_blank_corridor_no_cross_screen():
     rx, ry = spots["right_pet"]
     assert 162 <= lx <= 230, f"左宠应就近退入左2纯白走廊且不横穿屏幕，实际={spots}"
     assert rx >= 940 and ry + 40 >= 305, f"右上宠应就近下退入右下纯白区，实际={spots}"
+
+
+def test_universal_topology_avoids_chart_and_chat_sandwich_and_supports_center_split():
+    """零硬编码布局测试：
+    1) 四面包围带 1px 浅灰网格线的图表框、以及上下夹心的聊天列均应被自动避开；
+    2) 左右分屏、中间留空桌面时，宠物应能正常停入正中间开放空白走廊（证明无写死中央禁区）。
+    """
+    from petcore.screen_avoid import plan_screen_avoid
+
+    # 场景 A：左空白边栏 (0..220) + 右侧被卡片/输入框上下包围的夹心区与 1px 浅灰网格图表 (260..1180)
+    img = Image.new("RGB", (1200, 720), (255, 255, 255))
+    dr = ImageDraw.Draw(img)
+    for x in range(260, 1160, 32):
+        dr.rectangle((x, 60, x + 20, 150), fill=(50, 55, 65))
+        dr.rectangle((x, 600, x + 20, 680), fill=(50, 55, 65))
+    # 中间白色图表内部画 1px 极浅灰网格线 (#EAECEF)
+    for y in range(210, 560, 45):
+        dr.line((280, y, 1140, y), fill=(234, 236, 239), width=1)
+    plan_a = plan_screen_avoid(
+        img, (0, 0, 1200, 720),
+        [{"id": "p1", "w": 130, "h": 190, "bubble_h": 40, "x": 580, "y": 260}],
+        force_move=False, mask_self=False,
+    )
+    assert plan_a["p1"]["xy"][0] + 130 <= 260 and plan_a["p1"]["dense"] is False
+
+    # 场景 B：左右两个分屏窗口 (0..380 与 820..1200)，正中间 (400..800) 为开放空白区
+    split = Image.new("RGB", (1200, 720), (255, 255, 255))
+    sdr = ImageDraw.Draw(split)
+    for y in range(45, 685, 20):
+        sdr.rectangle((20, y, 365, y + 10), fill=(40, 45, 55))
+        sdr.rectangle((835, y, 1180, y + 10), fill=(40, 45, 55))
+    plan_b = plan_screen_avoid(
+        split, (0, 0, 1200, 720),
+        [{"id": "p1", "w": 130, "h": 190, "bubble_h": 40, "x": 90, "y": 180}],
+        force_move=False, mask_self=False,
+    )
+    assert 366 <= plan_b["p1"]["xy"][0] <= 700, f"左右分屏中间留空时应停入中间空白走廊：{plan_b}"
+
+
+def test_incremental_monitor_keeps_healthy_pet_still_and_masks_own_animation():
+    """实时增量监控：
+    1) 宠物自身窗口内动画/气泡变化时，64x36 掩膜指纹差分为 0，不触发伪刷新；
+    2) 新文字仅滚到 pet_b 身后时，pet_a 必须 0px 保持现状 (moved=False)，仅 pet_b 挪开；
+    3) 浮动小窗口 fg_rect 激活时，压在小窗上的宠物自动退到窗口外侧桌面；
+    4) 满屏密集界面标记 dense=True，且连续巡检 moved=False 绝不反复横跳。
+    """
+    from petcore.screen_avoid import fingerprint_diff, plan_screen_avoid, screen_fingerprint
+
+    srect = (0, 0, 1200, 720)
+    f1 = Image.new("RGB", (1200, 720), (255, 255, 255))
+    f2 = f1.copy()
+    # 仅在宠物窗口 (100, 200, 140, 200) 内部画剧烈颜色变化（模拟宠物自身播动作/冒气泡）
+    ImageDraw.Draw(f2).rectangle((120, 220, 210, 370), fill=(30, 80, 220))
+    fp1 = screen_fingerprint(f1, srect, [(100, 200, 140, 200)])
+    fp2 = screen_fingerprint(f2, srect, [(100, 200, 140, 200)])
+    assert fingerprint_diff(fp1, fp2) == 0.0
+
+    # 外部滚动出大块新内容时指纹立刻检出变化
+    f3 = f1.copy()
+    ImageDraw.Draw(f3).rectangle((500, 200, 950, 520), fill=(40, 45, 55))
+    fp3 = screen_fingerprint(f3, srect, [(100, 200, 140, 200)])
+    assert fingerprint_diff(fp1, fp3) > 1.0
+
+    # pet_a 在左侧干净空白区，pet_b 所在右侧刚滚出新文字 -> pet_a 保持原位不动，仅 pet_b 避让
+    pets = [
+        {"id": "pet_a", "w": 130, "h": 190, "bubble_h": 40, "x": 60, "y": 180},
+        {"id": "pet_b", "w": 130, "h": 190, "bubble_h": 40, "x": 620, "y": 240},
+    ]
+    inc = plan_screen_avoid(f3, srect, pets, force_move=False, mask_self=False)
+    assert inc["pet_a"]["xy"] == (60, 180) and inc["pet_a"]["moved"] is False
+    assert inc["pet_b"]["moved"] is True and not (500 <= inc["pet_b"]["xy"][0] <= 950)
+
+    # 浮动非最大化窗口 fg_rect=(500, 100, 1100, 620)：纯白屏上也应主动退到活动小窗外侧
+    fg_plan = plan_screen_avoid(
+        f1, srect,
+        [{"id": "p_fg", "w": 130, "h": 190, "bubble_h": 40, "x": 680, "y": 220}],
+        force_move=False, mask_self=False, fg_rect=(500, 100, 1100, 620),
+    )
+    assert fg_plan["p_fg"]["xy"][0] + 130 <= 500 or fg_plan["p_fg"]["xy"][0] >= 1100
+
+    # 满屏密集界面：第一轮标记 dense=True，第二轮巡检保持现状 moved=False 不横跳
+    dense_img = Image.new("RGB", (1200, 720), (255, 255, 255))
+    ddr = ImageDraw.Draw(dense_img)
+    for y in range(20, 700, 22):
+        for x in range(16, 1180, 32):
+            ddr.rectangle((x, y, x + 18, y + 9), fill=(55, 60, 70))
+    r1 = plan_screen_avoid(
+        dense_img, srect,
+        [{"id": "pd", "w": 130, "h": 190, "bubble_h": 40, "x": 540, "y": 280}],
+        force_move=False, mask_self=False,
+    )
+    assert r1["pd"]["dense"] is True
+    r2 = plan_screen_avoid(
+        dense_img, srect,
+        [{"id": "pd", "w": 130, "h": 190, "bubble_h": 40, "x": r1["pd"]["xy"][0], "y": r1["pd"]["xy"][1]}],
+        force_move=False, mask_self=False,
+    )
+    assert r2["pd"]["moved"] is False and r2["pd"]["dense"] is True

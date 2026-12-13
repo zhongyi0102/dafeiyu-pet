@@ -1,17 +1,22 @@
 # -*- coding: utf-8 -*-
-"""本地毫秒级「看屏找空位」防遮挡引擎（零 Qt 依赖、零 token、纯 Pillow）。
+"""本地毫秒级「看屏找空位」防遮挡与增量监测引擎（零 Qt 依赖、零 token、零硬编码界面比例）。
 
-核心升级（局部极差 Ink-Map + 动态空白列整队排版）：
-1. 降采样至 480w 灰度图，先抹平宠物自身占位（防未开截屏隐藏时「自己躲自己」）；
-2. 用 3×3 邻域极差 (MaxFilter - MinFilter >= 6) 构建「UI 内容覆盖图 (Ink-Map)」：
-   连白底上的极浅灰按钮框 (#F3F4F6) 和浅灰小字都能 100% 检出，只有真正的纯色留白才为 0；
-3. 不再写死贴屏幕最外缘 x=16（避免压住软件左侧目录栏与右上角面板），而是全屏扫描
-   真正的零内容空白竖列/空白块，在空白带内部做垂直/水平对齐列队，严格零遮挡文字！
+核心机制（适配任意软件布局）：
+1. 高分边缘最大池化 (800w Max-Min Pool -> 360w 积分图)：完整保留 1px 浅灰表格线、图表网格线与卡片边框；
+2. 界面拓扑结构评估（零硬编码坐标）：
+   - 纵向内容流夹心度 sandwich_v = min(上方内容密度, 下方内容密度)：自动避开正文段落间隙、聊天流与输入框上方空白；
+   - 四向容器包围度 enc4 = min(上, 下, 左, 右)：自动识破四面被卡片/坐标轴包围的空白图表或对话框内部；
+   - 浮动前台窗避让 fg_rect：非最大化软件优先停在活动窗口外侧桌面；
+3. 实时增量策略（有问题才改，没问题保持现状）：
+   - 64x36 宠物掩膜灰度指纹：屏蔽宠物自身动画与气泡变化，仅外部界面变化时触发；
+   - 单宠健康锁定与滞回防抖：已在纯净留白区的宠物 0px 不动；满屏密集界面无空白时退居边缘并标记 dense（触发礼貌半透明），绝不反复横跳。
 """
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 _TOP_BAR_PX = 52
-_STAY_INK_THRESH = 0.015  # 当前位置内容像素占比 <= 1.5% 视为已在纯空白区
+_BOT_BAR_PX = 28
+_STAY_INK_THRESH = 0.020
+_POLITE_OPACITY_INK = 0.045
 
 
 def _pet_body_dims(p: dict) -> tuple[int, int, int]:
@@ -19,6 +24,35 @@ def _pet_body_dims(p: dict) -> tuple[int, int, int]:
     bh = max(0, int(p.get("bubble_h", 0)))
     by_off = min(bh, max(0, ph - 40))
     return pw, ph, by_off
+
+
+def screen_fingerprint(
+    screen_img: Image.Image,
+    screen_rect: tuple[int, int, int, int],
+    pet_rects: list[tuple[int, int, int, int]] | None = None,
+) -> bytes:
+    """生成屏蔽了桌宠自身窗口区域的 64x36 屏幕灰度指纹（<0.4ms），自身动画不触发伪刷新。"""
+    fw, fh = 64, 36
+    sl, st, sw, sh = screen_rect
+    thumb = screen_img.convert("L").resize((fw, fh), Image.Resampling.BILINEAR)
+    if pet_rects and sw > 0 and sh > 0:
+        dr = ImageDraw.Draw(thumb)
+        sx, sy = fw / float(sw), fh / float(sh)
+        for px, py, pw, ph in pet_rects:
+            x0 = max(0, min(fw - 1, int((px - sl) * sx) - 1))
+            y0 = max(0, min(fh - 1, int((py - st) * sy) - 1))
+            x1 = max(x0, min(fw - 1, int((px + pw - sl) * sx) + 1))
+            y1 = max(y0, min(fh - 1, int((py + ph - st) * sy) + 1))
+            dr.rectangle((x0, y0, x1, y1), fill=128)
+    return thumb.tobytes()
+
+
+def fingerprint_diff(fp_a: bytes | None, fp_b: bytes | None) -> float:
+    """返回两帧 64x36 指纹的平均像素绝对差（0.0 表示屏幕完全静止）。"""
+    if not fp_a or not fp_b or len(fp_a) != len(fp_b):
+        return 255.0
+    total = sum(abs(a - b) for a, b in zip(fp_a, fp_b))
+    return total / float(len(fp_a))
 
 
 def _erase_self_rects(gray: Image.Image, rects_g: list[tuple[int, int, int, int]]):
@@ -48,9 +82,8 @@ def _erase_self_rects(gray: Image.Image, rects_g: list[tuple[int, int, int, int]
 
 
 def _dominant_bg_luma(gray: Image.Image) -> int:
-    """用直方图取全屏占比最高的主背景灰度（如浅色界面 255 纯白、深色界面 ~24 深灰）。"""
+    """用直方图取全屏占比最高的主背景灰度（兼容浅色、护眼色与深色主题）。"""
     hist = gray.histogram()
-    # 按 4 灰度分桶找峰值桶中心，抗轻微压缩抖动
     best_sum, best_idx = -1, 255
     for i in range(0, 256, 2):
         s = sum(hist[max(0, i - 1):min(256, i + 3)])
@@ -61,43 +94,51 @@ def _dominant_bg_luma(gray: Image.Image) -> int:
 
 def _build_ink_integral(
     img: Image.Image,
-    target_w: int = 480,
+    target_w: int = 360,
     exclude_rects_norm: list[tuple[float, float, float, float]] | None = None,
 ):
-    """构建 UI 内容覆盖率二维积分图：文字/细分割线 (span>=4) 或异色侧边栏/卡片底色 (|v-bg|>=5) 均记 1。"""
+    """高分(800w)提边缘后最大池化至 360w 二维积分图：1px 极浅灰图表网格线与异色面板均 100% 检出。"""
     sw, sh = img.size
-    gw = max(64, min(int(target_w), sw))
-    gh = max(48, int(round(sh * gw / float(max(1, sw)))))
-    gray = img.convert("L").resize((gw, gh), Image.Resampling.BILINEAR)
+    hw = max(96, min(800, sw))
+    hh = max(72, int(round(sh * hw / float(max(1, sw)))))
+    hgray = img.convert("L").resize((hw, hh), Image.Resampling.BILINEAR)
     if exclude_rects_norm:
-        rects_g = [
-            (int(lx * gw), int(ty * gh), int(rx * gw), int(by * gh))
+        rects_h = [
+            (int(lx * hw), int(ty * hh), int(rx * hw), int(by * hh))
             for lx, ty, rx, by in exclude_rects_norm
         ]
-        _erase_self_rects(gray, rects_g)
+        _erase_self_rects(hgray, rects_h)
 
-    bg_luma = _dominant_bg_luma(gray)
-    graw = gray.tobytes()
-    hi = gray.filter(ImageFilter.MaxFilter(3))
-    lo = gray.filter(ImageFilter.MinFilter(3))
-    sraw = ImageChops.subtract(hi, lo).tobytes()
+    bg_luma = _dominant_bg_luma(hgray)
+    hi = hgray.filter(ImageFilter.MaxFilter(3))
+    lo = hgray.filter(ImageFilter.MinFilter(3))
+    edge_hi = ImageChops.subtract(hi, lo)
 
+    gw = max(64, min(int(target_w), hw))
+    gh = max(48, int(round(sh * gw / float(max(1, sw)))))
+    if gw < hw:
+        edge_g = edge_hi.filter(ImageFilter.MaxFilter(3)).resize((gw, gh), Image.Resampling.BILINEAR)
+        gray_g = hgray.resize((gw, gh), Image.Resampling.BILINEAR)
+    else:
+        edge_g, gray_g = edge_hi, hgray
+
+    eraw, graw = edge_g.tobytes(), gray_g.tobytes()
     integ = [[0] * (gw + 1) for _ in range(gh + 1)]
     for y in range(gh):
         row_off = y * gw
-        prev = integ[y]
-        curr = integ[y + 1]
+        prev, curr = integ[y], integ[y + 1]
         run = 0
         for x in range(gw):
             idx = row_off + x
-            if sraw[idx] >= 4 or abs(graw[idx] - bg_luma) >= 5:
+            if eraw[idx] >= 4 or abs(graw[idx] - bg_luma) >= 5:
                 run += 1
             curr[x + 1] = prev[x + 1] + run
     return integ, gw, gh
 
 
 def _rect_ink_ratio(integ, gx0: int, gy0: int, gx1: int, gy1: int) -> float:
-    """返回矩形内 UI 内容像素占比 ∈ [0.0, 1.0]（0.0 表示 100% 纯净空白）。"""
+    if gx1 <= gx0 or gy1 <= gy0:
+        return 0.0
     area = max(1, (gx1 - gx0) * (gy1 - gy0))
     cnt = integ[gy1][gx1] - integ[gy0][gx1] - integ[gy1][gx0] + integ[gy0][gx0]
     return cnt / float(area)
@@ -108,15 +149,25 @@ def _ring_ink_ratio(integ, gw: int, gh: int, gx0: int, gy0: int, gx1: int, gy1: 
     ox1, oy1 = min(gw, gx1 + pad), min(gh, gy1 + pad)
     outer = integ[oy1][ox1] - integ[oy0][ox1] - integ[oy1][ox0] + integ[oy0][ox0]
     inner = integ[gy1][gx1] - integ[gy0][gx1] - integ[gy1][gx0] + integ[gy0][gx0]
-    area = max(1, (ox1 - ox0) * (oy1 - oy0) - (gx1 - gx0) * (gy1 - gy0))
+    area = max(1, (ox1 - ox0) * (oy1 - oy0) - max(0, gx1 - gx0) * max(0, gy1 - gy0))
     return max(0.0, outer - inner) / float(area)
 
 
-def _cur_pos_ink(integ, gw: int, gh: int, gx0: int, gy0: int, gx1: int, gy1: int, mask_self: bool) -> float:
-    return _ring_ink_ratio(integ, gw, gh, gx0, gy0, gx1, gy1) if mask_self else _rect_ink_ratio(integ, gx0, gy0, gx1, gy1)
+def _spot_topology_metrics(integ, gw: int, gh: int, gx0: int, gy0: int, gx1: int, gy1: int, min_gy: int, max_gy: int):
+    """计算候选框的四向界面拓扑指标：(local_ink, sandwich_v, enc4, col_mean)。"""
+    local = _rect_ink_ratio(integ, gx0, gy0, gx1, gy1)
+    up = _rect_ink_ratio(integ, gx0, 0, gx1, max(2, gy0)) if gy0 > 2 else 0.0
+    dn = _rect_ink_ratio(integ, gx0, gy1, gx1, max_gy) if max_gy > gy1 + 3 else 0.0
+    bw = max(4, gx1 - gx0)
+    lf = _rect_ink_ratio(integ, max(0, gx0 - bw), gy0, gx0, gy1) if gx0 > 3 else 0.0
+    rt = _rect_ink_ratio(integ, gx1, gy0, min(gw, gx1 + bw), gy1) if gw > gx1 + 3 else 0.0
+    sandwich_v = min(up, dn)
+    enc4 = min(up, dn, lf, rt)
+    col_mean = (up + dn) * 0.5
+    return local, sandwich_v, enc4, col_mean
 
 
-def _overlaps_any(rx: int, ry: int, rw: int, rh: int, taken: list[tuple[int, int, int, int]], pad: int = 16) -> bool:
+def _overlaps_any(rx: int, ry: int, rw: int, rh: int, taken: list[tuple[int, int, int, int]], pad: int = 14) -> bool:
     for tx, ty, tw, th in taken:
         if (rx < tx + tw + pad and rx + rw + pad > tx
                 and ry < ty + th + pad and ry + rh + pad > ty):
@@ -124,52 +175,75 @@ def _overlaps_any(rx: int, ry: int, rw: int, rh: int, taken: list[tuple[int, int
     return False
 
 
-def _try_pack_column(subset, integ, gw, gh, screen_rect, fixed):
-    """在全屏动态扫描能同时容纳 subset 多只宠物竖排对齐的最纯净空白列（不写死 x=16！）。"""
+def _hits_floating_fg(rx: int, ry: int, rw: int, rh: int, fg_rect, screen_rect) -> bool:
+    """若前台活动窗口非最大化（占屏 < 85%），判断矩形是否压在该活动窗口上。"""
+    if not fg_rect:
+        return False
+    fl, ft, fr, fb = fg_rect
+    sl, st, sw, sh = screen_rect
+    fg_area = max(0, fr - fl) * max(0, fb - ft)
+    if fg_area <= 0 or fg_area >= sw * sh * 0.85:
+        return False
+    return (rx < fr + 8 and rx + rw + 8 > fl and ry < fb + 8 and ry + rh + 8 > ft)
+
+
+def _try_pack_column(subset, integ, gw, gh, screen_rect, fixed, fg_rect=None):
+    """在全屏扫描非夹心、非四面包围的纯净开放留白走廊，将多只同侧宠物整齐竖排列队。"""
     sl, st, sw, sh = screen_rect
     sx, sy = gw / float(sw), gh / float(sh)
-    gap = 14
+    gap = 12
     dims = [_pet_body_dims(p) for p in subset]
     max_w = max(pw for pw, _, _ in dims)
     total_h = sum(ph - by for _, ph, by in dims) + gap * max(0, len(subset) - 1)
-    if total_h > sh - _TOP_BAR_PX - 12:
+    if total_h > sh - _TOP_BAR_PX - 10:
         return None
     bw_g = max(2, min(gw - 1, int(round(max_w * sx))))
     bh_g = max(2, min(gh - 1, int(round(total_h * sy))))
     min_gy = max(0, min(gh - bh_g, int(round(_TOP_BAR_PX * sy))))
+    max_gy = max(min_gy + 4, gh - int(round(_BOT_BAR_PX * sy)))
 
     mean_cx = sum(int(p.get("x", sl)) for p in subset) / float(len(subset))
     best_score, best_col = 1e18, None
-    for gx in range(0, max(1, gw - bw_g + 1), 6):
+    for gx in range(0, max(1, gw - bw_g + 1), 3):
         col_x = sl + int(round(gx / sx))
-        for gy in range(min_gy, max(min_gy + 1, gh - bh_g + 1), 6):
-            ink = _rect_ink_ratio(integ, gx, gy, gx + bw_g, gy + bh_g)
-            if ink > 0.03:  # 整队竖列只接受 <= 3% 的极净空白走廊
+        for gy in range(min_gy, max(min_gy + 1, gh - bh_g + 1), 3):
+            ink, sv, enc4, cm = _spot_topology_metrics(integ, gw, gh, gx, gy, gx + bw_g, gy + bh_g, min_gy, max_gy)
+            halo = _ring_ink_ratio(integ, gw, gh, gx, gy, gx + bw_g, gy + bh_g, pad=2)
+            if ink > 0.020 or halo > 0.045 or sv > 0.055 or enc4 > 0.045:
                 continue
             start_y = st + int(round(gy / sy))
-            placements, ok = [], True
+            placements, ok, fg_hits = [], True, 0
             cy = start_y
             for p, (pw, ph, by) in zip(subset, dims):
                 lx = max(sl, min(sl + sw - pw, col_x + (max_w - pw) // 2))
                 ly = max(st - by, min(st + sh - ph, cy - by))
                 rect = (lx, ly + by, pw, ph - by)
-                if _overlaps_any(rect[0], rect[1], rect[2], rect[3], fixed, pad=14):
+                if _overlaps_any(rect[0], rect[1], rect[2], rect[3], fixed, pad=12):
                     ok = False
                     break
-                placements.append((str(p["id"]), lx, ly, rect))
+                if _hits_floating_fg(rect[0], rect[1], rect[2], rect[3], fg_rect, screen_rect):
+                    fg_hits += 1
+                placements.append((str(p["id"]), lx, ly, rect, ink))
                 cy += (ph - by) + gap
             if not ok:
                 continue
-            # 同为纯空白时，强烈偏好离本组宠物当前 X 最近的空白走廊，禁止横穿屏幕中央
-            dist_x = abs(col_x - mean_cx) / float(max(1, sw)) * 0.05
+            dist_x = abs(col_x - mean_cx) / float(max(1, sw)) * 0.65
             ny = (gy + bh_g * 0.5) / float(gh)
-            score = ink + dist_x + (1.0 - ny) * 0.002
+            score = ink * 10.0 + cm * 0.04 + fg_hits * 1.8 + dist_x + (1.0 - ny) * 0.003
             if score < best_score:
                 best_score, best_col = score, placements
     return best_col
 
 
-def _pick_spot_for_pet(p, integ, gw, gh, screen_rect, taken, force_move, mask_self=False):
+def _candidate_cost(ink: float, sv: float, enc4: float, cm: float, nx: float, ny: float, fg_hit: bool) -> float:
+    fg_pen = 3.5 if fg_hit else 0.0
+    edge_w = 22.0 if ink > _POLITE_OPACITY_INK else 0.14
+    edge_tie = (1.0 - abs(nx - 0.5) * 2.0) * edge_w + (1.0 - ny) * 0.05
+    return ink * 120.0 + sv * 38.0 + enc4 * 45.0 + cm * 0.04 + fg_pen + edge_tie
+
+
+def _pick_spot_for_pet(p, integ, gw, gh, screen_rect, taken, fg_rect=None):
+    """基于界面拓扑得分挑选单宠最佳停靠位：优先开放纯净留白，满屏密集时自动退居最外侧低干扰角。"""
     sl, st, sw, sh = screen_rect
     sx, sy = gw / float(sw), gh / float(sh)
     pw, ph, by_off = _pet_body_dims(p)
@@ -179,43 +253,30 @@ def _pick_spot_for_pet(p, integ, gw, gh, screen_rect, taken, force_move, mask_se
     bw_g = max(2, min(gw - 1, int(round(pw * sx))))
     bh_g = max(2, min(gh - 1, int(round(body_h * sy))))
     min_gy = max(0, min(gh - bh_g - 1, int(round(_TOP_BAR_PX * sy))))
+    max_gy = max(min_gy + 4, gh - int(round(_BOT_BAR_PX * sy)))
 
-    cur_gx = max(0, min(gw - bw_g, int(round((cx - sl) * sx))))
-    cur_gy = max(0, min(gh - bh_g, int(round((cy + by_off - st) * sy))))
-    cur_ink = _cur_pos_ink(integ, gw, gh, cur_gx, cur_gy, cur_gx + bw_g, cur_gy + bh_g, mask_self)
-    if (not force_move and cur_ink <= _STAY_INK_THRESH
-            and (cy + by_off) >= st + _TOP_BAR_PX - 12
-            and not _overlaps_any(cx, cy + by_off, pw, body_h, taken)):
-        return (cx, cy), (cx, cy + by_off, pw, body_h)
-
-    best_score, best_xy = 1e18, (cx, cy)
-    for gy in range(min_gy, max(min_gy + 1, gh - bh_g + 1), 6):
-        for gx in range(0, max(1, gw - bw_g + 1), 6):
-            ink = _rect_ink_ratio(integ, gx, gy, gx + bw_g, gy + bh_g)
+    best_score, best_xy, best_ink, best_cost = 1e18, (cx, cy), 1.0, 1e18
+    for gy in range(min_gy, max(min_gy + 1, gh - bh_g + 1), 4):
+        for gx in range(0, max(1, gw - bw_g + 1), 4):
             lx = max(sl, min(sl + sw - pw, sl + int(round(gx / sx))))
             ly = max(st - by_off, min(st + sh - ph, st + int(round(gy / sy)) - by_off))
-            if _overlaps_any(lx, ly + by_off, pw, body_h, taken):
+            if _overlaps_any(lx, ly + by_off, pw, body_h, taken, pad=12):
                 continue
-            # ink (0~1) 乘以 100 作为绝对主导，确保 0% 纯空白永远战胜任何带浅灰小字的边缘位置
+            ink, sv, enc4, cm = _spot_topology_metrics(integ, gw, gh, gx, gy, gx + bw_g, gy + bh_g, min_gy, max_gy)
+            fg_hit = _hits_floating_fg(lx, ly + by_off, pw, body_h, fg_rect, screen_rect)
             nx = (gx + bw_g * 0.5) / float(gw)
             ny = (gy + bh_g * 0.5) / float(gh)
-            tie = (1.0 - abs(nx - 0.5) * 2.0) * 0.18 + (1.0 - ny) * 0.10
-            dist_tie = (abs(lx - cx) + abs(ly - cy)) / float(max(sw, sh)) * 0.12
-            score = ink * 100.0 + tie + dist_tie
+            base_cost = _candidate_cost(ink, sv, enc4, cm, nx, ny, fg_hit)
+            dist_tie = (abs(lx - cx) + abs(ly - cy)) / float(max(sw, sh)) * 0.95
+            score = base_cost + dist_tie
             if score < best_score:
-                best_score, best_xy = score, (lx, ly)
-    return best_xy, (best_xy[0], best_xy[1] + body_off_safe(by_off), pw, body_h)
+                best_score, best_xy, best_ink, best_cost = score, (lx, ly), ink, base_cost
+    return best_xy, (best_xy[0], best_xy[1] + max(0, by_off), pw, body_h), best_ink, best_cost
 
 
-def body_off_safe(by_off: int) -> int:
-    return max(0, int(by_off))
-
-
-def _assign_slots_nearest(pets: list[dict], slots: list[tuple[int, int]]) -> dict[str, tuple[int, int]]:
-    """将找出的空白槽位按最短移动距离就近分配给各宠物，彻底避免左右对调横穿屏幕中央晃眼。"""
+def _assign_slots_nearest(pets: list[dict], slots: list[tuple[int, int, float, float]]) -> dict[str, tuple[int, int, float, float]]:
     rem_slots = list(slots)
-    assigned: dict[str, tuple[int, int]] = {}
-    # 距离所有槽位最远的宠物优先挑最近槽位，减少交叉
+    assigned: dict[str, tuple[int, int, float, float]] = {}
     for p in pets:
         pid = str(p["id"])
         cx, cy = int(p.get("x", 0)), int(p.get("y", 0))
@@ -227,6 +288,149 @@ def _assign_slots_nearest(pets: list[dict], slots: list[tuple[int, int]]) -> dic
     return assigned
 
 
+def _measure_pet_status(pets, raw_integ, gw, gh, screen_rect, mask_self: bool):
+    sl, st, sw, sh = screen_rect
+    sx, sy = gw / float(sw), gh / float(sh)
+    excl, raw_inks = [], {}
+    for p in pets:
+        pid = str(p["id"])
+        pw, ph, by_off = _pet_body_dims(p)
+        cx, cy = int(p.get("x", sl)), int(p.get("y", st))
+        gx0 = max(0, min(gw - 2, int(round((cx - sl) * sx))))
+        gy0 = max(0, min(gh - 2, int(round((cy + by_off - st) * sy))))
+        gx1 = max(gx0 + 1, min(gw, int(round((cx + pw - sl) * sx))))
+        gy1 = max(gy0 + 1, min(gh, int(round((cy + ph - st) * sy))))
+        cur_ink = (
+            _ring_ink_ratio(raw_integ, gw, gh, gx0, gy0, gx1, gy1, pad=3)
+            if mask_self else _rect_ink_ratio(raw_integ, gx0, gy0, gx1, gy1)
+        )
+        raw_inks[pid] = cur_ink
+        if mask_self and cur_ink <= _STAY_INK_THRESH:
+            excl.append((
+                max(0.0, (cx - sl) / float(sw)),
+                max(0.0, (cy + by_off - st) / float(sh)),
+                min(1.0, (cx + pw - sl) / float(sw)),
+                min(1.0, (cy + ph - st) / float(sh)),
+            ))
+    return excl, raw_inks
+
+
+def _collect_group_slots(grp, integ, gw, gh, screen_rect, taken, fg_rect) -> list[tuple[int, int, float, float]]:
+    grp_slots: list[tuple[int, int, float, float]] = []
+    rem = list(grp)
+    while len(rem) >= 2:
+        packed = _try_pack_column(rem, integ, gw, gh, screen_rect, taken, fg_rect=fg_rect)
+        if packed is None and len(rem) >= 3:
+            packed = _try_pack_column(rem[:2], integ, gw, gh, screen_rect, taken, fg_rect=fg_rect)
+        if packed is None:
+            break
+        done_ids = set()
+        for pid, lx, ly, rect, p_ink in packed:
+            grp_slots.append((lx, ly, p_ink, p_ink * 120.0))
+            taken.append(rect)
+            done_ids.add(pid)
+        rem = [p for p in rem if str(p["id"]) not in done_ids]
+    for p in rem:
+        xy, rect, s_ink, s_cost = _pick_spot_for_pet(p, integ, gw, gh, screen_rect, taken, fg_rect=fg_rect)
+        grp_slots.append((xy[0], xy[1], s_ink, s_cost))
+        taken.append(rect)
+    return grp_slots
+
+
+def _finalize_relocated(need_move, all_slots, all_pets, screen_rect, fixed_rects, force_move, cur_meta, plan):
+    sl, st = screen_rect[0], screen_rect[1]
+    assigned = _assign_slots_nearest(need_move, all_slots)
+    for p in need_move:
+        pid = str(p["id"])
+        pw, ph, by = _pet_body_dims(p)
+        body_h = max(40, ph - by)
+        tx, ty, new_ink, new_cost = assigned[pid]
+        cx, cy = int(p.get("x", sl)), int(p.get("y", st))
+        c_ink, c_cost, geom_ok = cur_meta[pid]
+        other_taken = list(fixed_rects or ())
+        for op in all_pets:
+            oid = str(op["id"])
+            if oid != pid and oid in plan:
+                oxy = plan[oid]["xy"]
+                opw, oph, oby = _pet_body_dims(op)
+                other_taken.append((oxy[0], oxy[1] + oby, opw, max(40, oph - oby)))
+        if (not force_move and geom_ok and new_ink > _STAY_INK_THRESH
+                and (c_cost - new_cost) < 5.5
+                and not _overlaps_any(cx, cy + by, pw, body_h, other_taken, pad=10)):
+            tx, ty, new_ink = cx, cy, c_ink
+        plan[pid] = {
+            "xy": (tx, ty),
+            "ink": float(new_ink),
+            "dense": bool(new_ink > _POLITE_OPACITY_INK),
+            "moved": (abs(tx - cx) > 16 or abs(ty - cy) > 16),
+        }
+
+
+def plan_screen_avoid(
+    screen_img: Image.Image,
+    screen_rect: tuple[int, int, int, int],
+    pets: list[dict],
+    *,
+    force_move: bool = False,
+    mask_self: bool = True,
+    fixed_rects: list[tuple[int, int, int, int]] | None = None,
+    fg_rect: tuple[int, int, int, int] | None = None,
+) -> dict[str, dict]:
+    """增量式规划每只宠物的停靠方案：健康留白宠物锁定不动，仅异常遮挡宠物就近退让。"""
+    if not pets:
+        return {}
+    sl, st, sw, sh = screen_rect
+    if sw <= 0 or sh <= 0:
+        return {}
+    raw_integ, gw, gh = _build_ink_integral(screen_img, target_w=360, exclude_rects_norm=None)
+    sx, sy = gw / float(sw), gh / float(sh)
+    excl, raw_inks = _measure_pet_status(pets, raw_integ, gw, gh, screen_rect, mask_self)
+    integ = _build_ink_integral(screen_img, target_w=360, exclude_rects_norm=excl)[0] if excl else raw_integ
+
+    min_gy = max(0, min(gh - 4, int(round(_TOP_BAR_PX * sy))))
+    max_gy = max(min_gy + 4, gh - int(round(_BOT_BAR_PX * sy)))
+    taken = list(fixed_rects or ())
+    plan: dict[str, dict] = {}
+    need_move: list[dict] = []
+    cur_meta: dict[str, tuple[float, float, bool]] = {}
+
+    for p in pets:
+        pid = str(p["id"])
+        pw, ph, by = _pet_body_dims(p)
+        body_h = max(40, ph - by)
+        cx, cy = int(p.get("x", sl)), int(p.get("y", st))
+        gx0 = max(0, min(gw - 2, int(round((cx - sl) * sx))))
+        gy0 = max(0, min(gh - 2, int(round((cy + by - st) * sy))))
+        gx1 = max(gx0 + 1, min(gw, int(round((cx + pw - sl) * sx))))
+        gy1 = max(gy0 + 1, min(gh, int(round((cy + ph - st) * sy))))
+        _, sv, enc4, cm = _spot_topology_metrics(integ, gw, gh, gx0, gy0, gx1, gy1, min_gy, max_gy)
+        c_ink = raw_inks[pid]
+        fg_hit = _hits_floating_fg(cx, cy + by, pw, body_h, fg_rect, screen_rect)
+        geom_ok = (
+            (cy + by) >= st + _TOP_BAR_PX - 12
+            and not _overlaps_any(cx, cy + by, pw, body_h, taken, pad=10)
+            and not fg_hit
+        )
+        nx, ny = (gx0 + gx1) * 0.5 / float(gw), (gy0 + gy1) * 0.5 / float(gh)
+        cur_meta[pid] = (c_ink, _candidate_cost(c_ink, sv, enc4, cm, nx, ny, fg_hit), geom_ok)
+        if not force_move and geom_ok and sv <= 0.065 and enc4 <= 0.055 and c_ink <= _STAY_INK_THRESH:
+            taken.append((cx, cy + by, pw, body_h))
+            plan[pid] = {"xy": (cx, cy), "ink": c_ink, "dense": False, "moved": False}
+        else:
+            need_move.append(p)
+
+    if need_move:
+        mid_x = sl + sw * 0.5
+        left_grp = [p for p in need_move if (int(p.get("x", sl)) + int(p.get("w", 100)) * 0.5) < mid_x]
+        right_grp = [p for p in need_move if p not in left_grp]
+        all_slots: list[tuple[int, int, float, float]] = []
+        for grp in (left_grp, right_grp):
+            if grp:
+                all_slots.extend(_collect_group_slots(grp, integ, gw, gh, screen_rect, taken, fg_rect))
+        _finalize_relocated(need_move, all_slots, pets, screen_rect, fixed_rects, force_move, cur_meta, plan)
+    return plan
+
+
 def find_empty_spots(
     screen_img: Image.Image,
     screen_rect: tuple[int, int, int, int],
@@ -235,86 +439,12 @@ def find_empty_spots(
     force_move: bool = False,
     mask_self: bool = True,
     fixed_rects: list[tuple[int, int, int, int]] | None = None,
+    fg_rect: tuple[int, int, int, int] | None = None,
 ) -> dict[str, tuple[int, int]]:
-    """为多只宠物动态寻找屏幕上真正的零遮挡空白带并就近整齐列队。"""
-    if not pets:
-        return {}
-    sl, st, sw, sh = screen_rect
-    if sw <= 0 or sh <= 0:
-        return {}
-    # 先在不涂白自身的原始积分图上检查每只宠物的外围环带，判断谁正压在侧边栏/文字上
-    raw_integ, gw, gh = _build_ink_integral(screen_img, target_w=480, exclude_rects_norm=None)
-    sx, sy = gw / float(sw), gh / float(sh)
-    excl = []
-    dirty_blind_rects = []
-    for p in pets:
-        pw, ph, by_off = _pet_body_dims(p)
-        cx, cy = int(p.get("x", sl)), int(p.get("y", st))
-        gx0 = max(0, min(gw - 2, int(round((cx - sl) * sx))))
-        gy0 = max(0, min(gh - 2, int(round((cy + by_off - st) * sy))))
-        gx1 = max(gx0 + 1, min(gw, int(round((cx + pw - sl) * sx))))
-        gy1 = max(gy0 + 1, min(gh, int(round((cy + ph - st) * sy))))
-        ring_ink = _ring_ink_ratio(raw_integ, gw, gh, gx0, gy0, gx1, gy1)
-        if mask_self and ring_ink <= _STAY_INK_THRESH:
-            # 周围环带确实是纯空白：抹平自身精灵，允许继续留在该空白区
-            excl.append((
-                max(0.0, (cx - sl) / float(sw)),
-                max(0.0, (cy + by_off - st) / float(sh)),
-                min(1.0, (cx + pw - sl) / float(sw)),
-                min(1.0, (cy + ph - st) / float(sh)),
-            ))
-        elif mask_self:
-            # 周围环带有文字/侧边栏底色：此处背后极大概率有 UI 内容，禁止涂白骗宠物留下
-            dirty_blind_rects.append((cx, cy + by_off, pw, ph - by_off))
-
-    integ = _build_ink_integral(screen_img, target_w=480, exclude_rects_norm=excl)[0] if excl else raw_integ
-    fixed = list(fixed_rects or ())
-
-    if not force_move and not dirty_blind_rects:
-        cur_taken, all_clean = list(fixed), True
-        for p in pets:
-            pw, ph, by = _pet_body_dims(p)
-            cx, cy = int(p.get("x", sl)), int(p.get("y", st))
-            if (cy + by) < st + _TOP_BAR_PX - 12 or _overlaps_any(cx, cy + by, pw, ph - by, cur_taken, pad=10):
-                all_clean = False
-                break
-            gx0 = max(0, min(gw - 2, int(round((cx - sl) * sx))))
-            gy0 = max(0, min(gh - 2, int(round((cy + by - st) * sy))))
-            gx1 = max(gx0 + 1, min(gw, int(round((cx + pw - sl) * sx))))
-            gy1 = max(gy0 + 1, min(gh, int(round((cy + ph - st) * sy))))
-            if _rect_ink_ratio(integ, gx0, gy0, gx1, gy1) > _STAY_INK_THRESH:
-                all_clean = False
-                break
-            cur_taken.append((cx, cy + by, pw, ph - by))
-        if all_clean:
-            return {str(p["id"]): (int(p.get("x", sl)), int(p.get("y", st))) for p in pets}
-
-    # 按宠物当前所在左/右半屏分组就近找空白走廊，绝不把左边宠物强行拽过中间正文去右边合队
-    mid_x = sl + sw * 0.5
-    left_grp = [p for p in pets if (int(p.get("x", sl)) + int(p.get("w", 100)) * 0.5) < mid_x]
-    right_grp = [p for p in pets if p not in left_grp]
-    results: dict[str, tuple[int, int]] = {}
-    taken = list(fixed)
-    for grp in (left_grp, right_grp):
-        if not grp:
-            continue
-        grp_slots: list[tuple[int, int]] = []
-        rem = list(grp)
-        while len(rem) >= 2:
-            packed = _try_pack_column(rem, integ, gw, gh, screen_rect, taken)
-            if packed is None and len(rem) >= 3:
-                packed = _try_pack_column(rem[:2], integ, gw, gh, screen_rect, taken)
-            if packed is None:
-                break
-            done_ids = set()
-            for pid, lx, ly, rect in packed:
-                grp_slots.append((lx, ly))
-                taken.append(rect)
-                done_ids.add(pid)
-            rem = [p for p in rem if str(p["id"]) not in done_ids]
-        for p in rem:
-            xy, rect = _pick_spot_for_pet(p, integ, gw, gh, screen_rect, taken, force_move=True, mask_self=False)
-            grp_slots.append(xy)
-            taken.append(rect)
-        results.update(_assign_slots_nearest(grp, grp_slots))
-    return results
+    """兼容接口：返回 {pet_id: (tx, ty)}。"""
+    res = plan_screen_avoid(
+        screen_img, screen_rect, pets,
+        force_move=force_move, mask_self=mask_self,
+        fixed_rects=fixed_rects, fg_rect=fg_rect,
+    )
+    return {pid: info["xy"] for pid, info in res.items()}

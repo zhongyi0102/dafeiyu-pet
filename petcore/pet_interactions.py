@@ -781,22 +781,37 @@ class PetInteractionMixin:
         t = _time.monotonic() if now is None else float(now)
         return t >= float(getattr(self, "_manual_place_until", 0.0))
 
-    def glide_to(self, tx: int, ty: int, *, subtle: bool = True):
+    def set_avoid_rest_opacity(self, opacity: float):
+        """设置看屏避让驻留不透明度（纯空白区 1.0，满屏密集界面礼貌半透明 0.38）。"""
+        val = max(0.25, min(1.0, float(opacity)))
+        self._avoid_rest_opacity = val
+        if not getattr(self, "_glide_subtle", False) and hasattr(self, "setWindowOpacity"):
+            try:
+                if abs(float(self.windowOpacity()) - val) > 0.02:
+                    self.setWindowOpacity(val)
+            except Exception:
+                self.setWindowOpacity(val)
+
+    def glide_to(self, tx: int, ty: int, *, subtle: bool = True, rest_opacity: float | None = None):
         """启动 60 FPS 平滑滑行到 (tx, ty)；subtle=True 时途中半透明轻盈退让不晃眼。"""
+        if rest_opacity is not None:
+            self._avoid_rest_opacity = max(0.25, min(1.0, float(rest_opacity)))
         self._glide_target = (int(tx), int(ty))
         self._glide_fx = float(self.x())
         self._glide_fy = float(self.y())
         self._glide_subtle = bool(subtle)
         if subtle and hasattr(self, "setWindowOpacity"):
-            self.setWindowOpacity(0.45)
+            rest = float(getattr(self, "_avoid_rest_opacity", 1.0))
+            self.setWindowOpacity(min(0.45, rest))
         dx = float(tx) - self._glide_fx
         if abs(dx) > 24 and getattr(self, "mode", "wander") != "still" and hasattr(self, "_set_dir"):
             self._set_dir("right" if dx > 0 else "left", 1 if dx > 0 else -1, animate=False)
 
     def _finish_glide_opacity(self):
+        rest = float(getattr(self, "_avoid_rest_opacity", 1.0))
         if getattr(self, "_glide_subtle", False) and hasattr(self, "setWindowOpacity"):
             self._glide_subtle = False
-            self.setWindowOpacity(1.0)
+            self.setWindowOpacity(rest)
 
     def _step_glide_motion(self, dt: float):
         """在主渲染循环中以 60 FPS 指数缓动平滑让位，到达后恢复不透明并保存坐标。"""

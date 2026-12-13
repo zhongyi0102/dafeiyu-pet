@@ -776,9 +776,19 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
 
     def _tick_move(self):
         """⑤ 跟随 / 散步移动 + 速度平滑。"""
-        # 趴窗开启且未拖远暂留桌面时，位置完全由趴窗缓动控制，绝不与散步/跟随抢坐标抽搐
+        # 位置已锁定、趴窗中、或开启看屏自动避让下的自由散步：保持在安全停靠位原地动作，不乱走回屏幕正文
+        if hasattr(self, "pos_locked") and self.pos_locked():
+            self.target = None
+            self.cur_speed = 0.0
+            return
         if self.perch_enabled() and getattr(self, "_perch_manual_hold_rect", None) is None:
             self.target = None
+            return
+        if (self.mode == "wander"
+                and hasattr(self.app, "screen_avoid_enabled")
+                and self.app.screen_avoid_enabled()):
+            self.target = None
+            self.cur_speed = 0.0
             return
         if self.mode == "follow":
             cursor = self.cursor().pos()
