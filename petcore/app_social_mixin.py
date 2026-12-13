@@ -58,20 +58,29 @@ class SocialAvoidMixin:
                 tmr.setInterval(800)
                 tmr.timeout.connect(self._on_avoid_watch_tick)
                 self._avoid_watch_timer = tmr
+                self._avoid_debounce_timer = _QT()
+                self._avoid_debounce_timer.setSingleShot(True)
+                self._avoid_debounce_timer.setInterval(1500)
+                self._avoid_debounce_timer.timeout.connect(lambda: self.avoid_screen_content(force=False))
                 self._last_avoid_hwnd = 0
+                self._last_avoid_run_ts = 0.0
                 self._hover_avoid_pet = None
+                self._hover_avoid_ticks = 0
             if not tmr.isActive():
                 tmr.start()
         elif tmr is not None and tmr.isActive():
             tmr.stop()
+            dtmr = getattr(self, "_avoid_debounce_timer", None)
+            if dtmr is not None and dtmr.isActive():
+                dtmr.stop()
 
     def _on_avoid_watch_tick(self):
-        """① 切前台外部窗 0.8s 后自动看屏避让；② 鼠标悬停未锁定的宠物上时单宠自动让位。"""
+        """① 切前台外部窗停稳 1.5s 后才触发避让（12s 冷却）；② 鼠标连续悬停 1.6s 才单宠让位。"""
         if not self.screen_avoid_enabled():
             return
         try:
             import ctypes, os
-            from PySide6.QtCore import Qt, QTimer as _QT
+            from PySide6.QtCore import Qt
             from PySide6.QtGui import QCursor
             from PySide6.QtWidgets import QApplication
             u32 = ctypes.windll.user32
@@ -81,11 +90,14 @@ class SocialAvoidMixin:
                 u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
                 if pid.value != os.getpid():
                     self._last_avoid_hwnd = hwnd
-                    _QT.singleShot(800, lambda: self.avoid_screen_content(force=False))
-            # 鼠标靠近单宠自动让位：按住 Alt 或任意鼠标键时不打扰拖拽/点击
+                    dtmr = getattr(self, "_avoid_debounce_timer", None)
+                    if dtmr is not None:
+                        dtmr.start(1500)
+            # 鼠标靠近单宠让位：按住 Alt 或任意鼠标键时不打扰拖拽/点击
             if (QApplication.mouseButtons() != Qt.MouseButton.NoButton
                     or (QApplication.keyboardModifiers() & Qt.KeyboardModifier.AltModifier)):
                 self._hover_avoid_pet = None
+                self._hover_avoid_ticks = 0
                 return
             pt = QCursor.pos()
             hit = None
@@ -97,10 +109,14 @@ class SocialAvoidMixin:
                     hit = p
                     break
             if hit is not None and hit is getattr(self, "_hover_avoid_pet", None):
-                self._hover_avoid_pet = None
-                self.avoid_single_pet(hit, (pt.x(), pt.y()))
+                self._hover_avoid_ticks = int(getattr(self, "_hover_avoid_ticks", 0)) + 1
+                if self._hover_avoid_ticks >= 2:  # 连续悬停 >= 1.6s 才轻轻让开
+                    self._hover_avoid_pet = None
+                    self._hover_avoid_ticks = 0
+                    self.avoid_single_pet(hit, (pt.x(), pt.y()))
             else:
                 self._hover_avoid_pet = hit
+                self._hover_avoid_ticks = 0
         except Exception:
             pass
 
@@ -180,9 +196,12 @@ class SocialAvoidMixin:
             return False
 
     def avoid_screen_content(self, *, force: bool = False) -> bool:
-        """本地毫秒级看屏找空位（0 token）：平滑滑行把可见宠物挪到不挡文字/按钮的空白区。"""
+        """本地毫秒级看屏找空位（0 token）：12s 全局冷却 + 整队对齐平滑让位。"""
         from PySide6.QtWidgets import QApplication
         from petcore.screen_avoid import find_empty_spots
+        now = time.monotonic()
+        if not force and (now - float(getattr(self, "_last_avoid_run_ts", 0.0))) < 12.0:
+            return False
         vis = [
             p for p in (self.pets or [])
             if p is not None and p.isVisible() and not getattr(p, "dragging", False)
@@ -194,6 +213,7 @@ class SocialAvoidMixin:
             return False
         if not force and self._is_fullscreen_media_active(scr):
             return False
+        self._last_avoid_run_ts = now
         img = self._grab_screen_pil(scr)
         if img is None:
             return False

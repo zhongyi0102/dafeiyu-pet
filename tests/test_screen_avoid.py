@@ -27,8 +27,9 @@ def test_find_empty_spots_moves_pets_out_of_text_and_no_overlap():
     spots = find_empty_spots(img, (0, 0, 1200, 720), pets, force_move=True)
     x1, y1 = spots["main"]
     x2, y2 = spots["pet2"]
-    # 两只宠物都应自动避开左半屏密集文字区，挪到右侧空白区（x >= 620）
+    # 两只宠物都应自动避开左半屏密集文字区，挪到右侧空白区（x >= 600）且整队中心线对齐
     assert x1 >= 600 and x2 >= 600, f"应避开左侧文字区，实际 spots={spots}"
+    assert abs(x1 - x2) <= 2, f"右侧空白带应整队垂直对齐，实际 x1={x1}, x2={x2}"
     # 两只宠物之间必须互不重叠
     overlap = (x1 < x2 + 180 and x1 + 180 > x2 and y1 < y2 + 180 and y1 + 180 > y2)
     assert not overlap, f"多只宠物找空位后不应重叠：{spots}"

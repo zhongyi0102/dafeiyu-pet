@@ -11,8 +11,8 @@
 from PIL import Image, ImageDraw, ImageFilter
 
 _TOP_BAR_PX = 52
-_STAY_EDGE_THRESH = 7.5
-_MIN_IMPROVE_DELTA = 4.5
+_STAY_EDGE_THRESH = 10.5
+_MIN_IMPROVE_DELTA = 5.5
 
 
 def _erase_self_rects(gray: Image.Image, rects_g: list[tuple[int, int, int, int]]):
@@ -139,6 +139,90 @@ def _pick_spot_for_pet(p, integ, gw, gh, screen_rect, taken, force_move):
     return best_xy, (best_xy[0], best_xy[1] + body_y_off, pw, body_h)
 
 
+def _pet_body_dims(p: dict) -> tuple[int, int, int]:
+    pw, ph = max(40, int(p["w"])), max(40, int(p["h"]))
+    bh = max(0, int(p.get("bubble_h", 0)))
+    by_off = min(bh, max(0, ph - 40))
+    return pw, ph, by_off
+
+
+def _build_vertical_lane(pets, lane_x: int, screen_rect, align_right: bool = True):
+    """生成沿左/右侧竖排的对齐队形（中心线严格对齐，等间距垂直居中于留白带）。"""
+    sl, st, sw, sh = screen_rect
+    gap = 14
+    dims = [_pet_body_dims(p) for p in pets]
+    total_h = sum(ph - by for _, ph, by in dims) + gap * max(0, len(pets) - 1)
+    if total_h > (sh - _TOP_BAR_PX - 16):
+        return None
+    cur_y = st + _TOP_BAR_PX + max(8, (sh - _TOP_BAR_PX - total_h) // 2)
+    max_w = max(pw for pw, _, _ in dims)
+    col_cx = (lane_x - max_w // 2) if align_right else (lane_x + max_w // 2)
+    out = []
+    for p, (pw, ph, by) in zip(pets, dims):
+        lx = max(sl, min(sl + sw - pw, col_cx - pw // 2))
+        ly = max(st - by, min(st + sh - ph, cur_y - by))
+        out.append((str(p["id"]), lx, ly, (lx, ly + by, pw, ph - by)))
+        cur_y += (ph - by) + gap
+    return out
+
+
+def _build_bottom_lane(pets, screen_rect):
+    """生成紧贴屏幕底部任务栏上方的横排对齐队形（脚底严格齐平，等间距靠右排列）。"""
+    sl, st, sw, sh = screen_rect
+    gap = 18
+    dims = [_pet_body_dims(p) for p in pets]
+    total_w = sum(pw for pw, _, _ in dims) + gap * max(0, len(pets) - 1)
+    if total_w > sw - 32:
+        return None
+    cur_x = max(sl + 16, sl + sw - 20 - total_w)
+    out = []
+    for p, (pw, ph, by) in zip(pets, dims):
+        lx = max(sl, min(sl + sw - pw, cur_x))
+        ly = max(st - by, st + sh - ph - 8)
+        out.append((str(p["id"]), lx, ly, (lx, ly + by, pw, ph - by)))
+        cur_x += pw + gap
+    return out
+
+
+def _pick_best_formation(pets, integ, gw, gh, screen_rect, fixed_rects):
+    """在右侧竖排 / 底部横排 / 左侧竖排 / 左右对称双列中挑出最空白且无重叠的整齐队形。"""
+    sl, st, sw, sh = screen_rect
+    scale_x, scale_y = gw / float(sw), gh / float(sh)
+    cands = []
+    for lane in (
+        _build_vertical_lane(pets, sl + sw - 16, screen_rect, align_right=True),
+        _build_bottom_lane(pets, screen_rect),
+        _build_vertical_lane(pets, sl + 16, screen_rect, align_right=False),
+    ):
+        if lane:
+            cands.append(lane)
+    if len(pets) >= 2:
+        mid = len(pets) // 2
+        left_p = _build_vertical_lane(pets[:mid], sl + 16, screen_rect, align_right=False)
+        right_p = _build_vertical_lane(pets[mid:], sl + sw - 16, screen_rect, align_right=True)
+        if left_p and right_p:
+            cands.append(left_p + right_p)
+
+    best_score, best_lane = 1e18, None
+    for lane in cands:
+        if any(_overlaps_any(r[0], r[1], r[2], r[3], fixed_rects, pad=12) for _, _, _, r in lane):
+            continue
+        scores = []
+        for _, _lx, _ly, (rx, ry, rw, rh) in lane:
+            gx0 = max(0, min(gw - 2, int(round((rx - sl) * scale_x))))
+            gy0 = max(0, min(gh - 2, int(round((ry - st) * scale_y))))
+            gx1 = max(gx0 + 1, min(gw, int(round((rx + rw - sl) * scale_x))))
+            gy1 = max(gy0 + 1, min(gh, int(round((ry + rh - st) * scale_y))))
+            scores.append(_rect_mean_edge(integ, gx0, gy0, gx1, gy1))
+        avg_edge = sum(scores) / float(len(scores))
+        if avg_edge < best_score:
+            best_score, best_lane = avg_edge, lane
+    # 仅当整齐队形的平均遮挡度足够干净（<= 14.0）时采用，否则回退逐只精细找空位
+    if best_lane is not None and best_score <= 14.0:
+        return {pid: (lx, ly) for pid, lx, ly, _ in best_lane}
+    return None
+
+
 def find_empty_spots(
     screen_img: Image.Image,
     screen_rect: tuple[int, int, int, int],
@@ -148,10 +232,7 @@ def find_empty_spots(
     mask_self: bool = True,
     fixed_rects: list[tuple[int, int, int, int]] | None = None,
 ) -> dict[str, tuple[int, int]]:
-    """为多只宠物寻找屏幕上最空白、互不重叠的落脚点。
-
-    fixed_rects: 不可占用的固定禁区列表 [(x, y, w, h), ...]（如已锁定的宠物或当前鼠标区域）。
-    """
+    """为多只宠物寻找屏幕上最空白、整齐且互不重叠的落脚点。"""
     if not pets:
         return {}
     sl, st, sw, sh = screen_rect
@@ -160,10 +241,8 @@ def find_empty_spots(
     excl = []
     if mask_self:
         for p in pets:
-            pw, ph = max(40, int(p["w"])), max(40, int(p["h"]))
-            bh = max(0, int(p.get("bubble_h", 0)))
+            pw, ph, by_off = _pet_body_dims(p)
             cx, cy = int(p.get("x", sl)), int(p.get("y", st))
-            by_off = min(bh, max(0, ph - 40))
             excl.append((
                 max(0.0, (cx - sl) / float(sw)),
                 max(0.0, (cy + by_off - st) / float(sh)),
@@ -171,9 +250,38 @@ def find_empty_spots(
                 min(1.0, (cy + ph - st) / float(sh)),
             ))
     integ, gw, gh = _build_edge_integral(screen_img, target_w=240, exclude_rects_norm=excl)
+    fixed = list(fixed_rects or ())
+
+    # 非强制模式下：若所有宠物当前已在干净空白区且无重叠，整队保持原地不动（防频繁晃眼）
+    if not force_move:
+        scale_x, scale_y = gw / float(sw), gh / float(sh)
+        cur_taken = list(fixed)
+        all_clean = True
+        for p in pets:
+            pw, ph, by = _pet_body_dims(p)
+            cx, cy = int(p.get("x", sl)), int(p.get("y", st))
+            if (cy + by) < st + _TOP_BAR_PX - 12 or _overlaps_any(cx, cy + by, pw, ph - by, cur_taken, pad=10):
+                all_clean = False
+                break
+            gx0 = max(0, min(gw - 2, int(round((cx - sl) * scale_x))))
+            gy0 = max(0, min(gh - 2, int(round((cy + by - st) * scale_y))))
+            gx1 = max(gx0 + 1, min(gw, int(round((cx + pw - sl) * scale_x))))
+            gy1 = max(gy0 + 1, min(gh, int(round((cy + ph - st) * scale_y))))
+            if _rect_mean_edge(integ, gx0, gy0, gx1, gy1) > _STAY_EDGE_THRESH:
+                all_clean = False
+                break
+            cur_taken.append((cx, cy + by, pw, ph - by))
+        if all_clean:
+            return {str(p["id"]): (int(p.get("x", sl)), int(p.get("y", st))) for p in pets}
+
+    # 多只宠物优先采用「整队对齐停靠」（右竖排 / 底横排 / 左竖排 / 左右对称）
+    if len(pets) >= 2:
+        formed = _pick_best_formation(pets, integ, gw, gh, screen_rect, fixed)
+        if formed is not None:
+            return formed
 
     results: dict[str, tuple[int, int]] = {}
-    taken: list[tuple[int, int, int, int]] = list(fixed_rects or ())
+    taken: list[tuple[int, int, int, int]] = list(fixed)
     for p in pets:
         xy, rect = _pick_spot_for_pet(p, integ, gw, gh, screen_rect, taken, force_move)
         results[str(p["id"])] = xy
