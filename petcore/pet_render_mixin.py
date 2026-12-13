@@ -397,6 +397,13 @@ class PetRenderMixin:
         jump = -abs(math.sin(self.jump_t * 3.14159)) * 14 * self.jump_t if self.jump_t > 0 else 0
 
         act_rot, act_sx, act_sy, act_dx, act_dy = self._action_deform()
+        if hasattr(self, "_current_proc_pose"):
+            p_rot, p_sx, p_sy, p_dx, p_dy, _p_view = self._current_proc_pose()
+            act_rot += p_rot
+            act_sx += p_sx
+            act_sy += p_sy
+            act_dx += p_dx
+            act_dy += p_dy
         sq_x, sq_y = self._squash_amount()
         scale = breath
         # 转身：横向压扁 + 轻微下蹲 + 结束小跳
@@ -579,6 +586,11 @@ class PetRenderMixin:
             draw_one(cur_key, 1.0)
 
     def _sprite_key(self):
+        # 程序化动作（如转圈圈 spin_360）优先指定三视图朝向，不受 still 模式限制
+        if hasattr(self, "_current_proc_pose"):
+            _v = self._current_proc_pose()[5]
+            if _v is not None:
+                return (_v[0], self.cur_h, _v[1])
         # 「原地待着」只用正面：不显示侧面/背面，也不镜像
         if self.mode == "still":
             return ("正面", self.cur_h, 1)

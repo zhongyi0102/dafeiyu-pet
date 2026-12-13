@@ -174,6 +174,10 @@ class PetInteractionMixin:
         self._perch_fy = None
         self._particles = EmotionParticleSystem()
         self._ambient_particle_cd = 0.0
+        self._proc_action = None
+        self._proc_elapsed = 0.0
+        self._proc_dur = 0.0
+        self._proc_ambient_cd = random.uniform(14.0, 26.0)
         self._perch_timer = QTimer(self)
         self._perch_timer.setInterval(200)
         self._perch_timer.timeout.connect(self._tick_perch)
@@ -325,6 +329,67 @@ class PetInteractionMixin:
         ps = getattr(self, "_particles", None)
         if ps is not None and ps.particles:
             ps.paint(painter)
+
+    # ---- 全皮肤通用程序化动作（spin_360 / sway_dance / joy_bounce / shy_shrink / greet_nod） ----
+    def play_proc_action(self, name: str, duration: float | None = None, particle: str | None = None) -> bool:
+        """播放全皮肤通用程序化动作（Q 版/成人版/Gemini/GPT/Claude 全支持）。"""
+        from petcore import proc_actions as _PA
+        spec = _PA.PROC_ACTIONS.get(name)
+        if spec is None:
+            return False
+        if hasattr(self, "_stop_frame_anim"):
+            self._stop_frame_anim(transition=False)
+        self._proc_action = name
+        self._proc_elapsed = 0.0
+        self._proc_dur = max(0.4, float(duration if duration is not None else spec["duration"]))
+        pkind = particle if particle is not None else spec.get("particle")
+        if pkind:
+            self.emit_emotion_particles(pkind, count=int(spec.get("count", 3)))
+        self.update()
+        return True
+
+    def _is_music_playing(self) -> bool:
+        isl = getattr(self.app, "_island", None)
+        mp = getattr(getattr(isl, "window", None), "music_page", None)
+        return bool(mp is not None and getattr(mp, "_playing", False))
+
+    def _step_proc_action(self, dt: float):
+        """推进程序化动作；非默认套装空闲待机时周期性自动轻播柔和动作。"""
+        if getattr(self, "_proc_action", None):
+            self._proc_elapsed = float(getattr(self, "_proc_elapsed", 0.0)) + dt
+            if self._proc_elapsed >= float(getattr(self, "_proc_dur", 0.0)):
+                self._proc_action = None
+                self._proc_elapsed = 0.0
+                self._proc_dur = 0.0
+            return
+        # 默认 Q 版已有丰富序列帧；非默认套装（成人版/四大 AI 娘）由程序化动作定期注入活力
+        from petcore import outfits as _OF, proc_actions as _PA
+        if self.current_outfit_id() == _OF.DEFAULT_OUTFIT_ID:
+            return
+        if getattr(self, "dragging", False) or getattr(self, "_idle_stage", "normal") == "sleep":
+            return
+        if self._is_physics_busy(getattr(self, "body", None)) or self._is_music_playing():
+            return
+        self._proc_ambient_cd = max(0.0, float(getattr(self, "_proc_ambient_cd", 20.0)) - dt)
+        if self._proc_ambient_cd <= 0.0:
+            self._proc_ambient_cd = random.uniform(18.0, 34.0)
+            self.play_proc_action(random.choice(_PA.AMBIENT_PROC_POOL))
+
+    def _current_proc_pose(self):
+        """返回当前程序化姿态 (rot, sx, sy, dx, dy, view_override)。"""
+        from petcore import proc_actions as _PA
+        act = getattr(self, "_proc_action", None)
+        strength = self._action_strength() if hasattr(self, "_action_strength") else 1.0
+        if act:
+            dur = max(0.001, float(getattr(self, "_proc_dur", 1.0)))
+            prog = max(0.0, min(1.0, float(getattr(self, "_proc_elapsed", 0.0)) / dur))
+            return _PA.eval_proc_action(act, prog, strength=strength)
+        # 灵动岛播歌且未拖拽/未播帧动画时：使用统一全局时钟让全屏宠物同步节拍摇摆
+        if self._is_music_playing() and not getattr(self, "dragging", False):
+            if not (hasattr(self, "_frame_anim_active") and self._frame_anim_active()):
+                import time as _time
+                return _PA.eval_music_sway(_time.monotonic(), strength=strength)
+        return 0.0, 0.0, 0.0, 0.0, 0.0, None
 
     def _save_perch_fields(self, fields: dict):
         """单宠独立持久化趴窗开关/方位/偏移；主宠或无 pet dict 时同步写顶层兼容字段。"""

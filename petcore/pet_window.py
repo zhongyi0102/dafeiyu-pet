@@ -638,6 +638,8 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         # 时节特效与情绪粒子推进（不受 chat_paused 影响）
         self._step_fx(dt)
         self._step_emotion_particles(dt)
+        if hasattr(self, "_step_proc_action"):
+            self._step_proc_action(dt)
         self._tick_wobble(dt)
 
         # 拖拽 / 甩抛：物理优先于动画链，命中即结束本帧

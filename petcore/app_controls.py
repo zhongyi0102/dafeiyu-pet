@@ -902,6 +902,7 @@ class ControlsDomain:
         m.addAction("聊天", self._open_chat)
         self._build_action_menu(m, pet)
         self._build_outfit_menu(m, pet)
+        self._build_group_interact_menu(m, pet)
 
         if self._look_request is not None:
             action = m.addAction("正在结束看屏…" if self._look_request["cancel"].is_set() else "取消看看屏幕",
@@ -942,6 +943,35 @@ class ControlsDomain:
                     act.triggered.connect(lambda _=False, oid=item["id"], p=pet: p.set_outfit(oid))
             om.addSeparator()
             om.addAction("打开衣橱目录", lambda p=pet: p.open_outfits_dir())
+        except Exception:
+            pass
+
+    def trigger_group_proc_action(self, action_name: str, wave_ms: int = 90):
+        """让屏幕上所有可见宠物按波浪错峰一起播放程序化动作。"""
+        from PySide6.QtCore import QTimer as _QT
+        vis = [p for p in (self.pets or []) if p is not None and p.isVisible()]
+        if not vis:
+            vis = [p for p in (self.pets or []) if p is not None]
+        for idx, p in enumerate(vis):
+            if not hasattr(p, "play_proc_action"):
+                continue
+            delay = idx * max(0, int(wave_ms))
+            if delay <= 0:
+                p.play_proc_action(action_name)
+            else:
+                _QT.singleShot(delay, lambda _p=p, _a=action_name: _p.play_proc_action(_a))
+
+    def _build_group_interact_menu(self, menu, pet):
+        """右键「全员互动」子菜单：全皮肤通用程序化动作（单宠/多宠全员波浪联动）。"""
+        try:
+            from petcore import proc_actions as _PA
+            gm = menu.addMenu("全员互动")
+            for akey in ("spin_360", "sway_dance", "joy_bounce", "greet_nod", "shy_shrink"):
+                lbl = _PA.PROC_ACTIONS[akey]["label"]
+                gm.addAction("全员 · %s" % lbl, lambda _=False, a=akey: self.trigger_group_proc_action(a))
+            gm.addSeparator()
+            gm.addAction("仅这只 · 转圈圈", lambda p=pet: p.play_proc_action("spin_360"))
+            gm.addAction("仅这只 · 开心蹦跶", lambda p=pet: p.play_proc_action("joy_bounce"))
         except Exception:
             pass
 
