@@ -141,8 +141,32 @@ def _find_main_vertical_band(rgba: Image.Image) -> tuple[int, int]:
     return best[0], best[1]
 
 
-def _find_split_xs(rgba: Image.Image, y0: int, y1: int) -> tuple[int, int]:
-    """按主人物区域列投影谷底，找到左/中/右三视角的最优两条切分线。"""
+def _find_col_segments(col_counts: list[int], min_col: int, gap_tol: int) -> list[tuple[int, int]]:
+    segs = []
+    start = None
+    for x, c in enumerate(col_counts):
+        if c >= min_col:
+            if start is None:
+                start = x
+        elif start is not None:
+            segs.append((start, x))
+            start = None
+    if start is not None:
+        segs.append((start, len(col_counts)))
+    if not segs:
+        return []
+    merged = [segs[0]]
+    for s, e in segs[1:]:
+        ps, pe = merged[-1]
+        if s - pe <= gap_tol:
+            merged[-1] = (ps, e)
+        else:
+            merged.append((s, e))
+    return [b for b in merged if (b[1] - b[0]) >= max(24, int(len(col_counts) * 0.06))]
+
+
+def _find_split_xs(rgba: Image.Image, y0: int, y1: int) -> tuple[int, int, int]:
+    """返回 (x0, x1, x2)：自动识别 3 列标准三视图或 4 列（左大头特写 + 右三视图）。"""
     w, _h = rgba.size
     alpha = rgba.crop((0, y0, w, y1)).getchannel("A")
     band_h = max(1, y1 - y0)
@@ -154,17 +178,24 @@ def _find_split_xs(rgba: Image.Image, y0: int, y1: int) -> tuple[int, int]:
             if raw[off + x] > 32:
                 col_counts[x] += 1
 
+    # 检测 4 列图（如抖音热门「左大头特写 + 右正/侧/背三视图」），自动跳过最左特写列
+    segs = _find_col_segments(col_counts, max(4, int(band_h * 0.02)), max(6, int(w * 0.008)))
+    if len(segs) == 4:
+        x0 = (segs[0][1] + segs[1][0]) // 2
+        x1 = (segs[1][1] + segs[2][0]) // 2
+        x2 = (segs[2][1] + segs[3][0]) // 2
+        return x0, x1, x2
+
     def _valley(lo_ratio: float, hi_ratio: float) -> int:
         lo = max(1, int(w * lo_ratio))
         hi = min(w - 2, int(w * hi_ratio))
         if hi <= lo:
             return (lo + hi) // 2
         best_val = min(col_counts[lo:hi + 1])
-        # 在最窄谷底连续区间取中心点，避免偏贴某侧人物
         idxs = [x for x in range(lo, hi + 1) if col_counts[x] == best_val]
         return idxs[len(idxs) // 2]
 
-    return _valley(0.24, 0.44), _valley(0.56, 0.76)
+    return 0, _valley(0.24, 0.44), _valley(0.56, 0.76)
 
 
 def _trim_panel(panel: Image.Image, pad: int = 6, max_h: int = 720) -> Image.Image:
@@ -182,13 +213,22 @@ def _trim_panel(panel: Image.Image, pad: int = 6, max_h: int = 720) -> Image.Ima
     return out
 
 
-def split_turnaround_image(image_path: str, bg_tol: int = 30, max_h: int = 720) -> dict[str, Image.Image]:
-    """将一张白底水平三视图拆分为 {"正面": Image, "侧面": Image, "背面": Image}。"""
+def split_turnaround_image(
+    image_path: str,
+    bg_tol: int = 30,
+    max_h: int = 720,
+    crop_ratios: tuple[float, float, float, float] | None = None,
+) -> dict[str, Image.Image]:
+    """将白底三视图（含 4 列左特写图或设定页子区域）拆分为 正面/侧面/背面。"""
     with Image.open(image_path) as src:
+        if crop_ratios is not None:
+            lx, ty, rx, by = crop_ratios
+            sw, sh = src.size
+            src = src.crop((int(sw * lx), int(sh * ty), int(sw * rx), int(sh * by)))
         rgba = remove_edge_background(src, tol=bg_tol)
     y0, y1 = _find_main_vertical_band(rgba)
-    x1, x2 = _find_split_xs(rgba, y0, y1)
-    boxes = [(0, y0, x1, y1), (x1, y0, x2, y1), (x2, y0, rgba.width, y1)]
+    x0, x1, x2 = _find_split_xs(rgba, y0, y1)
+    boxes = [(x0, y0, x1, y1), (x1, y0, x2, y1), (x2, y0, rgba.width, y1)]
     return {
         name: _trim_panel(rgba.crop(box), pad=6, max_h=max_h)
         for name, box in zip(_VIEW_NAMES, boxes)
@@ -206,6 +246,7 @@ def import_turnaround_sheet(
     lines: list[str] | None = None,
     bg_tol: int = 30,
     max_h: int = 720,
+    crop_ratios: tuple[float, float, float, float] | None = None,
 ) -> dict:
     """一键从三视图导入新套装到 sprites/outfits/<outfit_id>/，返回元数据摘要。"""
     oid = sanitize_outfit_id(outfit_id)
@@ -213,7 +254,7 @@ def import_turnaround_sheet(
     sc = float(scale_hint) if scale_hint is not None else (DEFAULT_ADULT_SCALE if fm == FORM_ADULT else 1.0)
     target_dir = os.path.join(outfits_dir_for(sprite_dir), oid)
     os.makedirs(target_dir, exist_ok=True)
-    panels = split_turnaround_image(image_path, bg_tol=bg_tol, max_h=max_h)
+    panels = split_turnaround_image(image_path, bg_tol=bg_tol, max_h=max_h, crop_ratios=crop_ratios)
     saved = {}
     for name, im in panels.items():
         p = os.path.join(target_dir, f"{name}.png")
