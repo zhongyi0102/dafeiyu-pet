@@ -119,6 +119,12 @@ class PetMotionSettingsPage:
             self._setting_feedback(True)
             self.refresh_pet_page()
 
+    def _on_selected_lock_toggled(self, on: bool):
+        pet = self._selected_pet()
+        if pet is not None and hasattr(pet, "set_pos_locked"):
+            pet.set_pos_locked(bool(on))
+            self._setting_feedback(True)
+
     def _toggle_selected_visible(self):
         """按钮只做一件事：按当前状态取反调用 set_visible，不自己改文字。"""
         pet = self._selected_pet()
@@ -196,6 +202,8 @@ class PetMotionSettingsPage:
         controls = [self.pet_size_box, self.pet_mode_box, self.pos_x, self.pos_y]
         if hasattr(self, "pet_perch_sw"):
             controls.extend([self.pet_perch_sw, self.pet_perch_side_box])
+        if hasattr(self, "pet_lock_cb"):
+            controls.append(self.pet_lock_cb)
         blocked = [c.blockSignals(True) for c in controls]
         try:
             for i in range(self.pet_size_box.count()):
@@ -215,6 +223,8 @@ class PetMotionSettingsPage:
                     if self.pet_perch_side_box.itemData(i) == pside:
                         self.pet_perch_side_box.setCurrentIndex(i)
                         break
+            if hasattr(self, "pet_lock_cb"):
+                self.pet_lock_cb.setChecked(pet.pos_locked() if hasattr(pet, "pos_locked") else False)
         finally:
             for control, was_blocked in zip(controls, blocked):
                 control.blockSignals(was_blocked)

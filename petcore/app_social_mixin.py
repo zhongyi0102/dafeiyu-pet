@@ -362,33 +362,16 @@ class SocialAvoidMixin:
                 _QT.singleShot(delay, lambda _p=p, _a=action_name: _p.play_proc_action(_a))
 
     def _build_group_interact_menu(self, menu, pet):
-        """右键「全员互动」子菜单：双人微剧场 + 看屏防遮挡 + 全皮肤通用程序化动作。"""
+        """右键「全员互动」子菜单：只留最常用的 5 个一键动作，低频开关统一放设置页。"""
         try:
-            from petcore import proc_actions as _PA
             gm = menu.addMenu("全员互动")
             chat_act = gm.addAction("让她们聊两句", lambda p=pet: self.trigger_pet_social(p, force=True))
             vis_cnt = sum(1 for p in (self.pets or []) if p is not None and p.isVisible())
             chat_act.setEnabled(vis_cnt >= 2)
-            auto_act = gm.addAction("多宠自动聊天")
-            auto_act.setCheckable(True)
-            auto_act.setChecked(self.auto_social_enabled())
-            auto_act.triggered.connect(lambda checked: self.set_auto_social_enabled(checked))
-            gm.addAction("立刻找屏幕空位（防遮挡）", lambda: self.avoid_screen_content(force=True))
-            avoid_act = gm.addAction("看屏自动避让（0 token）")
-            avoid_act.setCheckable(True)
-            avoid_act.setChecked(self.screen_avoid_enabled())
-            avoid_act.triggered.connect(lambda checked: self.set_screen_avoid_enabled(checked))
-            if hasattr(pet, "pos_locked"):
-                lock_act = gm.addAction("锁定这只位置（不自动避让）")
-                lock_act.setCheckable(True)
-                lock_act.setChecked(pet.pos_locked())
-                lock_act.triggered.connect(lambda checked, p=pet: p.set_pos_locked(checked))
+            gm.addAction("立刻找空位", lambda: self.avoid_screen_content(force=True))
             gm.addSeparator()
-            for akey in ("spin_360", "sway_dance", "joy_bounce", "greet_nod", "shy_shrink"):
-                lbl = _PA.PROC_ACTIONS[akey]["label"]
-                gm.addAction("全员 · %s" % lbl, lambda _=False, a=akey: self.trigger_group_proc_action(a))
-            gm.addSeparator()
-            gm.addAction("仅这只 · 转圈圈", lambda p=pet: p.play_proc_action("spin_360"))
-            gm.addAction("仅这只 · 开心蹦跶", lambda p=pet: p.play_proc_action("joy_bounce"))
+            gm.addAction("全员 · 转圈圈", lambda: self.trigger_group_proc_action("spin_360"))
+            gm.addAction("全员 · 节拍摇摆", lambda: self.trigger_group_proc_action("sway_dance"))
+            gm.addAction("全员 · 开心蹦跶", lambda: self.trigger_group_proc_action("joy_bounce"))
         except Exception:
             pass

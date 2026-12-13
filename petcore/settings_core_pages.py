@@ -148,7 +148,7 @@ class CoreSettingsPages:
 
     def _build_pet_selected_group(self, lay):
         """② 选中的宠物：名称 / 大小 / 模式 / 快捷定位与显隐 / 坐标。"""
-        from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QLineEdit
+        from PySide6.QtWidgets import QAbstractSpinBox, QCheckBox, QComboBox, QLineEdit
 
         nm_row = QHBoxLayout()
         nm_lbl = QLabel("名称")
@@ -211,6 +211,10 @@ class CoreSettingsPages:
         snap = QPushButton("回到屏幕内")
         snap.clicked.connect(lambda _=False: self._apply_position(snap=True))
         vis_row.addWidget(snap)
+        self.pet_lock_cb = QCheckBox("锁定位置")
+        self.pet_lock_cb.setToolTip("开启后，看屏自动避让不会挪动这只宠物")
+        self.pet_lock_cb.toggled.connect(self._on_selected_lock_toggled)
+        vis_row.addWidget(self.pet_lock_cb)
         vis_row.addStretch(1)
         lay.addLayout(vis_row)
 
@@ -287,6 +291,11 @@ class CoreSettingsPages:
             bool(cfg.get("pet_screen_avoid", False)),
             lambda on: self.app.set_screen_avoid_enabled(bool(on)),
             "本地分析屏幕留白（< 15ms），自动把多只宠物挪到不挡文字和按钮的空位")
+        self._check(
+            lay, "多宠自动聊天（0 token）",
+            bool(cfg.get("pet_auto_social", True)),
+            lambda on: self.app.set_auto_social_enabled(bool(on)),
+            "多只宠物偶遇或靠近时自动面对面聊两句（带冷却防刷屏）")
 
     def _hint_style(self):
         """P2-2：hint 小字的主题化 QSS（sub 色 + 2xs 字号）。"""
