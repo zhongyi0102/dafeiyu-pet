@@ -177,14 +177,21 @@ def test_short_outfit_label_and_multi_pet_perch_no_overlap():
         f"两只宠物全屏趴窗不应重叠：{p1._perch_target} vs {p2._perch_target}"
     )
 
-    # 普通窗 + 已有手动比例 pet_perch_ratio=0.85 时，两只宠物仍必须错开不重叠
-    p1._foreground_win_rect = lambda: (300, 320, 1500, 900)
-    p2._foreground_win_rect = lambda: (300, 320, 1500, 900)
+    # 普通窗 + 两只都为 auto 时自动环绕分布到不同边（不再全挤在同一侧）
+    p1._foreground_win_rect = lambda: (350, 260, 1350, 740)
+    p2._foreground_win_rect = lambda: (350, 260, 1350, 740)
+    p1.pet = {"id": "main", "perch_enabled": True, "perch_side": "auto", "perch_ratio": -1.0}
+    p2.pet = {"id": "pet2", "perch_enabled": True, "perch_side": "auto", "perch_ratio": -1.0}
+    p1.pet_id, p2.pet_id = "main", "pet2"
     p1._tick_perch()
     p2._tick_perch()
-    assert abs(p1._perch_target[0] - p2._perch_target[0]) >= 200, (
-        f"普通窗带手动比例时两只宠物仍不应重叠：{p1._perch_target} vs {p2._perch_target}"
+    assert p1._perch_side != p2._perch_side, (
+        f"四边均有空间时两只宠物应自动环绕到不同边：{p1._perch_side} vs {p2._perch_side}"
     )
+
+    # 单宠独立趴窗开关：只关掉 pet2 的趴窗，main 仍保持趴窗
+    p2.pet["perch_enabled"] = False
+    assert p1.perch_enabled() is True and p2.perch_enabled() is False
 
     # 同角色双形态切换：Claude Q版 -> Claude 成人版，大肥鱼 Q版 -> adult_maid
     from petcore import consts as _C, outfits as _OF

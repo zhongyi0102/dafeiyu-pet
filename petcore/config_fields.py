@@ -121,6 +121,30 @@ def _coerce_pet(raw, issues, idx):
         out["outfit"] = oft.strip()[:64]
     elif oft is not None:
         issues.append("pets[%d].outfit" % idx)
+
+    pe = raw.get("perch_enabled")
+    if isinstance(pe, bool) or pe is None:
+        out["perch_enabled"] = pe
+    else:
+        issues.append("pets[%d].perch_enabled" % idx)
+
+    ps = raw.get("perch_side", "")
+    if isinstance(ps, str) and ps in ("", "auto", "top", "right", "left", "bottom"):
+        out["perch_side"] = ps
+    elif ps is not None:
+        issues.append("pets[%d].perch_side" % idx)
+
+    pr = raw.get("perch_ratio", -1.0)
+    if _is_number(pr) and -1.0 <= float(pr) <= 1.0:
+        out["perch_ratio"] = float(pr)
+    elif pr is not None:
+        issues.append("pets[%d].perch_ratio" % idx)
+
+    pco = raw.get("perch_corner_offset")
+    if isinstance(pco, (list, tuple)) and len(pco) == 2 and all(_is_number(x) for x in pco):
+        out["perch_corner_offset"] = [float(pco[0]), float(pco[1])]
+    elif pco is not None:
+        issues.append("pets[%d].perch_corner_offset" % idx)
     return out
 
 
