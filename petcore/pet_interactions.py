@@ -642,22 +642,42 @@ class PetInteractionMixin:
             return
         tx, ty, side = pose
         if slot_total > 1 and slot_idx > 0:
-            # 若同一条边上已有前序宠物，按前序宠物的真实宽/高累加错开（完美适配 Q 版与成人版混排）
-            same_prev = [
-                p for p in peers[:slot_idx]
-                if getattr(p, "_perch_side", None) == side
-            ]
-            if same_prev:
+            # 收集前序趴窗宠物的真实占位矩形，严格避开任何坐标重叠（含高矮混排与同边手动指定）
+            taken = []
+            for p in peers[:slot_idx]:
+                pt = getattr(p, "_perch_target", None)
+                px, py = (pt[0], pt[1]) if pt is not None else (p.x(), p.y())
+                pbh = int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0
+                taken.append((px, py + pbh, p.width(), max(60, p.height() - pbh)))
+
+            def _hits(cx, cy):
+                my_y, my_h = cy + bh, max(60, self.height() - bh)
+                for ox, oy, ow, oh in taken:
+                    if cx < ox + ow + 14 and cx + self.width() + 14 > ox and my_y < oy + oh + 14 and my_y + my_h + 14 > oy:
+                        return True
+                return False
+
+            if _hits(tx, ty):
                 if side in ("top", "bottom", "corner"):
-                    offset = sum(p.width() + 18 for p in same_prev)
-                    cand_l = tx - offset
-                    tx = cand_l if cand_l >= geo.left() else (tx + offset)
-                    tx = max(geo.left(), min(geo.right() - self.width(), tx))
+                    step = self.width() + 18
+                    for k in range(1, 8):
+                        for cand in (tx - k * step, tx + k * step):
+                            cand = max(geo.left(), min(geo.right() - self.width(), cand))
+                            if not _hits(cand, ty):
+                                tx = cand
+                                break
+                        if not _hits(tx, ty):
+                            break
                 else:
-                    offset = sum(int(getattr(p, "cur_h", max(120, p.height() - bh))) + 18 for p in same_prev)
-                    cand_d = ty + offset
-                    ty = cand_d if cand_d <= geo.bottom() - self.height() else (ty - offset)
-                    ty = max(geo.top() - bh, min(geo.bottom() - self.height(), ty))
+                    step = int(getattr(self, "cur_h", max(120, self.height() - bh))) + 18
+                    for k in range(1, 8):
+                        for cand in (ty + k * step, ty - k * step):
+                            cand = max(geo.top() - bh, min(geo.bottom() - self.height(), cand))
+                            if not _hits(tx, cand):
+                                ty = cand
+                                break
+                        if not _hits(tx, ty):
+                            break
         prev_side = getattr(self, "_perch_side", None)
         prev_target = getattr(self, "_perch_target", None)
         self._perch_side = side

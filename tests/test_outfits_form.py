@@ -198,6 +198,15 @@ def test_short_outfit_label_and_multi_pet_perch_no_overlap():
         f"四边均有空间时两只宠物应自动环绕到不同边：{p1._perch_side} vs {p2._perch_side}"
     )
 
+    # 两只宠物都被强制指定到同一条 right 边时，必须沿 Y 轴严格错开不重叠
+    p1.pet["perch_side"] = "right"
+    p2.pet["perch_side"] = "right"
+    p1._tick_perch()
+    p2._tick_perch()
+    assert abs(p1._perch_target[1] - p2._perch_target[1]) >= 220, (
+        f"同在右侧趴窗的两只宠物不应重叠：{p1._perch_target} vs {p2._perch_target}"
+    )
+
     # 单宠独立趴窗开关：只关掉 pet2 的趴窗，main 仍保持趴窗
     p2.pet["perch_enabled"] = False
     assert p1.perch_enabled() is True and p2.perch_enabled() is False

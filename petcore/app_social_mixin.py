@@ -91,6 +91,11 @@ class SocialAvoidMixin:
             tx, ty = xy
             if abs(tx - p.x()) > 20 or abs(ty - p.y()) > 20:
                 p.set_position(tx, ty)
+                # 若该宠开启了趴窗，锁定当前前景窗暂留新空位，避免 200ms 后被趴窗拉回重叠
+                if hasattr(p, "perch_enabled") and p.perch_enabled():
+                    wrect = getattr(p, "_last_ext_wrect", None)
+                    p._perch_manual_hold_rect = wrect or ()
+                    p._perch_target = None
                 moved += 1
         if force and moved > 0 and self.main_pet is not None:
             self.main_pet.say("看了一眼屏幕，大家先挪到空白处不挡你啦～")
