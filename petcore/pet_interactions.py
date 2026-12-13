@@ -138,15 +138,22 @@ def compute_perch_target(
     return (pose[0], pose[1]) if pose is not None else None
 
 
+_AUTO_ROLE_NAMES = {
+    "gemini": "Gemini 娘",
+    "claude": "Claude 娘",
+    "gpt": "GPT 娘",
+    "dafeiyu": "大肥鱼",
+}
+
+
 def _auto_role_name_for_outfit(outfit_id: str) -> str:
-    low = str(outfit_id or "").lower()
-    if "gemini" in low:
-        return "Gemini 娘"
-    if "claude" in low:
-        return "Claude 娘"
-    if "gpt" in low:
-        return "GPT 娘"
-    return ""
+    from petcore.outfits import outfit_role
+    return _AUTO_ROLE_NAMES.get(outfit_role(outfit_id), "")
+
+
+def _is_auto_pet_name(name: str) -> bool:
+    s = str(name or "").strip()
+    return (not s) or s.startswith("小鱼") or (s in _AUTO_ROLE_NAMES.values())
 
 
 class PetInteractionMixin:
@@ -222,13 +229,14 @@ class PetInteractionMixin:
                 mem = {}
                 self._last_outfit_by_form = mem
             mem[new_form] = oid
+            mem[(_OF.outfit_role(oid), new_form)] = oid
             if isinstance(getattr(self, "pet", None), dict):
                 self.pet["outfit"] = oid
-                # 非主宠若仍为默认名「小鱼 N」，换上 Gemini/GPT/Claude 套装时自动同步角色名
+                # 非主宠若仍为系统默认/自动角色名，换装时同步更新为对应角色名（不覆盖用户自定义名）
                 cur_nm = str(self.pet.get("name") or "").strip()
-                if getattr(self, "pet_id", "main") != "main" and (not cur_nm or cur_nm.startswith("小鱼")):
+                if getattr(self, "pet_id", "main") != "main" and _is_auto_pet_name(cur_nm):
                     auto_nm = _auto_role_name_for_outfit(oid)
-                    if auto_nm:
+                    if auto_nm and auto_nm != cur_nm:
                         self.pet["name"] = auto_nm
                         if hasattr(self.app, "save_pet_changes"):
                             self.app.save_pet_changes(self.pet_id, {"name": auto_nm})

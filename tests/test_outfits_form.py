@@ -185,3 +185,10 @@ def test_short_outfit_label_and_multi_pet_perch_no_overlap():
     assert abs(p1._perch_target[0] - p2._perch_target[0]) >= 200, (
         f"普通窗带手动比例时两只宠物仍不应重叠：{p1._perch_target} vs {p2._perch_target}"
     )
+
+    # 同角色双形态切换：Claude Q版 -> Claude 成人版，大肥鱼 Q版 -> adult_maid
+    from petcore import consts as _C, outfits as _OF
+    assert _OF.pick_toggle_form_outfit(_C.SPRITE_DIR, "chibi_claude")["id"] == "adult_claude"
+    assert _OF.pick_toggle_form_outfit(_C.SPRITE_DIR, "chibi_gemini")["id"] == "adult_gemini"
+    assert _OF.pick_toggle_form_outfit(_C.SPRITE_DIR, "chibi_gpt")["id"] == "adult_gpt"
+    assert _OF.pick_toggle_form_outfit(_C.SPRITE_DIR, "default")["id"] == "adult_maid"

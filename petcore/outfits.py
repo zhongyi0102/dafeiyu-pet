@@ -112,23 +112,40 @@ def outfit_height_for(sprite_dir: str, outfit_id: str, base_mult: float, base_px
     return max(80, int(round(base_px * float(base_mult) * float(info.get("scale_hint", 1.0)))))
 
 
+def outfit_role(outfit_id: str) -> str:
+    """识别套装所属角色（用于双形态切换优先变身同角色 & 自动同步默认名）。"""
+    low = str(outfit_id or "").lower()
+    for role in ("gemini", "claude", "gpt"):
+        if role in low:
+            return role
+    return "dafeiyu"
+
+
 def pick_toggle_form_outfit(
     sprite_dir: str,
     current_outfit_id: str,
     last_by_form: dict | None = None,
 ) -> dict | None:
-    """在 Q 版与成人版之间一键切换：优先恢复目标形态上次穿过的套装，否则取该形态首套。"""
+    """在 Q 版与成人版之间一键切换：优先同角色变身，其次恢复目标形态上次套装。"""
     cur = find_outfit(sprite_dir, current_outfit_id)
+    cur_role = outfit_role(cur["id"])
     target_form = FORM_ADULT if cur["form"] == FORM_CHIBI else FORM_CHIBI
     cands = list_outfits(sprite_dir, form=target_form)
     if not cands:
         return None
+    same_role = [it for it in cands if outfit_role(it["id"]) == cur_role]
+    pool = same_role or cands
     if isinstance(last_by_form, dict):
-        wanted = str(last_by_form.get(target_form) or "").strip()
-        for it in cands:
+        wanted = str(last_by_form.get((cur_role, target_form)) or last_by_form.get(target_form) or "").strip()
+        for it in pool:
             if it["id"] == wanted:
                 return it
-    return cands[0]
+    # 大肥鱼切成人版优先选经典蓝女仆 adult_maid
+    if cur_role == "dafeiyu" and target_form == FORM_ADULT:
+        for it in pool:
+            if it["id"] == "adult_maid":
+                return it
+    return pool[0]
 
 
 def resolve_sprite_path(sprite_dir: str, outfit_id: str, view_name: str, height: int = 0) -> str:
