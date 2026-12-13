@@ -565,9 +565,16 @@ class PetInteractionMixin:
             pass
         return True
 
+    _PERCH_IGNORE_CLASSES = frozenset({
+        "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland",
+        "Windows.UI.Core.CoreWindow", "Xaml_WindowedPopupClass",
+        "#32768", "tooltips_class32", "TaskListThumbnailWnd", "MultitaskingViewFrame",
+    })
+
     # ---- 趴活动窗口顶栏 ----
     def _foreground_win_rect(self):
-        """取前台外部窗口矩形 (l, t, r, b)；忽略自身进程和桌面窗口。"""
+        """取前台外部主窗口矩形 (l, t, r, b)；忽略自身、桌面、托盘/菜单浮窗及过小小窗口。"""
         try:
             u32 = ctypes.windll.user32
             hwnd = u32.GetForegroundWindow()
@@ -579,7 +586,10 @@ class PetInteractionMixin:
                 return None
             cls = ctypes.create_unicode_buffer(64)
             u32.GetClassNameW(hwnd, cls, 64)
-            if cls.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+            if cls.value in self._PERCH_IGNORE_CLASSES:
+                return None
+            # 忽略 WS_EX_TOOLWINDOW (0x80) 工具浮窗（托盘弹窗/悬浮条等）
+            if u32.GetWindowLongW(hwnd, -20) & 0x00000080:
                 return None
             rect = ctypes.wintypes.RECT() if hasattr(ctypes, "wintypes") else None
             if rect is None:
@@ -589,12 +599,14 @@ class PetInteractionMixin:
                 return None
             scr = self.screen() or QApplication.primaryScreen()
             dpr = max(1.0, float(scr.devicePixelRatio() if scr is not None else 1.0))
-            return (
-                int(round(rect.left / dpr)),
-                int(round(rect.top / dpr)),
-                int(round(rect.right / dpr)),
-                int(round(rect.bottom / dpr)),
-            )
+            l = int(round(rect.left / dpr))
+            t = int(round(rect.top / dpr))
+            r = int(round(rect.right / dpr))
+            b = int(round(rect.bottom / dpr))
+            # 小弹窗 / 迷你通知窗（宽 < 420 或高 < 280）不参与趴窗
+            if (r - l) < 420 or (b - t) < 280:
+                return None
+            return (l, t, r, b)
         except Exception:
             return None
 
