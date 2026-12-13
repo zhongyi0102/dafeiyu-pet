@@ -114,8 +114,8 @@ class CoreSettingsPages:
         wardrobe_lay = self._card(lay, "形态与衣橱")
         self.wardrobe_section = WardrobeSection(self)
         wardrobe_lay.addWidget(self.wardrobe_section)
-        self._build_pet_physics_group(self._card(lay, "物理与重力"))
-        self._build_pet_window_group(self._card(lay, "窗口显示"))
+        self._build_pet_physics_group(self._card(lay, "物理与重力", expanded=False))
+        self._build_pet_window_group(self._card(lay, "窗口显示", expanded=False))
         lay.addStretch(1)
         self._refresh_pet_physics_state()
 

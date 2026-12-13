@@ -426,17 +426,36 @@ class SettingsWindow(CoreSettingsPages, PartnerSettingsPage, ChatSettingsPage, V
                 hdr.addWidget(sub_lab)
         lay.addLayout(hdr)
 
-    def _card(self, lay, title=""):
-        """WinUI 3 风格设置卡片：分组标题外置在卡片上方，卡片内纯粹承载设置项。"""
-        if title:
-            sec_lab = QLabel(title)
-            sec_lab.setObjectName("SettingsSectionTitle")
-            lay.addWidget(sec_lab)
+    def _card(self, lay, title="", collapsible=True, expanded=True):
+        """WinUI 3 风格可折叠设置卡片：点击标题栏展开/收起下方设置项。"""
         box = QFrame()
         box.setObjectName("SettingsCard")
         clay = QVBoxLayout(box)
         clay.setContentsMargins(14, 10, 14, 10)
         clay.setSpacing(6)
+        if title and collapsible:
+            hdr = QPushButton()
+            hdr.setObjectName("SettingsCardHeader")
+            hdr.setCursor(Qt.CursorShape.PointingHandCursor)
+            hdr.setToolTip("点击展开 / 收起")
+            state = [bool(expanded)]
+
+            def _apply_fold():
+                is_open = state[0]
+                hdr.setText(("▾  " if is_open else "▸  ") + title)
+                box.setVisible(is_open)
+
+            def _toggle(_checked=False):
+                state[0] = not state[0]
+                _apply_fold()
+
+            hdr.clicked.connect(_toggle)
+            _apply_fold()
+            lay.addWidget(hdr)
+        elif title:
+            sec_lab = QLabel(title)
+            sec_lab.setObjectName("SettingsSectionTitle")
+            lay.addWidget(sec_lab)
         lay.addWidget(box)
         return clay
 
