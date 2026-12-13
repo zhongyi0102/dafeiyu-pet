@@ -181,6 +181,11 @@ class ProactiveDomain:
                 self.tick_auto_pet_social()
             except Exception:
                 pass
+        if hasattr(self, "tick_screen_avoid"):
+            try:
+                self.tick_screen_avoid()
+            except Exception:
+                pass
         cfg = self.proactive_cfg()
         if not cfg.get("enabled"):
             return

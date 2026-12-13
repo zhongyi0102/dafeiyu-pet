@@ -281,6 +281,11 @@ class CoreSettingsPages:
             self.app.is_enabled("capture_hide"),
             lambda on: self.app.set_feature("capture_hide", bool(on)),
             "从系统截图 / 录屏里排除，并在截图工具出现时自动隐藏（关闭后就能被拍到）")
+        self._check(
+            lay, "看屏自动避让（0 token）",
+            bool(cfg.get("pet_screen_avoid", False)),
+            lambda on: self.app.set_screen_avoid_enabled(bool(on)),
+            "本地分析屏幕留白（< 15ms），自动把多只宠物挪到不挡文字和按钮的空位")
 
     def _hint_style(self):
         """P2-2：hint 小字的主题化 QSS（sub 色 + 2xs 字号）。"""

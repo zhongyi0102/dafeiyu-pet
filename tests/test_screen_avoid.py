@@ -1,0 +1,51 @@
+# -*- coding: utf-8 -*-
+"""本地毫秒级「看屏找空位」防遮挡引擎单元测试。"""
+from PIL import Image, ImageDraw
+
+
+def _make_busy_left_blank_right_screen():
+    """构造一张左半屏密布模拟文字线条、右半屏纯白留白的测试屏幕图。"""
+    img = Image.new("RGB", (1200, 720), (255, 255, 255))
+    dr = ImageDraw.Draw(img)
+    # 模拟顶部标题栏
+    dr.rectangle((0, 0, 1200, 36), fill=(220, 225, 235))
+    # 左半屏密布模拟文字行
+    for y in range(60, 680, 18):
+        for x in range(30, 620, 28):
+            dr.rectangle((x, y, x + 18, y + 8), fill=(35, 40, 50))
+    return img
+
+
+def test_find_empty_spots_moves_pets_out_of_text_and_no_overlap():
+    from petcore.screen_avoid import find_empty_spots
+
+    img = _make_busy_left_blank_right_screen()
+    pets = [
+        {"id": "main", "w": 180, "h": 240, "bubble_h": 60, "x": 120, "y": 140},
+        {"id": "pet2", "w": 180, "h": 240, "bubble_h": 60, "x": 200, "y": 260},
+    ]
+    spots = find_empty_spots(img, (0, 0, 1200, 720), pets, force_move=True)
+    x1, y1 = spots["main"]
+    x2, y2 = spots["pet2"]
+    # 两只宠物都应自动避开左半屏密集文字区，挪到右侧空白区（x >= 620）
+    assert x1 >= 600 and x2 >= 600, f"应避开左侧文字区，实际 spots={spots}"
+    # 两只宠物之间必须互不重叠
+    overlap = (x1 < x2 + 180 and x1 + 180 > x2 and y1 < y2 + 180 and y1 + 180 > y2)
+    assert not overlap, f"多只宠物找空位后不应重叠：{spots}"
+
+
+def test_find_empty_spots_stays_put_when_already_in_blank_area():
+    from petcore.screen_avoid import find_empty_spots
+
+    img = _make_busy_left_blank_right_screen()
+    pets = [{"id": "main", "w": 180, "h": 240, "bubble_h": 60, "x": 920, "y": 260}]
+    spots = find_empty_spots(img, (0, 0, 1200, 720), pets, force_move=False)
+    # 已经在干净空白区时保持原地不动，避免无故乱跑
+    assert spots["main"] == (920, 260)
+
+
+def test_pet_screen_avoid_config_migration():
+    from petcore.config_validate import migrate_and_validate
+
+    cfg, _c, issues = migrate_and_validate({"pet_screen_avoid": True})
+    assert cfg["pet_screen_avoid"] is True and "pet_screen_avoid" not in issues
