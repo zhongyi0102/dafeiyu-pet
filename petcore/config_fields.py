@@ -115,6 +115,12 @@ def _coerce_pet(raw, issues, idx):
         out["display"] = disp
     else:
         issues.append("pets[%d].display" % idx)
+
+    oft = raw.get("outfit", "")
+    if isinstance(oft, str):
+        out["outfit"] = oft.strip()[:64]
+    elif oft is not None:
+        issues.append("pets[%d].outfit" % idx)
     return out
 
 

@@ -101,7 +101,7 @@ def default_pet_name(index):
 def _default_pet(pet_id="main", index=0, name=None):
     return {"id": pet_id, "name": name or default_pet_name(index),
             "size": 0.7, "x": None, "y": None,
-            "mode": "wander", "display": True}
+            "mode": "wander", "display": True, "outfit": ""}
 
 
 def default_config():

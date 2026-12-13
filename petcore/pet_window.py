@@ -131,13 +131,17 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         self._init_timers()
         self._place_initial(initially_hidden)
 
+    def _outfit_height(self, mult: float) -> int:
+        from petcore import outfits as _OF
+        return _OF.outfit_height_for(SPRITE_DIR, self.current_outfit_id(), mult, base_px=340)
+
     def _load_sprites(self):
         """按尺寸档位与当前衣橱套装加载三视图精灵，并算窗口尺寸。"""
         from petcore import outfits as _OF
         oid = self.current_outfit_id()
         self.sprites = {}
         for label, mult in SIZE_LEVELS.items():
-            h = int(340 * mult)
+            h = self._outfit_height(mult)
             for name in ["正面", "侧面", "背面"]:
                 p = _OF.resolve_sprite_path(SPRITE_DIR, oid, name, h)
                 pix = QPixmap(p)
@@ -145,7 +149,7 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
                     pix = pix.scaledToHeight(h, Qt.TransformationMode.SmoothTransformation)
                 self.sprites[(name, h)] = pix
 
-        self.cur_h = int(340 * self.pet["size"])
+        self.cur_h = self._outfit_height(self.pet["size"])
         self.win_mx = int(self.cur_h * 0.062) + 6
         self.win_w = max(p.width() for k, p in self.sprites.items()
                          if k[1] == self.cur_h) + self.win_mx * 2
@@ -1194,7 +1198,7 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
     def set_size(self, mult):
         if mult not in SIZE_LEVELS.values():
             return False
-        height = int(340 * mult)
+        height = self._outfit_height(mult)
         margin_x = int(height * 0.062) + 6
         width = max(p.width() for k, p in self.sprites.items() if k[1] == height) + margin_x * 2
         full_height = height + self._bubble_area_h() + MARGIN * 2 + 10

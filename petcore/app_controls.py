@@ -844,16 +844,29 @@ class ControlsDomain:
         return m
 
     def _build_outfit_menu(self, menu, pet):
-        """右键「换装」子菜单：一键切换 sprites/outfits/ 下的整套现成衣服。"""
+        """右键「换装与形态」子菜单：一键切换 Q 版↔成人版，按形态分组展示衣橱套装。"""
         try:
             from petcore import consts as _C, outfits as _OF
-            om = menu.addMenu("换装")
+            om = menu.addMenu("换装与形态")
             cur = pet.current_outfit_id() if hasattr(pet, "current_outfit_id") else _OF.DEFAULT_OUTFIT_ID
-            for item in _OF.list_outfits(_C.SPRITE_DIR):
-                act = om.addAction(item["label"])
-                act.setCheckable(True)
-                act.setChecked(item["id"] == cur)
-                act.triggered.connect(lambda _=False, oid=item["id"], p=pet: p.set_outfit(oid))
+            cur_form = pet.current_form() if hasattr(pet, "current_form") else _OF.FORM_CHIBI
+            items = _OF.list_outfits(_C.SPRITE_DIR)
+            has_other = any(it["form"] != cur_form for it in items)
+            toggle_lbl = "切换回 Q 版形态" if cur_form == _OF.FORM_ADULT else "切换为成人形态"
+            tact = om.addAction(toggle_lbl, lambda p=pet: p.toggle_form())
+            tact.setEnabled(has_other)
+            for fkey in (_OF.FORM_CHIBI, _OF.FORM_ADULT):
+                group = [it for it in items if it["form"] == fkey]
+                if not group:
+                    continue
+                om.addSeparator()
+                hdr = om.addAction("── %s ──" % _OF.FORM_LABELS[fkey])
+                hdr.setEnabled(False)
+                for item in group:
+                    act = om.addAction(item["label"])
+                    act.setCheckable(True)
+                    act.setChecked(item["id"] == cur)
+                    act.triggered.connect(lambda _=False, oid=item["id"], p=pet: p.set_outfit(oid))
             om.addSeparator()
             om.addAction("打开衣橱目录", lambda p=pet: p.open_outfits_dir())
         except Exception:

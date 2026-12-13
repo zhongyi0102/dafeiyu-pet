@@ -161,33 +161,79 @@ class PetInteractionMixin:
             self._perch_timer.start()
             QTimer.singleShot(250, self._tick_perch)
 
-    # ---- 整套服装换装（outfits） ----
+    # ---- 整套服装换装 & 双形态切换（outfits / form） ----
     def current_outfit_id(self) -> str:
+        """优先读取本宠物独立 outfit，缺省时兼容旧顶层 pet_outfit（主宠）。"""
         try:
             from petcore import outfits as _OF
-            return str(self.app.cfg.get("pet_outfit") or _OF.DEFAULT_OUTFIT_ID)
+            pet_cfg = getattr(self, "pet", None)
+            if isinstance(pet_cfg, dict):
+                own = str(pet_cfg.get("outfit") or "").strip()
+                if own:
+                    return own
+            if getattr(self, "pet_id", "main") == "main":
+                return str(self.app.cfg.get("pet_outfit") or _OF.DEFAULT_OUTFIT_ID)
+            return _OF.DEFAULT_OUTFIT_ID
         except Exception:
             return "default"
 
-    def set_outfit(self, outfit_id: str) -> bool:
-        """一键整套换装：持久化配置、重载三视图、清理跨衣穿帮帧并给反馈。"""
+    def current_form(self) -> str:
+        """返回当前形态：chibi（Q 版）或 adult（成人版）。"""
         try:
             from petcore import consts as _C, outfits as _OF
+            return _OF.find_outfit(_C.SPRITE_DIR, self.current_outfit_id())["form"]
+        except Exception:
+            return "chibi"
+
+    def toggle_form(self) -> bool:
+        """在 Q 版与成人版之间一键变身。"""
+        try:
+            from petcore import consts as _C, outfits as _OF
+            mem = getattr(self, "_last_outfit_by_form", None)
+            nxt = _OF.pick_toggle_form_outfit(_C.SPRITE_DIR, self.current_outfit_id(), mem)
+            if nxt is None:
+                self.say("衣橱里还没有另一个形态的套装哦，可以在设置里导入三视图～")
+                return False
+            return self.set_outfit(nxt["id"])
+        except Exception:
+            return False
+
+    def set_outfit(self, outfit_id: str) -> bool:
+        """一键整套换装/变身：单宠独立持久化、重载三视图、适配成人高度并防跨衣穿帮。"""
+        try:
+            from petcore import consts as _C, outfits as _OF
+            old_form = self.current_form()
             info = _OF.find_outfit(_C.SPRITE_DIR, outfit_id)
             oid = info["id"]
-            self.app.cfg["pet_outfit"] = oid
-            if hasattr(self.app, "save_cfg"):
-                self.app.save_cfg()
+            new_form = info.get("form", _OF.FORM_CHIBI)
+            mem = getattr(self, "_last_outfit_by_form", None)
+            if not isinstance(mem, dict):
+                mem = {}
+                self._last_outfit_by_form = mem
+            mem[new_form] = oid
+            if isinstance(getattr(self, "pet", None), dict):
+                self.pet["outfit"] = oid
+            if hasattr(self.app, "save_pet_changes") and getattr(self, "pet_id", None):
+                self.app.save_pet_changes(self.pet_id, {"outfit": oid})
+            if getattr(self, "pet_id", "main") == "main":
+                self.app.cfg["pet_outfit"] = oid
+                if hasattr(self.app, "save_cfg"):
+                    self.app.save_cfg()
             self._stop_frame_anim(transition=False)
             self._clear_action_transition()
             self._load_sprites()
+            if hasattr(self, "_clamp_into_work_area"):
+                self._clamp_into_work_area()
+            if hasattr(self, "_body_state"):
+                self._body_state()
             self.prev_key = None
             self.cross_t = 0.0
             self.update()
-            self.emit_emotion_particles("star", count=5)
+            self.emit_emotion_particles("star", count=8 if new_form != old_form else 5)
             lines = info.get("lines") or [f"换上「{info['label']}」啦，好看吗？"]
             self.say(random.choice(lines))
-            self._pet_runtime["log"]("[换装] 切换套装：%s (%s)" % (info["label"], oid))
+            self._pet_runtime["log"]("[换装] %s 切换套装：%s (%s, %s)" % (
+                getattr(self, "pet_id", "main"), info["label"], oid, new_form))
             return True
         except Exception as ex:
             self._pet_runtime["log"]("[换装] 切换失败: %s" % ex, logging.WARNING)

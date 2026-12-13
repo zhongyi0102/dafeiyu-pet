@@ -1,9 +1,16 @@
 # -*- coding: utf-8 -*-
-"""整套服装衣橱纯逻辑模块（零 Qt 依赖）。
+"""整套服装与形态衣橱纯逻辑模块（零 Qt 依赖）。
 
 目录规范：`sprites/outfits/<outfit_id>/`
   - 必需：`正面.png`
-  - 可选：`侧面.png`、`背面.png`、`outfit.json`（{"label": "中文名", "lines": [...]}）、`anim/<动作名>/*.png`
+  - 可选：`侧面.png`、`背面.png`、`anim/<动作名>/*.png`
+  - 可选：`outfit.json`
+    {
+      "label": "中文名",
+      "form": "chibi" | "adult",
+      "scale_hint": 1.0,
+      "lines": ["换装台词1", ...]
+    }
 """
 import os
 
@@ -13,45 +20,79 @@ DEFAULT_OUTFIT_ID = "default"
 DEFAULT_OUTFIT_LABEL = "经典女仆装（默认）"
 OUTFIT_META_FILENAME = "outfit.json"
 
+FORM_CHIBI = "chibi"
+FORM_ADULT = "adult"
+VALID_FORMS = (FORM_CHIBI, FORM_ADULT)
+FORM_LABELS = {FORM_CHIBI: "Q 版", FORM_ADULT: "成人版"}
+DEFAULT_ADULT_SCALE = 1.32
+
 
 def outfits_dir_for(sprite_dir: str) -> str:
     return os.path.join(sprite_dir, "outfits")
 
 
-def list_outfits(sprite_dir: str) -> list[dict]:
-    """扫描所有可用整套服装（第 0 项恒为默认套装）。"""
+def _normalize_form(raw_form, outfit_id: str) -> str:
+    f = str(raw_form or "").strip().lower()
+    if f in VALID_FORMS:
+        return f
+    if str(outfit_id or "").lower().startswith("adult"):
+        return FORM_ADULT
+    return FORM_CHIBI
+
+
+def _normalize_scale(raw_scale, form: str) -> float:
+    try:
+        v = float(raw_scale)
+        if 0.6 <= v <= 2.2:
+            return round(v, 3)
+    except (TypeError, ValueError):
+        pass
+    return DEFAULT_ADULT_SCALE if form == FORM_ADULT else 1.0
+
+
+def list_outfits(sprite_dir: str, form: str | None = None) -> list[dict]:
+    """扫描所有可用整套服装（第 0 项恒为默认 Q 版套装）。可按 form 过滤。"""
     out = [{
         "id": DEFAULT_OUTFIT_ID,
         "label": DEFAULT_OUTFIT_LABEL,
+        "form": FORM_CHIBI,
+        "scale_hint": 1.0,
         "dir": sprite_dir,
+        "preview": os.path.join(sprite_dir, "正面.png"),
         "lines": ["换回熟悉的女仆装啦～"],
     }]
     odir = outfits_dir_for(sprite_dir)
-    if not os.path.isdir(odir):
-        return out
-    try:
-        entries = sorted(os.scandir(odir), key=lambda e: e.name.lower())
-    except OSError:
-        return out
-    for e in entries:
-        if not e.is_dir():
-            continue
-        front = os.path.join(e.path, "正面.png")
-        if not os.path.isfile(front):
-            continue
-        meta_path = os.path.join(e.path, OUTFIT_META_FILENAME)
-        meta = json_store.load(meta_path, {}) if os.path.isfile(meta_path) else {}
-        if not isinstance(meta, dict):
-            meta = {}
-        label = str(meta.get("label") or e.name).strip() or e.name
-        raw_lines = meta.get("lines")
-        lines = [str(x).strip() for x in raw_lines if str(x).strip()] if isinstance(raw_lines, list) else []
-        out.append({
-            "id": e.name,
-            "label": label,
-            "dir": e.path,
-            "lines": lines,
-        })
+    if os.path.isdir(odir):
+        try:
+            entries = sorted(os.scandir(odir), key=lambda e: e.name.lower())
+        except OSError:
+            entries = []
+        for e in entries:
+            if not e.is_dir():
+                continue
+            front = os.path.join(e.path, "正面.png")
+            if not os.path.isfile(front):
+                continue
+            meta_path = os.path.join(e.path, OUTFIT_META_FILENAME)
+            meta = json_store.load(meta_path, {}) if os.path.isfile(meta_path) else {}
+            if not isinstance(meta, dict):
+                meta = {}
+            label = str(meta.get("label") or e.name).strip() or e.name
+            fm = _normalize_form(meta.get("form"), e.name)
+            sc = _normalize_scale(meta.get("scale_hint"), fm)
+            raw_lines = meta.get("lines")
+            lines = [str(x).strip() for x in raw_lines if str(x).strip()] if isinstance(raw_lines, list) else []
+            out.append({
+                "id": e.name,
+                "label": label,
+                "form": fm,
+                "scale_hint": sc,
+                "dir": e.path,
+                "preview": front,
+                "lines": lines,
+            })
+    if form in VALID_FORMS:
+        return [it for it in out if it["form"] == form]
     return out
 
 
@@ -63,6 +104,31 @@ def find_outfit(sprite_dir: str, outfit_id: str) -> dict:
         if it["id"] == oid:
             return it
     return items[0]
+
+
+def outfit_height_for(sprite_dir: str, outfit_id: str, base_mult: float, base_px: int = 340) -> int:
+    """计算指定套装在给定尺寸档位下的实际像素高度（成人版自动套用 scale_hint）。"""
+    info = find_outfit(sprite_dir, outfit_id)
+    return max(80, int(round(base_px * float(base_mult) * float(info.get("scale_hint", 1.0)))))
+
+
+def pick_toggle_form_outfit(
+    sprite_dir: str,
+    current_outfit_id: str,
+    last_by_form: dict | None = None,
+) -> dict | None:
+    """在 Q 版与成人版之间一键切换：优先恢复目标形态上次穿过的套装，否则取该形态首套。"""
+    cur = find_outfit(sprite_dir, current_outfit_id)
+    target_form = FORM_ADULT if cur["form"] == FORM_CHIBI else FORM_CHIBI
+    cands = list_outfits(sprite_dir, form=target_form)
+    if not cands:
+        return None
+    if isinstance(last_by_form, dict):
+        wanted = str(last_by_form.get(target_form) or "").strip()
+        for it in cands:
+            if it["id"] == wanted:
+                return it
+    return cands[0]
 
 
 def resolve_sprite_path(sprite_dir: str, outfit_id: str, view_name: str, height: int = 0) -> str:
