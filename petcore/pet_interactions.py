@@ -513,16 +513,25 @@ class PetInteractionMixin:
         except Exception:
             return None
 
+    @staticmethod
+    def _is_physics_busy(body) -> bool:
+        if body is None:
+            return False
+        if getattr(body, "active", False):
+            return True
+        if hasattr(body, "asleep"):
+            return not bool(body.asleep)
+        return False
+
     def _tick_perch(self):
         if not self.perch_enabled() or getattr(self, "dragging", False) or not self.isVisible():
             return
-        # 甩抛物理运动期间绝不抢坐标，避免与重力/反弹拉扯抽搐
-        body = getattr(self, "body", None)
-        if body is not None and getattr(body, "active", False):
+        # 甩抛/互撞物理运动期间绝不抢坐标，避免与重力/反弹拉扯抽搐
+        if self._is_physics_busy(getattr(self, "body", None)):
             return
         wrect = self._foreground_win_rect()
         if not wrect:
-            self._perch_active = False
+            # 焦点短暂落到桌宠或自身设置窗时保持当前停靠态，不翻转 _perch_active 以免与自由散步互抢坐标
             return
         self._last_ext_wrect = wrect
         hold = getattr(self, "_perch_manual_hold_rect", None)
@@ -559,9 +568,11 @@ class PetInteractionMixin:
                 ty = cand_d if cand_d <= geo.bottom() - self.height() else (ty - slot_idx * step)
                 ty = max(geo.top() - bh, min(geo.bottom() - self.height(), ty))
         prev_side = getattr(self, "_perch_side", None)
+        prev_target = getattr(self, "_perch_target", None)
         self._perch_side = side
-        self._perch_target = (tx, ty)
-        self._step_perch_motion(0.032)
+        if prev_target is None or abs(tx - prev_target[0]) > 2 or abs(ty - prev_target[1]) > 2:
+            self._perch_target = (tx, ty)
+            self._step_perch_motion(0.032)
 
         just_entered = not self._perch_active
         side_changed = (prev_side is not None and prev_side != side)
@@ -611,8 +622,7 @@ class PetInteractionMixin:
         target = getattr(self, "_perch_target", None)
         if target is None or not self.perch_enabled() or getattr(self, "dragging", False):
             return
-        body = getattr(self, "body", None)
-        if body is not None and getattr(body, "active", False):
+        if self._is_physics_busy(getattr(self, "body", None)):
             return
         tx, ty = float(target[0]), float(target[1])
         cx, cy = float(self.x()), float(self.y())

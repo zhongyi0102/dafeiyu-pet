@@ -168,12 +168,12 @@ def test_perch_does_not_override_other_actions():
     assert pet.played == [], f"趴窗不应强行打断其他动作，却播放了: {pet.played}"
     assert pet.chain_action == "drink_milktea"
 
-    # 甩抛物理活跃时，_tick_perch 不应抢坐标
+    # 甩抛物理活跃时（PhysicsBody.asleep=False），_tick_perch 不应抢坐标
     pet._x, pet._y = 500, 500
-    pet.body = type("B", (), {"active": True})()
+    pet.body = type("B", (), {"asleep": False})()
     pet._tick_perch()
     assert (pet._x, pet._y) == (500, 500)
-    pet.body.active = False
+    pet.body.asleep = True
 
     # 手动拖远（距窗边 > 120px）松手后，当前窗口未切换/未移动时不硬拉回原位；切到新窗口后自动恢复趴窗
     pet._x, pet._y = 600, 600
