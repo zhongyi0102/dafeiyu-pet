@@ -172,6 +172,9 @@ class PetInteractionMixin:
         self._perch_side = None
         self._perch_fx = None
         self._perch_fy = None
+        self._glide_target = None
+        self._glide_fx = None
+        self._glide_fy = None
         self._particles = EmotionParticleSystem()
         self._ambient_particle_cd = 0.0
         self._proc_action = None
@@ -739,6 +742,44 @@ class PetInteractionMixin:
             return max(2.5, min(5.0, float(raw)))
         except Exception:
             return default
+
+    def glide_to(self, tx: int, ty: int):
+        """启动 60 FPS 平滑滑行到 (tx, ty)（用于看屏让位，不再瞬移闪现）。"""
+        self._glide_target = (int(tx), int(ty))
+        self._glide_fx = float(self.x())
+        self._glide_fy = float(self.y())
+        # 滑行方向轻微转向
+        dx = float(tx) - self._glide_fx
+        if abs(dx) > 24 and getattr(self, "mode", "wander") != "still" and hasattr(self, "_set_dir"):
+            self._set_dir("right" if dx > 0 else "left", 1 if dx > 0 else -1, animate=False)
+
+    def _step_glide_motion(self, dt: float):
+        """在主渲染循环中以 60 FPS 指数缓动平滑让位，到达后落盘保存坐标。"""
+        target = getattr(self, "_glide_target", None)
+        if target is None:
+            return
+        if getattr(self, "dragging", False) or self._is_physics_busy(getattr(self, "body", None)):
+            self._glide_target = None
+            return
+        tx, ty = float(target[0]), float(target[1])
+        fx = float(getattr(self, "_glide_fx", self.x()))
+        fy = float(getattr(self, "_glide_fy", self.y()))
+        dx, dy = tx - fx, ty - fy
+        dist = math.hypot(dx, dy)
+        if dist <= 1.5:
+            self._glide_target = None
+            self.set_position(int(round(tx)), int(round(ty)))
+            if getattr(self, "mode", "wander") != "still" and hasattr(self, "_set_dir"):
+                self._set_dir("down", 1, animate=False)
+            return
+        alpha = 1.0 - math.exp(-11.0 * max(0.004, min(0.05, float(dt))))
+        fx += dx * alpha
+        fy += dy * alpha
+        self._glide_fx, self._glide_fy = fx, fy
+        nx, ny = int(round(fx)), int(round(fy))
+        if nx != self.x() or ny != self.y():
+            self.move(nx, ny)
+            self._body_state()
 
     def _step_perch_motion(self, dt: float):
         """在主渲染循环中以 60 FPS 指数缓动平滑追随 _perch_target，消除 350ms 跳帧卡顿。"""

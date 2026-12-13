@@ -57,8 +57,34 @@ class SocialAvoidMixin:
         buf = bytes(qimg.constBits())
         return Image.frombytes("RGB", (w, h), buf, "raw", "RGB", bpl)
 
+    def _is_fullscreen_media_active(self, screen) -> bool:
+        """检测外部前台窗口是否覆盖整块屏幕（全屏看视频/游戏），自动暂停避让不抢注意力。"""
+        try:
+            import ctypes
+            import os
+            u32 = ctypes.windll.user32
+            hwnd = u32.GetForegroundWindow()
+            if not hwnd or not u32.IsWindowVisible(hwnd):
+                return False
+            pid = ctypes.c_ulong(0)
+            u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == os.getpid():
+                return False
+            import ctypes.wintypes as _wt
+            rect = _wt.RECT()
+            if not u32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return False
+            dpr = max(1.0, float(screen.devicePixelRatio() if screen is not None else 1.0))
+            full = screen.geometry()
+            wl, wt, wr, wb = rect.left / dpr, rect.top / dpr, rect.right / dpr, rect.bottom / dpr
+            # 只有真正铺满整个物理屏（连任务栏都盖住）才算全屏视频/游戏
+            return (wl <= full.left() + 2 and wt <= full.top() + 2
+                    and wr >= full.right() - 2 and wb >= full.bottom() - 2)
+        except Exception:
+            return False
+
     def avoid_screen_content(self, *, force: bool = False) -> bool:
-        """本地毫秒级看屏找空位（0 token）：把可见宠物挪到不挡文字/按钮的空白区。"""
+        """本地毫秒级看屏找空位（0 token）：平滑滑行把可见宠物挪到不挡文字/按钮的空白区。"""
         from PySide6.QtWidgets import QApplication
         from petcore.screen_avoid import find_empty_spots
         vis = [
@@ -69,6 +95,8 @@ class SocialAvoidMixin:
             return False
         scr = vis[0].screen() or QApplication.primaryScreen()
         if scr is None:
+            return False
+        if not force and self._is_fullscreen_media_active(scr):
             return False
         img = self._grab_screen_pil(scr)
         if img is None:
@@ -82,7 +110,11 @@ class SocialAvoidMixin:
             "x": p.x(),
             "y": p.y(),
         } for p in vis]
-        spots = find_empty_spots(img, (geo.left(), geo.top(), geo.width(), geo.height()), pet_specs, force_move=force)
+        mask_self = not self.is_enabled("capture_hide") if hasattr(self, "is_enabled") else True
+        spots = find_empty_spots(
+            img, (geo.left(), geo.top(), geo.width(), geo.height()),
+            pet_specs, force_move=force, mask_self=mask_self,
+        )
         moved = 0
         for p in vis:
             xy = spots.get(p.pet_id)
@@ -90,7 +122,10 @@ class SocialAvoidMixin:
                 continue
             tx, ty = xy
             if abs(tx - p.x()) > 20 or abs(ty - p.y()) > 20:
-                p.set_position(tx, ty)
+                if hasattr(p, "glide_to"):
+                    p.glide_to(tx, ty)
+                else:
+                    p.set_position(tx, ty)
                 # 若该宠开启了趴窗，锁定当前前景窗暂留新空位，避免 200ms 后被趴窗拉回重叠
                 if hasattr(p, "perch_enabled") and p.perch_enabled():
                     wrect = getattr(p, "_last_ext_wrect", None)

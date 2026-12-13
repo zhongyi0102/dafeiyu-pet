@@ -49,3 +49,30 @@ def test_pet_screen_avoid_config_migration():
 
     cfg, _c, issues = migrate_and_validate({"pet_screen_avoid": True})
     assert cfg["pet_screen_avoid"] is True and "pet_screen_avoid" not in issues
+
+
+def test_mask_self_prevents_dodging_own_sprite_and_dark_theme_works():
+    from petcore.screen_avoid import find_empty_spots
+
+    # 1) 纯白屏中只在宠物自己当前占位内画密集纹样（模拟未开 capture_hide 拍到自己）：
+    # mask_self=True 应抹平自身并保持原地不动，绝不「自己躲自己」
+    img = Image.new("RGB", (1200, 720), (255, 255, 255))
+    dr = ImageDraw.Draw(img)
+    for y in range(260, 480, 10):
+        dr.line((880, y, 1040, y), fill=(20, 40, 120), width=3)
+    pets = [{"id": "main", "w": 180, "h": 240, "bubble_h": 40, "x": 870, "y": 230}]
+    spots = find_empty_spots(img, (0, 0, 1200, 720), pets, force_move=False, mask_self=True)
+    assert spots["main"] == (870, 230), f"开启 mask_self 后不应自己躲自己：{spots}"
+
+    # 2) 深色主题（黑灰底 + 左侧浅灰文字）：同样应自动挪到右侧纯黑空白区
+    dark = Image.new("RGB", (1200, 720), (24, 26, 32))
+    ddr = ImageDraw.Draw(dark)
+    for y in range(60, 680, 18):
+        for x in range(30, 600, 28):
+            ddr.rectangle((x, y, x + 18, y + 8), fill=(195, 200, 210))
+    dspots = find_empty_spots(
+        dark, (0, 0, 1200, 720),
+        [{"id": "main", "w": 180, "h": 240, "bubble_h": 60, "x": 120, "y": 140}],
+        force_move=True, mask_self=False,
+    )
+    assert dspots["main"][0] >= 580, f"深色主题下也应避开左侧文字区：{dspots}"

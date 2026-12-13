@@ -646,8 +646,10 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         if self._tick_physics(dt):
             return
 
-        # 趴在窗口上：60 FPS 指数缓动平滑追随目标，与低频 Win32 采样解耦
+        # 趴在窗口上 / 看屏平滑让位：60 FPS 指数缓动平滑追随目标
         self._step_perch_motion(dt)
+        if hasattr(self, "_step_glide_motion"):
+            self._step_glide_motion(dt)
 
         # 动画链推进；命中说明本帧已处理完（可能起了连招）
         if self._tick_anim_chain(dt):
