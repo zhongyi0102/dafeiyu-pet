@@ -209,9 +209,12 @@ class SocialAvoidMixin:
             return False
 
     def avoid_screen_content(self, *, force: bool = False, on_window_change: bool = False) -> bool:
-        """本地毫秒级看屏找空位（0 token）：切软件/窗口 2s 轻节流灵敏避让，同窗 12s 稳态安静。"""
+        """本地毫秒级看屏找空位（0 token）：与「看看屏幕」互斥礼让，就近半透明退入空白框不晃眼。"""
         from PySide6.QtWidgets import QApplication
         from petcore.screen_avoid import find_empty_spots
+        # 用户正在使用「看看屏幕」框选或等待看屏结果时绝不抢截屏或挪动打扰
+        if getattr(self, "_look_request", None) is not None or getattr(self, "_region_selector", None) is not None:
+            return False
         now = time.monotonic()
         min_gap = 2.0 if on_window_change else 12.0
         if not force and (now - float(getattr(self, "_last_avoid_run_ts", 0.0))) < min_gap:

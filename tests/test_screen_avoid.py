@@ -115,3 +115,36 @@ def test_fixed_rects_and_pos_locked_grace_period():
         "pets": [{"id": "main", "name": "主宠物", "size": 0.7, "mode": "wander", "display": True, "pos_locked": True}],
     })
     assert cfg["pets"][0]["pos_locked"] is True and not any("pos_locked" in x for x in issues)
+
+
+def test_modern_three_pane_layout_nearest_blank_corridor_no_cross_screen():
+    """模拟三栏软件（左浅灰侧栏 + 左2纯白走廊 + 中间正文 + 右上概览卡 + 右下纯白区）：
+    左宠应就近退入左2纯白走廊（不压侧栏、不横穿正文），右上宠应就近退入右下纯白区。
+    """
+    from petcore.screen_avoid import find_empty_spots
+
+    img = Image.new("RGB", (1200, 720), (255, 255, 255))
+    dr = ImageDraw.Draw(img)
+    # 左侧浅灰目录侧栏 (0..160)
+    dr.rectangle((0, 0, 160, 720), fill=(244, 246, 250))
+    for y in range(40, 680, 28):
+        dr.rectangle((16, y, 130, y + 10), fill=(120, 126, 138))
+    # 左 2 纯白空白走廊 (161..340) 保持纯白 #FFFFFF
+    # 中间正文区 (350..920)
+    for y in range(60, 680, 22):
+        dr.rectangle((360, y, 900, y + 10), fill=(50, 55, 65))
+    # 右上概览卡片 (960..1185, 40..300)
+    dr.rectangle((960, 40, 1185, 300), fill=(246, 247, 251), outline=(220, 224, 232))
+    for y in range(65, 275, 26):
+        dr.rectangle((980, y, 1150, y + 10), fill=(110, 115, 125))
+    # 右下纯白空白区 (960..1190, 320..700) 保持纯白 #FFFFFF
+
+    pets = [
+        {"id": "left_pet", "w": 130, "h": 190, "bubble_h": 40, "x": 16, "y": 140},
+        {"id": "right_pet", "w": 130, "h": 190, "bubble_h": 40, "x": 990, "y": 70},
+    ]
+    spots = find_empty_spots(img, (0, 0, 1200, 720), pets, force_move=False, mask_self=True)
+    lx, _ly = spots["left_pet"]
+    rx, ry = spots["right_pet"]
+    assert 162 <= lx <= 230, f"左宠应就近退入左2纯白走廊且不横穿屏幕，实际={spots}"
+    assert rx >= 940 and ry + 40 >= 305, f"右上宠应就近下退入右下纯白区，实际={spots}"

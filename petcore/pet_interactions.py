@@ -781,23 +781,31 @@ class PetInteractionMixin:
         t = _time.monotonic() if now is None else float(now)
         return t >= float(getattr(self, "_manual_place_until", 0.0))
 
-    def glide_to(self, tx: int, ty: int):
-        """启动 60 FPS 平滑滑行到 (tx, ty)（用于看屏让位，不再瞬移闪现）。"""
+    def glide_to(self, tx: int, ty: int, *, subtle: bool = True):
+        """启动 60 FPS 平滑滑行到 (tx, ty)；subtle=True 时途中半透明轻盈退让不晃眼。"""
         self._glide_target = (int(tx), int(ty))
         self._glide_fx = float(self.x())
         self._glide_fy = float(self.y())
-        # 滑行方向轻微转向
+        self._glide_subtle = bool(subtle)
+        if subtle and hasattr(self, "setWindowOpacity"):
+            self.setWindowOpacity(0.45)
         dx = float(tx) - self._glide_fx
         if abs(dx) > 24 and getattr(self, "mode", "wander") != "still" and hasattr(self, "_set_dir"):
             self._set_dir("right" if dx > 0 else "left", 1 if dx > 0 else -1, animate=False)
 
+    def _finish_glide_opacity(self):
+        if getattr(self, "_glide_subtle", False) and hasattr(self, "setWindowOpacity"):
+            self._glide_subtle = False
+            self.setWindowOpacity(1.0)
+
     def _step_glide_motion(self, dt: float):
-        """在主渲染循环中以 60 FPS 指数缓动平滑让位，到达后落盘保存坐标。"""
+        """在主渲染循环中以 60 FPS 指数缓动平滑让位，到达后恢复不透明并保存坐标。"""
         target = getattr(self, "_glide_target", None)
         if target is None:
             return
         if getattr(self, "dragging", False) or self._is_physics_busy(getattr(self, "body", None)):
             self._glide_target = None
+            self._finish_glide_opacity()
             return
         tx, ty = float(target[0]), float(target[1])
         fx = float(getattr(self, "_glide_fx", self.x()))
@@ -806,11 +814,12 @@ class PetInteractionMixin:
         dist = math.hypot(dx, dy)
         if dist <= 1.5:
             self._glide_target = None
+            self._finish_glide_opacity()
             self.set_position(int(round(tx)), int(round(ty)))
             if getattr(self, "mode", "wander") != "still" and hasattr(self, "_set_dir"):
                 self._set_dir("down", 1, animate=False)
             return
-        alpha = 1.0 - math.exp(-11.0 * max(0.004, min(0.05, float(dt))))
+        alpha = 1.0 - math.exp(-13.0 * max(0.004, min(0.05, float(dt))))
         fx += dx * alpha
         fy += dy * alpha
         self._glide_fx, self._glide_fy = fx, fy
