@@ -905,15 +905,6 @@ class ControlsDomain(SocialAvoidMixin):
         m.addAction("聊天", self._open_chat)
         self._build_action_menu(m, pet)
         self._build_outfit_menu(m, pet)
-        self._build_group_interact_menu(m, pet)
-
-        if self._look_request is not None:
-            action = m.addAction("正在结束看屏…" if self._look_request["cancel"].is_set() else "取消看看屏幕",
-                                 lambda: self.cancel_look_screen())
-            action.setEnabled(not self._look_request["cancel"].is_set())
-            action.setToolTip(self._look_status)
-        else:
-            m.addAction("看看屏幕", lambda: self._begin_region_select(pet))
 
         m.addSeparator()
         m.addAction("设置…", lambda: self.open_settings())
