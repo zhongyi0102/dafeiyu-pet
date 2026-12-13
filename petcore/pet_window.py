@@ -550,6 +550,8 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
                     self.wobble.kick(0.5)
                     other.wobble.kick(0.5)
                 log("[物理] 宠物互撞 %s <-> %s" % (self.pet_id, other.pet_id))
+                if hasattr(self.app, "notify_pet_bumped"):
+                    self.app.notify_pet_bumped(self, other)
 
 # ---------- 帧序列动画 ----------
     # ---------- 动画链 ----------
@@ -877,6 +879,8 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         rline = self._role_touch_line("head_pat")
         self.say(rline if rline else (random.choice(clines) if clines else self.app._pick_line(
             PAT_LINES, "pat", pool_name="PAT_LINES")))
+        if hasattr(self.app, "notify_pet_pampered"):
+            self.app.notify_pet_pampered(self)
 
     def _touch_poke(self):
         log("[触摸] 戳脸")
@@ -1193,6 +1197,8 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         self.mark_interact()
         if hasattr(self.app, "notify_pet_fed"):
             self.app.notify_pet_fed(self, food)
+        if hasattr(self.app, "notify_pet_pampered"):
+            self.app.notify_pet_pampered(self)
 
     def contextMenuEvent(self, e):
         self.app.build_menu(self).exec(e.globalPos())

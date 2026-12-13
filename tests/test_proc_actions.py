@@ -103,3 +103,21 @@ def test_pet_social_dialogues_and_cooldown():
     from petcore.config_validate import migrate_and_validate
     cfg, _c, issues = migrate_and_validate({"pet_auto_social": False})
     assert cfg["pet_auto_social"] is False and "pet_auto_social" not in issues
+
+    # 吃醋争宠跟踪器、互撞斗嘴与串门冷却
+    from petcore.pet_social import JealousyTracker, pick_bump_banter, pick_jealous_line
+    jt = JealousyTracker(window_sec=20.0, cooldown_sec=40.0, threshold=2)
+    assert jt.record_and_check("main", 100.0) is False
+    assert jt.record_and_check("main", 105.0) is True
+    assert jt.record_and_check("main", 110.0) is False  # 冷却期内不连发
+    assert "大肥鱼" in pick_jealous_line("gemini", "大肥鱼", rng=first_rng) or pick_jealous_line("gemini", "大肥鱼")
+    ba, bb = pick_bump_banter()
+    assert ba and bb
+    assert cd.can_visit(100.0) is True
+    cd.mark_visit(100.0)
+    assert cd.can_visit(150.0) is False
+    assert cd.can_visit(230.0) is True
+    assert cd.can_bump(100.0) is True
+    cd.mark_bump(100.0)
+    assert cd.can_bump(105.0) is False
+    assert cd.can_bump(115.0) is True

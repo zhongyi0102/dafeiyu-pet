@@ -306,7 +306,101 @@ class SocialAvoidMixin:
         for p in vis:
             if self.trigger_pet_social(p, manual=False, force=False):
                 return True
-        return False
+        return self._try_pet_visit(vis)
+
+    def _try_pet_visit(self, vis: list) -> bool:
+        """空闲宠物低频主动串门：平滑滑到同伴旁贴贴蹭蹭+聊两句，4.5s 后平滑回位。"""
+        from PySide6.QtCore import QTimer as _QT
+        from petcore import outfits as _OF, pet_social as _PS
+        now = time.monotonic()
+        cd = self._social_cooldown()
+        if not cd.can_visit(now):
+            return False
+        free = [
+            p for p in vis
+            if (not hasattr(p, "pos_locked") or not p.pos_locked())
+            and (not hasattr(p, "perch_enabled") or not p.perch_enabled())
+            and hasattr(p, "glide_to")
+        ]
+        if len(free) < 2:
+            return False
+        visitor, host = free[0], free[1]
+        orig_xy = (visitor.x(), visitor.y())
+        geo = host._work_area()
+        cand_l = host.x() - visitor.width() - 16
+        cand_r = host.x() + host.width() + 16
+        tx = cand_l if cand_l >= geo.left() + 10 else min(geo.right() - visitor.width() - 10, cand_r)
+        ty = max(geo.top(), min(geo.bottom() - visitor.height(), host.y() + host.height() - visitor.height()))
+        if abs(tx - host.x()) < min(visitor.width(), host.width()):
+            return False
+        cd.mark_visit(now)
+        cd.mark_interacted(visitor.pet_id, host.pet_id, now)
+        visitor.glide_to(tx, ty)
+        sign_v = 1 if host.x() >= tx else -1
+        ra = _OF.outfit_role(visitor.current_outfit_id())
+        rb = _OF.outfit_role(host.current_outfit_id())
+        la, lb, _aa, _ab, _pk = _PS.pick_pair_dialogue(
+            ra, rb, self.pet_name(visitor.pet_id), self.pet_name(host.pet_id),
+        )
+
+        def _hug():
+            if not (visitor.isVisible() and host.isVisible()) or getattr(visitor, "dragging", False):
+                return
+            self._face_each_other(visitor, host)
+            visitor.play_proc_action("hug_lean", dir_sign=sign_v)
+            visitor.say(la)
+            _QT.singleShot(1400, lambda: (
+                host.play_proc_action("hug_lean", dir_sign=-sign_v), host.say(lb)
+            ) if host.isVisible() else None)
+            _QT.singleShot(4400, lambda: visitor.glide_to(orig_xy[0], orig_xy[1])
+                          if (visitor.isVisible() and not getattr(visitor, "dragging", False)) else None)
+
+        _QT.singleShot(950, _hug)
+        return True
+
+    def notify_pet_pampered(self, fav_pet) -> bool:
+        """连续宠爱同一只宠物（摸头/戳脸/喂食）时，旁边另一只气鼓鼓跺脚吃醋。"""
+        from PySide6.QtCore import QTimer as _QT
+        from petcore import outfits as _OF, pet_social as _PS
+        if fav_pet is None or not self.auto_social_enabled():
+            return False
+        tr = getattr(self, "_jealousy_tracker", None)
+        if tr is None:
+            tr = _PS.JealousyTracker()
+            self._jealousy_tracker = tr
+        if not tr.record_and_check(fav_pet.pet_id, time.monotonic()):
+            return False
+        peer = self._nearest_peer(fav_pet)
+        if peer is None:
+            return False
+        line = _PS.pick_jealous_line(_OF.outfit_role(peer.current_outfit_id()), self.pet_name(fav_pet.pet_id))
+
+        def _pout(_p=peer, _l=line):
+            if _p is not None and _p.isVisible() and not getattr(_p, "dragging", False):
+                _p.play_proc_action("angry_stomp")
+                _p.say(_l)
+
+        _QT.singleShot(1100, _pout)
+        return True
+
+    def notify_pet_bumped(self, pet_a, pet_b) -> bool:
+        """两只宠物物理互撞弹开时，触发短平快斗嘴与和好彩蛋（12s 冷却）。"""
+        from PySide6.QtCore import QTimer as _QT
+        from petcore import pet_social as _PS
+        if pet_a is None or pet_b is None or not self.auto_social_enabled():
+            return False
+        now = time.monotonic()
+        cd = self._social_cooldown()
+        if not cd.can_bump(now):
+            return False
+        cd.mark_bump(now)
+        la, lb = _PS.pick_bump_banter()
+        pet_a.play_proc_action("angry_stomp")
+        pet_a.say(la)
+        _QT.singleShot(1300, lambda: (
+            pet_b.play_proc_action("shy_shrink"), pet_b.say(lb)
+        ) if pet_b.isVisible() else None)
+        return True
 
     def trigger_pet_social(self, pet_a, pet_b=None, *, manual: bool = False, force: bool = False) -> bool:
         """触发两只可见宠物的双人微剧场互动（面对面转向 + 角色专属接力台词 + 通用动作 + 粒子）。"""

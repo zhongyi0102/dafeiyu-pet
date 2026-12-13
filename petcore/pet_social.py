@@ -53,6 +53,19 @@ _FEED_ENVY_BY_ROLE = {
     "gpt":     ["小龙娘嗅到了{food}的味道！", "哇，下次也给我来一份{food}吧～"],
 }
 
+_JEALOUS_BY_ROLE = {
+    "dafeiyu": ["哼，光顾着摸{fav}，都不理大肥鱼了吗！", "我也想要摸摸头嘛，偏心！"],
+    "gemini":  ["喂喂！双子星在这边也很闪耀的呀！", "只陪{fav}玩，我要生气跺脚啦✨"],
+    "claude":  ["看来今天{fav}更受偏爱呢…我也稍微有点羡慕。", "咳咳，Claude 娘也在等表扬哦。"],
+    "gpt":     ["嗷呜！不许只给{fav}顺毛，小龙娘也要！", "偏心啦，快过来摸摸我的龙角～"],
+}
+
+_BUMP_BANTER = [
+    ("哎呀！撞到我啦！", "对不起对不起，刚才没刹住车～"),
+    ("喂，走路看前面呀！", "呜…撞得我头晕晕的，扯平啦～"),
+    ("唔！差点把我尾巴压扁！", "抱歉嘛，给你贴贴赔罪好不好？"),
+]
+
 _ROLE_TOUCH_LINES = {
     "gemini": {
         "head_pat": ["呼噜呼噜～猫耳被摸得好舒服✨", "双子星能量充满啦，谢谢主人摸摸！", "嘿嘿，再多摸两下嘛～"],
@@ -100,18 +113,55 @@ def pick_feed_envy_line(role: str, food_label: str, rng=None) -> str:
     return r.choice(pool).format(food=food_label or "好吃的")
 
 
+def pick_jealous_line(role: str, fav_name: str, rng=None) -> str:
+    r = rng or random
+    pool = _JEALOUS_BY_ROLE.get(str(role or "dafeiyu")) or _JEALOUS_BY_ROLE["dafeiyu"]
+    return r.choice(pool).format(fav=fav_name or "她")
+
+
+def pick_bump_banter(rng=None) -> tuple[str, str]:
+    return (rng or random).choice(_BUMP_BANTER)
+
+
+class JealousyTracker:
+    """追踪短时间内对单宠的连续互动（20s 窗口内 ≥ 2 次触发另一只吃醋，带 40s 冷却）。"""
+
+    def __init__(self, window_sec: float = 20.0, cooldown_sec: float = 40.0, threshold: int = 2):
+        self.window_sec = float(window_sec)
+        self.cooldown_sec = float(cooldown_sec)
+        self.threshold = int(threshold)
+        self._hits: dict[str, list[float]] = {}
+        self._last_fire = -1e9
+
+    def record_and_check(self, pet_id: str, now: float) -> bool:
+        pid = str(pet_id)
+        arr = [t for t in self._hits.get(pid, ()) if (now - t) <= self.window_sec]
+        arr.append(float(now))
+        self._hits[pid] = arr
+        if len(arr) >= self.threshold and (now - self._last_fire) >= self.cooldown_sec:
+            self._last_fire = float(now)
+            self._hits[pid] = []
+            return True
+        return False
+
+
 class SocialCooldown:
-    """多宠社交互动与喂食围观冷却器（纯逻辑、可注入时钟便于单测）。"""
+    """多宠社交互动、串门、斗嘴与喂食围观冷却器（纯逻辑、可注入时钟便于单测）。"""
 
     def __init__(self, global_gap: float = 45.0, pair_gap: float = 90.0,
-                 manual_gap: float = 8.0, feed_gap: float = 25.0):
+                 manual_gap: float = 8.0, feed_gap: float = 25.0,
+                 visit_gap: float = 120.0, bump_gap: float = 12.0):
         self.global_gap = float(global_gap)
         self.pair_gap = float(pair_gap)
         self.manual_gap = float(manual_gap)
         self.feed_gap = float(feed_gap)
+        self.visit_gap = float(visit_gap)
+        self.bump_gap = float(bump_gap)
         self._last_global = -1e9
         self._last_pair: dict[tuple[str, str], float] = {}
         self._last_feed = -1e9
+        self._last_visit = -1e9
+        self._last_bump = -1e9
 
     @staticmethod
     def _pair_key(id_a: str, id_b: str) -> tuple[str, str]:
@@ -137,3 +187,15 @@ class SocialCooldown:
 
     def mark_feed_envy(self, now: float):
         self._last_feed = float(now)
+
+    def can_visit(self, now: float) -> bool:
+        return (now - self._last_visit) >= self.visit_gap
+
+    def mark_visit(self, now: float):
+        self._last_visit = float(now)
+
+    def can_bump(self, now: float) -> bool:
+        return (now - self._last_bump) >= self.bump_gap
+
+    def mark_bump(self, now: float):
+        self._last_bump = float(now)
