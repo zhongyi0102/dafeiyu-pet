@@ -60,9 +60,12 @@ class SocialAvoidMixin:
                 self._avoid_watch_timer = tmr
                 self._avoid_debounce_timer = _QT()
                 self._avoid_debounce_timer.setSingleShot(True)
-                self._avoid_debounce_timer.setInterval(1500)
-                self._avoid_debounce_timer.timeout.connect(lambda: self.avoid_screen_content(force=False))
+                self._avoid_debounce_timer.setInterval(800)
+                self._avoid_debounce_timer.timeout.connect(
+                    lambda: self.avoid_screen_content(force=False, on_window_change=True)
+                )
                 self._last_avoid_hwnd = 0
+                self._last_avoid_wrect = None
                 self._last_avoid_run_ts = 0.0
                 self._hover_avoid_pet = None
                 self._hover_avoid_ticks = 0
@@ -75,24 +78,34 @@ class SocialAvoidMixin:
                 dtmr.stop()
 
     def _on_avoid_watch_tick(self):
-        """① 切前台外部窗停稳 1.5s 后才触发避让（12s 冷却）；② 鼠标连续悬停 1.6s 才单宠让位。"""
+        """① 切换外部软件/窗口或窗口尺寸位置大幅变化时，停稳 0.8s 立即避让；② 鼠标连续悬停 1.6s 单宠让位。"""
         if not self.screen_avoid_enabled():
             return
         try:
-            import ctypes, os
+            import ctypes, ctypes.wintypes as _wt, os
             from PySide6.QtCore import Qt
             from PySide6.QtGui import QCursor
             from PySide6.QtWidgets import QApplication
             u32 = ctypes.windll.user32
             hwnd = u32.GetForegroundWindow()
-            if hwnd and hwnd != getattr(self, "_last_avoid_hwnd", 0):
+            if hwnd and u32.IsWindowVisible(hwnd):
                 pid = ctypes.c_ulong(0)
                 u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
                 if pid.value != os.getpid():
-                    self._last_avoid_hwnd = hwnd
-                    dtmr = getattr(self, "_avoid_debounce_timer", None)
-                    if dtmr is not None:
-                        dtmr.start(1500)
+                    rect = _wt.RECT()
+                    wrect = (rect.left, rect.top, rect.right, rect.bottom) if u32.GetWindowRect(hwnd, ctypes.byref(rect)) else None
+                    prev_hwnd = getattr(self, "_last_avoid_hwnd", 0)
+                    prev_rect = getattr(self, "_last_avoid_wrect", None)
+                    rect_moved = (
+                        wrect is not None and prev_rect is not None
+                        and any(abs(wrect[i] - prev_rect[i]) >= 80 for i in range(4))
+                    )
+                    if hwnd != prev_hwnd or rect_moved:
+                        self._last_avoid_hwnd = hwnd
+                        self._last_avoid_wrect = wrect
+                        dtmr = getattr(self, "_avoid_debounce_timer", None)
+                        if dtmr is not None:
+                            dtmr.start(800)
             # 鼠标靠近单宠让位：按住 Alt 或任意鼠标键时不打扰拖拽/点击
             if (QApplication.mouseButtons() != Qt.MouseButton.NoButton
                     or (QApplication.keyboardModifiers() & Qt.KeyboardModifier.AltModifier)):
@@ -195,12 +208,13 @@ class SocialAvoidMixin:
         except Exception:
             return False
 
-    def avoid_screen_content(self, *, force: bool = False) -> bool:
-        """本地毫秒级看屏找空位（0 token）：12s 全局冷却 + 整队对齐平滑让位。"""
+    def avoid_screen_content(self, *, force: bool = False, on_window_change: bool = False) -> bool:
+        """本地毫秒级看屏找空位（0 token）：切软件/窗口 2s 轻节流灵敏避让，同窗 12s 稳态安静。"""
         from PySide6.QtWidgets import QApplication
         from petcore.screen_avoid import find_empty_spots
         now = time.monotonic()
-        if not force and (now - float(getattr(self, "_last_avoid_run_ts", 0.0))) < 12.0:
+        min_gap = 2.0 if on_window_change else 12.0
+        if not force and (now - float(getattr(self, "_last_avoid_run_ts", 0.0))) < min_gap:
             return False
         vis = [
             p for p in (self.pets or [])
