@@ -196,6 +196,12 @@ class WardrobeSection(QWidget):
         self.filter_box.currentIndexChanged.connect(lambda _i: self.reload_grid())
         bar.addWidget(self.filter_box)
 
+        self.role_box = QComboBox()
+        for rlbl, rkey in (("全部角色", "all"), ("大肥鱼", "dafeiyu"), ("Gemini", "gemini"), ("GPT", "gpt"), ("Claude", "claude")):
+            self.role_box.addItem(rlbl, rkey)
+        self.role_box.currentIndexChanged.connect(lambda _i: self.reload_grid())
+        bar.addWidget(self.role_box)
+
         self.toggle_form_btn = QPushButton("切换成人形态")
         self.toggle_form_btn.setProperty("btnRole", "primary")
         self.toggle_form_btn.clicked.connect(self._on_toggle_form)
@@ -263,7 +269,11 @@ class WardrobeSection(QWidget):
         """重新扫描 sprites/outfits/ 并渲染带缩略图的衣橱网格。"""
         flt = self.filter_box.currentData()
         form = flt if flt in _OF.VALID_FORMS else None
-        self._items_cache = _OF.list_outfits(_C.SPRITE_DIR, form=form)
+        role_flt = str(self.role_box.currentData() or "all") if hasattr(self, "role_box") else "all"
+        items = _OF.list_outfits(_C.SPRITE_DIR, form=form)
+        if role_flt != "all":
+            items = [it for it in items if _OF.outfit_role(it["id"]) == role_flt]
+        self._items_cache = items
         self.grid.blockSignals(True)
         try:
             self.grid.clear()

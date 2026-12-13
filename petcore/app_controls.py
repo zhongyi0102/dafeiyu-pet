@@ -972,14 +972,59 @@ class ControlsDomain:
             return None
         return best
 
+    def auto_social_enabled(self) -> bool:
+        try:
+            return bool(self.cfg.get("pet_auto_social", True))
+        except Exception:
+            return True
+
+    def set_auto_social_enabled(self, on: bool):
+        self.cfg["pet_auto_social"] = bool(on)
+        self.save_cfg()
+
+    @staticmethod
+    def _face_each_other(pet_a, pet_b):
+        """互动时让两只非 still 宠物互相转向面对对方，3.5 秒后自然回正。"""
+        from PySide6.QtCore import QTimer as _QT
+        ax, bx = pet_a.x() + pet_a.width() * 0.5, pet_b.x() + pet_b.width() * 0.5
+        a_right = bx >= ax
+        for p, to_right in ((pet_a, a_right), (pet_b, not a_right)):
+            if getattr(p, "mode", "wander") == "still" or not hasattr(p, "_set_dir"):
+                continue
+            p._set_dir("right" if to_right else "left", 1 if to_right else -1, animate=False)
+            _QT.singleShot(3500, lambda _p=p: (
+                _p._set_dir("down", 1, animate=False)
+                if (_p is not None and not getattr(_p, "dragging", False) and getattr(_p, "target", None) is None)
+                else None
+            ))
+
+    def tick_auto_pet_social(self) -> bool:
+        """周期性检查偶遇的多只可见宠物，满足冷却时自动来一段面对面小对话。"""
+        if not self.auto_social_enabled():
+            return False
+        vis = [
+            p for p in (self.pets or [])
+            if p is not None and p.isVisible()
+            and not getattr(p, "dragging", False)
+            and getattr(p, "_idle_stage", "normal") != "sleep"
+        ]
+        if len(vis) < 2:
+            return False
+        for p in vis:
+            if self.trigger_pet_social(p, manual=False, force=False):
+                return True
+        return False
+
     def trigger_pet_social(self, pet_a, pet_b=None, *, manual: bool = False, force: bool = False) -> bool:
-        """触发两只可见宠物的双人微剧场互动（角色专属接力台词 + 通用动作 + 粒子）。"""
+        """触发两只可见宠物的双人微剧场互动（面对面转向 + 角色专属接力台词 + 通用动作 + 粒子）。"""
         import time as _time
         from PySide6.QtCore import QTimer as _QT
         from petcore import outfits as _OF, pet_social as _PS
         if pet_a is None or not pet_a.isVisible():
             return False
-        limit = None if force else (max(pet_a.width(), 200) + (160 if manual else 120))
+        if not force and not manual and not self.auto_social_enabled():
+            return False
+        limit = None if force else (max(pet_a.width(), 200) + (160 if manual else 140))
         peer = pet_b or self._nearest_peer(pet_a, max_dist=limit)
         if peer is None or peer is pet_a:
             return False
@@ -988,6 +1033,7 @@ class ControlsDomain:
         if not force and not cd.can_interact(pet_a.pet_id, peer.pet_id, now, manual=manual):
             return False
         cd.mark_interacted(pet_a.pet_id, peer.pet_id, now)
+        self._face_each_other(pet_a, peer)
         ra = _OF.outfit_role(pet_a.current_outfit_id())
         rb = _OF.outfit_role(peer.current_outfit_id())
         la, lb, aa, ab, pkind = _PS.pick_pair_dialogue(
@@ -1052,6 +1098,10 @@ class ControlsDomain:
             chat_act = gm.addAction("让她们聊两句", lambda p=pet: self.trigger_pet_social(p, force=True))
             vis_cnt = sum(1 for p in (self.pets or []) if p is not None and p.isVisible())
             chat_act.setEnabled(vis_cnt >= 2)
+            auto_act = gm.addAction("多宠自动聊天")
+            auto_act.setCheckable(True)
+            auto_act.setChecked(self.auto_social_enabled())
+            auto_act.triggered.connect(lambda checked: self.set_auto_social_enabled(checked))
             gm.addSeparator()
             for akey in ("spin_360", "sway_dance", "joy_bounce", "greet_nod", "shy_shrink"):
                 lbl = _PA.PROC_ACTIONS[akey]["label"]

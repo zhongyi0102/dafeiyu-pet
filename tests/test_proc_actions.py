@@ -83,3 +83,15 @@ def test_pet_social_dialogues_and_cooldown():
     cd.mark_feed_envy(100.0)
     assert cd.can_feed_envy(110.0) is False
     assert cd.can_feed_envy(130.0) is True
+
+    # 角色专属单击/摸头/戳脸台词：Gemini/Claude/GPT 有专属池，大肥鱼返回 None 走原池
+    from petcore.pet_social import pick_role_touch_line
+    for role in ("gemini", "claude", "gpt"):
+        for kind in ("head_pat", "poke", "click"):
+            assert pick_role_touch_line(role, kind)
+    assert pick_role_touch_line("dafeiyu", "head_pat") is None
+
+    # 配置迁移保留 pet_auto_social
+    from petcore.config_validate import migrate_and_validate
+    cfg, _c, issues = migrate_and_validate({"pet_auto_social": False})
+    assert cfg["pet_auto_social"] is False and "pet_auto_social" not in issues

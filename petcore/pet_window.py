@@ -860,6 +860,10 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
             return "face"
         return "body"
 
+    def _role_touch_line(self, kind: str):
+        from petcore import outfits as _OF, pet_social as _PS
+        return _PS.pick_role_touch_line(_OF.outfit_role(self.current_outfit_id()), kind)
+
     def _touch_head(self):
         log("[触摸] 摸头")
         self.mark_interact()
@@ -868,8 +872,9 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         self.emit_emotion_particles("heart", count=4)
         self.jump_t = 0.0
         self.app.chat_paused = False
-        self.say(random.choice(clines) if clines else self.app._pick_line(
-            PAT_LINES, "pat", pool_name="PAT_LINES"))
+        rline = self._role_touch_line("head_pat")
+        self.say(rline if rline else (random.choice(clines) if clines else self.app._pick_line(
+            PAT_LINES, "pat", pool_name="PAT_LINES")))
 
     def _touch_poke(self):
         log("[触摸] 戳脸")
@@ -878,9 +883,12 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         self._play_temp("poke", total=1.2)
         self.jump_t = 0.0
         self.app.chat_paused = False
-        _pool = self.app._aff_pick("poke") or POKE_LINES
-        self.say(self.app._pick_line(_pool, "poke",
-                                     pool_name="POKE_LINES"))
+        rline = self._role_touch_line("poke")
+        if rline:
+            self.say(rline)
+        else:
+            _pool = self.app._aff_pick("poke") or POKE_LINES
+            self.say(self.app._pick_line(_pool, "poke", pool_name="POKE_LINES"))
 
     def _start_stroke(self):
         log("[触摸] 抚摸")
@@ -1163,7 +1171,8 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         self.last_click_action = name
         spec = CLICK_RESPONSES[name]
         self._play_temp(name, total=spec["duration"], squash=True)
-        self.say(random.choice(spec["lines"]))
+        rline = self._role_touch_line("click")
+        self.say(rline if rline else random.choice(spec["lines"]))
         self.app.chat_paused = False
 
     def on_food(self, food):

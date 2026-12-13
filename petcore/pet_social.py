@@ -53,6 +53,33 @@ _FEED_ENVY_BY_ROLE = {
     "gpt":     ["小龙娘嗅到了{food}的味道！", "哇，下次也给我来一份{food}吧～"],
 }
 
+_ROLE_TOUCH_LINES = {
+    "gemini": {
+        "head_pat": ["呼噜呼噜～猫耳被摸得好舒服✨", "双子星能量充满啦，谢谢主人摸摸！", "嘿嘿，再多摸两下嘛～"],
+        "poke":     ["呀！戳到双子星脸颊啦！", "别老戳我呀，星芒要晃掉啦～", "干嘛偷袭我，哼～"],
+        "click":    ["双子星在线待命中✨ 有什么灵感要记吗？", "嘿，叫 Gemini 娘有什么事呀？", "闪耀登场！今天也一起冲吧♪"],
+    },
+    "claude": {
+        "head_pat": ["嗯…这样摸头有点犯困呢，不过很安心。", "谢谢你，思路一下子清晰多了。", "轻一点哦，发饰会被蹭歪的～"],
+        "poke":     ["等一下，别戳脸，我在认真思考呢。", "真是拿你没办法呀…", "再戳我可要把你的代码挑刺了哦～"],
+        "click":    ["Claude 娘在听呢，需要我帮你想想逻辑吗？", "休息片刻也没关系，我陪着你。", "翻完这页书就来帮你～"],
+    },
+    "gpt": {
+        "head_pat": ["龙角不能乱摸哦…不过摸头顶可以！", "暖呼呼的，像躺在云朵里一样～", "小龙娘被顺毛成功啦♪"],
+        "poke":     ["嗷呜！不许偷戳小龙娘的脸！", "痒痒的啦，快住手～", "再戳我要喷一小口棉花糖火苗了哦！"],
+        "click":    ["云端龙娘 GPT 报到，随时听候差遣！", "找我有啥新鲜事要聊吗？", "今天也要元气满满地起飞哦✨"],
+    },
+}
+
+
+def pick_role_touch_line(role: str, kind: str, rng=None) -> str | None:
+    """为非大肥鱼角色（Gemini / Claude / GPT）返回专属摸头/戳脸/单击台词；大肥鱼返回 None 走原池。"""
+    bank = _ROLE_TOUCH_LINES.get(str(role or ""))
+    if not bank:
+        return None
+    pool = bank.get(kind) or bank.get("click")
+    return (rng or random).choice(pool) if pool else None
+
 
 def pick_pair_dialogue(role_a: str, role_b: str, name_a: str, name_b: str, rng=None):
     """按两只宠物的角色组合挑选双人台词与动作，自动处理顺序翻转。"""

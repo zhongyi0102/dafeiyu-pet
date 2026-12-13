@@ -176,6 +176,11 @@ class ProactiveDomain:
         三段式：门控（_pro_tick_gate）→ 决策（_pro_tick_decide）→ 执行。
         任何一段判否都直接返回，后续段不再执行。
         """
+        if hasattr(self, "tick_auto_pet_social"):
+            try:
+                self.tick_auto_pet_social()
+            except Exception:
+                pass
         cfg = self.proactive_cfg()
         if not cfg.get("enabled"):
             return
