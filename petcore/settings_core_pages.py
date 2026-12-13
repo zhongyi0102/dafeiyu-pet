@@ -148,7 +148,7 @@ class CoreSettingsPages:
 
     def _build_pet_selected_group(self, lay):
         """② 选中的宠物：名称 / 大小 / 模式 / 快捷定位与显隐 / 坐标。"""
-        from PySide6.QtWidgets import QAbstractSpinBox, QLineEdit
+        from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QLineEdit
 
         nm_row = QHBoxLayout()
         nm_lbl = QLabel("名称")
@@ -172,6 +172,26 @@ class CoreSettingsPages:
             lay, "模式",
             [("自由散步", "wander"), ("跟随鼠标", "follow"), ("原地待着", "still")], "wander",
             lambda v: self._apply_to_selected("mode", v))
+
+        # 单宠趴窗控制：开关 + 方位下拉 + 重置沿边
+        from petcore.toggle_switch import ToggleSwitch
+        perch_row = QHBoxLayout()
+        p_lbl = QLabel("趴在窗边")
+        p_lbl.setFixedWidth(96)
+        perch_row.addWidget(p_lbl)
+        self.pet_perch_sw = ToggleSwitch(False)
+        self.pet_perch_sw.toggled.connect(self._on_selected_perch_toggled)
+        perch_row.addWidget(self.pet_perch_sw)
+        self.pet_perch_side_box = QComboBox()
+        for lbl, skey in (("自动环绕", "auto"), ("上方", "top"), ("右侧", "right"), ("左侧", "left"), ("下方", "bottom")):
+            self.pet_perch_side_box.addItem(lbl, skey)
+        self.pet_perch_side_box.currentIndexChanged.connect(self._on_selected_perch_side_changed)
+        perch_row.addWidget(self.pet_perch_side_box)
+        perch_rst = QPushButton("重置沿边")
+        perch_rst.clicked.connect(self._on_selected_perch_reset)
+        perch_row.addWidget(perch_rst)
+        perch_row.addStretch(1)
+        lay.addLayout(perch_row)
 
         vis_row = QHBoxLayout()
         act_lbl = QLabel("快捷操作")

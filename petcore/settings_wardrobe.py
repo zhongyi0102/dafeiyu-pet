@@ -3,19 +3,22 @@
 import os
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListView,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
@@ -82,7 +85,30 @@ class ImportTurnaroundDialog(QDialog):
         self.form_box.addItem("成人版（自动高挑比例）", _OF.FORM_ADULT)
         self.form_box.addItem("Q 版（默认二头身比例）", _OF.FORM_CHIBI)
         form.addRow("宠物形态", self.form_box)
+
+        self.skip_left_cb = QCheckBox("裁掉左侧大头特写（适合 4 列抖音图）")
+        form.addRow("四列适配", self.skip_left_cb)
         lay.addLayout(form)
+
+        # 三视角切图预览条
+        prev_row = QHBoxLayout()
+        prev_btn = QPushButton("预览切图效果")
+        prev_btn.clicked.connect(self._update_preview)
+        prev_row.addWidget(prev_btn)
+        prev_row.addStretch(1)
+        lay.addLayout(prev_row)
+
+        self._prev_labs = {}
+        pbar = QHBoxLayout()
+        pbar.setSpacing(10)
+        for vname in ("正面", "侧面", "背面"):
+            lab = QLabel(vname)
+            lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lab.setFixedSize(116, 136)
+            lab.setStyleSheet("border:1px dashed rgba(128,128,128,0.35);border-radius:8px;")
+            pbar.addWidget(lab)
+            self._prev_labs[vname] = lab
+        lay.addLayout(pbar)
 
         tip = QLabel("自动去除白底并保留人物内部白色服饰，自动裁掉顶底标签文字。")
         tip.setObjectName("Hint")
@@ -111,6 +137,25 @@ class ImportTurnaroundDialog(QDialog):
             stem = os.path.splitext(os.path.basename(path))[0]
             self.name_edit.setText(stem)
 
+    def _crop_ratios(self):
+        return (0.31, 0.0, 1.0, 1.0) if self.skip_left_cb.isChecked() else None
+
+    def _update_preview(self):
+        path = self.path_edit.text().strip()
+        if not path or not os.path.isfile(path):
+            return
+        try:
+            panels = _OI.split_turnaround_image(path, max_h=240, crop_ratios=self._crop_ratios())
+            for vname, im in panels.items():
+                rgba = im.convert("RGBA")
+                qimg = QImage(rgba.tobytes(), rgba.width, rgba.height, rgba.width * 4, QImage.Format.Format_RGBA8888)
+                pix = QPixmap.fromImage(qimg).scaled(
+                    108, 128, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
+                )
+                self._prev_labs[vname].setPixmap(pix)
+        except Exception as ex:
+            QMessageBox.warning(self, "预览失败", str(ex))
+
     def _do_import(self):
         path = self.path_edit.text().strip()
         if not path or not os.path.isfile(path):
@@ -121,7 +166,7 @@ class ImportTurnaroundDialog(QDialog):
         oid = _OI.sanitize_outfit_id(f"{form}_{label}", fallback=f"{form}_custom")
         try:
             self.result_info = _OI.import_turnaround_sheet(
-                _C.SPRITE_DIR, path, oid, label, form=form,
+                _C.SPRITE_DIR, path, oid, label, form=form, crop_ratios=self._crop_ratios(),
             )
         except Exception as ex:
             QMessageBox.critical(self, "导入失败", f"切图或保存失败：{ex}")
@@ -179,10 +224,12 @@ class WardrobeSection(QWidget):
         self.grid.setSpacing(6)
         self.grid.setMinimumHeight(304)
         self.grid.setMaximumHeight(340)
+        self.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.grid.customContextMenuRequested.connect(self._on_grid_context_menu)
         self.grid.itemClicked.connect(self._on_item_clicked)
         lay.addWidget(self.grid)
 
-        hint = QLabel("点击缩略图即刻换装；多只宠物可独立穿不同形态与衣服。")
+        hint = QLabel("单击即刻换装，右键自定义套装可重命名或删除；多只宠物可独立穿不同形态与衣服。")
         hint.setObjectName("Hint")
         lay.addWidget(hint)
 
@@ -268,6 +315,38 @@ class WardrobeSection(QWidget):
             if hasattr(self._win, "_setting_feedback"):
                 self._win._setting_feedback(ok)
             self.sync_pet(self._pet)
+
+    def _on_grid_context_menu(self, pos):
+        item = self.grid.itemAt(pos)
+        if item is None:
+            return
+        oid = str(item.data(Qt.ItemDataRole.UserRole) or _OF.DEFAULT_OUTFIT_ID)
+        if oid == _OF.DEFAULT_OUTFIT_ID:
+            return
+        menu = QMenu(self)
+        act_ren = menu.addAction("重命名套装…")
+        act_del = menu.addAction("删除套装")
+        chosen = menu.exec(self.grid.viewport().mapToGlobal(pos))
+        if chosen == act_ren:
+            info = _OF.find_outfit(_C.SPRITE_DIR, oid)
+            new_lbl, ok = QInputDialog.getText(self, "重命名套装", "输入新名称：", text=info["label"])
+            if ok and new_lbl.strip() and _OF.rename_outfit(_C.SPRITE_DIR, oid, new_lbl.strip()):
+                self.reload_grid()
+                if hasattr(self._win, "refresh_pet_page"):
+                    self._win.refresh_pet_page()
+        elif chosen == act_del:
+            info = _OF.find_outfit(_C.SPRITE_DIR, oid)
+            ret = QMessageBox.question(
+                self, "删除套装", f"确定删除套装「{info['label']}」吗？将永久移除该套装目录。",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ret == QMessageBox.StandardButton.Yes and _OF.delete_outfit(_C.SPRITE_DIR, oid):
+                if self._pet is not None and self._pet.current_outfit_id() == oid:
+                    self._pet.set_outfit(_OF.DEFAULT_OUTFIT_ID)
+                self.reload_grid()
+                if hasattr(self._win, "refresh_pet_page"):
+                    self._win.refresh_pet_page()
 
     def _on_open_dir(self):
         if self._pet is not None and hasattr(self._pet, "open_outfits_dir"):

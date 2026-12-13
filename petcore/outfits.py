@@ -13,6 +13,7 @@
     }
 """
 import os
+import shutil
 
 from petcore import json_store
 
@@ -180,3 +181,34 @@ def outfit_has_action_frames(sprite_dir: str, outfit_id: str, action_name: str) 
         return any(f.is_file() and f.name.lower().endswith(".png") for f in os.scandir(adir))
     except OSError:
         return False
+
+
+def rename_outfit(sprite_dir: str, outfit_id: str, new_label: str) -> bool:
+    """修改指定自定义套装的显示名称（默认套装不可改）。"""
+    oid = (outfit_id or "").strip()
+    lbl = (new_label or "").strip()[:32]
+    if not oid or oid == DEFAULT_OUTFIT_ID or not lbl:
+        return False
+    target = os.path.join(outfits_dir_for(sprite_dir), oid)
+    if not os.path.isdir(target):
+        return False
+    meta_path = os.path.join(target, OUTFIT_META_FILENAME)
+    meta = json_store.load(meta_path, {}) if os.path.isfile(meta_path) else {}
+    if not isinstance(meta, dict):
+        meta = {}
+    meta["label"] = lbl
+    json_store.save(meta_path, meta)
+    return True
+
+
+def delete_outfit(sprite_dir: str, outfit_id: str) -> bool:
+    """删除指定自定义套装目录（默认套装受保护不可删除）。"""
+    oid = (outfit_id or "").strip()
+    if not oid or oid == DEFAULT_OUTFIT_ID:
+        return False
+    odir = os.path.abspath(outfits_dir_for(sprite_dir))
+    target = os.path.abspath(os.path.join(odir, oid))
+    if not target.startswith(odir + os.sep) or not os.path.isdir(target):
+        return False
+    shutil.rmtree(target, ignore_errors=False)
+    return True

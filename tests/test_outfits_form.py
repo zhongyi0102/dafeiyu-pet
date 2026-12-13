@@ -68,6 +68,15 @@ def test_turnaround_importer_preserves_inner_white_and_strips_labels():
         back = pick_toggle_form_outfit(sprite_dir, "adult_demo")
         assert back is not None and back["id"] == "default"
 
+        # 重命名与删除自定义套装，同时保护 default 不可删/不可改
+        from petcore.outfits import delete_outfit, find_outfit, rename_outfit
+        assert rename_outfit(sprite_dir, "default", "非法") is False
+        assert delete_outfit(sprite_dir, "default") is False
+        assert rename_outfit(sprite_dir, "adult_demo", "星海蓝女仆") is True
+        assert find_outfit(sprite_dir, "adult_demo")["label"] == "星海蓝女仆"
+        assert delete_outfit(sprite_dir, "adult_demo") is True
+        assert len(list_outfits(sprite_dir)) == 1
+
 
 def test_pet_config_preserves_per_pet_outfit():
     from petcore.config_validate import migrate_and_validate

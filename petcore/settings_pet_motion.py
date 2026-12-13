@@ -94,6 +94,31 @@ class PetMotionSettingsPage:
             self._setting_feedback(ok)
             self.refresh_pet_page()
 
+    def _on_selected_perch_toggled(self, on: bool):
+        pet = self._selected_pet()
+        if pet is not None and hasattr(pet, "set_perch_enabled"):
+            pet.set_perch_enabled(bool(on))
+            self._setting_feedback(True)
+
+    def _on_selected_perch_side_changed(self, _idx: int):
+        pet = self._selected_pet()
+        if pet is None or not hasattr(pet, "set_perch_side"):
+            return
+        side = str(self.pet_perch_side_box.currentData() or "auto")
+        pet.set_perch_side(side)
+        if hasattr(self, "pet_perch_sw"):
+            self.pet_perch_sw.blockSignals(True)
+            self.pet_perch_sw.setChecked(True)
+            self.pet_perch_sw.blockSignals(False)
+        self._setting_feedback(True)
+
+    def _on_selected_perch_reset(self):
+        pet = self._selected_pet()
+        if pet is not None and hasattr(pet, "reset_perch_position"):
+            pet.reset_perch_position()
+            self._setting_feedback(True)
+            self.refresh_pet_page()
+
     def _toggle_selected_visible(self):
         """按钮只做一件事：按当前状态取反调用 set_visible，不自己改文字。"""
         pet = self._selected_pet()
@@ -167,8 +192,10 @@ class PetMotionSettingsPage:
             self.pet_vis_btn.setEnabled(False)
             self.pet_vis_btn.setToolTip("当前为临时隐藏（截屏守卫），稍后会自动恢复")
 
-        # 坐标 / 大小 / 模式
-        controls = (self.pet_size_box, self.pet_mode_box, self.pos_x, self.pos_y)
+        # 坐标 / 大小 / 模式 / 趴窗
+        controls = [self.pet_size_box, self.pet_mode_box, self.pos_x, self.pos_y]
+        if hasattr(self, "pet_perch_sw"):
+            controls.extend([self.pet_perch_sw, self.pet_perch_side_box])
         blocked = [c.blockSignals(True) for c in controls]
         try:
             for i in range(self.pet_size_box.count()):
@@ -181,6 +208,13 @@ class PetMotionSettingsPage:
                     break
             self.pos_x.setValue(pet.x())
             self.pos_y.setValue(pet.y())
+            if hasattr(self, "pet_perch_sw"):
+                self.pet_perch_sw.setChecked(pet.perch_enabled() if hasattr(pet, "perch_enabled") else False)
+                pside = pet.perch_side() if hasattr(pet, "perch_side") else "auto"
+                for i in range(self.pet_perch_side_box.count()):
+                    if self.pet_perch_side_box.itemData(i) == pside:
+                        self.pet_perch_side_box.setCurrentIndex(i)
+                        break
         finally:
             for control, was_blocked in zip(controls, blocked):
                 control.blockSignals(was_blocked)

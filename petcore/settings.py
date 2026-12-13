@@ -139,6 +139,8 @@ class SettingsWindow(CoreSettingsPages, PartnerSettingsPage, ChatSettingsPage, V
         except Exception:
             pass
         self.app.state.reminder_changed.connect(self._on_reminder_state_changed)
+        if hasattr(self, "_nav_panel") and hasattr(self._nav_panel, "search_edit"):
+            self._nav_panel.search_edit.textChanged.connect(self._expand_cards_for_search)
 
     def _theme(self):
         """取当前主题字典（P2-1：设置窗口统一的取色入口）。"""
@@ -426,31 +428,60 @@ class SettingsWindow(CoreSettingsPages, PartnerSettingsPage, ChatSettingsPage, V
                 hdr.addWidget(sub_lab)
         lay.addLayout(hdr)
 
-    def _card(self, lay, title="", collapsible=True, expanded=True):
-        """WinUI 3 风格可折叠设置卡片：点击标题栏展开/收起下方设置项。"""
+    def _expand_cards_for_search(self, text: str):
+        """搜索设置关键词时，自动展开内部包含匹配文字的折叠卡片。"""
+        kw = str(text or "").strip().lower()
+        if not kw:
+            return
+        for hdr, box, set_open in getattr(self, "_collapsible_cards", ()):
+            if box.isVisible():
+                continue
+            hit = kw in (hdr.text() or "").lower()
+            if not hit:
+                for child in box.findChildren((QLabel, QPushButton)):
+                    if kw in (child.text() or "").lower():
+                        hit = True
+                        break
+            if hit:
+                set_open(True, persist=False)
+
+    def _card(self, lay, title="", collapsible=True, expanded=True, state_key=None):
+        """WinUI 3 风格可折叠设置卡片：点击标题栏展开/收起，状态持久化到 ui_sections。"""
         box = QFrame()
         box.setObjectName("SettingsCard")
         clay = QVBoxLayout(box)
         clay.setContentsMargins(14, 10, 14, 10)
         clay.setSpacing(6)
         if title and collapsible:
+            key = state_key or ("card:" + title)
+            saved = (self.app.cfg.get("ui_sections") or {}).get(key) if hasattr(self.app, "cfg") else None
+            state = [saved if isinstance(saved, bool) else bool(expanded)]
             hdr = QPushButton()
             hdr.setObjectName("SettingsCardHeader")
             hdr.setCursor(Qt.CursorShape.PointingHandCursor)
             hdr.setToolTip("点击展开 / 收起")
-            state = [bool(expanded)]
 
-            def _apply_fold():
-                is_open = state[0]
-                hdr.setText(("▾  " if is_open else "▸  ") + title)
-                box.setVisible(is_open)
+            def _set_open(val: bool, persist: bool = True):
+                state[0] = bool(val)
+                hdr.setText(("▾  " if state[0] else "▸  ") + title)
+                box.setVisible(state[0])
+                if persist and hasattr(self.app, "cfg"):
+                    try:
+                        sec = self.app.cfg.setdefault("ui_sections", {})
+                        if isinstance(sec, dict):
+                            sec[key] = state[0]
+                            if hasattr(self.app, "save_cfg"):
+                                self.app.save_cfg()
+                    except Exception:
+                        pass
 
-            def _toggle(_checked=False):
-                state[0] = not state[0]
-                _apply_fold()
-
-            hdr.clicked.connect(_toggle)
-            _apply_fold()
+            hdr.clicked.connect(lambda _=False: _set_open(not state[0], persist=True))
+            _set_open(state[0], persist=False)
+            cards = getattr(self, "_collapsible_cards", None)
+            if cards is None:
+                cards = []
+                self._collapsible_cards = cards
+            cards.append((hdr, box, _set_open))
             lay.addWidget(hdr)
         elif title:
             sec_lab = QLabel(title)
