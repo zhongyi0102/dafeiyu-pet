@@ -513,15 +513,18 @@ class PetInteractionMixin:
             self._perch_fy = None
             self.say("那我先下来自由活动啦。")
 
-    def _on_perch_manual_drag_end(self):
+    def _on_perch_manual_drag_end(self) -> bool:
         """用户在趴窗模式下手动拖动松手：
         - 拖动时桌宠自身会短暂成为前台窗口，因此回落使用 _last_ext_wrect；
-        - 靠近普通窗边 ≤120px 自动吸附并记住本宠专属边与比例；
-        - 全屏/最大化窗口（四边无外侧空间）直接记住本宠相对右上角偏移，切回窗口也不恢复原状；
-        - 普通窗拖远（>120px）暂留桌面，直到切换或移动窗口。
+        - 靠近普通窗边 ≤120px 自动吸附、记住本宠专属边与比例并赋予同边最高优先权；
+        - 全屏/最大化窗口（四边无外侧空间）记住相对偏移并在同窗内免受避让拽走；
+        - 普通窗拖远（>120px）暂留桌面且暂停散步，直到切换或移动窗口。
+        返回 True 表示已播报明确状态反馈。
         """
         if not self.perch_enabled():
-            return
+            return False
+        import time as _time
+        side_cn = {"top": "顶部", "right": "右侧", "left": "左侧", "bottom": "底部"}
         wrect = self._foreground_win_rect() or getattr(self, "_last_ext_wrect", None)
         if wrect:
             geo = (self.screen() or QApplication.primaryScreen()).availableGeometry()
@@ -535,22 +538,34 @@ class PetInteractionMixin:
                 side, ratio = snapped
                 self._save_perch_fields({"perch_side": side, "perch_ratio": ratio})
                 self._perch_manual_hold_rect = None
+                self._avoid_hold_fg_rect = None
+                self._perch_manual_ts = _time.monotonic()
+                if hasattr(self, "say"):
+                    self.say("吸到窗口%s啦～" % side_cn.get(side, "边上"))
                 QTimer.singleShot(30, self._tick_perch)
-                return
-            # 全屏/最大化窗口（四边外部均放不下）：记住用户微调后的相对位置，绝不恢复原状
+                return True
+            # 全屏/最大化窗口（四边外部均放不下）：记住用户微调后的相对位置，并在同窗内保护不被避让拽走
             caps = _perch_side_caps(wrect, self.width(), self.height(), srect, bubble_h=bh)
             if not any(caps.values()):
                 ox, oy = float(self.x() - wrect[2]), float(self.y() - wrect[1])
                 self._save_perch_fields({"perch_corner_offset": [round(ox, 1), round(oy, 1)]})
                 self._perch_manual_hold_rect = None
+                self._avoid_hold_fg_rect = tuple(wrect)
+                self._perch_manual_ts = _time.monotonic()
                 self._perch_target = (self.x(), self.y())
                 self._perch_fx, self._perch_fy = float(self.x()), float(self.y())
-                return
+                if hasattr(self, "say"):
+                    self.say("记好这个位置啦～")
+                return True
         self._perch_manual_hold_rect = wrect or ()
+        self._avoid_hold_fg_rect = tuple(wrect) if wrect else None
         self._perch_active = False
         self._perch_target = None
         self._perch_fx = None
         self._perch_fy = None
+        if hasattr(self, "say"):
+            self.say("先留在这边，切窗再跟过去～")
+        return True
 
     # ---- 专用素材贴边探头（不裁切窗口位置，仅切换专用扒边动画） ----
     def _maybe_play_edge_peek_anim(self):
@@ -735,10 +750,16 @@ class PetInteractionMixin:
                 self._play_temp(peek_act, total=self._perch_action_duration(peek_act, default=4.0))
 
     def _perch_slot_info(self) -> tuple[int, int, list]:
-        """返回 (本宠序号, 趴窗宠物总数, 趴窗宠物列表)，用于智能环绕分配与同边累加错开。"""
-        peers = [
+        """返回 (本宠序号, 趴窗宠物总数, 趴窗宠物列表)；最近手动摆好的宠物优先占优不被推走。"""
+        raw = [
             p for p in (getattr(self.app, "pets", None) or [])
             if p is not None and p.isVisible() and getattr(p, "perch_enabled", lambda: False)()
+        ]
+        peers = [
+            p for _ts, _idx, p in sorted(
+                ((-float(getattr(p, "_perch_manual_ts", 0.0)), i, p) for i, p in enumerate(raw)),
+                key=lambda item: (item[0], item[1]),
+            )
         ]
         if self in peers:
             return peers.index(self), len(peers), peers

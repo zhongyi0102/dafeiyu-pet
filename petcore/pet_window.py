@@ -454,10 +454,24 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         ox, oy = getattr(self, "_drag_origin_xy", (self.x(), self.y()))
         drag_dist = math.hypot(self.x() - ox, self.y() - oy)
         perched = bool(getattr(self, "perch_enabled", lambda: False)())
-        min_throw_speed = 600.0 if perched else 420.0
-        min_throw_dist = 120.0 if perched else 80.0
-        if speed < min_throw_speed or drag_dist < min_throw_dist:
-            # 轻放微调：原地稳停在当前高度，清空速度并休眠，绝不从高处摔落
+        near_perch_edge = False
+        if perched:
+            try:
+                from petcore.pet_interactions import detect_perch_snap
+                wr = self._foreground_win_rect() or getattr(self, "_last_ext_wrect", None)
+                if wr:
+                    geo = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+                    bh = int(self._bubble_area_h()) if hasattr(self, "_bubble_area_h") else 0
+                    near_perch_edge = detect_perch_snap(
+                        (self.x(), self.y(), self.width(), self.height()),
+                        wr, (geo.left(), geo.top(), geo.right(), geo.bottom()), bubble_h=bh,
+                    ) is not None
+            except Exception:
+                pass
+        min_throw_speed = 760.0 if perched else 420.0
+        min_throw_dist = 140.0 if perched else 80.0
+        if near_perch_edge or speed < min_throw_speed or drag_dist < min_throw_dist:
+            # 轻放微调或靠近趴窗边：原地稳停在当前高度，清空速度并休眠，绝不从高处摔落
             self.body.place(float(self.x()), float(self.y()))
             self._clamp_into_work_area()
             self._body_state()
@@ -781,9 +795,11 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
             self.target = None
             self.cur_speed = 0.0
             return
-        if self.perch_enabled() and getattr(self, "_perch_manual_hold_rect", None) is None:
-            self.target = None
-            return
+        if self.perch_enabled():
+            if getattr(self, "_perch_manual_hold_rect", None) is None or self.mode == "wander":
+                self.target = None
+                self.cur_speed = 0.0
+                return
         if (self.mode == "wander"
                 and hasattr(self.app, "screen_avoid_enabled")
                 and self.app.screen_avoid_enabled()):
@@ -1117,7 +1133,10 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
                 if not thrown:
                     self._set_dir("down", 1)
                     self._maybe_play_edge_peek_anim()
-                if random.random() < 0.5:
+                perch_spoken = False
+                if hasattr(self, "_on_perch_manual_drag_end"):
+                    perch_spoken = bool(self._on_perch_manual_drag_end())
+                if not perch_spoken and random.random() < 0.5:
                     self.say(random.choice(DRAG_LINES))
                 self.app.chat_paused = False
                 self._stroke = None
@@ -1126,8 +1145,6 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
                 self._schedule_pos_save()
                 if hasattr(self, "mark_manual_placed"):
                     self.mark_manual_placed(20.0)
-                if hasattr(self, "_on_perch_manual_drag_end"):
-                    self._on_perch_manual_drag_end()
                 if not thrown and hasattr(self.app, "trigger_pet_social"):
                     self.app.trigger_pet_social(self, manual=True)
             elif self._stroke is not None and self._stroke.get("active"):

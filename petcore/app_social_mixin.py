@@ -483,17 +483,24 @@ class SocialAvoidMixin:
             self._last_avoid_roi_fps = roi_map
         scene_map[sid] = screen_fingerprint(img, srect, [(p.x(), p.y(), p.width(), p.height()) for p in grp])
         roi_map[sid] = pet_roi_fingerprints(img, srect, all_specs)
-        # 正在非最大化窗口外侧边趴窗的宠物优先由趴窗接管，不与看屏避让互抢坐标
-        movable = [
-            p for p in grp
-            if (force or (hasattr(p, "can_auto_avoid") and p.can_auto_avoid()))
-            and not (
-                not force
-                and hasattr(p, "perch_enabled") and p.perch_enabled()
-                and getattr(p, "_perch_active", False)
-                and getattr(p, "_perch_side", "corner") != "corner"
-            )
-        ]
+        fg_rect = self._active_external_fg_rect(scr)
+        # 正在非最大化窗口外侧边趴窗、或刚在当前同窗内手动微调过趴窗位置的宠物，不与看屏避让互抢坐标
+        movable = []
+        for p in grp:
+            hold_fg = getattr(p, "_avoid_hold_fg_rect", None)
+            if hold_fg is not None:
+                if fg_rect and len(hold_fg) == 4 and all(abs(fg_rect[i] - hold_fg[i]) <= 8 for i in range(4)):
+                    if not force:
+                        continue
+                else:
+                    p._avoid_hold_fg_rect = None
+            if not (force or (hasattr(p, "can_auto_avoid") and p.can_auto_avoid())):
+                continue
+            if (not force and hasattr(p, "perch_enabled") and p.perch_enabled()
+                    and getattr(p, "_perch_active", False)
+                    and getattr(p, "_perch_side", "corner") != "corner"):
+                continue
+            movable.append(p)
         if not movable:
             return 0
         fixed = []
@@ -504,7 +511,6 @@ class SocialAvoidMixin:
         mov_ids = {p.pet_id for p in movable}
         pet_specs = [sp for sp in all_specs if sp["id"] in mov_ids]
         mask_self = not self.is_enabled("capture_hide") if hasattr(self, "is_enabled") else True
-        fg_rect = self._active_external_fg_rect(scr)
         plan = plan_screen_avoid(
             img, srect, pet_specs,
             force_move=force, mask_self=mask_self, fixed_rects=fixed, fg_rect=fg_rect,
