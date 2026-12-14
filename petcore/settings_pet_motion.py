@@ -163,7 +163,11 @@ class PetMotionSettingsPage:
                 oinfo = _OF.find_outfit(_C.SPRITE_DIR, oid)
                 oshort = short_outfit_label(oinfo["label"])
                 icon = make_centered_icon(oinfo.get("preview", ""), 34, 34)
-                self.pet_list.addItem(QListWidgetItem(icon, "%s  ·  %s  ·  %s  ·  %s" % (name, oshort, mode_text, state_text)))
+                extra = w.avoid_status_label() if (w is not None and hasattr(w, "avoid_status_label")) else ""
+                row_txt = "%s  ·  %s  ·  %s  ·  %s" % (name, oshort, mode_text, state_text)
+                if extra:
+                    row_txt += "  [%s]" % extra
+                self.pet_list.addItem(QListWidgetItem(icon, row_txt))
             if pets_cfg:
                 self.pet_list.setCurrentRow(max(0, min(cur_row, len(pets_cfg) - 1)))
         finally:

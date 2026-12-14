@@ -1220,6 +1220,8 @@ class ControlsDomain(SocialAvoidMixin):
         """仅在退出已批准后调用；保存清理后直接结束事件循环。"""
         self._app_runtime['log']("[退出] 已批准，开始保存与服务清理。")
         self.cancel_look_screen(notify=False)
+        if hasattr(self, "shutdown_screen_avoid"):
+            self.shutdown_screen_avoid()
         island = getattr(self, "_island", None)
         manager = getattr(island, "todo_manager", None)
         if manager is not None:

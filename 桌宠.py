@@ -718,6 +718,8 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
 
         self._weather_service = WeatherService(APP_DIR, self, TEST_MODE)
         QApplication.instance().aboutToQuit.connect(self._weather_service.stop)
+        if hasattr(self, "shutdown_screen_avoid"):
+            QApplication.instance().aboutToQuit.connect(self.shutdown_screen_avoid)
         self._weather_service.changed.connect(self._publish_weather_state)
 
     def _init_island(self):

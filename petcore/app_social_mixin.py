@@ -150,8 +150,8 @@ class SocialAvoidMixin:
                 self._last_avoid_hwnd = 0
                 self._last_avoid_wrect = None
                 self._last_avoid_run_ts = 0.0
-                self._last_avoid_scene_fp = None
-                self._last_avoid_roi_fps = None
+                self._last_avoid_scene_fps = {}
+                self._last_avoid_roi_fps = {}
                 self._avoid_pending_win_switch = False
                 self._last_grace_ids = set()
                 self._hover_avoid_pet = None
@@ -160,12 +160,29 @@ class SocialAvoidMixin:
             if not tmr.isActive():
                 tmr.start()
         else:
-            self._uninstall_win_event_hooks()
+            self.shutdown_screen_avoid()
+
+    def shutdown_screen_avoid(self):
+        """退出或关闭避让时彻底卸载 Win32 钩子并停止监控定时器，杜绝退出瞬间野回调。"""
+        self._uninstall_win_event_hooks()
+        for name in ("_avoid_watch_timer", "_avoid_debounce_timer"):
+            tmr = getattr(self, name, None)
             if tmr is not None and tmr.isActive():
-                tmr.stop()
-            dtmr = getattr(self, "_avoid_debounce_timer", None)
-            if dtmr is not None and dtmr.isActive():
-                dtmr.stop()
+                try:
+                    tmr.stop()
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _group_pets_by_screen(vis: list):
+        from PySide6.QtWidgets import QApplication
+        groups = {}
+        for p in vis:
+            scr = p.screen() or QApplication.primaryScreen()
+            if scr is None:
+                continue
+            groups.setdefault(id(scr), [scr, []])[1].append(p)
+        return list(groups.values())
 
     def _pet_avoid_state(self, pet) -> dict:
         st = getattr(pet, "_avoid_calm_state", None)
@@ -175,8 +192,7 @@ class SocialAvoidMixin:
         return st
 
     def _check_screen_dirty_tick(self, vis: list):
-        """600ms 位置监控心跳：① 整屏场景切换(换网页/子界面)立刻稳帧重排；② 局部 ROI 盯宠；③ 冷却期满复查。"""
-        from PySide6.QtWidgets import QApplication
+        """600ms 多屏轻量监控心跳：Qt C++ 侧缩至 192w (~60KB) 判场景切换/局部 ROI，零大图带宽浪费。"""
         from petcore.screen_avoid import (
             _SCENE_CUT_RATIO,
             pet_roi_fingerprints,
@@ -186,13 +202,9 @@ class SocialAvoidMixin:
         )
         if any(getattr(p, "_glide_target", None) is not None for p in vis):
             return
-        # 自愈：停在纯空白区的宠物绝不残留半透明
         for p in vis:
             if not getattr(p, "_avoid_on_dense", False) and hasattr(p, "set_avoid_rest_opacity"):
                 p.set_avoid_rest_opacity(1.0)
-        scr = vis[0].screen() or QApplication.primaryScreen()
-        if scr is None or self._is_fullscreen_media_active(scr):
-            return
         now = time.monotonic()
         cur_grace = {p.pet_id for p in vis if hasattr(p, "can_auto_avoid") and not p.can_auto_avoid()}
         prev_grace = getattr(self, "_last_grace_ids", set())
@@ -205,34 +217,44 @@ class SocialAvoidMixin:
                            float(self._pet_avoid_state(p).get("quiet_until", 0.0)))
             for p in vis
         )
+        scene_map = getattr(self, "_last_avoid_scene_fps", None)
+        if not isinstance(scene_map, dict):
+            scene_map = {}
+            self._last_avoid_scene_fps = scene_map
+        roi_map = getattr(self, "_last_avoid_roi_fps", None)
+        if not isinstance(roi_map, dict):
+            roi_map = {}
+            self._last_avoid_roi_fps = roi_map
 
-        img = self._grab_screen_pil(scr)
-        if img is None:
-            return
-        geo = scr.availableGeometry()
-        srect = (geo.left(), geo.top(), geo.width(), geo.height())
-        pet_rects = [(p.x(), p.y(), p.width(), p.height()) for p in vis]
-        scene_fp = screen_fingerprint(img, srect, pet_rects)
-        scene_ratio = scene_changed_ratio(getattr(self, "_last_avoid_scene_fp", None), scene_fp)
-        if scene_ratio >= _SCENE_CUT_RATIO:
-            self._last_avoid_scene_fp = scene_fp
-            # Large pixel changes may be animation/video frames; they trigger a fresh plan,
-            # but only an actual foreground-window change may clear movement protections.
-            self._schedule_avoid_settle(380)
-            return
+        need_roi_check = False
+        for scr, grp in self._group_pets_by_screen(vis):
+            if self._is_fullscreen_media_active(scr):
+                continue
+            img = self._grab_screen_pil(scr, max_w=192)
+            if img is None:
+                continue
+            sid = id(scr)
+            geo = scr.availableGeometry()
+            srect = (geo.left(), geo.top(), geo.width(), geo.height())
+            scene_fp = screen_fingerprint(img, srect, [(p.x(), p.y(), p.width(), p.height()) for p in grp])
+            if scene_changed_ratio(scene_map.get(sid), scene_fp) >= _SCENE_CUT_RATIO:
+                scene_map[sid] = scene_fp
+                self._schedule_avoid_settle(380)
+                return
+            specs = [{
+                "id": p.pet_id, "w": p.width(), "h": p.height(),
+                "bubble_h": int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0,
+                "x": p.x(), "y": p.y(),
+            } for p in grp]
+            cur_fps = pet_roi_fingerprints(img, srect, specs)
+            if roi_fingerprints_changed(roi_map.get(sid), cur_fps):
+                roi_map[sid] = cur_fps
+                need_roi_check = True
 
         dtmr = getattr(self, "_avoid_debounce_timer", None)
         if dtmr is not None and dtmr.isActive():
             return
-        specs = [{
-            "id": p.pet_id, "w": p.width(), "h": p.height(),
-            "bubble_h": int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0,
-            "x": p.x(), "y": p.y(),
-        } for p in vis]
-        cur_fps = pet_roi_fingerprints(img, srect, specs)
-        changed = roi_fingerprints_changed(getattr(self, "_last_avoid_roi_fps", None), cur_fps)
-        if changed or grace_released or deferred_ready:
-            self._last_avoid_roi_fps = cur_fps
+        if need_roi_check or grace_released or deferred_ready:
             self._schedule_avoid_settle(260, window_switch=False)
 
     def _on_avoid_watch_tick(self):
@@ -302,18 +324,19 @@ class SocialAvoidMixin:
             pass
 
     def avoid_single_pet(self, pet, cursor_xy=None) -> bool:
-        """鼠标悬停挡住身后密集卡片时，仅把这一只宠物平滑挪到附近低干扰位。"""
+        """鼠标悬停挡住身后密集卡片时，仅把这一只宠物平滑挪到附近低干扰位，并给 6s 防回弹保护。"""
         from PySide6.QtWidgets import QApplication
-        from petcore.screen_avoid import plan_screen_avoid
+        from petcore.screen_avoid import pet_roi_fingerprints, plan_screen_avoid
         if pet is None or not pet.isVisible() or not pet.can_auto_avoid():
             return False
         scr = pet.screen() or QApplication.primaryScreen()
         if scr is None or self._is_fullscreen_media_active(scr):
             return False
-        img = self._grab_screen_pil(scr)
+        img = self._grab_screen_pil(scr, max_w=960)
         if img is None:
             return False
         geo = scr.availableGeometry()
+        srect = (geo.left(), geo.top(), geo.width(), geo.height())
         fixed = []
         for other in (self.pets or []):
             if other is None or other is pet or not other.isVisible():
@@ -330,8 +353,7 @@ class SocialAvoidMixin:
         mask_self = not self.is_enabled("capture_hide") if hasattr(self, "is_enabled") else True
         fg_rect = self._active_external_fg_rect(scr)
         plan = plan_screen_avoid(
-            img, (geo.left(), geo.top(), geo.width(), geo.height()),
-            spec, force_move=True, mask_self=mask_self, fixed_rects=fixed, fg_rect=fg_rect,
+            img, srect, spec, force_move=True, mask_self=mask_self, fixed_rects=fixed, fg_rect=fg_rect,
         )
         info = plan.get(pet.pet_id)
         if info:
@@ -340,32 +362,41 @@ class SocialAvoidMixin:
             pet._avoid_on_dense = bool(info["dense"])
             if abs(xy[0] - pet.x()) > 16 or abs(xy[1] - pet.y()) > 16:
                 pet.glide_to(xy[0], xy[1], rest_opacity=rest_op)
+                now = time.monotonic()
+                self._pet_avoid_state(pet)["settle_until"] = now + 8.0
+                if hasattr(pet, "mark_manual_placed"):
+                    pet.mark_manual_placed(6.0)
+                roi_map = getattr(self, "_last_avoid_roi_fps", None)
+                if isinstance(roi_map, dict):
+                    moved_spec = [dict(spec[0], x=xy[0], y=xy[1])]
+                    roi_map[id(scr)] = pet_roi_fingerprints(img, srect, moved_spec)
                 return True
         return False
 
-    def _grab_screen_pil(self, screen):
-        """抓取当前屏并按 DPI 精确裁剪至 availableGeometry 工作区（剔除任务栏偏移，1:1 对齐逻辑坐标）。"""
+    def _grab_screen_pil(self, screen, max_w: int = 960):
+        """在 Qt C++ 侧先按 DPI 裁剪至 availableGeometry 再缩至 max_w，避免 2K/4K 屏高带宽整图拷贝。"""
         from PIL import Image
+        from PySide6.QtCore import Qt
         from PySide6.QtGui import QImage
         pix = screen.grabWindow(0)
         if pix.isNull():
             return None
-        qimg = pix.toImage().convertToFormat(QImage.Format.Format_RGB888)
-        iw, ih, bpl = qimg.width(), qimg.height(), qimg.bytesPerLine()
-        buf = bytes(qimg.constBits())
-        img = Image.frombytes("RGB", (iw, ih), buf, "raw", "RGB", bpl)
         full = screen.geometry()
         avail = screen.availableGeometry()
+        pw, ph = pix.width(), pix.height()
         if full.width() > 0 and full.height() > 0 and avail != full:
-            rx = iw / float(full.width())
-            ry = ih / float(full.height())
-            x0 = max(0, min(iw - 1, int(round((avail.left() - full.left()) * rx))))
-            y0 = max(0, min(ih - 1, int(round((avail.top() - full.top()) * ry))))
-            x1 = max(x0 + 1, min(iw, int(round((avail.left() - full.left() + avail.width()) * rx))))
-            y1 = max(y0 + 1, min(ih, int(round((avail.top() - full.top() + avail.height()) * ry))))
-            if (x0, y0, x1, y1) != (0, 0, iw, ih):
-                img = img.crop((x0, y0, x1, y1))
-        return img
+            rx, ry = pw / float(full.width()), ph / float(full.height())
+            x0 = max(0, min(pw - 1, int(round((avail.left() - full.left()) * rx))))
+            y0 = max(0, min(ph - 1, int(round((avail.top() - full.top()) * ry))))
+            cw = max(1, min(pw - x0, int(round(avail.width() * rx))))
+            ch = max(1, min(ph - y0, int(round(avail.height() * ry))))
+            if (x0, y0, cw, ch) != (0, 0, pw, ph):
+                pix = pix.copy(x0, y0, cw, ch)
+        if max_w > 0 and pix.width() > max_w:
+            pix = pix.scaledToWidth(int(max_w), Qt.TransformationMode.FastTransformation)
+        qimg = pix.toImage().convertToFormat(QImage.Format.Format_RGB888)
+        iw, ih, bpl = qimg.width(), qimg.height(), qimg.bytesPerLine()
+        return Image.frombytes("RGB", (iw, ih), bytes(qimg.constBits()), "raw", "RGB", bpl)
 
     def _active_external_fg_rect(self, screen):
         """获取当前外部前台活动窗口的逻辑坐标矩形 (wl, wt, wr, wb)，供浮动小窗场景优先退到桌面背景。"""
@@ -427,13 +458,63 @@ class SocialAvoidMixin:
                 p.set_avoid_rest_opacity(rest_op)
         return moved
 
-    def avoid_screen_content(self, *, force: bool = False, on_window_change: bool = False) -> bool:
-        """增量式看屏避让（0 token）：局部 ROI 触发 + 单宠镇定冷却 + 镇定期内被盖先原地半透明过渡。"""
-        from PySide6.QtWidgets import QApplication
+    def _avoid_screen_group(self, scr, grp: list, now: float, *, force: bool, on_window_change: bool) -> int:
         from petcore.screen_avoid import pet_roi_fingerprints, plan_screen_avoid, screen_fingerprint
+        if not force and self._is_fullscreen_media_active(scr):
+            return 0
+        img = self._grab_screen_pil(scr, max_w=960)
+        if img is None:
+            return 0
+        sid = id(scr)
+        geo = scr.availableGeometry()
+        srect = (geo.left(), geo.top(), geo.width(), geo.height())
+        all_specs = [{
+            "id": p.pet_id, "w": p.width(), "h": p.height(),
+            "bubble_h": int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0,
+            "x": p.x(), "y": p.y(),
+        } for p in grp]
+        scene_map = getattr(self, "_last_avoid_scene_fps", None)
+        if not isinstance(scene_map, dict):
+            scene_map = {}
+            self._last_avoid_scene_fps = scene_map
+        roi_map = getattr(self, "_last_avoid_roi_fps", None)
+        if not isinstance(roi_map, dict):
+            roi_map = {}
+            self._last_avoid_roi_fps = roi_map
+        scene_map[sid] = screen_fingerprint(img, srect, [(p.x(), p.y(), p.width(), p.height()) for p in grp])
+        roi_map[sid] = pet_roi_fingerprints(img, srect, all_specs)
+        # 正在非最大化窗口外侧边趴窗的宠物优先由趴窗接管，不与看屏避让互抢坐标
+        movable = [
+            p for p in grp
+            if (force or (hasattr(p, "can_auto_avoid") and p.can_auto_avoid()))
+            and not (
+                not force
+                and hasattr(p, "perch_enabled") and p.perch_enabled()
+                and getattr(p, "_perch_active", False)
+                and getattr(p, "_perch_side", "corner") != "corner"
+            )
+        ]
+        if not movable:
+            return 0
+        fixed = []
+        for p in grp:
+            if p not in movable:
+                pbh = int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0
+                fixed.append((p.x(), p.y() + pbh, p.width(), max(60, p.height() - pbh)))
+        mov_ids = {p.pet_id for p in movable}
+        pet_specs = [sp for sp in all_specs if sp["id"] in mov_ids]
+        mask_self = not self.is_enabled("capture_hide") if hasattr(self, "is_enabled") else True
+        fg_rect = self._active_external_fg_rect(scr)
+        plan = plan_screen_avoid(
+            img, srect, pet_specs,
+            force_move=force, mask_self=mask_self, fixed_rects=fixed, fg_rect=fg_rect,
+        )
+        return self._apply_avoid_plan(movable, plan, now, force=force, on_window_change=on_window_change)
+
+    def avoid_screen_content(self, *, force: bool = False, on_window_change: bool = False) -> bool:
+        """多屏独立增量避让（0 token）：按显示器分组各自截屏排位，与外侧趴窗和平共处。"""
         if getattr(self, "_look_request", None) is not None or getattr(self, "_region_selector", None) is not None:
             return False
-        # All trigger sources share this guard. A new plan must never replace an active glide target.
         if self._avoid_motion_in_progress():
             return False
         now = time.monotonic()
@@ -446,43 +527,10 @@ class SocialAvoidMixin:
         ]
         if not vis:
             return False
-        scr = vis[0].screen() or QApplication.primaryScreen()
-        if scr is None:
-            return False
-        if not force and self._is_fullscreen_media_active(scr):
-            return False
         self._last_avoid_run_ts = now
-        img = self._grab_screen_pil(scr)
-        if img is None:
-            return False
-        geo = scr.availableGeometry()
-        srect = (geo.left(), geo.top(), geo.width(), geo.height())
-        all_specs = [{
-            "id": p.pet_id, "w": p.width(), "h": p.height(),
-            "bubble_h": int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0,
-            "x": p.x(), "y": p.y(),
-        } for p in vis]
-        self._last_avoid_scene_fp = screen_fingerprint(
-            img, srect, [(p.x(), p.y(), p.width(), p.height()) for p in vis],
-        )
-        self._last_avoid_roi_fps = pet_roi_fingerprints(img, srect, all_specs)
-        movable = [p for p in vis if force or (hasattr(p, "can_auto_avoid") and p.can_auto_avoid())]
-        if not movable:
-            return False
-        fixed = []
-        for p in vis:
-            if p not in movable:
-                pbh = int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0
-                fixed.append((p.x(), p.y() + pbh, p.width(), max(60, p.height() - pbh)))
-        mov_ids = {p.pet_id for p in movable}
-        pet_specs = [sp for sp in all_specs if sp["id"] in mov_ids]
-        mask_self = not self.is_enabled("capture_hide") if hasattr(self, "is_enabled") else True
-        fg_rect = self._active_external_fg_rect(scr)
-        plan = plan_screen_avoid(
-            img, srect, pet_specs,
-            force_move=force, mask_self=mask_self, fixed_rects=fixed, fg_rect=fg_rect,
-        )
-        moved = self._apply_avoid_plan(movable, plan, now, force=force, on_window_change=on_window_change)
+        moved = 0
+        for scr, grp in self._group_pets_by_screen(vis):
+            moved += self._avoid_screen_group(scr, grp, now, force=force, on_window_change=on_window_change)
         if force and moved > 0 and self.main_pet is not None:
             self.main_pet.say("看了一眼屏幕，大家先挪到空白处不挡你啦～")
         return moved > 0

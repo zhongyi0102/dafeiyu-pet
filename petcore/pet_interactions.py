@@ -662,6 +662,13 @@ class PetInteractionMixin:
             self._perch_target = None
             return
         tx, ty, side = pose
+        # 全屏/最大化窗口无外侧趴边 (corner) 且同时开启「看屏自动避让」时，让权给避让找空白区，杜绝双引擎互抢坐标
+        if (side == "corner"
+                and hasattr(self.app, "screen_avoid_enabled")
+                and self.app.screen_avoid_enabled()):
+            self._perch_active = False
+            self._perch_target = None
+            return
         if slot_total > 1 and slot_idx > 0:
             # 收集前序趴窗宠物的真实占位矩形，严格避开任何坐标重叠（含高矮混排与同边手动指定）
             taken = []
@@ -768,11 +775,13 @@ class PetInteractionMixin:
             self.say("好哒，我乖乖待在这里不动啦～")
         else:
             self.say("位置解锁啦，挡到你时我会自己让开哦～")
+        self.sync_avoid_tooltip()
 
     def mark_manual_placed(self, grace_sec: float = 20.0):
         """记录用户手动摆放时间，保护期内不自动避让挪走它。"""
         import time as _time
         self._manual_place_until = _time.monotonic() + max(0.0, float(grace_sec))
+        self.sync_avoid_tooltip()
 
     def can_auto_avoid(self, now: float | None = None) -> bool:
         if getattr(self, "dragging", False) or self.pos_locked():
@@ -780,6 +789,41 @@ class PetInteractionMixin:
         import time as _time
         t = _time.monotonic() if now is None else float(now)
         return t >= float(getattr(self, "_manual_place_until", 0.0))
+
+    def avoid_status_label(self, now: float | None = None) -> str:
+        """返回当前避让/停靠状态短标签，供设置页与悬停提示直观展示。"""
+        if self.pos_locked():
+            return "已锁定位置"
+        if self.perch_enabled() and getattr(self, "_perch_active", False) and getattr(self, "_perch_side", "corner") != "corner":
+            return "趴窗停靠"
+        import time as _time
+        t = _time.monotonic() if now is None else float(now)
+        rem = float(getattr(self, "_manual_place_until", 0.0)) - t
+        if rem > 0.5 and hasattr(getattr(self, "app", None), "screen_avoid_enabled") and self.app.screen_avoid_enabled():
+            return "手动保护(%ds)" % int(math.ceil(rem))
+        if getattr(self, "_avoid_on_dense", False):
+            return "礼貌半透明"
+        if hasattr(getattr(self, "app", None), "screen_avoid_enabled") and self.app.screen_avoid_enabled():
+            return "空白驻留"
+        return ""
+
+    def sync_avoid_tooltip(self):
+        """仅在锁定、礼貌半透明或手动保护态显示简短 Tooltip，常态留空不打扰。"""
+        if not hasattr(self, "setToolTip"):
+            return
+        lbl = self.avoid_status_label()
+        tip = ""
+        if lbl == "已锁定位置":
+            tip = "位置已锁定（右键或设置页可解锁）"
+        elif lbl == "礼貌半透明":
+            tip = "当前界面较满，已自动礼貌半透明（悬停 1.2s 可让位）"
+        elif lbl.startswith("手动保护"):
+            tip = "%s，期间不会自动避让" % lbl
+        try:
+            if self.toolTip() != tip:
+                self.setToolTip(tip)
+        except Exception:
+            pass
 
     def set_avoid_rest_opacity(self, opacity: float):
         """设置看屏避让驻留不透明度（纯空白区 1.0，满屏密集界面礼貌半透明 0.38）。"""
@@ -791,6 +835,7 @@ class PetInteractionMixin:
                     self.setWindowOpacity(val)
             except Exception:
                 self.setWindowOpacity(val)
+        self.sync_avoid_tooltip()
 
     def glide_to(self, tx: int, ty: int, *, subtle: bool = True, rest_opacity: float | None = None):
         """启动 60 FPS 平滑滑行到 (tx, ty)；subtle=True 时途中半透明轻盈退让不晃眼。"""
