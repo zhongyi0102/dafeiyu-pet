@@ -87,6 +87,7 @@ class ImportTurnaroundDialog(QDialog):
         form.addRow("宠物形态", self.form_box)
 
         self.skip_left_cb = QCheckBox("裁掉左侧大头特写（适合 4 列抖音图）")
+        self.skip_left_cb.toggled.connect(lambda _on: self._update_preview(silent=True))
         form.addRow("四列适配", self.skip_left_cb)
         lay.addLayout(form)
 
@@ -124,23 +125,30 @@ class ImportTurnaroundDialog(QDialog):
         btns.rejected.connect(self.reject)
         lay.addWidget(btns)
 
+    _last_browse_dir = ""
+
     def _browse(self):
-        start_dir = r"E:\AI\demo\douyin_sheets" if os.path.isdir(r"E:\AI\demo\douyin_sheets") else ""
+        from PySide6.QtCore import QStandardPaths
+        start_dir = self._last_browse_dir
+        if not start_dir or not os.path.isdir(start_dir):
+            start_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation) or ""
         path, _ = QFileDialog.getOpenFileName(
             self, "选择三视图图片", start_dir,
             "图片文件 (*.png *.jpg *.jpeg *.webp);;所有文件 (*.*)",
         )
         if not path:
             return
+        ImportTurnaroundDialog._last_browse_dir = os.path.dirname(path)
         self.path_edit.setText(path)
         if not self.name_edit.text().strip():
             stem = os.path.splitext(os.path.basename(path))[0]
             self.name_edit.setText(stem)
+        self._update_preview(silent=True)
 
     def _crop_ratios(self):
         return (0.31, 0.0, 1.0, 1.0) if self.skip_left_cb.isChecked() else None
 
-    def _update_preview(self):
+    def _update_preview(self, silent: bool = False):
         path = self.path_edit.text().strip()
         if not path or not os.path.isfile(path):
             return
@@ -148,13 +156,25 @@ class ImportTurnaroundDialog(QDialog):
             panels = _OI.split_turnaround_image(path, max_h=240, crop_ratios=self._crop_ratios())
             for vname, im in panels.items():
                 rgba = im.convert("RGBA")
-                qimg = QImage(rgba.tobytes(), rgba.width, rgba.height, rgba.width * 4, QImage.Format.Format_RGBA8888)
+                raw = rgba.tobytes()
+                qimg = QImage(raw, rgba.width, rgba.height, rgba.width * 4, QImage.Format.Format_RGBA8888).copy()
                 pix = QPixmap.fromImage(qimg).scaled(
                     108, 128, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
                 )
                 self._prev_labs[vname].setPixmap(pix)
         except Exception as ex:
-            QMessageBox.warning(self, "预览失败", str(ex))
+            if not silent:
+                QMessageBox.warning(self, "预览失败", str(ex))
+
+    @staticmethod
+    def _unique_outfit_id(base_oid: str) -> str:
+        odir = _OF.outfits_dir_for(_C.SPRITE_DIR)
+        cand = base_oid
+        idx = 2
+        while _OF.is_builtin_outfit(cand) or os.path.exists(os.path.join(odir, cand)):
+            cand = f"{base_oid}_{idx}"
+            idx += 1
+        return cand
 
     def _do_import(self):
         path = self.path_edit.text().strip()
@@ -163,7 +183,8 @@ class ImportTurnaroundDialog(QDialog):
             return
         label = self.name_edit.text().strip() or os.path.splitext(os.path.basename(path))[0]
         form = str(self.form_box.currentData() or _OF.FORM_ADULT)
-        oid = _OI.sanitize_outfit_id(f"{form}_{label}", fallback=f"{form}_custom")
+        base_oid = _OI.sanitize_outfit_id(f"{form}_{label}", fallback=f"{form}_custom")
+        oid = self._unique_outfit_id(base_oid)
         try:
             self.result_info = _OI.import_turnaround_sheet(
                 _C.SPRITE_DIR, path, oid, label, form=form, crop_ratios=self._crop_ratios(),

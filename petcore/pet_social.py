@@ -94,15 +94,47 @@ def pick_role_touch_line(role: str, kind: str, rng=None) -> str | None:
     return (rng or random).choice(pool) if pool else None
 
 
+_ROLE_DEFAULT_NAMES = {
+    "dafeiyu": ("大肥鱼",),
+    "claude": ("Claude 娘", "Claude"),
+    "gemini": ("Gemini 娘", "Gemini"),
+    "gpt": ("GPT 娘", "GPT"),
+}
+
+
+def _apply_custom_names(line: str, role_a: str, role_b: str, name_a: str, name_b: str) -> str:
+    """若用户自定义了宠物昵称，自动把台词中的默认角色名替换为自定义昵称。"""
+    out = line
+    for role, custom in ((role_a, name_a), (role_b, name_b)):
+        cname = str(custom or "").strip()
+        aliases = _ROLE_DEFAULT_NAMES.get(role) or ()
+        if not cname or not aliases or cname in aliases or cname in ("主宠物", "宠物"):
+            continue
+        for alias in aliases:
+            if alias in out:
+                out = out.replace(alias, cname)
+                break
+    return out
+
+
 def pick_pair_dialogue(role_a: str, role_b: str, name_a: str, name_b: str, rng=None):
-    """按两只宠物的角色组合挑选双人台词与动作，自动处理顺序翻转。"""
+    """按两只宠物的角色组合挑选双人台词与动作，自动处理顺序翻转与自定义昵称替换。"""
     r = rng or random
     ra, rb = str(role_a or "dafeiyu"), str(role_b or "dafeiyu")
     if (ra, rb) in _PAIR_DIALOGUES:
-        return r.choice(_PAIR_DIALOGUES[(ra, rb)])
+        la, lb, aa, ab, pt = r.choice(_PAIR_DIALOGUES[(ra, rb)])
+        return (
+            _apply_custom_names(la, ra, rb, name_a, name_b),
+            _apply_custom_names(lb, ra, rb, name_a, name_b),
+            aa, ab, pt,
+        )
     if (rb, ra) in _PAIR_DIALOGUES:
         la, lb, aa, ab, pt = r.choice(_PAIR_DIALOGUES[(rb, ra)])
-        return (lb, la, ab, aa, pt)
+        return (
+            _apply_custom_names(lb, ra, rb, name_a, name_b),
+            _apply_custom_names(la, ra, rb, name_a, name_b),
+            ab, aa, pt,
+        )
     la, lb, aa, ab, pt = r.choice(_GENERIC_DIALOGUES)
     return (la.format(a=name_b, b=name_a), lb.format(a=name_a, b=name_b), aa, ab, pt)
 

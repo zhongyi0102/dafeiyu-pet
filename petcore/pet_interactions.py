@@ -362,8 +362,18 @@ class PetInteractionMixin:
         return bool(mp is not None and getattr(mp, "_playing", False))
 
     def _step_proc_action(self, dt: float):
-        """推进程序化动作；非默认套装空闲待机时周期性自动轻播柔和动作。"""
+        """推进程序化动作；被拖拽/甩抛/提醒打断时立刻清零防歪头；非默认套装空闲时自动轻播柔和动作。"""
+        interrupted = (
+            getattr(self, "dragging", False)
+            or self._is_physics_busy(getattr(self, "body", None))
+            or bool(getattr(self, "remind_text", "") and hasattr(self, "_remind_active") and self._remind_active())
+        )
         if getattr(self, "_proc_action", None):
+            if interrupted:
+                self._proc_action = None
+                self._proc_elapsed = 0.0
+                self._proc_dur = 0.0
+                return
             self._proc_elapsed = float(getattr(self, "_proc_elapsed", 0.0)) + dt
             if self._proc_elapsed >= float(getattr(self, "_proc_dur", 0.0)):
                 self._proc_action = None
@@ -374,9 +384,7 @@ class PetInteractionMixin:
         from petcore import outfits as _OF, proc_actions as _PA
         if self.current_outfit_id() == _OF.DEFAULT_OUTFIT_ID:
             return
-        if getattr(self, "dragging", False) or getattr(self, "_idle_stage", "normal") == "sleep":
-            return
-        if self._is_physics_busy(getattr(self, "body", None)) or self._is_music_playing():
+        if interrupted or getattr(self, "_idle_stage", "normal") == "sleep" or self._is_music_playing():
             return
         self._proc_ambient_cd = max(0.0, float(getattr(self, "_proc_ambient_cd", 20.0)) - dt)
         if self._proc_ambient_cd <= 0.0:
