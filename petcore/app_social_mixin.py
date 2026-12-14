@@ -587,6 +587,8 @@ class SocialAvoidMixin:
         for p in vis:
             if self.trigger_pet_social(p, manual=False, force=False):
                 return True
+        if self.maybe_late_night_care(vis):
+            return True
         return self._try_pet_visit(vis)
 
     def _try_pet_visit(self, vis: list) -> bool:
@@ -754,6 +756,127 @@ class SocialAvoidMixin:
                 _p.say(_line)
 
         _QT.singleShot(1100, _envy)
+        return True
+
+    def _awake_visible_pets(self):
+        return [
+            p for p in (self.pets or [])
+            if p is not None and p.isVisible()
+            and not getattr(p, "dragging", False)
+            and getattr(p, "_idle_stage", "normal") != "sleep"
+        ]
+
+    def _can_ambient_react(self, vis: list) -> bool:
+        if self._app_runtime.get("TEST_MODE") or not vis:
+            return False
+        if hasattr(self, "_in_dnd") and self._in_dnd():
+            return False
+        from PySide6.QtWidgets import QApplication
+        scr = vis[0].screen() or QApplication.primaryScreen()
+        return not (scr is not None and self._is_fullscreen_media_active(scr))
+
+    def notify_reminder_delivered(self, kind: str = ""):
+        """提醒送达时，其余清醒伙伴向主宠转头并轻点头附和（0 token、不抢气泡、不移动坐标）。"""
+        vis = self._awake_visible_pets()
+        if not self._can_ambient_react(vis) or len(vis) < 2:
+            return
+        anchor = self.main_pet if (self.main_pet in vis) else vis[0]
+        from PySide6.QtCore import QTimer as _QT
+        peers = [p for p in vis if p is not anchor]
+        for idx, p in enumerate(peers):
+            self._face_each_other(p, anchor)
+            _QT.singleShot(120 * (idx + 1), lambda _p=p: (
+                _p.play_proc_action("greet_nod", particle="star")
+                if (_p is not None and _p.isVisible() and not getattr(_p, "dragging", False)) else None
+            ))
+
+    def notify_todo_celebrate(self, kind: str = "todo"):
+        """待办完成或确认提醒时，全员波浪开心蹦跶 + 1 只伙伴送上一句 0 token 庆祝短句（15s 冷却）。"""
+        import random
+        from petcore import outfits as _OF, pet_social as _PS
+        vis = self._awake_visible_pets()
+        if not self._can_ambient_react(vis):
+            return
+        now = time.monotonic()
+        if (now - float(getattr(self, "_last_celebrate_ts", -1e9))) < 15.0:
+            return
+        self._last_celebrate_ts = now
+        self.trigger_group_proc_action("joy_bounce", wave_ms=85)
+        if not self.auto_social_enabled():
+            return
+        cands = [p for p in vis if p is not self.main_pet] or vis
+        speaker = random.choice(cands)
+        speaker.say(_PS.pick_celebrate_line(_OF.outfit_role(speaker.current_outfit_id())))
+
+    def notify_music_changed(self, title: str):
+        """灵动岛放歌/切歌时全员原地节拍摇摆（兼容看屏避让），暂停时立刻停止摇摆。"""
+        import random
+        from petcore import outfits as _OF, pet_social as _PS
+        vis = self._awake_visible_pets()
+        if not title:
+            for p in (self.pets or []):
+                if p is not None and getattr(p, "_proc_action", None) == "sway_dance":
+                    p._proc_action = None
+                    p._proc_elapsed = 0.0
+                    p._proc_dur = 0.0
+            return
+        if not self._can_ambient_react(vis):
+            return
+        self.trigger_group_proc_action("sway_dance", wave_ms=110)
+        now = time.monotonic()
+        if not self.auto_social_enabled() or (now - float(getattr(self, "_last_music_react_ts", -1e9))) < 45.0:
+            return
+        self._last_music_react_ts = now
+        speaker = random.choice(vis)
+        speaker.say(_PS.pick_music_react_line(_OF.outfit_role(speaker.current_outfit_id()), title))
+
+    def notify_weather_updated(self, weather_state: dict):
+        """天气进入雨/雪/高低温时，由 1 只清醒伙伴给一句 0 token 关心（同类天气 4 小时内仅 1 次）。"""
+        import random
+        from petcore import outfits as _OF, pet_social as _PS
+        if not isinstance(weather_state, dict) or not self.auto_social_enabled():
+            return
+        vis = self._awake_visible_pets()
+        if not self._can_ambient_react(vis):
+            return
+        wtext = str(weather_state.get("weather") or weather_state.get("text") or weather_state.get("summary") or "")
+        temp_raw = weather_state.get("temp_c") if "temp_c" in weather_state else weather_state.get("temp")
+        try:
+            temp_c = float(temp_raw) if temp_raw is not None and str(temp_raw).strip() != "" else None
+        except Exception:
+            temp_c = None
+        speaker = random.choice(vis)
+        res = _PS.pick_weather_care_line(_OF.outfit_role(speaker.current_outfit_id()), wtext, temp_c)
+        if res is None:
+            return
+        now = time.monotonic()
+        sig = (wtext[:6], int(temp_c) // 10 if temp_c is not None else 0)
+        if sig == getattr(self, "_last_weather_care_sig", None) and (now - float(getattr(self, "_last_weather_care_ts", -1e9))) < 14400.0:
+            return
+        self._last_weather_care_sig = sig
+        self._last_weather_care_ts = now
+        act, line = res
+        speaker.play_proc_action(act)
+        speaker.say(line)
+
+    def maybe_late_night_care(self, vis: list) -> bool:
+        """深夜（23:00~04:59）每 90 分钟轻播一次角色打瞌睡 + 护眼早睡关心（0 token）。"""
+        import datetime, random
+        from petcore import outfits as _OF, pet_social as _PS
+        if not self._can_ambient_react(vis):
+            return False
+        now = time.monotonic()
+        if (now - float(getattr(self, "_last_late_night_ts", -1e9))) < 5400.0:
+            return False
+        hour = datetime.datetime.now().hour
+        speaker = random.choice(vis)
+        res = _PS.pick_late_night_line(_OF.outfit_role(speaker.current_outfit_id()), hour)
+        if res is None:
+            return False
+        self._last_late_night_ts = now
+        act, line = res
+        speaker.play_proc_action(act)
+        speaker.say(line)
         return True
 
     def trigger_group_proc_action(self, action_name: str, wave_ms: int = 90):

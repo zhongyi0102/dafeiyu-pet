@@ -44,6 +44,8 @@ class ReminderDeliveryMixin:
             if handled:
                 if delivered:
                     self._maybe_speak_reminder(kind, text)
+                    if hasattr(self, "notify_reminder_delivered"):
+                        self.notify_reminder_delivered(kind)
                 return delivered
             # 岛已关闭：解除接收锁，继续下方原宠物气泡流程。
 
@@ -52,6 +54,8 @@ class ReminderDeliveryMixin:
             todo_batch, on_shown, test, on_result)
         if ok:
             self._maybe_speak_reminder(kind, text)
+            if hasattr(self, "notify_reminder_delivered"):
+                self.notify_reminder_delivered(kind)
         return ok
 
     def _maybe_speak_reminder(self, kind, text):
@@ -747,6 +751,8 @@ class ReminderDeliveryMixin:
         if not self._persist_reminder_ack("todo", todo_id=todo_id):
             return False
         self.reminder_state_changed.emit()
+        if hasattr(self, "notify_todo_celebrate"):
+            self.notify_todo_celebrate("todo")
         return True
 
     def _prepare_schedule_due(self, now):

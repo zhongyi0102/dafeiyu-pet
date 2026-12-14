@@ -41,7 +41,10 @@ class ControlsDomain(SocialAvoidMixin):
         if service is None:
             return
         city = str(self.cfg.get("city") or "").strip()
-        self.state.publish("weather", service.state(city))
+        st = service.state(city)
+        self.state.publish("weather", st)
+        if hasattr(self, "notify_weather_updated"):
+            self.notify_weather_updated(st)
 
     def _publish_pet_state(self, pet_id="", pet_state="", reason=""):
         rows = []
@@ -266,6 +269,8 @@ class ControlsDomain(SocialAvoidMixin):
                 pet._play_temp("happy", total=0.42)
             except Exception:
                 pass
+        if hasattr(self, "notify_todo_celebrate"):
+            self.notify_todo_celebrate("ack")
         # 动作时长：帧动作按帧数/帧率估算，否则 0.45 秒
         delay_ms = 450
         try:

@@ -360,6 +360,9 @@ class IslandWindow(QWidget):
                 self.header.setText("🎵 正在播：%s" % title)
             else:
                 self.header.setText(self._header_summary)
+            app = getattr(getattr(self, "controller", None), "app", None)
+            if app is not None and hasattr(app, "notify_music_changed"):
+                app.notify_music_changed(title)
         except Exception:
             pass
 

@@ -151,6 +151,93 @@ def pick_jealous_line(role: str, fav_name: str, rng=None) -> str:
     return r.choice(pool).format(fav=fav_name or "她")
 
 
+_CELEBRATE_BY_ROLE = {
+    "dafeiyu": ["搞定一件大事！大肥鱼给你鼓掌✨", "太厉害啦，摸摸头奖励自己一下～"],
+    "gemini":  ["任务达成✨ 双子星给你放小烟花！", "效率拉满，接下来也稳稳的♪"],
+    "claude":  ["又划掉一项待办，节奏保持得很好呢。", "做得漂亮，可以稍微舒口气啦。"],
+    "gpt":     ["小龙娘宣布本轮任务圆满完成！", "耶！离今日清空待办又近一步～"],
+}
+
+_MUSIC_REACT_BY_ROLE = {
+    "dafeiyu": ["哇是《{title}》！大家一起跟着摇摆♪", "放歌啦～大肥鱼的尾巴已经打起拍子了！"],
+    "gemini":  ["《{title}》的旋律好带感✨", "音乐响起，双子星舞池时间到♪"],
+    "claude":  ["边听《{title}》边做事，氛围刚好。", "这首不错呢，我陪你静静听一会儿。"],
+    "gpt":     ["小龙娘最喜欢听歌啦！《{title}》开播♪", "云端音响启动，大家一起晃起来～"],
+}
+
+_WEATHER_CARE_BY_ROLE = {
+    "rain": {
+        "dafeiyu": ("greet_nod", "外面下雨啦，出门记得带伞别淋湿哦～"),
+        "gemini":  ("peek_shy",  "听见雨声了✨ 下雨天宅着写东西挺惬意的！"),
+        "claude":  ("greet_nod", "外面在下雨，如果待会儿外出别忘了拿伞。"),
+        "gpt":     ("shy_shrink", "下雨天云朵沉甸甸的，记得关好窗户呀～"),
+    },
+    "snow": {
+        "dafeiyu": ("joy_bounce", "下雪啦！外面好冷，主人多穿件外套呀～"),
+        "gemini":  ("spin_360",  "下雪天配闪闪星光最好看了✨ 注意保暖哦！"),
+        "claude":  ("greet_nod", "气温降下来下雪了，手冷就喝口热水暖暖。"),
+        "gpt":     ("joy_bounce", "哇下雪啦！小龙娘给你吹一口暖风～"),
+    },
+    "hot": {
+        "dafeiyu": ("nap_sway",  "外面好热呀…记得多喝凉白开防暑哦～"),
+        "gemini":  ("shy_shrink", "今天温度好高✨ 空调和补水都要跟上！"),
+        "claude":  ("greet_nod", "室外气温偏高，注意补充水分别中暑。"),
+        "gpt":     ("nap_sway",  "热得龙翼都要软啦，主人多喝水呀～"),
+    },
+    "cold": {
+        "dafeiyu": ("shy_shrink", "今天好冷呀，快裹紧小外套别着凉～"),
+        "gemini":  ("greet_nod", "降温啦✨ 记得穿暖和点再出门！"),
+        "claude":  ("greet_nod", "天气偏冷，桌边备杯热茶会舒服很多。"),
+        "gpt":     ("shy_shrink", "呼呼好冷，小龙娘缩成一团提醒你保暖～"),
+    },
+}
+
+_LATE_NIGHT_BY_ROLE = {
+    "dafeiyu": ["都这么晚啦…大肥鱼都有点犯困了，早点休息好不好？", "深夜护眼提醒：别熬太晚，明天精神更好哦～"],
+    "gemini":  ["星星都快打瞌睡啦✨ 忙完这一段就去睡觉吧！", "深夜档辛苦啦，记得眨眨眼放松一下～"],
+    "claude":  ["夜深了，思路明天再续会更清晰，早点休息吧。", "已经很晚了，保存好进度就去睡吧。"],
+    "gpt":     ["小龙娘眼皮在打架啦…主人也早点上床休息嘛～", "深夜注意护眼哦，睡个好觉明天再战！"],
+}
+
+
+def pick_celebrate_line(role: str, rng=None) -> str:
+    pool = _CELEBRATE_BY_ROLE.get(str(role or "dafeiyu")) or _CELEBRATE_BY_ROLE["dafeiyu"]
+    return (rng or random).choice(pool)
+
+
+def pick_music_react_line(role: str, track_title: str = "", rng=None) -> str:
+    pool = _MUSIC_REACT_BY_ROLE.get(str(role or "dafeiyu")) or _MUSIC_REACT_BY_ROLE["dafeiyu"]
+    title = str(track_title or "好听的歌").strip()[:22] or "好听的歌"
+    return (rng or random).choice(pool).format(title=title)
+
+
+def pick_weather_care_line(role: str, weather_text: str, temp_c: float | None = None, rng=None):
+    """识别雨/雪/高温/严寒并返回 (action, line)；普通晴朗天气返回 None 不打扰。"""
+    txt = str(weather_text or "")
+    bucket = None
+    if any(k in txt for k in ("雪", "冰雹", "冻雨")):
+        bucket = "snow"
+    elif any(k in txt for k in ("雨", "雷", "阵雨")):
+        bucket = "rain"
+    elif temp_c is not None and float(temp_c) >= 33.0:
+        bucket = "hot"
+    elif temp_c is not None and float(temp_c) <= 5.0:
+        bucket = "cold"
+    if bucket is None:
+        return None
+    bank = _WEATHER_CARE_BY_ROLE[bucket]
+    return bank.get(str(role or "dafeiyu")) or bank["dafeiyu"]
+
+
+def pick_late_night_line(role: str, hour: int, rng=None):
+    """深夜 23:00~04:59 返回 ('nap_sway', line)，其余时段返回 None。"""
+    h = int(hour) % 24
+    if not (h >= 23 or h < 5):
+        return None
+    pool = _LATE_NIGHT_BY_ROLE.get(str(role or "dafeiyu")) or _LATE_NIGHT_BY_ROLE["dafeiyu"]
+    return "nap_sway", (rng or random).choice(pool)
+
+
 def pick_bump_banter(rng=None) -> tuple[str, str]:
     return (rng or random).choice(_BUMP_BANTER)
 

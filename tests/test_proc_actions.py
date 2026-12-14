@@ -121,3 +121,28 @@ def test_pet_social_dialogues_and_cooldown():
     cd.mark_bump(100.0)
     assert cd.can_bump(105.0) is False
     assert cd.can_bump(115.0) is True
+
+
+def test_island_companion_reactions_zero_token():
+    """方案 A 灵动岛 × 多宠协同（0 token）：待办庆祝、音乐切歌、雨雪/极端天气、深夜护眼。"""
+    from petcore.pet_social import (
+        pick_celebrate_line,
+        pick_late_night_line,
+        pick_music_react_line,
+        pick_weather_care_line,
+    )
+    from petcore.proc_actions import PROC_ACTIONS
+
+    for role in ("dafeiyu", "gemini", "claude", "gpt"):
+        assert pick_celebrate_line(role)
+        assert pick_music_react_line(role, "青花瓷")
+        act_r, line_r = pick_weather_care_line(role, "中雨", 18.0)
+        assert act_r in PROC_ACTIONS and line_r
+        act_s, line_s = pick_weather_care_line(role, "小雪", -2.0)
+        assert act_s in PROC_ACTIONS and line_s
+        act_h, line_h = pick_weather_care_line(role, "晴", 36.0)
+        assert act_h in PROC_ACTIONS and line_h
+        assert pick_weather_care_line(role, "多云", 22.0) is None
+        act_n, line_n = pick_late_night_line(role, 23)
+        assert act_n == "nap_sway" and line_n
+        assert pick_late_night_line(role, 14) is None
