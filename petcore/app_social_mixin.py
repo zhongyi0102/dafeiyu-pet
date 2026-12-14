@@ -6,6 +6,16 @@ import time
 class SocialAvoidMixin:
     """挂接在 ControlsDomain 上，承载多宠社交微剧场与看屏防遮挡能力。"""
 
+    @staticmethod
+    def _avoid_win_event_policy(event: int) -> tuple[int, bool] | None:
+        """返回需要触发避让的 WinEvent 及其防抖时长、是否为真正的前台切换。"""
+        return {
+            0x0003: (380, True),   # EVENT_SYSTEM_FOREGROUND
+            0x000B: (260, False),  # EVENT_SYSTEM_MOVESIZEEND
+            0x0013: (260, False),  # EVENT_SYSTEM_SCROLLINGEND
+            0x0017: (260, False),  # EVENT_SYSTEM_MINIMIZEEND
+        }.get(int(event))
+
     def _social_cooldown(self):
         cd = getattr(self, "_pet_social_cd", None)
         if cd is None:
@@ -53,7 +63,7 @@ class SocialAvoidMixin:
         return True
 
     def _install_win_event_hooks(self):
-        """注册 Win32 SetWinEventHook (OUTOFCONTEXT)：零轮询捕获前台切窗、移动缩放结束、滚动结束。"""
+        """注册需要的系统事件：前台切换、窗口移动缩放结束和滚动结束。"""
         if getattr(self, "_avoid_win_hooks", None):
             return
         try:
@@ -66,17 +76,24 @@ class SocialAvoidMixin:
             )
 
             def _cb(_hk, event, hwnd, id_obj, _id_child, _thr, _ts):
-                if not hwnd or (id_obj != 0 and event != 0x0013):
+                if not hwnd or id_obj != 0:
                     return
                 if self.screen_avoid_enabled():
-                    is_win = (event != 0x0013)
-                    self._schedule_avoid_settle(380 if is_win else 260, window_switch=is_win, reset=is_win)
+                    policy = self._avoid_win_event_policy(event)
+                    if policy is None:
+                        return
+                    delay_ms, is_window_switch = policy
+                    self._schedule_avoid_settle(
+                        delay_ms, window_switch=is_window_switch, reset=is_window_switch,
+                    )
 
             self._avoid_winevent_proc = proc_t(_cb)
             flags = 0x0002  # WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
-            h1 = u32.SetWinEventHook(0x0003, 0x0003, 0, self._avoid_winevent_proc, 0, 0, flags)
-            h2 = u32.SetWinEventHook(0x000B, 0x0017, 0, self._avoid_winevent_proc, 0, 0, flags)
-            self._avoid_win_hooks = [h for h in (h1, h2) if h]
+            events = (0x0003, 0x000B, 0x0013, 0x0017)
+            self._avoid_win_hooks = [
+                h for event in events
+                if (h := u32.SetWinEventHook(event, event, 0, self._avoid_winevent_proc, 0, 0, flags))
+            ]
         except Exception:
             self._avoid_win_hooks = []
 
@@ -100,9 +117,19 @@ class SocialAvoidMixin:
             dtmr.start(max(120, int(delay_ms)))
 
     def _on_avoid_debounce_fire(self):
+        if self._avoid_motion_in_progress():
+            # Keep the coalesced event until all avoidance glides have finished.
+            self._schedule_avoid_settle(260)
+            return
         sw_chg = bool(getattr(self, "_avoid_pending_win_switch", False))
         self._avoid_pending_win_switch = False
         self.avoid_screen_content(force=False, on_window_change=sw_chg)
+
+    def _avoid_motion_in_progress(self) -> bool:
+        return any(
+            p is not None and p.isVisible() and getattr(p, "_glide_target", None) is not None
+            for p in (self.pets or [])
+        )
 
     def _sync_avoid_watcher(self):
         """开启看屏自动避让时启用 WinEventHook + 600ms 位置监控（场景切换 + 局部 ROI）；关闭零开销卸载。"""
@@ -189,7 +216,9 @@ class SocialAvoidMixin:
         scene_ratio = scene_changed_ratio(getattr(self, "_last_avoid_scene_fp", None), scene_fp)
         if scene_ratio >= _SCENE_CUT_RATIO:
             self._last_avoid_scene_fp = scene_fp
-            self._schedule_avoid_settle(380, window_switch=True, reset=True)
+            # Large pixel changes may be animation/video frames; they trigger a fresh plan,
+            # but only an actual foreground-window change may clear movement protections.
+            self._schedule_avoid_settle(380)
             return
 
         dtmr = getattr(self, "_avoid_debounce_timer", None)
@@ -242,7 +271,12 @@ class SocialAvoidMixin:
                     if hwnd != prev_hwnd or rect_moved:
                         self._last_avoid_hwnd = hwnd
                         self._last_avoid_wrect = wrect
-                        self._schedule_avoid_settle(380, window_switch=True, reset=True)
+                        switched = hwnd != prev_hwnd
+                        self._schedule_avoid_settle(
+                            380 if switched else 260,
+                            window_switch=switched,
+                            reset=switched,
+                        )
             # 仅当宠物不得已停在密集内容上 (_avoid_on_dense=True) 时，鼠标悬停 1.5s 自动让位；纯空白区不躲鼠标方便点击互动
             pt = QCursor.pos()
             hit = None
@@ -398,6 +432,9 @@ class SocialAvoidMixin:
         from PySide6.QtWidgets import QApplication
         from petcore.screen_avoid import pet_roi_fingerprints, plan_screen_avoid, screen_fingerprint
         if getattr(self, "_look_request", None) is not None or getattr(self, "_region_selector", None) is not None:
+            return False
+        # All trigger sources share this guard. A new plan must never replace an active glide target.
+        if self._avoid_motion_in_progress():
             return False
         now = time.monotonic()
         min_gap = 0.45 if on_window_change else 1.2

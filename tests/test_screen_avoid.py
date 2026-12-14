@@ -305,3 +305,58 @@ def test_local_roi_and_settle_cooldown_semi_transparent_transition():
     assert decide_pet_avoid_action(clean_escape, st, now=106.5) == ("move", 1.0, False)
     assert decide_pet_avoid_action(clean_escape, st, now=108.0) == ("stay", 0.38, True)
     assert decide_pet_avoid_action(clean_escape, st, now=109.0, window_switch=True) == ("move", 1.0, False)
+
+
+def test_avoid_winevents_only_treat_foreground_change_as_window_switch():
+    from petcore.app_social_mixin import SocialAvoidMixin
+
+    assert SocialAvoidMixin._avoid_win_event_policy(0x0003) == (380, True)
+    assert SocialAvoidMixin._avoid_win_event_policy(0x000B) == (260, False)
+    assert SocialAvoidMixin._avoid_win_event_policy(0x0013) == (260, False)
+    assert SocialAvoidMixin._avoid_win_event_policy(0x0017) == (260, False)
+    # Events in the old broad range must not reset cooldown or schedule another decision.
+    assert SocialAvoidMixin._avoid_win_event_policy(0x000A) is None
+    assert SocialAvoidMixin._avoid_win_event_policy(0x0016) is None
+
+
+def test_debounce_waits_until_avoidance_glide_finishes():
+    from petcore.app_social_mixin import SocialAvoidMixin
+
+    class Timer:
+        active = False
+        delay = None
+
+        def isActive(self):
+            return self.active
+
+        def start(self, delay):
+            self.active = True
+            self.delay = delay
+
+    class Pet:
+        _glide_target = (400, 300)
+
+        def isVisible(self):
+            return True
+
+    class Harness(SocialAvoidMixin):
+        pets = [Pet()]
+        _avoid_debounce_timer = Timer()
+        _avoid_pending_win_switch = True
+        calls = []
+
+        def avoid_screen_content(self, **kwargs):
+            self.calls.append(kwargs)
+
+    harness = Harness()
+    harness._on_avoid_debounce_fire()
+
+    assert harness.calls == []
+    assert harness._avoid_pending_win_switch is True
+    assert harness._avoid_debounce_timer.delay == 260
+
+    harness.pets[0]._glide_target = None
+    harness._avoid_debounce_timer.active = False
+    harness._on_avoid_debounce_fire()
+    assert harness.calls == [{"force": False, "on_window_change": True}]
+    assert harness._avoid_pending_win_switch is False
