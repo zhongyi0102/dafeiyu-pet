@@ -567,8 +567,10 @@ class SocialAvoidMixin:
             ))
 
     def tick_auto_pet_social(self) -> bool:
-        """周期性检查偶遇的多只可见宠物，满足冷却时自动来一段面对面小对话。"""
+        """周期性检查偶遇的多只可见宠物，满足冷却且非免打扰/非全屏媒体时自动面对面小对话。"""
         if not self.auto_social_enabled():
+            return False
+        if hasattr(self, "_in_dnd") and self._in_dnd():
             return False
         vis = [
             p for p in (self.pets or [])
@@ -577,6 +579,10 @@ class SocialAvoidMixin:
             and getattr(p, "_idle_stage", "normal") != "sleep"
         ]
         if len(vis) < 2:
+            return False
+        from PySide6.QtWidgets import QApplication
+        scr = vis[0].screen() or QApplication.primaryScreen()
+        if scr is not None and self._is_fullscreen_media_active(scr):
             return False
         for p in vis:
             if self.trigger_pet_social(p, manual=False, force=False):
@@ -659,12 +665,13 @@ class SocialAvoidMixin:
         if not tr.record_and_check(fav_pet.pet_id, time.monotonic()):
             return False
         peer = self._nearest_peer(fav_pet)
-        if peer is None:
+        if peer is None or getattr(peer, "_idle_stage", "normal") == "sleep" or getattr(peer, "dragging", False):
             return False
         line = _PS.pick_jealous_line(_OF.outfit_role(peer.current_outfit_id()), self.pet_name(fav_pet.pet_id))
 
         def _pout(_p=peer, _l=line):
-            if _p is not None and _p.isVisible() and not getattr(_p, "dragging", False):
+            if (_p is not None and _p.isVisible() and not getattr(_p, "dragging", False)
+                    and getattr(_p, "_idle_stage", "normal") != "sleep"):
                 _p.play_proc_action("angry_stomp")
                 _p.say(_l)
 
@@ -725,13 +732,13 @@ class SocialAvoidMixin:
         return True
 
     def notify_pet_fed(self, fed_pet, food_label: str) -> bool:
-        """喂食一只宠物时，附近另一只宠物转头围观并冒馋嘴台词（带冷却防刷屏）。"""
+        """喂食一只宠物时，附近清醒的同伴转头围观并冒馋嘴台词（尊重自动聊天开关与冷却防刷屏）。"""
         from PySide6.QtCore import QTimer as _QT
         from petcore import outfits as _OF, pet_social as _PS
-        if fed_pet is None:
+        if fed_pet is None or not self.auto_social_enabled():
             return False
         peer = self._nearest_peer(fed_pet, max_dist=900)
-        if peer is None:
+        if peer is None or getattr(peer, "_idle_stage", "normal") == "sleep" or getattr(peer, "dragging", False):
             return False
         now = time.monotonic()
         cd = self._social_cooldown()
@@ -741,7 +748,8 @@ class SocialAvoidMixin:
         line = _PS.pick_feed_envy_line(_OF.outfit_role(peer.current_outfit_id()), food_label)
 
         def _envy(_p=peer, _line=line):
-            if _p is not None and _p.isVisible():
+            if (_p is not None and _p.isVisible() and not getattr(_p, "dragging", False)
+                    and getattr(_p, "_idle_stage", "normal") != "sleep"):
                 _p.play_proc_action("greet_nod", particle="heart")
                 _p.say(_line)
 

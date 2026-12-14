@@ -51,10 +51,20 @@ def _color_dist(rgb, bg) -> int:
 
 
 def remove_edge_background(img: Image.Image, tol: int = 30) -> Image.Image:
-    """从图像四条边界洪水填充去除纯白/浅灰底，完整保留内部白色服饰，并对 1px 边界轻微去白边。"""
+    """从图像四条边界洪水填充去除纯白/浅灰底，完整保留内部白色服饰；若原图已带透明底则直接保留。"""
     rgba = img.convert("RGBA")
     w, h = rgba.size
     px = rgba.load()
+    # 若四条边界绝大多数像素本身已透明，说明是现成透明底 PNG，跳过抠底避免误伤黑发/黑描边
+    step_x, step_y = max(1, w // 40), max(1, h // 40)
+    border_a = (
+        [px[x, 0][3] for x in range(0, w, step_x)]
+        + [px[x, h - 1][3] for x in range(0, w, step_x)]
+        + [px[0, y][3] for y in range(0, h, step_y)]
+        + [px[w - 1, y][3] for y in range(0, h, step_y)]
+    )
+    if border_a and sum(1 for a in border_a if a <= 10) / float(len(border_a)) >= 0.6:
+        return rgba
     bg = _sample_bg_rgb(px, w, h)
     # 仅在背景偏亮或均匀单色时启用抠底
     visited = bytearray(w * h)
