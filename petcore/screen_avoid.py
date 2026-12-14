@@ -18,9 +18,10 @@ _BOT_BAR_PX = 28
 _STAY_INK_THRESH = 0.020
 _POLITE_OPACITY_INK = 0.045
 _MIN_MOVE_PX = 56
-_SETTLE_COOLDOWN_SEC = 7.0
-_REPEAT_WINDOW_SEC = 25.0
-_QUIET_COOLDOWN_SEC = 18.0
+_SETTLE_COOLDOWN_SEC = 4.5
+_REPEAT_WINDOW_SEC = 15.0
+_QUIET_COOLDOWN_SEC = 12.0
+_SCENE_CUT_RATIO = 0.22
 
 
 def _pet_body_dims(p: dict) -> tuple[int, int, int]:
@@ -79,6 +80,14 @@ def roi_fingerprints_changed(prev_fps: dict[str, bytes] | None, cur_fps: dict[st
     return False
 
 
+def scene_changed_ratio(fp_a: bytes | None, fp_b: bytes | None, pix_thresh: int = 14) -> float:
+    """计算两帧 64x36 掩膜指纹中像素发生显著变化(|a-b|>=pix_thresh)的面积占比 ∈ [0.0, 1.0]。"""
+    if not fp_a or not fp_b or len(fp_a) != len(fp_b):
+        return 1.0
+    changed = sum(1 for a, b in zip(fp_a, fp_b) if abs(a - b) >= pix_thresh)
+    return changed / float(len(fp_a))
+
+
 def decide_pet_avoid_action(
     info: dict,
     state: dict,
@@ -87,13 +96,14 @@ def decide_pet_avoid_action(
     force: bool = False,
     window_switch: bool = False,
 ) -> tuple[str, float, bool]:
-    """镇定防抖状态机：返回 (action, opacity, deferred)，action ∈ {'move', 'stay'}。
+    """实时位置监控决策：发现不对且有纯空白好位立刻调整，绝不把宠物锁死在文字/表格上。
 
     规则：
-    1. 强制触发或切换外部软件：重置镇定期，允许立刻挪位一次；
-    2. 刚挪完 7s 镇定期内，若再被新内容精准盖住 (cur_dirty=True)：先原地 0.38 半透明过渡并标记 deferred=True，
-       等镇定期结束后再决定是否补挪；
-    3. 25s 内同窗连续挪动 ≥ 2 次后仍被挡：进入 18s 静默半透明保护，不再满屏乱跑。
+    1. 强制触发、切软件、或检测到整屏换界面 (window_switch=True)：立刻清零冷却并校准位置与透明度；
+    2. 当前位置不对 (want_move=True) 且新位是干净纯白区 (dense=False)：
+       只要未陷入 15s 内连挪 ≥ 3 次的高频死循环，立刻挪去好空位并保持 100% 清晰；
+    3. 若刚挪完 4.5s 内又被盖住且无纯白好位 (dense=True)，或 15s 内已连挪 ≥ 3 次：
+       先原地 0.38 半透明过渡并标记 deferred=True，冷却期满自动复查补挪。
     """
     if force or window_switch:
         state["settle_until"] = 0.0
@@ -106,17 +116,25 @@ def decide_pet_avoid_action(
     want_move = bool(info.get("moved", False))
     in_settle = now < float(state.get("settle_until", 0.0))
     in_quiet = now < float(state.get("quiet_until", 0.0))
+    has_clean_escape = want_move and (not dense)
 
-    if not force and not window_switch and (in_settle or in_quiet):
-        if cur_dirty:
-            state["deferred"] = True
-            return "stay", 0.38, True
-        state["deferred"] = False
-        return "stay", 1.0, False
+    if not force and not window_switch:
+        if in_quiet:
+            if cur_dirty:
+                state["deferred"] = True
+                return "stay", 0.38, True
+            state["deferred"] = False
+            return "stay", 1.0, False
+        if in_settle and not has_clean_escape:
+            if cur_dirty:
+                state["deferred"] = True
+                return "stay", 0.38, True
+            state["deferred"] = False
+            return "stay", 1.0, False
 
     if want_move:
         recent = [t for t in (state.get("recent_moves") or []) if (now - float(t)) <= _REPEAT_WINDOW_SEC]
-        if not force and not window_switch and len(recent) >= 2:
+        if not force and not window_switch and len(recent) >= 3:
             state["recent_moves"] = recent
             state["quiet_until"] = now + _QUIET_COOLDOWN_SEC
             state["deferred"] = cur_dirty

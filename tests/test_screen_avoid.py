@@ -249,15 +249,19 @@ def test_incremental_monitor_keeps_healthy_pet_still_and_masks_own_animation():
 
 
 def test_local_roi_and_settle_cooldown_semi_transparent_transition():
-    """方案 A 防乱动验证：
-    1) 屏幕别处大幅变动 / 宠物自身动画均不触发局部 ROI 刷新，仅宠物外围 24px 出现新内容才触发；
-    2) 刚挪完 7s 镇定期内再被精准盖住：先原地 0.38 半透明过渡 (deferred=True)，等镇定期满再补挪；
-    3) 25s 内同窗连挪 2 次后进入 18s 静默半透明保护，切换外部软件则立刻解除冷却。
+    """实时监控防乱动 + 换界面零卡顿验证：
+    1) 屏幕别处小改动 / 宠物自身动画不触发局部 ROI 刷新；宠物外围 24px 出现新内容立刻检出；
+    2) 换界面 (scene_changed_ratio >= 0.22) 立刻识破 SPA/切标签换页；
+    3) 发现压在表格/文字上且有纯空白好空位 (dense=False) 时，立刻挪去好位恢复 100% 不透明，不被死锁；
+    4) 刚挪完 4.5s 内无纯白好位 (dense=True) 或 15s 内连挪 ≥ 3 次时，先原地 0.38 半透明过渡，期满/换界面立即解除。
     """
     from petcore.screen_avoid import (
+        _SCENE_CUT_RATIO,
         decide_pet_avoid_action,
         pet_roi_fingerprints,
         roi_fingerprints_changed,
+        scene_changed_ratio,
+        screen_fingerprint,
     )
 
     srect = (0, 0, 1200, 720)
@@ -265,10 +269,10 @@ def test_local_roi_and_settle_cooldown_semi_transparent_transition():
     base = Image.new("RGB", (1200, 720), (255, 255, 255))
     fp0 = pet_roi_fingerprints(base, srect, specs)
 
-    # 1a) 屏幕别处剧烈变化（远离宠物）+ 宠物自身身体内部动画：均不应触发局部 ROI 刷新
+    # 1a) 屏幕别处局部变化 + 宠物自身动画：不触发局部 ROI 刷新
     far_and_self = base.copy()
     dr = ImageDraw.Draw(far_and_self)
-    dr.rectangle((500, 100, 1100, 620), fill=(30, 35, 45))
+    dr.rectangle((600, 200, 820, 320), fill=(30, 35, 45))
     dr.rectangle((80, 240, 170, 350), fill=(20, 120, 240))
     fp_far = pet_roi_fingerprints(far_and_self, srect, specs)
     assert roi_fingerprints_changed(fp0, fp_far) is False
@@ -279,24 +283,25 @@ def test_local_roi_and_settle_cooldown_semi_transparent_transition():
     fp_near = pet_roi_fingerprints(near, srect, specs)
     assert roi_fingerprints_changed(fp0, fp_near) is True
 
-    # 2) 镇定状态机：挪一次 -> 3s 后再被精准盖住先原地半透明过渡 -> 镇定期满再挪
+    # 2) 场景切换识别：小改动 < 22%，大面积换页面 >= 22%
+    sf0 = screen_fingerprint(base, srect, [(60, 180, 130, 190)])
+    sf_small = screen_fingerprint(far_and_self, srect, [(60, 180, 130, 190)])
+    assert scene_changed_ratio(sf0, sf_small) < _SCENE_CUT_RATIO
+    page2 = base.copy()
+    ImageDraw.Draw(page2).rectangle((0, 0, 1200, 360), fill=(220, 224, 232))
+    sf_page2 = screen_fingerprint(page2, srect, [(60, 180, 130, 190)])
+    assert scene_changed_ratio(sf0, sf_page2) >= _SCENE_CUT_RATIO
+
+    # 3) 有纯白好空位 (dense=False) 时即使刚挪过也不死锁，立刻挪去纯白区恢复 100%
     st: dict = {}
-    hit_info = {"moved": True, "dense": False, "cur_dirty": True}
-    a1, op1, def1 = decide_pet_avoid_action(hit_info, st, now=100.0)
-    assert (a1, op1, def1) == ("move", 1.0, False)
+    clean_escape = {"moved": True, "dense": False, "cur_dirty": True}
+    dense_only = {"moved": True, "dense": True, "cur_dirty": True}
+    assert decide_pet_avoid_action(clean_escape, st, now=100.0) == ("move", 1.0, False)
+    assert decide_pet_avoid_action(clean_escape, st, now=101.5) == ("move", 1.0, False)
 
-    # 刚挪完 2.5s 内再次被新内容精准盖住 -> 先原地 0.38 半透明过渡并标记 deferred=True
-    a2, op2, def2 = decide_pet_avoid_action(hit_info, st, now=102.5)
-    assert (a2, op2, def2) == ("stay", 0.38, True)
-
-    # 镇定期满 (107.5s) 后依然被盖住 -> 干净利落补挪一次
-    a3, op3, def3 = decide_pet_avoid_action(hit_info, st, now=107.5)
-    assert (a3, op3, def3) == ("move", 1.0, False)
-
-    # 3) 25s 内已连挪 2 次，镇定期满 (115.0s) 第 3 次又被挡 -> 转原地 0.38 半透明不再满屏乱跑
-    a4, op4, def4 = decide_pet_avoid_action(hit_info, st, now=115.0)
-    assert (a4, op4, def4) == ("stay", 0.38, True)
-
-    # 切换外部软件 -> 立刻清空同窗镇定限制，允许第一时间让位
-    a5, op5, def5 = decide_pet_avoid_action(hit_info, st, now=116.0, window_switch=True)
-    assert (a5, op5, def5) == ("move", 1.0, False)
+    # 4) 刚挪完 4.5s 内无纯白好位 (dense=True) -> 先原地 0.38 半透明过渡 (deferred=True)
+    assert decide_pet_avoid_action(dense_only, st, now=103.0) == ("stay", 0.38, True)
+    # 15s 内第 3 次挪完后，第 4 次转入静默半透明保护，切软件/换界面 (window_switch=True) 立刻解除
+    assert decide_pet_avoid_action(clean_escape, st, now=106.5) == ("move", 1.0, False)
+    assert decide_pet_avoid_action(clean_escape, st, now=108.0) == ("stay", 0.38, True)
+    assert decide_pet_avoid_action(clean_escape, st, now=109.0, window_switch=True) == ("move", 1.0, False)
