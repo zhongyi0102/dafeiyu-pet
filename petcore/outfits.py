@@ -20,6 +20,18 @@ from petcore import json_store
 DEFAULT_OUTFIT_ID = "default"
 DEFAULT_OUTFIT_LABEL = "经典女仆装（默认）"
 OUTFIT_META_FILENAME = "outfit.json"
+BUILTIN_OUTFIT_IDS = frozenset((
+    DEFAULT_OUTFIT_ID,
+    "adult_black_gown", "adult_claude", "adult_gemini", "adult_gpt",
+    "adult_long_maid", "adult_maid",
+    "chibi_claude", "chibi_gemini", "chibi_gpt", "chibi_winter",
+))
+
+
+def is_builtin_outfit(outfit_id: str) -> bool:
+    """判断是否为内置保护套装（允许重命名，禁止被误删）。"""
+    oid = (outfit_id or "").strip() or DEFAULT_OUTFIT_ID
+    return oid in BUILTIN_OUTFIT_IDS
 
 FORM_CHIBI = "chibi"
 FORM_ADULT = "adult"
@@ -202,9 +214,9 @@ def rename_outfit(sprite_dir: str, outfit_id: str, new_label: str) -> bool:
 
 
 def delete_outfit(sprite_dir: str, outfit_id: str) -> bool:
-    """删除指定自定义套装目录（默认套装受保护不可删除）。"""
+    """删除指定用户自定义套装目录（默认装与内置角色装受保护不可删除）。"""
     oid = (outfit_id or "").strip()
-    if not oid or oid == DEFAULT_OUTFIT_ID:
+    if not oid or is_builtin_outfit(oid):
         return False
     odir = os.path.abspath(outfits_dir_for(sprite_dir))
     target = os.path.abspath(os.path.join(odir, oid))

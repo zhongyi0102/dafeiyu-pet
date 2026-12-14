@@ -584,9 +584,10 @@ class SocialAvoidMixin:
         return self._try_pet_visit(vis)
 
     def _try_pet_visit(self, vis: list) -> bool:
-        """空闲宠物低频主动串门：平滑滑到同伴旁贴贴蹭蹭+聊两句，4.5s 后平滑回位（看屏避让开启时不跨屏乱走）。"""
+        """空闲宠物低频主动串门：同屏随机挑两只贴贴蹭蹭+聊两句，4.5s 后若未被手动拖拽/锁定则回位。"""
         if self.screen_avoid_enabled():
             return False
+        import random
         from PySide6.QtCore import QTimer as _QT
         from petcore import outfits as _OF, pet_social as _PS
         now = time.monotonic()
@@ -599,9 +600,11 @@ class SocialAvoidMixin:
             and (not hasattr(p, "perch_enabled") or not p.perch_enabled())
             and hasattr(p, "glide_to")
         ]
-        if len(free) < 2:
+        # 仅在同一显示器上的空闲宠物间随机配对，避免跨屏串门或永远只挑前两只
+        same_scr_groups = [grp for _scr, grp in self._group_pets_by_screen(free) if len(grp) >= 2]
+        if not same_scr_groups:
             return False
-        visitor, host = free[0], free[1]
+        visitor, host = random.sample(random.choice(same_scr_groups), 2)
         orig_xy = (visitor.x(), visitor.y())
         geo = host._work_area()
         cand_l = host.x() - visitor.width() - 16
@@ -620,6 +623,15 @@ class SocialAvoidMixin:
             ra, rb, self.pet_name(visitor.pet_id), self.pet_name(host.pet_id),
         )
 
+        def _return_visitor():
+            if not visitor.isVisible() or getattr(visitor, "dragging", False):
+                return
+            if hasattr(visitor, "pos_locked") and visitor.pos_locked():
+                return
+            if float(getattr(visitor, "_manual_place_until", 0.0)) > now:
+                return
+            visitor.glide_to(orig_xy[0], orig_xy[1])
+
         def _hug():
             if not (visitor.isVisible() and host.isVisible()) or getattr(visitor, "dragging", False):
                 return
@@ -629,8 +641,7 @@ class SocialAvoidMixin:
             _QT.singleShot(1400, lambda: (
                 host.play_proc_action("hug_lean", dir_sign=-sign_v), host.say(lb)
             ) if host.isVisible() else None)
-            _QT.singleShot(4400, lambda: visitor.glide_to(orig_xy[0], orig_xy[1])
-                          if (visitor.isVisible() and not getattr(visitor, "dragging", False)) else None)
+            _QT.singleShot(4400, _return_visitor)
 
         _QT.singleShot(950, _hug)
         return True

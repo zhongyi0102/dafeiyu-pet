@@ -441,6 +441,10 @@ class ControlsDomain(SocialAvoidMixin):
         self.pets.append(w)
         if not self._app_runtime['TEST_MODE']:
             w.show()
+            if hasattr(self, "screen_avoid_enabled") and self.screen_avoid_enabled():
+                self._app_runtime['QTimer'].singleShot(
+                    250, lambda: self.avoid_screen_content(force=False, on_window_change=True),
+                )
         self._publish_pet_state(pid, self.get_pet_state(pid), "add")
         self.say_main("新伙伴 %s 来啦" % pid)
         self._app_runtime['log']("[宠物] 添加 %s" % pid)

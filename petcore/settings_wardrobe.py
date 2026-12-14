@@ -291,6 +291,17 @@ class WardrobeSection(QWidget):
         if self._pet is not None:
             self.sync_pet(self._pet)
 
+    def _schedule_post_outfit_avoid(self):
+        """换装或 Q 版↔成人版尺寸变化后，若开着看屏自动避让则延迟 250ms 校准防重叠/遮挡。"""
+        app = getattr(self._win, "app", None)
+        if app is None or not getattr(app, "screen_avoid_enabled", lambda: False)():
+            return
+        try:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(250, lambda: app.avoid_screen_content(force=False, on_window_change=True))
+        except Exception:
+            pass
+
     def _on_item_clicked(self, item: QListWidgetItem):
         if self._pet is None or item is None:
             return
@@ -302,6 +313,8 @@ class WardrobeSection(QWidget):
             self._win.refresh_pet_page()
         else:
             self.sync_pet(self._pet)
+        if ok:
+            self._schedule_post_outfit_avoid()
 
     def _on_toggle_form(self):
         if self._pet is None:
@@ -313,6 +326,8 @@ class WardrobeSection(QWidget):
             self._win.refresh_pet_page()
         else:
             self.sync_pet(self._pet)
+        if ok:
+            self._schedule_post_outfit_avoid()
 
     def _on_import_sheet(self):
         dlg = ImportTurnaroundDialog(self)
@@ -324,7 +339,12 @@ class WardrobeSection(QWidget):
             ok = self._pet.set_outfit(oid)
             if hasattr(self._win, "_setting_feedback"):
                 self._win._setting_feedback(ok)
-            self.sync_pet(self._pet)
+            if hasattr(self._win, "refresh_pet_page"):
+                self._win.refresh_pet_page()
+            else:
+                self.sync_pet(self._pet)
+            if ok:
+                self._schedule_post_outfit_avoid()
 
     def _on_grid_context_menu(self, pos):
         item = self.grid.itemAt(pos)
@@ -335,7 +355,7 @@ class WardrobeSection(QWidget):
             return
         menu = QMenu(self)
         act_ren = menu.addAction("重命名套装…")
-        act_del = menu.addAction("删除套装")
+        act_del = None if _OF.is_builtin_outfit(oid) else menu.addAction("删除套装")
         chosen = menu.exec(self.grid.viewport().mapToGlobal(pos))
         if chosen == act_ren:
             info = _OF.find_outfit(_C.SPRITE_DIR, oid)
@@ -344,19 +364,25 @@ class WardrobeSection(QWidget):
                 self.reload_grid()
                 if hasattr(self._win, "refresh_pet_page"):
                     self._win.refresh_pet_page()
-        elif chosen == act_del:
+        elif act_del is not None and chosen == act_del:
             info = _OF.find_outfit(_C.SPRITE_DIR, oid)
             ret = QMessageBox.question(
                 self, "删除套装", f"确定删除套装「{info['label']}」吗？将永久移除该套装目录。",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
-            if ret == QMessageBox.StandardButton.Yes and _OF.delete_outfit(_C.SPRITE_DIR, oid):
-                if self._pet is not None and self._pet.current_outfit_id() == oid:
-                    self._pet.set_outfit(_OF.DEFAULT_OUTFIT_ID)
-                self.reload_grid()
-                if hasattr(self._win, "refresh_pet_page"):
-                    self._win.refresh_pet_page()
+            if ret == QMessageBox.StandardButton.Yes:
+                app = getattr(self._win, "app", None)
+                all_pets = list(getattr(app, "pets", None) or ())
+                if self._pet is not None and self._pet not in all_pets:
+                    all_pets.append(self._pet)
+                for p in all_pets:
+                    if p is not None and hasattr(p, "current_outfit_id") and p.current_outfit_id() == oid:
+                        p.set_outfit(_OF.DEFAULT_OUTFIT_ID)
+                if _OF.delete_outfit(_C.SPRITE_DIR, oid):
+                    self.reload_grid()
+                    if hasattr(self._win, "refresh_pet_page"):
+                        self._win.refresh_pet_page()
 
     def _on_open_dir(self):
         if self._pet is not None and hasattr(self._pet, "open_outfits_dir"):
