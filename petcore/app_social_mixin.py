@@ -69,7 +69,7 @@ class SocialAvoidMixin:
                 if not hwnd or (id_obj != 0 and event != 0x0013):
                     return
                 if self.screen_avoid_enabled():
-                    self._schedule_avoid_settle(260)
+                    self._schedule_avoid_settle(260, window_switch=(event != 0x0013))
 
             self._avoid_winevent_proc = proc_t(_cb)
             flags = 0x0002  # WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
@@ -91,13 +91,20 @@ class SocialAvoidMixin:
         self._avoid_win_hooks = []
         self._avoid_winevent_proc = None
 
-    def _schedule_avoid_settle(self, delay_ms: int = 280):
+    def _schedule_avoid_settle(self, delay_ms: int = 280, *, window_switch: bool = False):
+        if window_switch:
+            self._avoid_pending_win_switch = True
         dtmr = getattr(self, "_avoid_debounce_timer", None)
         if dtmr is not None and not dtmr.isActive():
             dtmr.start(max(120, int(delay_ms)))
 
+    def _on_avoid_debounce_fire(self):
+        sw_chg = bool(getattr(self, "_avoid_pending_win_switch", False))
+        self._avoid_pending_win_switch = False
+        self.avoid_screen_content(force=False, on_window_change=sw_chg)
+
     def _sync_avoid_watcher(self):
-        """开启看屏自动避让时启用 WinEventHook + 750ms 掩膜帧差分实时巡检；关闭时零开销卸载。"""
+        """开启看屏自动避让时启用 WinEventHook + 750ms 局部 ROI 帧差分实时巡检；关闭时零开销卸载。"""
         from PySide6.QtCore import QTimer as _QT
         if self._app_runtime.get("TEST_MODE"):
             return
@@ -111,13 +118,12 @@ class SocialAvoidMixin:
                 self._avoid_debounce_timer = _QT()
                 self._avoid_debounce_timer.setSingleShot(True)
                 self._avoid_debounce_timer.setInterval(280)
-                self._avoid_debounce_timer.timeout.connect(
-                    lambda: self.avoid_screen_content(force=False, on_window_change=True)
-                )
+                self._avoid_debounce_timer.timeout.connect(self._on_avoid_debounce_fire)
                 self._last_avoid_hwnd = 0
                 self._last_avoid_wrect = None
                 self._last_avoid_run_ts = 0.0
-                self._last_avoid_fp = None
+                self._last_avoid_roi_fps = None
+                self._avoid_pending_win_switch = False
                 self._last_grace_ids = set()
                 self._hover_avoid_pet = None
                 self._hover_avoid_ticks = 0
@@ -132,10 +138,17 @@ class SocialAvoidMixin:
             if dtmr is not None and dtmr.isActive():
                 dtmr.stop()
 
+    def _pet_avoid_state(self, pet) -> dict:
+        st = getattr(pet, "_avoid_calm_state", None)
+        if not isinstance(st, dict):
+            st = {"settle_until": 0.0, "quiet_until": 0.0, "recent_moves": [], "deferred": False}
+            pet._avoid_calm_state = st
+        return st
+
     def _check_screen_dirty_tick(self, vis: list):
-        """750ms 轻量帧差分巡检：画面静止 0 动作；画面滚动/切标签/弹窗变化时仅调整受影响宠物。"""
+        """750ms 局部 ROI 帧差分巡检：仅盯每只宠物周边 24px 环带；镇定期满自动复查半透明过渡宠。"""
         from PySide6.QtWidgets import QApplication
-        from petcore.screen_avoid import fingerprint_diff, screen_fingerprint
+        from petcore.screen_avoid import pet_roi_fingerprints, roi_fingerprints_changed
         dtmr = getattr(self, "_avoid_debounce_timer", None)
         if dtmr is not None and dtmr.isActive():
             return
@@ -144,21 +157,34 @@ class SocialAvoidMixin:
         scr = vis[0].screen() or QApplication.primaryScreen()
         if scr is None or self._is_fullscreen_media_active(scr):
             return
+        now = time.monotonic()
         cur_grace = {p.pet_id for p in vis if hasattr(p, "can_auto_avoid") and not p.can_auto_avoid()}
         prev_grace = getattr(self, "_last_grace_ids", set())
         self._last_grace_ids = cur_grace
         grace_released = bool(prev_grace - cur_grace)
 
+        # 刚挪完镇定期内被盖住而先原地半透明过渡的宠物：镇定期一到自动复查是否需要补挪
+        deferred_ready = False
+        for p in vis:
+            st = self._pet_avoid_state(p)
+            if st.get("deferred") and now >= max(float(st.get("settle_until", 0.0)), float(st.get("quiet_until", 0.0))):
+                deferred_ready = True
+                break
+
         img = self._grab_screen_pil(scr)
         if img is None:
             return
         geo = scr.availableGeometry()
-        pet_rects = [(p.x(), p.y(), p.width(), p.height()) for p in vis]
-        fp = screen_fingerprint(img, (geo.left(), geo.top(), geo.width(), geo.height()), pet_rects)
-        diff = fingerprint_diff(fp, getattr(self, "_last_avoid_fp", None))
-        if diff >= 0.35 or grace_released:
-            self._last_avoid_fp = fp
-            self._schedule_avoid_settle(300)
+        specs = [{
+            "id": p.pet_id, "w": p.width(), "h": p.height(),
+            "bubble_h": int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0,
+            "x": p.x(), "y": p.y(),
+        } for p in vis]
+        cur_fps = pet_roi_fingerprints(img, (geo.left(), geo.top(), geo.width(), geo.height()), specs)
+        changed = roi_fingerprints_changed(getattr(self, "_last_avoid_roi_fps", None), cur_fps)
+        if changed or grace_released or deferred_ready:
+            self._last_avoid_roi_fps = cur_fps
+            self._schedule_avoid_settle(300, window_switch=False)
 
     def _on_avoid_watch_tick(self):
         """实时监控主心跳：① UIPI 兜底切窗检测；② 满屏密集区鼠标悬停礼让；③ 64x36 掩膜帧差分监控。"""
@@ -196,7 +222,7 @@ class SocialAvoidMixin:
                     if hwnd != prev_hwnd or rect_moved:
                         self._last_avoid_hwnd = hwnd
                         self._last_avoid_wrect = wrect
-                        self._schedule_avoid_settle(260)
+                        self._schedule_avoid_settle(260, window_switch=True)
             # 仅当宠物不得已停在密集内容上 (_avoid_on_dense=True) 时，鼠标悬停 1.5s 自动让位；纯空白区不躲鼠标方便点击互动
             pt = QCursor.pos()
             hit = None
@@ -320,10 +346,37 @@ class SocialAvoidMixin:
         return (wl <= full.left() + 2 and wt <= full.top() + 2
                 and wr >= full.right() - 2 and wb >= full.bottom() - 2)
 
+    def _apply_avoid_plan(self, movable: list, plan: dict, now: float, *, force: bool, on_window_change: bool) -> int:
+        from petcore.screen_avoid import decide_pet_avoid_action
+        moved = 0
+        for p in movable:
+            info = plan.get(p.pet_id)
+            if not info:
+                continue
+            tx, ty = info["xy"]
+            st = self._pet_avoid_state(p)
+            action, rest_op, _deferred = decide_pet_avoid_action(
+                info, st, now, force=force, window_switch=on_window_change,
+            )
+            p._avoid_on_dense = (rest_op < 0.99)
+            if action == "move":
+                if hasattr(p, "glide_to"):
+                    p.glide_to(tx, ty, rest_opacity=rest_op)
+                else:
+                    p.set_position(tx, ty)
+                if hasattr(p, "perch_enabled") and p.perch_enabled():
+                    wrect = getattr(p, "_last_ext_wrect", None)
+                    p._perch_manual_hold_rect = wrect or ()
+                    p._perch_target = None
+                moved += 1
+            elif hasattr(p, "set_avoid_rest_opacity"):
+                p.set_avoid_rest_opacity(rest_op)
+        return moved
+
     def avoid_screen_content(self, *, force: bool = False, on_window_change: bool = False) -> bool:
-        """增量式看屏避让（0 token）：已在开放空白区的宠物保持现状 0 移动；仅受遮挡宠物平滑退让或礼貌半透明。"""
+        """增量式看屏避让（0 token）：局部 ROI 触发 + 单宠镇定冷却 + 镇定期内被盖先原地半透明过渡。"""
         from PySide6.QtWidgets import QApplication
-        from petcore.screen_avoid import plan_screen_avoid, screen_fingerprint
+        from petcore.screen_avoid import pet_roi_fingerprints, plan_screen_avoid
         if getattr(self, "_look_request", None) is not None or getattr(self, "_region_selector", None) is not None:
             return False
         now = time.monotonic()
@@ -347,9 +400,12 @@ class SocialAvoidMixin:
             return False
         geo = scr.availableGeometry()
         srect = (geo.left(), geo.top(), geo.width(), geo.height())
-        self._last_avoid_fp = screen_fingerprint(
-            img, srect, [(p.x(), p.y(), p.width(), p.height()) for p in vis],
-        )
+        all_specs = [{
+            "id": p.pet_id, "w": p.width(), "h": p.height(),
+            "bubble_h": int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0,
+            "x": p.x(), "y": p.y(),
+        } for p in vis]
+        self._last_avoid_roi_fps = pet_roi_fingerprints(img, srect, all_specs)
         movable = [p for p in vis if force or (hasattr(p, "can_auto_avoid") and p.can_auto_avoid())]
         if not movable:
             return False
@@ -358,38 +414,15 @@ class SocialAvoidMixin:
             if p not in movable:
                 pbh = int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0
                 fixed.append((p.x(), p.y() + pbh, p.width(), max(60, p.height() - pbh)))
-        pet_specs = [{
-            "id": p.pet_id, "w": p.width(), "h": p.height(),
-            "bubble_h": int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0,
-            "x": p.x(), "y": p.y(),
-        } for p in movable]
+        mov_ids = {p.pet_id for p in movable}
+        pet_specs = [sp for sp in all_specs if sp["id"] in mov_ids]
         mask_self = not self.is_enabled("capture_hide") if hasattr(self, "is_enabled") else True
         fg_rect = self._active_external_fg_rect(scr)
         plan = plan_screen_avoid(
             img, srect, pet_specs,
             force_move=force, mask_self=mask_self, fixed_rects=fixed, fg_rect=fg_rect,
         )
-        moved = 0
-        for p in movable:
-            info = plan.get(p.pet_id)
-            if not info:
-                continue
-            tx, ty = info["xy"]
-            dense = bool(info["dense"])
-            rest_op = 0.38 if dense else 1.0
-            p._avoid_on_dense = dense
-            if info["moved"]:
-                if hasattr(p, "glide_to"):
-                    p.glide_to(tx, ty, rest_opacity=rest_op)
-                else:
-                    p.set_position(tx, ty)
-                if hasattr(p, "perch_enabled") and p.perch_enabled():
-                    wrect = getattr(p, "_last_ext_wrect", None)
-                    p._perch_manual_hold_rect = wrect or ()
-                    p._perch_target = None
-                moved += 1
-            elif hasattr(p, "set_avoid_rest_opacity"):
-                p.set_avoid_rest_opacity(rest_op)
+        moved = self._apply_avoid_plan(movable, plan, now, force=force, on_window_change=on_window_change)
         if force and moved > 0 and self.main_pet is not None:
             self.main_pet.say("看了一眼屏幕，大家先挪到空白处不挡你啦～")
         return moved > 0

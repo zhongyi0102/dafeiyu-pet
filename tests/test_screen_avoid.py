@@ -246,3 +246,57 @@ def test_incremental_monitor_keeps_healthy_pet_still_and_masks_own_animation():
         force_move=False, mask_self=False,
     )
     assert r2["pd"]["moved"] is False and r2["pd"]["dense"] is True
+
+
+def test_local_roi_and_settle_cooldown_semi_transparent_transition():
+    """方案 A 防乱动验证：
+    1) 屏幕别处大幅变动 / 宠物自身动画均不触发局部 ROI 刷新，仅宠物外围 24px 出现新内容才触发；
+    2) 刚挪完 7s 镇定期内再被精准盖住：先原地 0.38 半透明过渡 (deferred=True)，等镇定期满再补挪；
+    3) 25s 内同窗连挪 2 次后进入 18s 静默半透明保护，切换外部软件则立刻解除冷却。
+    """
+    from petcore.screen_avoid import (
+        decide_pet_avoid_action,
+        pet_roi_fingerprints,
+        roi_fingerprints_changed,
+    )
+
+    srect = (0, 0, 1200, 720)
+    specs = [{"id": "p1", "w": 130, "h": 190, "bubble_h": 40, "x": 60, "y": 180}]
+    base = Image.new("RGB", (1200, 720), (255, 255, 255))
+    fp0 = pet_roi_fingerprints(base, srect, specs)
+
+    # 1a) 屏幕别处剧烈变化（远离宠物）+ 宠物自身身体内部动画：均不应触发局部 ROI 刷新
+    far_and_self = base.copy()
+    dr = ImageDraw.Draw(far_and_self)
+    dr.rectangle((500, 100, 1100, 620), fill=(30, 35, 45))
+    dr.rectangle((80, 240, 170, 350), fill=(20, 120, 240))
+    fp_far = pet_roi_fingerprints(far_and_self, srect, specs)
+    assert roi_fingerprints_changed(fp0, fp_far) is False
+
+    # 1b) 宠物外围 24px 环带出现新文字/弹窗：立刻检出
+    near = base.copy()
+    ImageDraw.Draw(near).rectangle((192, 240, 212, 340), fill=(35, 40, 50))
+    fp_near = pet_roi_fingerprints(near, srect, specs)
+    assert roi_fingerprints_changed(fp0, fp_near) is True
+
+    # 2) 镇定状态机：挪一次 -> 3s 后再被精准盖住先原地半透明过渡 -> 镇定期满再挪
+    st: dict = {}
+    hit_info = {"moved": True, "dense": False, "cur_dirty": True}
+    a1, op1, def1 = decide_pet_avoid_action(hit_info, st, now=100.0)
+    assert (a1, op1, def1) == ("move", 1.0, False)
+
+    # 刚挪完 2.5s 内再次被新内容精准盖住 -> 先原地 0.38 半透明过渡并标记 deferred=True
+    a2, op2, def2 = decide_pet_avoid_action(hit_info, st, now=102.5)
+    assert (a2, op2, def2) == ("stay", 0.38, True)
+
+    # 镇定期满 (107.5s) 后依然被盖住 -> 干净利落补挪一次
+    a3, op3, def3 = decide_pet_avoid_action(hit_info, st, now=107.5)
+    assert (a3, op3, def3) == ("move", 1.0, False)
+
+    # 3) 25s 内已连挪 2 次，镇定期满 (115.0s) 第 3 次又被挡 -> 转原地 0.38 半透明不再满屏乱跑
+    a4, op4, def4 = decide_pet_avoid_action(hit_info, st, now=115.0)
+    assert (a4, op4, def4) == ("stay", 0.38, True)
+
+    # 切换外部软件 -> 立刻清空同窗镇定限制，允许第一时间让位
+    a5, op5, def5 = decide_pet_avoid_action(hit_info, st, now=116.0, window_switch=True)
+    assert (a5, op5, def5) == ("move", 1.0, False)

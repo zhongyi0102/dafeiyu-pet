@@ -17,6 +17,10 @@ _TOP_BAR_PX = 52
 _BOT_BAR_PX = 28
 _STAY_INK_THRESH = 0.020
 _POLITE_OPACITY_INK = 0.045
+_MIN_MOVE_PX = 56
+_SETTLE_COOLDOWN_SEC = 7.0
+_REPEAT_WINDOW_SEC = 25.0
+_QUIET_COOLDOWN_SEC = 18.0
 
 
 def _pet_body_dims(p: dict) -> tuple[int, int, int]:
@@ -24,6 +28,107 @@ def _pet_body_dims(p: dict) -> tuple[int, int, int]:
     bh = max(0, int(p.get("bubble_h", 0)))
     by_off = min(bh, max(0, ph - 40))
     return pw, ph, by_off
+
+
+def pet_roi_fingerprints(
+    screen_img: Image.Image,
+    screen_rect: tuple[int, int, int, int],
+    pet_specs: list[dict],
+    pad_px: int = 24,
+) -> dict[str, bytes]:
+    """仅对每只宠物外围 pad_px 局部环带提取 24x24 灰度指纹（屏蔽宠物自身矩形），屏幕别处变动 0 触发。"""
+    sl, st, sw, sh = screen_rect
+    iw, ih = screen_img.size
+    if sw <= 0 or sh <= 0 or iw <= 0 or ih <= 0:
+        return {}
+    rx, ry = iw / float(sw), ih / float(sh)
+    fps: dict[str, bytes] = {}
+    for p in pet_specs:
+        pid = str(p["id"])
+        px, py = int(p.get("x", sl)), int(p.get("y", st))
+        pw, ph, by_off = _pet_body_dims(p)
+        bx, by, bw, bh = px, py + by_off, pw, max(40, ph - by_off)
+        lx0, ly0 = max(sl, bx - pad_px), max(st, by - pad_px)
+        lx1, ly1 = min(sl + sw, bx + bw + pad_px), min(st + sh, by + bh + pad_px)
+        if lx1 <= lx0 + 4 or ly1 <= ly0 + 4:
+            continue
+        ix0 = max(0, min(iw - 1, int(round((lx0 - sl) * rx))))
+        iy0 = max(0, min(ih - 1, int(round((ly0 - st) * ry))))
+        ix1 = max(ix0 + 1, min(iw, int(round((lx1 - sl) * rx))))
+        iy1 = max(iy0 + 1, min(ih, int(round((ly1 - st) * ry))))
+        crop = screen_img.crop((ix0, iy0, ix1, iy1)).convert("L").resize((24, 24), Image.Resampling.BILINEAR)
+        # 涂灰宠物自身身体占位，防止自身动画/表情误触
+        cw, ch = float(lx1 - lx0), float(ly1 - ly0)
+        mx0 = max(0, min(23, int((bx - lx0) / cw * 24) - 1))
+        my0 = max(0, min(23, int((by - ly0) / ch * 24) - 1))
+        mx1 = max(mx0, min(23, int((bx + bw - lx0) / cw * 24) + 1))
+        my1 = max(my0, min(23, int((by + bh - ly0) / ch * 24) + 1))
+        ImageDraw.Draw(crop).rectangle((mx0, my0, mx1, my1), fill=128)
+        fps[pid] = crop.tobytes()
+    return fps
+
+
+def roi_fingerprints_changed(prev_fps: dict[str, bytes] | None, cur_fps: dict[str, bytes], thresh: float = 1.2) -> bool:
+    """判断是否有任意一只宠物的周边局部 ROI 发生了视觉变化。"""
+    if not prev_fps or not cur_fps:
+        return bool(cur_fps)
+    for pid, fp in cur_fps.items():
+        old = prev_fps.get(pid)
+        if old is None or fingerprint_diff(fp, old) >= thresh:
+            return True
+    return False
+
+
+def decide_pet_avoid_action(
+    info: dict,
+    state: dict,
+    now: float,
+    *,
+    force: bool = False,
+    window_switch: bool = False,
+) -> tuple[str, float, bool]:
+    """镇定防抖状态机：返回 (action, opacity, deferred)，action ∈ {'move', 'stay'}。
+
+    规则：
+    1. 强制触发或切换外部软件：重置镇定期，允许立刻挪位一次；
+    2. 刚挪完 7s 镇定期内，若再被新内容精准盖住 (cur_dirty=True)：先原地 0.38 半透明过渡并标记 deferred=True，
+       等镇定期结束后再决定是否补挪；
+    3. 25s 内同窗连续挪动 ≥ 2 次后仍被挡：进入 18s 静默半透明保护，不再满屏乱跑。
+    """
+    if force or window_switch:
+        state["settle_until"] = 0.0
+        state["quiet_until"] = 0.0
+        state["recent_moves"] = []
+        state["deferred"] = False
+
+    dense = bool(info.get("dense", False))
+    cur_dirty = bool(info.get("cur_dirty", dense))
+    want_move = bool(info.get("moved", False))
+    in_settle = now < float(state.get("settle_until", 0.0))
+    in_quiet = now < float(state.get("quiet_until", 0.0))
+
+    if not force and not window_switch and (in_settle or in_quiet):
+        if cur_dirty:
+            state["deferred"] = True
+            return "stay", 0.38, True
+        state["deferred"] = False
+        return "stay", 1.0, False
+
+    if want_move:
+        recent = [t for t in (state.get("recent_moves") or []) if (now - float(t)) <= _REPEAT_WINDOW_SEC]
+        if not force and not window_switch and len(recent) >= 2:
+            state["recent_moves"] = recent
+            state["quiet_until"] = now + _QUIET_COOLDOWN_SEC
+            state["deferred"] = cur_dirty
+            return "stay", (0.38 if cur_dirty else 1.0), cur_dirty
+        recent.append(now)
+        state["recent_moves"] = recent
+        state["settle_until"] = now + _SETTLE_COOLDOWN_SEC
+        state["deferred"] = False
+        return "move", (0.38 if dense else 1.0), False
+
+    state["deferred"] = False
+    return "stay", (0.38 if (dense or cur_dirty) else 1.0), False
 
 
 def screen_fingerprint(
@@ -355,14 +460,20 @@ def _finalize_relocated(need_move, all_slots, all_pets, screen_rect, fixed_rects
                 opw, oph, oby = _pet_body_dims(op)
                 other_taken.append((oxy[0], oxy[1] + oby, opw, max(40, oph - oby)))
         if (not force_move and geom_ok and new_ink > _STAY_INK_THRESH
-                and (c_cost - new_cost) < 5.5
+                and (c_cost - new_cost) < 8.5
                 and not _overlaps_any(cx, cy + by, pw, body_h, other_taken, pad=10)):
+            tx, ty, new_ink = cx, cy, c_ink
+        dist_xy = max(abs(tx - cx), abs(ty - cy))
+        moved = (dist_xy > (16 if force_move else _MIN_MOVE_PX))
+        if not moved:
             tx, ty, new_ink = cx, cy, c_ink
         plan[pid] = {
             "xy": (tx, ty),
             "ink": float(new_ink),
+            "cur_ink": float(c_ink),
+            "cur_dirty": bool(c_ink > _POLITE_OPACITY_INK),
             "dense": bool(new_ink > _POLITE_OPACITY_INK),
-            "moved": (abs(tx - cx) > 16 or abs(ty - cy) > 16),
+            "moved": moved,
         }
 
 
@@ -415,7 +526,10 @@ def plan_screen_avoid(
         cur_meta[pid] = (c_ink, _candidate_cost(c_ink, sv, enc4, cm, nx, ny, fg_hit), geom_ok)
         if not force_move and geom_ok and sv <= 0.065 and enc4 <= 0.055 and c_ink <= _STAY_INK_THRESH:
             taken.append((cx, cy + by, pw, body_h))
-            plan[pid] = {"xy": (cx, cy), "ink": c_ink, "dense": False, "moved": False}
+            plan[pid] = {
+                "xy": (cx, cy), "ink": c_ink, "cur_ink": c_ink,
+                "cur_dirty": False, "dense": False, "moved": False,
+            }
         else:
             need_move.append(p)
 
