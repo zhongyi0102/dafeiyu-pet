@@ -227,6 +227,40 @@ def show_empty():
     w.after(1500, w.destroy)
     w.mainloop()
 
+def _recognize_pil(img):
+    """调用多策略补边/放大/反色/单行兜底识别，返回 (ordered_items, merged_text)。"""
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if root_dir not in sys.path:
+        sys.path.insert(0, root_dir)
+    from petcore.ocr_layout import recognize_with_fallback, sort_and_merge_ocr_items
+    engine = get_engine()
+    items = recognize_with_fallback(engine, img)
+    return sort_and_merge_ocr_items(items)
+
+
+def _handle_recognize_cmd(image_path, request_id=None):
+    """托管模式纯后端识别命令：读图 -> 多策略识别 -> 回传带坐标的 ocr_data。"""
+    from PIL import Image
+    t0 = time.monotonic()
+    stage = "capture"
+    try:
+        if not image_path or not os.path.isfile(image_path):
+            raise FileNotFoundError("capture image missing")
+        img = Image.open(image_path).convert("RGB")
+        stage = "engine"
+        emit("pipeline", phase="engine")
+        get_engine()
+        stage = "recognizing"
+        emit("pipeline", phase="recognizing")
+        items, text = _recognize_pil(img)
+        elapsed_ms = int(round((time.monotonic() - t0) * 1000))
+        emit("ocr_data", request_id=request_id, items=items, text=text, elapsed_ms=elapsed_ms)
+        log(f"托管识别 {len(items)} 块 ({elapsed_ms}ms)")
+    except Exception:
+        emit("error", code=stage, request_id=request_id)
+        log("托管取字失败（%s）:\n%s" % (stage, traceback.format_exc()))
+
+
 def run_pipeline():
     if TEST_MODE:
         return
@@ -252,15 +286,15 @@ def run_pipeline():
         img.save(tmp)
         stage = "engine"
         emit("pipeline", phase="engine")
-        engine = get_engine()
+        get_engine()
         stage = "recognizing"
         emit("pipeline", phase="recognizing")
-        result, _ = engine(tmp)
+        items, text = _recognize_pil(img)
     except Exception:
         emit("error", code=stage)
         log("取字失败（%s）:\n%s" % (stage, traceback.format_exc()))
         return
-    if not result:
+    if not items:
         log("未识别到文字")
         emit("pipeline", phase="empty")
         if cfg["auto_copy"]:
@@ -273,9 +307,8 @@ def run_pipeline():
         emit("pipeline", phase="empty_closed")
         return
 
-    lines = [r[1] for r in result]
-    scores = [r[2] for r in result]
-    text = "\n".join(lines)
+    lines = [it["text"] for it in items]
+    scores = [float(it.get("score", 0.0)) for it in items]
 
     copy_failed = False
     if cfg["auto_copy"]:
@@ -297,6 +330,11 @@ def run_pipeline():
 
 def on_hotkey(from_command=False):
     if TEST_MODE:
+        return
+    if _managed and not from_command:
+        if _current_hotkey == "f2" and keyboard.is_pressed("ctrl"):
+            return
+        emit("trigger_capture")
         return
     if not _pipeline_lock.acquire(blocking=False):
         emit("pipeline", phase="busy")
@@ -378,6 +416,12 @@ def read_commands():
                 replace_hotkey(msg.get("value"), msg.get("request_id"))
             elif msg.get("action") == "capture":
                 threading.Thread(target=on_hotkey, kwargs={"from_command": True}, daemon=True).start()
+            elif msg.get("action") == "recognize":
+                threading.Thread(
+                    target=_handle_recognize_cmd,
+                    args=(msg.get("image_path"), msg.get("request_id")),
+                    daemon=True,
+                ).start()
         except Exception:
             emit("error", error="取字控制命令无效")
     # 管理进程结束/管道关闭时同步退出，避免 Windows venv 转发子进程残留。

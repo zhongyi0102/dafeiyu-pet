@@ -66,6 +66,14 @@ class OcrService(QObject):
         self._restart_timer = QTimer(self)
         self._restart_timer.setSingleShot(True)
         self._restart_timer.timeout.connect(self._do_auto_restart)
+        # QQ 风格原图划词浮层运行态
+        self._selector = None
+        self._overlay = None
+        self._empty_toast = None
+        self._capture_seq = 0
+        self._pending_crop = None
+        self._pending_anchor = None
+        self._pending_screen_geo = None
 
     def _migrate_legacy_dir(self):
         """把旧版 APP_DIR\\ocr_data 里的文件搬到 data\\ocr\\。
@@ -165,12 +173,137 @@ class OcrService(QObject):
     def _capture(self):
         if self.busy:
             return False
-        if not self._send({"action": "capture"}):
-            self._set_phase("error", "取字命令未送达；请再次取字重试。", retryable=True)
+        return self._begin_qt_capture()
+
+    def _begin_qt_capture(self):
+        """启动高 DPI 冻结屏 PySide6 框选，选完交由 .ocr-venv 后端识别后弹出 QQ 风格原图取字浮层。"""
+        if self.test_mode or (self.busy and self.phase != "result"):
             return False
-        self._set_phase("pending", "正在打开框选；Esc 可取消。")
-        self._capture_timer.start(5000)
-        return True
+        if not self.ready or self.process is None or self.process.poll() is not None:
+            self._set_phase("error", "取字服务未就绪；请稍后重试。", retryable=True)
+            return False
+        try:
+            from PySide6.QtCore import Qt
+            from PySide6.QtGui import QCursor
+            from PySide6.QtWidgets import QApplication
+            from petcore.ocr_overlay import OcrRegionSelector
+            if self._overlay is not None:
+                try:
+                    self._overlay.close()
+                except Exception:
+                    pass
+                self._overlay = None
+            cursor = QCursor.pos()
+            scr = QApplication.screenAt(cursor) or QApplication.primaryScreen()
+            if scr is None:
+                return False
+            raw_pix = scr.grabWindow(0)
+            if raw_pix.isNull():
+                return False
+            geo = scr.geometry()
+            disp_pix = raw_pix.scaled(
+                geo.size(),
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            ) if raw_pix.size() != geo.size() else raw_pix
+            self._raw_screen_pix = raw_pix
+            self._raw_screen_geo = geo
+            sel = OcrRegionSelector(disp_pix, geo)
+            sel.selected.connect(self._on_qt_region_selected)
+            sel.cancelled.connect(self._on_qt_region_cancelled)
+            self._selector = sel
+            self._set_phase("selecting", "正在框选；拖动选择要提取文字的区域，Esc / 右键取消。")
+            sel.show()
+            sel.activateWindow()
+            sel.raise_()
+            return True
+        except Exception:
+            self._set_phase("error", "框选界面打开失败；可重新框选取字。", retryable=True)
+            return False
+
+    def _on_qt_region_cancelled(self):
+        self._selector = None
+        self._raw_screen_pix = None
+        self._set_phase("cancelled", "已取消取字；可再次框选。")
+
+    def _on_qt_region_selected(self, rect):
+        self._selector = None
+        raw_pix = getattr(self, "_raw_screen_pix", None)
+        geo = getattr(self, "_raw_screen_geo", None)
+        self._raw_screen_pix = None
+        if raw_pix is None or geo is None or raw_pix.isNull():
+            self._set_phase("error", "截图失败；可重新框选取字。", retryable=True)
+            return
+        sx = raw_pix.width() / float(max(1, geo.width()))
+        sy = raw_pix.height() / float(max(1, geo.height()))
+        from PySide6.QtCore import QRect
+        phys = QRect(
+            max(0, int(round(rect.left() * sx))),
+            max(0, int(round(rect.top() * sy))),
+            max(1, int(round(rect.width() * sx))),
+            max(1, int(round(rect.height() * sy))),
+        ).intersected(raw_pix.rect())
+        crop = raw_pix.copy(phys)
+        if crop.isNull():
+            self._set_phase("error", "选区裁剪失败；可重新框选取字。", retryable=True)
+            return
+        os.makedirs(self.data_dir, exist_ok=True)
+        tmp_path = os.path.join(self.data_dir, "_tmp_capture.png")
+        crop.save(tmp_path, "PNG")
+        self._capture_seq += 1
+        self._pending_crop = crop
+        self._pending_anchor = QRect(geo.left() + rect.left(), geo.top() + rect.top(), rect.width(), rect.height())
+        self._pending_screen_geo = geo
+        self._set_phase("recognizing", "正在识别选区文字…")
+        if not self._send({"action": "recognize", "image_path": tmp_path, "request_id": self._capture_seq}):
+            self._set_phase("error", "取字命令未送达；请再次取字重试。", retryable=True)
+            return
+        self._capture_timer.start(15000)
+
+    def _save_auto_copy(self, enabled: bool):
+        try:
+            self.prepare_config()
+            cfg = self.config()
+            json_store.save(self.config_path, {"auto_copy": bool(enabled), "hotkey": cfg["hotkey"]})
+        except Exception:
+            pass
+
+    def _show_ocr_overlay(self, items: list, text: str):
+        from PySide6.QtWidgets import QApplication
+        from petcore.ocr_overlay import OcrResultOverlay, show_ocr_empty_toast
+        crop = self._pending_crop
+        anchor = self._pending_anchor
+        sgeo = self._pending_screen_geo
+        self._pending_crop = None
+        if not items or crop is None or crop.isNull():
+            self._set_phase("empty", "未识别到文字；可换个区域再次取字。")
+            if self.config().get("auto_copy", True):
+                QApplication.clipboard().setText("")
+            self._empty_toast = show_ocr_empty_toast(anchor, sgeo)
+            QTimer.singleShot(1650, lambda: (
+                self._set_phase("empty_closed", "未识别到文字；可换个区域再次取字。")
+                if self.phase == "empty" else None
+            ))
+            return
+        cfg = self.config()
+        ov = OcrResultOverlay(
+            crop, items, text,
+            auto_copy=bool(cfg.get("auto_copy", True)),
+            anchor_rect=anchor, screen_geo=sgeo,
+        )
+        ov.auto_copy_toggled.connect(self._save_auto_copy)
+        ov.closed_signal.connect(self._on_overlay_closed)
+        ov.recapture_requested.connect(lambda: QTimer.singleShot(80, self._begin_qt_capture))
+        self._overlay = ov
+        self._set_phase("result", "识别完成；可在原图上划选或一键复制。")
+        ov.show()
+        ov.activateWindow()
+        ov.raise_()
+
+    def _on_overlay_closed(self):
+        self._overlay = None
+        if self.phase == "result":
+            self._set_phase("closed", "取字窗口已关闭；可再次框选。")
 
     def _capture_timeout(self):
         if self.phase == "pending":
@@ -361,6 +494,13 @@ class OcrService(QObject):
             if not self.busy:
                 self._set_phase("idle" if ok else "error", text)
             self.hotkey_result.emit(ok, key, text)
+        elif msg.get("event") == "trigger_capture":
+            self._begin_qt_capture()
+        elif msg.get("event") == "ocr_data":
+            if msg.get("request_id") != self._capture_seq:
+                return
+            self._capture_timer.stop()
+            self._show_ocr_overlay(msg.get("items") or [], msg.get("text") or "")
         elif msg.get("event") == "pipeline":
             phase = msg.get("phase")
             texts = {
@@ -475,6 +615,14 @@ class OcrService(QObject):
         self._startup_timer.stop()
         self._capture_timer.stop()
         self._pending_hotkey = None
+        for attr in ("_selector", "_overlay", "_empty_toast"):
+            w = getattr(self, attr, None)
+            if w is not None:
+                try:
+                    w.close()
+                except Exception:
+                    pass
+                setattr(self, attr, None)
         self.phase = "idle"
         self.busy = False
         self.retryable = False

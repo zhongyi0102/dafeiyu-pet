@@ -6,7 +6,7 @@ class OcrIslandSettingsPage:
 
     def _build_local_ocr_page(self, lay):
         R = self._settings_runtime
-        self._title(lay, "本地取字", "原 F2 截图取字工具，与看看屏幕独立；保留 Tkinter 框选与结果窗口。")
+        self._title(lay, "本地取字", "QQ 风格原图划词取字，支持小图/暗底自动增强，与看看屏幕独立。")
         service = self.app._ocr_service
         c_main = self._card(lay, "基础开关")
         row_w = R['SettingToggleRow'](
