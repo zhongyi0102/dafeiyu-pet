@@ -35,7 +35,7 @@ if BASE not in sys.path:
 SKIP_DIRS = {
     ".venv", ".ocr-venv", "__pycache__", "backup", "build", "dist",
     ".git", "voice-server", "ocr_data", "chat_images", "sprites", "data",
-    "tools/asset-tools", "tools/voice-debug",
+    "tools/asset-tools",
 }
 
 # 纯开发脚本（不进产品运行路径）：预算检查对它们没意义，

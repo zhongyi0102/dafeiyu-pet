@@ -123,7 +123,6 @@ ALLOW_BARE = {
     "tools/make_frames.py",
     "tools/rvc_cover.py",
     "tools/asset-tools/",
-    "tools/voice-debug/",
     # 测试
     "tests/",
 }

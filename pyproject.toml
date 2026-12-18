@@ -32,7 +32,6 @@ exclude = [
     "chat_images",
     "ocr_data",
     "tools/asset-tools",     # 一次性素材生产脚本
-    "tools/voice-debug",     # 一次性音色调试脚本
 ]
 
 [tool.ruff.lint]

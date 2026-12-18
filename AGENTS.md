@@ -183,3 +183,12 @@ os.environ["DFY_TEST_MODE"] = "1"          # 不弹窗
 | **合计** | **195/195** |
 
 `tests/scripts/test_lookscreen_e2e.py`（5 项，已标记 `e2e` / `live_api`）依赖外部视觉 API，网络波动会偶发 4/5，默认不计入基线。
+
+---
+
+## 七、文档目录索引
+
+- 总索引：`docs/README.md`
+- 使用与部署指南：`docs/guides/`
+- 现行架构与工程规范：`docs/architecture/`（`ARCHITECTURE.md`、`TESTING.md`、`LINTING.md`、`SILENT_EXCEPTIONS.md` 等）
+- 历史调研与旧拆分记录：`docs/archive/`（仅溯源，不作派活依据）
