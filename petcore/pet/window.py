@@ -93,11 +93,12 @@ from petcore.pet.action_scheduler import ActionScheduler
 from petcore.pet.action_playback import ActionPlayback
 
 from petcore.pet.interactions import PetInteractionMixin
-from petcore.pet.render_mixin import PetRenderMixin
+from petcore.pet.frame_turn import PetFrameTurnController
+from petcore.pet.renderer import PetRenderer
 from petcore.todo.remind_bubble import PetRemindBubbleMixin
 
 
-class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
+class PetWindow(PetRemindBubbleMixin, ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
     """单只宠物：精灵、位置、移动与动画、绘制、鼠标交互、气泡。
 
     全局唯一的东西（托盘/菜单/聊天/记忆/提醒/节日/截屏/监控/游戏/用量/配置）
@@ -120,6 +121,8 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         self.setWindowTitle("大肥鱼桌宠" if self.pet_id == "main"
                             else "大肥鱼桌宠-%s" % self.pet_id)
 
+        self._renderer = PetRenderer(self)
+        self._frame_turn = PetFrameTurnController(self)
         self._load_sprites()
         self._init_anim_state()
         self._init_physics_state()
@@ -875,3 +878,27 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         super().showEvent(e)
         self.app.apply_capture_exclude(self)
         self.set_animation_visible(True)
+
+    # ---------- 渲染与帧/转向组合委托 ----------
+    def paintEvent(self, e): return self._renderer.paint_event(e)
+    def _bubble_scale(self): return self._renderer.bubble_scale()
+    def _bubble_area_h(self): return self._renderer.bubble_area_h()
+    def apply_bubble_scale(self): return self._renderer.apply_bubble_scale()
+    def _sprite_key(self): return self._renderer.sprite_key()
+    def _begin_action_transition(self): return self._renderer.begin_action_transition()
+    def _clear_action_transition(self): return self._renderer.clear_action_transition()
+    def _step_action_transition(self, dt): return self._renderer.step_action_transition(dt)
+
+    def _frame_anim_on(self): return self._frame_turn.frame_anim_on()
+    def _frame_list(self, action): return self._frame_turn.frame_list(action)
+    def _start_frame_anim(self, action, start_index=0, transition=True): return self._frame_turn.start_frame_anim(action, start_index=start_index, transition=transition)
+    def _stop_frame_anim(self, transition=True): return self._frame_turn.stop_frame_anim(transition=transition)
+    def _step_frame_anim(self, dt): return self._frame_turn.step_frame_anim(dt)
+    def _frame_anim_active(self): return self._frame_turn.frame_anim_active()
+    def _action_strength(self): return self._frame_turn.action_strength()
+    def _start_turn(self, target_dir, target_facing=None, line_chance=None): return self._frame_turn.start_turn(target_dir, target_facing=target_facing, line_chance=line_chance)
+    def _step_turn(self, dt): return self._frame_turn.step_turn(dt)
+    def _turn_interrupt(self, transition=True): return self._frame_turn.turn_interrupt(transition=transition)
+    def _turn_frame_active(self): return self._frame_turn.turn_frame_active()
+    _facing_of_dir = staticmethod(PetFrameTurnController.facing_of_dir)
+    def _set_dir(self, d, facing=None, animate=True): return self._frame_turn.set_dir(d, facing=facing, animate=animate)

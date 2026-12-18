@@ -6,10 +6,27 @@ from petcore.app import capture_guard, menus
 """
 
 
-from petcore.app.social_mixin import SocialAvoidMixin
+from petcore.app.avoid_monitor import ScreenAvoidMonitor
+from petcore.app.social_coordinator import SocialCoordinator
 
 
-class ControlsDomain(SocialAvoidMixin):
+class ControlsDomain:
+
+    @property
+    def _avoid_monitor(self) -> ScreenAvoidMonitor:
+        mon = self.__dict__.get("_avoid_monitor_inst")
+        if mon is None:
+            mon = ScreenAvoidMonitor(self)
+            self.__dict__["_avoid_monitor_inst"] = mon
+        return mon
+
+    @property
+    def _social_coordinator(self) -> SocialCoordinator:
+        coord = self.__dict__.get("_social_coordinator_inst")
+        if coord is None:
+            coord = SocialCoordinator(self)
+            self.__dict__["_social_coordinator_inst"] = coord
+        return coord
 
     def open_local_ocr(self):
         started = self._ocr_service.start(capture=True)
@@ -960,3 +977,34 @@ class ControlsDomain(SocialAvoidMixin):
         # 确认，配置/聊天亦已显式保存，不能再次走可否决的关闭流程。
         self._app_runtime['log']("[退出] 保存与服务清理完成，结束事件循环。")
         self._app_runtime['QApplication'].exit(0)
+
+    # ---------- 看屏避让与多宠社交组合委托 ----------
+    _DELEGATE_MAP = {
+        "screen_avoid_enabled": ("_avoid_monitor", "enabled"),
+        "set_screen_avoid_enabled": ("_avoid_monitor", "set_enabled"),
+        "_sync_avoid_watcher": ("_avoid_monitor", "sync_watcher"),
+        "shutdown_screen_avoid": ("_avoid_monitor", "shutdown"),
+        "avoid_single_pet": ("_avoid_monitor", "avoid_single_pet"),
+        "avoid_screen_content": ("_avoid_monitor", "avoid_screen_content"),
+        "tick_screen_avoid": ("_avoid_monitor", "tick"),
+        "auto_social_enabled": ("_social_coordinator", "auto_social_enabled"),
+        "set_auto_social_enabled": ("_social_coordinator", "set_auto_social_enabled"),
+        "tick_auto_pet_social": ("_social_coordinator", "tick_auto_pet_social"),
+        "notify_pet_pampered": ("_social_coordinator", "notify_pet_pampered"),
+        "notify_pet_bumped": ("_social_coordinator", "notify_pet_bumped"),
+        "trigger_pet_social": ("_social_coordinator", "trigger_pet_social"),
+        "notify_pet_fed": ("_social_coordinator", "notify_pet_fed"),
+        "notify_reminder_delivered": ("_social_coordinator", "notify_reminder_delivered"),
+        "notify_todo_celebrate": ("_social_coordinator", "notify_todo_celebrate"),
+        "notify_music_changed": ("_social_coordinator", "notify_music_changed"),
+        "notify_weather_updated": ("_social_coordinator", "notify_weather_updated"),
+        "maybe_late_night_care": ("_social_coordinator", "maybe_late_night_care"),
+        "trigger_group_proc_action": ("_social_coordinator", "trigger_group_proc_action"),
+        "_build_group_interact_menu": ("_social_coordinator", "build_group_interact_menu"),
+    }
+
+    def __getattr__(self, name: str):
+        target = self._DELEGATE_MAP.get(name)
+        if target is not None:
+            return getattr(getattr(self, target[0]), target[1])
+        raise AttributeError(name)

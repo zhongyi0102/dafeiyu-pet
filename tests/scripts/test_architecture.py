@@ -225,7 +225,8 @@ SYMBOL_AUDIT_MODULES = (
     "petcore.chat.window", "petcore.chat.dialogs", "petcore.chat.widgets",
     "petcore.chat.layout_ui", "petcore.chat.scroll_theme",
     "petcore.chat.message_view", "petcore.chat.model_picker",
-    "petcore.pet.window", "petcore.pet.render_mixin", "petcore.todo.remind_bubble",
+    "petcore.pet.window", "petcore.pet.renderer", "petcore.pet.frame_turn",
+    "petcore.app.avoid_monitor", "petcore.app.social_coordinator", "petcore.todo.remind_bubble",
     "petcore.settings.window", "petcore.settings.widgets", "petcore.settings.core_pages",
     "petcore.settings.reminder", "petcore.settings.ocr_island", "petcore.settings.voice",
     "petcore.island.widget", "petcore.island.todo_table", "petcore.island.controller",
@@ -322,8 +323,6 @@ def check_exempt_entries_valid():
 # 文件体积棘轮（M1-2 守卫）：新业务文件一律 <= 25 KB；存量超大文件只许减、不许涨。
 BUDGET_NEW_FILE_BYTES = 25 * 1024
 FROZEN_MIXINS = frozenset({
-    "petcore/app/social_mixin.py",
-    "petcore/pet/render_mixin.py",
     "petcore/vision/capture_mixin.py",
     "petcore/vision/config_mixin.py",
     "petcore/vision/look_mixin.py",
@@ -344,11 +343,9 @@ FILE_SIZE_RATCHET = {
     "petcore/todo/form.py": 33 * 1024,
     "petcore/pet/interactions.py": 32 * 1024,
     "petcore/proactive/engine.py": 47 * 1024,
-    "petcore/app/social_mixin.py": 45 * 1024,
     "petcore/settings/window.py": 44 * 1024,
     "petcore/proactive/app_proactive.py": 42 * 1024,
     "petcore/chat/widgets.py": 40 * 1024,
-    "petcore/pet/render_mixin.py": 40 * 1024,
     "petcore/persona_lines.py": 33 * 1024,
     "petcore/chat/sessions.py": 38 * 1024,
     "petcore/settings/voice.py": 37 * 1024,

@@ -308,19 +308,19 @@ def test_local_roi_and_settle_cooldown_semi_transparent_transition():
 
 
 def test_avoid_winevents_only_treat_foreground_change_as_window_switch():
-    from petcore.app.social_mixin import SocialAvoidMixin
+    from petcore.app.avoid_monitor import ScreenAvoidMonitor
 
-    assert SocialAvoidMixin._avoid_win_event_policy(0x0003) == (380, True)
-    assert SocialAvoidMixin._avoid_win_event_policy(0x000B) == (260, False)
-    assert SocialAvoidMixin._avoid_win_event_policy(0x0013) == (260, False)
-    assert SocialAvoidMixin._avoid_win_event_policy(0x0017) == (260, False)
+    assert ScreenAvoidMonitor.win_event_policy(0x0003) == (380, True)
+    assert ScreenAvoidMonitor.win_event_policy(0x000B) == (260, False)
+    assert ScreenAvoidMonitor.win_event_policy(0x0013) == (260, False)
+    assert ScreenAvoidMonitor.win_event_policy(0x0017) == (260, False)
     # Events in the old broad range must not reset cooldown or schedule another decision.
-    assert SocialAvoidMixin._avoid_win_event_policy(0x000A) is None
-    assert SocialAvoidMixin._avoid_win_event_policy(0x0016) is None
+    assert ScreenAvoidMonitor.win_event_policy(0x000A) is None
+    assert ScreenAvoidMonitor.win_event_policy(0x0016) is None
 
 
 def test_debounce_waits_until_avoidance_glide_finishes():
-    from petcore.app.social_mixin import SocialAvoidMixin
+    from petcore.app.avoid_monitor import ScreenAvoidMonitor
 
     class Timer:
         active = False
@@ -339,24 +339,23 @@ def test_debounce_waits_until_avoidance_glide_finishes():
         def isVisible(self):
             return True
 
-    class Harness(SocialAvoidMixin):
+    class FakeApp:
         pets = [Pet()]
-        _avoid_debounce_timer = Timer()
-        _avoid_pending_win_switch = True
-        calls = []
 
-        def avoid_screen_content(self, **kwargs):
-            self.calls.append(kwargs)
+    calls = []
+    mon = ScreenAvoidMonitor(FakeApp())
+    mon._debounce_timer = Timer()
+    mon._pending_win_switch = True
+    mon.avoid_screen_content = lambda **kwargs: calls.append(kwargs)
 
-    harness = Harness()
-    harness._on_avoid_debounce_fire()
+    mon.on_debounce_fire()
 
-    assert harness.calls == []
-    assert harness._avoid_pending_win_switch is True
-    assert harness._avoid_debounce_timer.delay == 260
+    assert calls == []
+    assert mon._pending_win_switch is True
+    assert mon._debounce_timer.delay == 260
 
-    harness.pets[0]._glide_target = None
-    harness._avoid_debounce_timer.active = False
-    harness._on_avoid_debounce_fire()
-    assert harness.calls == [{"force": False, "on_window_change": True}]
-    assert harness._avoid_pending_win_switch is False
+    mon._app.pets[0]._glide_target = None
+    mon._debounce_timer.active = False
+    mon.on_debounce_fire()
+    assert calls == [{"force": False, "on_window_change": True}]
+    assert mon._pending_win_switch is False
