@@ -96,7 +96,7 @@ FILE_EXEMPT = {
 }
 
 # 纯逻辑层：必须不依赖 Qt，且能被单独 import
-PURE_LOGIC = ["physics.py", "lyrics.py", "weather_cn.py", "petcore/data_loader.py"]
+PURE_LOGIC = ["physics.py", "petcore/island/lyrics.py", "weather_cn.py", "petcore/data_loader.py"]
 
 # Qt 相关的 import 特征（用于红线 1）
 QT_MARKERS = ("PySide6", "PyQt5", "PyQt6")
@@ -221,7 +221,7 @@ SYMBOL_AUDIT_MODULES = (
     "petcore.pet_window", "petcore.pet_render_mixin", "petcore.todo.remind_bubble",
     "petcore.settings", "petcore.settings_widgets", "petcore.settings_core_pages",
     "petcore.settings_reminder", "petcore.settings_ocr_island", "petcore.settings_voice",
-    "petcore.island", "petcore.island_todo_table", "petcore.island_controller",
+    "petcore.island.widget", "petcore.island.todo_table", "petcore.island.controller",
     "petcore.settings_vision", "petcore.settings_vision_test",
     "petcore.todo.manager", "petcore.todo.form",
     "petcore.todo.app_reminders", "petcore.todo.app_reminder_delivery",
@@ -333,35 +333,35 @@ FILE_SIZE_RATCHET = {
     "petcore/settings_proactive.py": 57 * 1024,
     "桌宠.py": 56 * 1024,
     "petcore/chat.py": 56 * 1024,
-    "petcore/island.py": 54 * 1024,
-    "pet_voice.py": 54 * 1024,
+    "petcore/island/widget.py": 54 * 1024,
+    "petcore/voice/tts.py": 54 * 1024,
     "petcore/chat_requests.py": 53 * 1024,
     "petcore/todo/form.py": 49 * 1024,
     "petcore/pet_interactions.py": 49 * 1024,
-    "proactive.py": 47 * 1024,
+    "petcore/proactive/engine.py": 47 * 1024,
     "petcore/todo/app_reminder_delivery.py": 46 * 1024,
     "petcore/app_social_mixin.py": 45 * 1024,
     "petcore/settings.py": 44 * 1024,
-    "petcore/app_proactive.py": 42 * 1024,
+    "petcore/proactive/app_proactive.py": 42 * 1024,
     "petcore/chat_widgets.py": 40 * 1024,
     "petcore/pet_render_mixin.py": 40 * 1024,
     "petcore/persona_lines.py": 33 * 1024,
     "petcore/chat_sessions.py": 38 * 1024,
     "petcore/settings_voice.py": 37 * 1024,
     "petcore/chat_voice_card.py": 36 * 1024,
-    "petcore/island_controller.py": 35 * 1024,
+    "petcore/island/controller.py": 35 * 1024,
     "petcore/memory/store.py": 35 * 1024,
     "petcore/todo/manager.py": 35 * 1024,
     "petcore/settings_vision_test.py": 34 * 1024,
     "petcore/chat_ui_mixin.py": 33 * 1024,
     "petcore/chat_audio.py": 33 * 1024,
     "petcore/vision/screen_vision.py": 32 * 1024,
-    "cover.py": 30 * 1024,
+    "petcore/voice/cover.py": 30 * 1024,
     "petcore/vision/ocr_service.py": 30 * 1024,
     "petcore/todo/event_editor.py": 30 * 1024,
     "petcore/todo/remind_bubble.py": 30 * 1024,
     "petcore/chat_attachments.py": 28 * 1024,
-    "petcore/screen_avoid.py": 28 * 1024,
+    "petcore/island/screen_avoid.py": 28 * 1024,
     "petcore/vision/look_mixin.py": 28 * 1024,
 }
 
@@ -395,7 +395,10 @@ def check_file_size_ratchet():
 
 
 # 底层领域子包：严禁反向导入 Qt 或上层 UI/应用编排模块
-LAYERED_PURE_PACKAGES = ("petcore/config", "petcore/memory", "petcore/todo", "petcore/vision")
+LAYERED_PURE_PACKAGES = (
+    "petcore/config", "petcore/memory", "petcore/todo",
+    "petcore/vision", "petcore/proactive", "petcore/voice",
+)
 _LAYERED_QT_EXEMPT = frozenset({
     # QThread 后台提取线程包装器，仅使用 PySide6.QtCore，仍严禁反向依赖上层 UI/应用模块
     "petcore/memory/extract.py",
@@ -410,6 +413,8 @@ _LAYERED_QT_EXEMPT = frozenset({
     "petcore/vision/ocr_service.py",
     "petcore/vision/region_select.py",
     "petcore/vision/tools_mixin.py",
+    # voice 子包中仅 tts.py 延迟导入 QtMultimedia 播音频（仍禁反向依赖上层 UI）
+    "petcore/voice/tts.py",
 })
 _FORBIDDEN_UPPER_PREFIXES = (
     "petcore.settings", "petcore.app_", "petcore.pet_window",

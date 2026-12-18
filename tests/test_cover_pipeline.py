@@ -166,23 +166,23 @@ class TestRvcModel:
     """翻唱默认用 lisy.pth（李诗雅 RVC v2/40k）。"""
 
     def test_有模型选择函数(self):
-        src = _src(os.path.join(BASE, "cover.py"))
+        src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
         assert "_rvc_model_path" in src, "cover.py 没有模型选择函数"
 
     def test_默认优先lisy(self):
-        src = _src(os.path.join(BASE, "cover.py"))
+        src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
         assert "lisy.pth" in src, "默认音色不是 lisy"
 
     def test_支持环境变量覆盖(self):
-        src = _src(os.path.join(BASE, "cover.py"))
+        src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
         assert "RVC_MODEL" in src, "不支持 RVC_MODEL 覆盖"
 
     def test_传模型给子进程(self):
-        src = _src(os.path.join(BASE, "cover.py"))
+        src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
         assert 'env["RVC_MODEL"]' in src, "没把模型传给 RVC 子进程"
 
     def test_模型不存在时明确报错(self):
-        src = _src(os.path.join(BASE, "cover.py"))
+        src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
         assert "找不到 RVC 音色模型" in src
 
 
@@ -216,27 +216,27 @@ class TestRvcIndex:
 
 class TestPipelineWiring:
     def test_cover调用分离脚本(self):
-        src = _src(os.path.join(BASE, "cover.py"))
+        src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
         assert "_separate.py" in src, "cover.py 没调分离脚本"
 
     def test_cover调用rvc脚本(self):
-        src = _src(os.path.join(BASE, "cover.py"))
+        src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
         assert "rvc_convert_cli.py" in src, "cover.py 没调 RVC 脚本"
 
     def test_cover有混音(self):
-        src = _src(os.path.join(BASE, "cover.py"))
+        src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
         assert "def _mix" in src
 
     def test_产物目录在data下(self):
         """翻唱产物属于运行数据，应放 data/voice/cover。"""
-        src = _src(os.path.join(BASE, "cover.py"))
+        src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
         assert "DATA_VOICE_COVER_DIR" in src, "翻唱产物没放 data 目录"
 
 
 class TestUniversalStudioMix:
     def test_cover显式传通用index_rate(self):
         """cover.py 应显式传业界标准 index_rate（0.50~0.75）与 protect（0.33）。"""
-        src = _src(os.path.join(BASE, "cover.py"))
+        src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
         assert "RVC_INDEX_RATE" in src
         assert "--index-rate" in src
         import cover
