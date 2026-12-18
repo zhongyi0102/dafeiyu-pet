@@ -36,7 +36,7 @@ class TestDeleteSessionKeepsMemory:
     """_delete_session 只删聊天数据，不调记忆删除。"""
 
     def test_删除会话不调用记忆删除(self):
-        src = _read("petcore/chat_sessions.py")
+        src = _read("petcore/chat/sessions.py")
         i = src.find("def _delete_session")
         assert i > 0, "找不到 _delete_session"
         # 取该函数体（到下一个 def 为止）
@@ -54,7 +54,7 @@ class TestDeleteSessionKeepsMemory:
 
     def test_删除会话会清理附件(self):
         """附件属于会话，该删（对照：记忆不删）。"""
-        src = _read("petcore/chat_sessions.py")
+        src = _read("petcore/chat/sessions.py")
         i = src.find("def _delete_session")
         rest = src[i:]
         m = re.search(r"\n    def ", rest[10:])
@@ -70,7 +70,7 @@ class TestDeleteDialogWording:
     """用户必须能在删除前知道记忆不会跟着删。"""
 
     def _dialog_text(self):
-        src = _read("petcore/chat_sessions.py")
+        src = _read("petcore/chat/sessions.py")
         i = src.find("确定删除对话")
         assert i > 0, "找不到删除对话框文案"
         # 取接下来的一段（文案 + 参数）
@@ -108,7 +108,7 @@ class TestMemoryEntryExists:
     """
 
     def test_聊天窗口有长期记忆菜单项(self):
-        src = _read("petcore/chat.py") + "\n" + _read("petcore/chat_ui_mixin.py")
+        src = _read("petcore/chat/window.py") + "\n" + _read("petcore/chat/ui_mixin.py")
         assert "长期记忆" in src, "聊天窗口没有「长期记忆」入口"
         assert "_open_memory" in src, "没有 _open_memory 方法"
 
@@ -120,7 +120,7 @@ class TestMemoryEntryExists:
             "会误导「记忆入口在设置页」")
 
     def test_记忆管理对话框存在(self):
-        src = _read("petcore/chat.py") + "\n" + _read("petcore/chat_dialogs.py")
+        src = _read("petcore/chat/window.py") + "\n" + _read("petcore/chat/dialogs.py")
         assert "class MemoryDialog" in src, "记忆管理对话框不存在"
 
 

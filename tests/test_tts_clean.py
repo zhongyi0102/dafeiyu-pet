@@ -182,7 +182,7 @@ class TestWiring:
 
     def test_语音分支调了done_humanize(self):
         """语音模式（chat_voice_reply=True）下 AI 腔调不能被跳过。"""
-        src = self._src("petcore/chat_requests.py")
+        src = self._src("petcore/chat/requests.py")
         # 在 is_sing or voice_reply_mode 分支里应有 _done_humanize
         idx = src.find("if is_sing or voice_reply_mode:")
         assert idx > 0, "找不到语音分支"
@@ -197,7 +197,7 @@ class TestWiring:
         所以不能按行号找 tts_clean——要验证的是**调用关系**：
         work() 里先取 _tts_speak_text，再拿它去 make_voice_file。
         """
-        src = self._src("petcore/chat_audio.py")
+        src = self._src("petcore/chat/audio.py")
         # 1) 有净化方法
         assert "def _tts_speak_text" in src, "没有 _tts_speak_text 方法"
         # 2) work() 里先取净化结果
@@ -211,7 +211,7 @@ class TestWiring:
             "合成用的是原文而不是净化结果，净化没生效")
 
     def test_净化方法内部用tts_clean(self):
-        src = self._src("petcore/chat_audio.py")
+        src = self._src("petcore/chat/audio.py")
         i = src.find("def _tts_speak_text")
         assert i > 0
         seg = src[i:i + 900]
@@ -219,12 +219,12 @@ class TestWiring:
             "_tts_speak_text 没调 humanize.tts_clean_or_raw")
 
     def test_净化失败有兜底(self):
-        src = self._src("petcore/chat_audio.py")
+        src = self._src("petcore/chat/audio.py")
         assert "TTS 净化失败" in src, "净化失败没有兜底日志"
 
     def test_不影响气泡文本(self):
         """净化只给 TTS 用，emit 回去的仍是原文。"""
-        src = self._src("petcore/chat_audio.py")
+        src = self._src("petcore/chat/audio.py")
         # emit 的最后一个参数应是 text（原文）而不是 speak_text
         m = re.search(r"_voice_ready\.emit\([^)]*\)", src)
         assert m, "找不到 _voice_ready.emit"

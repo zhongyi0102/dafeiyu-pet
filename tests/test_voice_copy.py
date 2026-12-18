@@ -159,6 +159,6 @@ class TestMethodPlacement:
     def test_chat_py在行数预算内(self):
         """架构红线：chat.py 不能超 3500 行。"""
         import io
-        p = os.path.join(BASE, "petcore", "chat.py")
+        p = os.path.join(BASE, "petcore", "chat", "window.py")
         n = len(io.open(p, encoding="utf-8").read().split("\n"))
         assert n <= 3500, "chat.py 有 %d 行，超预算 3500" % n

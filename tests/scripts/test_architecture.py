@@ -67,7 +67,7 @@ BUDGET_FILE = 1500
 FUNC_EXEMPT = {
     # 302 行全是 QSS 规则字符串。拆成多个函数后改一个颜色要跳好几处，
     # 反而更难对照。属「数据」不是「逻辑」。
-    ("petcore/qss_chat.py", "chat_qss"): 320,
+    ("petcore/chat/qss.py", "chat_qss"): 320,
     # 默认配置字段清单（纯数据字典）。
     ("petcore/config/defaults.py", "default_config"): 140,
     # 提醒扩展字段的校验清单（逐字段 if，线性结构）。
@@ -78,7 +78,7 @@ FUNC_EXEMPT = {
     ("petcore/vision/core.py", "model_caps"): 120,
     # 物理积分主循环：顺序敏感，拆开会把中间量暴露成参数，
     # 反而容易在重构中改变数值行为。有 45 个物理回归用例兜底。
-    ("physics.py", "step_body"): 130,
+    ("petcore/pet/physics.py", "step_body"): 130,
     # 看屏编排：已按阶段调用子函数，主函数是流程串联。
     ("petcore/vision/screen_vision.py", "analyze_screen"): 130,
     # FastAPI 流式端点：解析请求 → 逐片合成 → yield。
@@ -89,14 +89,14 @@ FUNC_EXEMPT = {
 
 # 文件豁免：正在拆分中的大文件，预算按实测设定，拆完应下调。
 FILE_EXEMPT = {
-    "petcore/chat.py": 1450,
+    "petcore/chat/window.py": 1450,
     "petcore/consts.py": 1100,
-    "petcore/pet_window.py": 1400,
+    "petcore/pet/window.py": 1400,
     "petcore/settings.py": 1100,
 }
 
 # 纯逻辑层：必须不依赖 Qt，且能被单独 import
-PURE_LOGIC = ["physics.py", "petcore/island/lyrics.py", "weather_cn.py", "petcore/data_loader.py"]
+PURE_LOGIC = ["petcore/pet/physics.py", "petcore/island/lyrics.py", "weather_cn.py", "petcore/data_loader.py"]
 
 # Qt 相关的 import 特征（用于红线 1）
 QT_MARKERS = ("PySide6", "PyQt5", "PyQt6")
@@ -217,8 +217,8 @@ def check_file_budget():
 
 # 需做真实运行态符号审计的拆分/通配导入模块（防止 import * 掩盖漏导入）
 SYMBOL_AUDIT_MODULES = (
-    "petcore.chat", "petcore.chat_dialogs", "petcore.chat_widgets", "petcore.chat_ui_mixin",
-    "petcore.pet_window", "petcore.pet_render_mixin", "petcore.todo.remind_bubble",
+    "petcore.chat.window", "petcore.chat.dialogs", "petcore.chat.widgets", "petcore.chat.ui_mixin",
+    "petcore.pet.window", "petcore.pet.render_mixin", "petcore.todo.remind_bubble",
     "petcore.settings", "petcore.settings_widgets", "petcore.settings_core_pages",
     "petcore.settings_reminder", "petcore.settings_ocr_island", "petcore.settings_voice",
     "petcore.island.widget", "petcore.island.todo_table", "petcore.island.controller",
@@ -315,9 +315,9 @@ def check_exempt_entries_valid():
 # 文件体积棘轮（M1-2 守卫）：新业务文件一律 <= 25 KB；存量超大文件只许减、不许涨。
 BUDGET_NEW_FILE_BYTES = 25 * 1024
 FROZEN_MIXINS = frozenset({
-    "petcore/app_social_mixin.py",
-    "petcore/chat_ui_mixin.py",
-    "petcore/pet_render_mixin.py",
+    "petcore/app/social_mixin.py",
+    "petcore/chat/ui_mixin.py",
+    "petcore/pet/render_mixin.py",
     "petcore/vision/capture_mixin.py",
     "petcore/vision/config_mixin.py",
     "petcore/vision/look_mixin.py",
@@ -326,41 +326,41 @@ FROZEN_MIXINS = frozenset({
 })
 FILE_SIZE_RATCHET = {
     "petcore/consts.py": 43 * 1024,
-    "petcore/pet_window.py": 62 * 1024,
+    "petcore/pet/window.py": 62 * 1024,
     "petcore/settings_chat.py": 60 * 1024,
-    "petcore/app_controls.py": 59 * 1024,
+    "petcore/app/controls.py": 59 * 1024,
     "petcore/settings_vision.py": 57 * 1024,
     "petcore/settings_proactive.py": 57 * 1024,
     "桌宠.py": 56 * 1024,
-    "petcore/chat.py": 56 * 1024,
+    "petcore/chat/window.py": 56 * 1024,
     "petcore/island/widget.py": 54 * 1024,
     "petcore/voice/tts.py": 54 * 1024,
-    "petcore/chat_requests.py": 53 * 1024,
+    "petcore/chat/requests.py": 53 * 1024,
     "petcore/todo/form.py": 49 * 1024,
-    "petcore/pet_interactions.py": 49 * 1024,
+    "petcore/pet/interactions.py": 49 * 1024,
     "petcore/proactive/engine.py": 47 * 1024,
     "petcore/todo/app_reminder_delivery.py": 46 * 1024,
-    "petcore/app_social_mixin.py": 45 * 1024,
+    "petcore/app/social_mixin.py": 45 * 1024,
     "petcore/settings.py": 44 * 1024,
     "petcore/proactive/app_proactive.py": 42 * 1024,
-    "petcore/chat_widgets.py": 40 * 1024,
-    "petcore/pet_render_mixin.py": 40 * 1024,
+    "petcore/chat/widgets.py": 40 * 1024,
+    "petcore/pet/render_mixin.py": 40 * 1024,
     "petcore/persona_lines.py": 33 * 1024,
-    "petcore/chat_sessions.py": 38 * 1024,
+    "petcore/chat/sessions.py": 38 * 1024,
     "petcore/settings_voice.py": 37 * 1024,
-    "petcore/chat_voice_card.py": 36 * 1024,
+    "petcore/chat/voice_card.py": 36 * 1024,
     "petcore/island/controller.py": 35 * 1024,
     "petcore/memory/store.py": 35 * 1024,
     "petcore/todo/manager.py": 35 * 1024,
     "petcore/settings_vision_test.py": 34 * 1024,
-    "petcore/chat_ui_mixin.py": 33 * 1024,
-    "petcore/chat_audio.py": 33 * 1024,
+    "petcore/chat/ui_mixin.py": 33 * 1024,
+    "petcore/chat/audio.py": 33 * 1024,
     "petcore/vision/screen_vision.py": 32 * 1024,
     "petcore/voice/cover.py": 30 * 1024,
     "petcore/vision/ocr_service.py": 30 * 1024,
     "petcore/todo/event_editor.py": 30 * 1024,
     "petcore/todo/remind_bubble.py": 30 * 1024,
-    "petcore/chat_attachments.py": 28 * 1024,
+    "petcore/chat/attachments.py": 28 * 1024,
     "petcore/island/screen_avoid.py": 28 * 1024,
     "petcore/vision/look_mixin.py": 28 * 1024,
 }
@@ -417,7 +417,8 @@ _LAYERED_QT_EXEMPT = frozenset({
     "petcore/voice/tts.py",
 })
 _FORBIDDEN_UPPER_PREFIXES = (
-    "petcore.settings", "petcore.app_", "petcore.pet_window",
+    "petcore.settings", "petcore.app_", "petcore.app",
+    "petcore.pet_window", "petcore.pet.window",
     "petcore.chat", "petcore.island",
 )
 
