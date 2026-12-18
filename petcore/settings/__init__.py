@@ -7,10 +7,12 @@
 import importlib
 
 _SUBMODULES = frozenset({
-    "chat", "context", "core_pages", "data", "general", "nav", "ocr_island",
-    "partner", "persona", "pet_motion", "proactive", "reminder", "schema",
-    "schema_binder", "services", "vision", "vision_test", "voice",
-    "wardrobe", "widgets", "window",
+    "chat", "chat_service_mgr", "chat_tester", "context", "core_pages",
+    "data", "general", "nav", "ocr_island", "partner", "persona",
+    "pet_motion", "proactive", "proactive_test", "proactive_watch",
+    "reminder", "schema", "schema_binder", "services", "vision",
+    "vision_service_mgr", "vision_test", "voice", "wardrobe", "widgets",
+    "window",
 })
 
 

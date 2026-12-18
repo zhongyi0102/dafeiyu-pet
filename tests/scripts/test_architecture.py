@@ -330,9 +330,9 @@ FROZEN_MIXINS = frozenset({
 FILE_SIZE_RATCHET = {
     "petcore/consts.py": 43 * 1024,
     "petcore/pet/window.py": 62 * 1024,
-    "petcore/settings/chat.py": 60 * 1024,
+    "petcore/settings/chat.py": 27 * 1024,
     "petcore/app/controls.py": 59 * 1024,
-    "petcore/settings/vision.py": 57 * 1024,
+    "petcore/settings/vision.py": 43 * 1024,
     "petcore/settings/proactive.py": 38 * 1024,
     "桌宠.py": 56 * 1024,
     "petcore/chat/window.py": 56 * 1024,
