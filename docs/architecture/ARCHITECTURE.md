@@ -1,109 +1,67 @@
-# 架构红线（test_architecture.py）
+# 现行架构与红线守卫（tests/scripts/test_architecture.py）
 
-把「靠人记住」的结构约定变成机器可校验的断言。红了就是架构倒退。
+把「靠人记住」的目录边界与体积纪律变成机器断言，CI 每次 push/PR 自动执行，红了就是架构倒退。
 
 ```powershell
 $dir = 'E:\dafeiyu-pet'
-& "$dir\.venv\Scripts\python.exe" -u "$dir\test_architecture.py"
+& "$dir\.venv\Scripts\python.exe" -m ruff check .
+& "$dir\.venv\Scripts\python.exe" -u "$dir\tests\scripts\test_architecture.py"
+& "$dir\.venv\Scripts\python.exe" -m pytest -m "not live_api" -q
 ```
 
-**期望输出：`RESULT: 4 / 4`**
+**期望输出**：`ruff` 0 errors、`test_architecture.py` **`RESULT: 8 / 8`**、`pytest` 全绿（含 195/195 脚本基线）。
 
 ---
 
-## 三条红线
+## 一、11 个领域子包与分层边界
 
-### 红线 1：纯逻辑层不依赖 Qt
-
-`physics.py` / `lyrics.py` / `weather_cn.py` 必须能在没有 Qt 的环境下 import。
-
-**为什么**：它们是纯算法，被 UI 层调用。反向依赖会让单元测试被迫拉起 Qt（慢且容易在无显示器环境崩）。
-
-**已验证**：`physics.py` 只 `import math`，`lyrics.py` 只 `logging`/`re`。
-
----
-
-### 红线 2：单函数行数预算 = 100
-
-超过 100 行的函数读完要滚好几屏，维护成本陡增。
-
-**当前豁免 9 项**（`FUNC_EXEMPT`），都是「行数来自数据量而非职责混杂」：
-
-| 函数 | 行数 | 为什么不拆 |
+| 子包 | 职责 | 层级 |
 |---|---|---|
-| `qss_chat.chat_qss` | 302 | 全是 QSS 规则字符串，拆开改颜色要跳好几处 |
-| `config_defaults.default_config` | 125 | 纯字段清单 |
-| `config_fields._merge_remind_extras` | 124 | 逐字段校验清单（线性） |
-| `config_validate._migrate_chat_params` | 122 | 同上 |
-| `vision.model_caps` | 108 | 模型能力判定表（纯映射） |
-| `physics.step_body` | 116 | 物理积分主循环，顺序敏感；有 45 个用例兜底 |
-| `screen_vision.analyze_screen` | 116 | 已按阶段调用子函数，主函数是流程串联 |
-| `settings._apply_window_qss` | 103 | QSS 字符串拼接 |
-| `gptsovits_server.tts_stream` | 107 | FastAPI 端点，拆开要跨函数传 6-7 个参数 |
+| `petcore/config/` | 配置默认值、字段定义、校验与迁移、事务提交 | 底层领域包（禁反向导入上层 UI） |
+| `petcore/memory/` | 记忆存储、提取、隐私过滤、日记 | 底层领域包 |
+| `petcore/todo/` | 待办存储、提醒引擎/门禁/策略、表单规则与投递通道 | 底层领域包 |
+| `petcore/vision/` | 截屏视觉分析、元素定位、本地 OCR、框选 | 底层领域包 |
+| `petcore/proactive/` | 主动关心、需求引擎、场景自动化、主动搭话 | 底层领域包 |
+| `petcore/voice/` | 语音合成、翻唱管线、洛雪音源加载（外部插件） | 底层领域包 |
+| `petcore/island/` | 灵动岛视图/面板/手势绘制、歌词解析、看屏避让算法 | 表现与交互层 |
+| `petcore/pet/` | 宠物窗口、组合渲染器（`PetRenderer` / `PetFrameTurnController`）、动作播放/调度、交互/趴窗、物理引擎、换装 | 表现与交互层 |
+| `petcore/chat/` | 聊天窗口、提示词构建、流式处理、消息视图/主题/模型选择 | 表现与交互层 |
+| `petcore/app/` | 应用状态、托盘/菜单控制、看屏避让监控（`ScreenAvoidMonitor`）、多宠社交协调器（`SocialCoordinator`） | 应用编排层 |
+| `petcore/settings/` | Schema 声明式绑定引擎（`schema.py` / `schema_binder.py`）与各设置页 | 设置 UI 层 |
+
+- **静态数据外置**：核心台词、动作表、主题与人设词库已抽离至 `assets/data/*.json`，由零 Qt 模块 `petcore/data_loader.py` 加载。
+- **重资产与可选依赖**：换装图统一为 WebP；洛雪音源 `.js` 改为外部目录加载；`pyproject.toml` 已拆分为核心依赖 + `[project.optional-dependencies]`（`ocr` / `voice-server` / `dev`）。
 
 ---
 
-### 红线 3：文件行数预算 = 3500
+## 二、8 项架构守卫（`tests/scripts/test_architecture.py`）
 
-超过 3500 行的模块该拆了。
-
-**当前豁免 4 项**（`FILE_EXEMPT`，正在拆分中，预算按实测设定）：
-
-| 文件 | 行数 |
-|---|---|
-| `petcore/chat.py` | 3454 |
-| `petcore/consts.py` | 2942 |
-| `petcore/pet_window.py` | 2789 |
-| `petcore/settings.py` | 2108 |
-
----
-
-### 附加：豁免清单有效性
-
-检查 `FUNC_EXEMPT` / `FILE_EXEMPT` 里的条目是否还存在。
-
-**为什么**：函数改名或删掉后，豁免不会自动失效，预算会**悄悄放宽**。这条检查防止「豁免清单腐化」。
+| 编号 | 检查项 | 规则摘要 |
+|---|---|---|
+| 红线 1 | 纯逻辑层不依赖 Qt | `physics.py`、`lyrics.py`、`weather_cn.py`、`data_loader.py`、`settings/schema.py`、`chat/prompt_builder.py`、`todo/form_rules.py`、`todo/reminder_policy.py` 禁止导入 PySide6/PyQt |
+| 红线 2 | 单函数行数预算 | 默认上限 `BUDGET_FUNC`，豁免仅限纯数据表/顺序敏感主循环 |
+| 红线 3 | 文件行数预算 | 限制单文件总行数，防止巨型脚本反弹 |
+| 红线 4 | 拆分模块运行态符号完整 | AST 静态审计拆分模块真实运行态命名空间，防止漏导入 |
+| 红线 5 | 禁止新增 `*_mixin.py` | 仅冻结 5 个内聚 `petcore/vision/*_mixin.py`；新功能一律组合注入（`PetRenderer`、`PetFrameTurnController`、`ScreenAvoidMonitor`、`SocialCoordinator` 为范例） |
+| 红线 6 | 业务文件体积棘轮 | 新业务文件一律 ≤ 25 KB（按 LF 归一化字节计数）；存量白名单只许降、不许反弹 |
+| 红线 7 | 底层领域子包依赖方向 | 6 个底层领域子包严禁反向导入 `settings`、`app`、`pet.window`、`chat`、`island.widget`、`island.controller` |
+| 附加 | 豁免清单有效性 | 校验 `FUNC_EXEMPT` / `FILE_EXEMPT` 指向的符号与文件仍存在，防止豁免腐化 |
 
 ---
 
-## 预算只许降不许涨
+## 三、CI 与质量分工
 
-确实该涨时：
-
-1. 在**提交信息**里写清理由与实测数据
-2. **同步上调**本文件的 `BUDGET_*` 或豁免清单
-3. **不许**靠删检查放行
-
----
-
-## 排除范围
-
-| 排除 | 原因 |
-|---|---|
-| `.venv` / `voice-server` / `data` / `sprites` 等 | 第三方/运行时数据/素材 |
-| `tools/asset-tools` / `tools/voice-debug` | 一次性素材与音色调试脚本 |
-| `tools/make_frames.py` 等 9 个 | 纯开发脚本，不进产品运行路径 |
-
-**产品运行时依赖的 tools 脚本仍受检查**：`gptsovits_server.py`、`voxcpm_server.py`、`rvc_server.py`、`ocr_translate.py`。
+GitHub Actions（`.github/workflows/ci.yml`）在每次 push / PR 自动执行：
+1. `ruff check .` — 语法与静态缺陷检查
+2. `tests/scripts/test_architecture.py` — 8 项架构红线守卫
+3. `pytest tests/test_settings_schema.py -k packaging_manifest` — `桌宠.spec` 打包清单完整性检查
+4. `pytest -m "not live_api"` — 全量本地单元与集成回归（含 195/195 脚本基线）
 
 ---
 
-## 踩过的坑（写在代码注释里）
+## 四、预算变更纪律
 
-**`ast.parse` 失败不能静默跳过**。
-
-第一版用 `try: ast.parse() except SyntaxError: return`，结果测试时给 `physics.py` 写入了 BOM，解析失败 → 红线 1 静默跳过 → **显示全绿但实际没检查**。
-
-现在 `_parse_or_none()` 会打印 `[WARN]`，且红线 1 把「解析失败」本身算作违规。
-
----
-
-## 与 ruff 的分工
-
-| 工具 | 管什么 |
-|---|---|
-| `ruff check .` | 语法级真 bug（未定义名、重复字典键、未用导入） |
-| `test_architecture.py` | 结构纪律（Qt 边界、函数/文件行数预算） |
-| 4 个回归测试 | 行为正确性（195 用例） |
-
-三者互补，改完代码应全跑。
+预算**只许降不许涨**。确需上调时必须：
+1. 在提交信息里写明理由与实测数据；
+2. 同步更新 `tests/scripts/test_architecture.py` 的对应限额；
+3. 严禁通过删除或跳过检查放行。

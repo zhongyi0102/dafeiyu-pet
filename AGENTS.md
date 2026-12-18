@@ -134,8 +134,9 @@
 $dir = 'E:\dafeiyu-pet'
 $py  = Join-Path $dir '.venv\Scripts\python.exe'
 
-# 语法检查
-& $py -m py_compile (Join-Path $dir '桌宠.py')
+# 语法与静态检查
+& $py -m ruff check .
+& $py -u (Join-Path $dir 'tests\scripts\test_architecture.py')
 
 # 跑测试（默认自动排除 live_api）
 & $py -m pytest
@@ -190,5 +191,5 @@ os.environ["DFY_TEST_MODE"] = "1"          # 不弹窗
 
 - 总索引：`docs/README.md`
 - 使用与部署指南：`docs/guides/`
-- 现行架构与工程规范：`docs/architecture/`（`ARCHITECTURE.md`、`TESTING.md`、`LINTING.md`、`SILENT_EXCEPTIONS.md` 等）
+- 现行架构与工程规范：`docs/architecture/`（`ARCHITECTURE.md`、`HANDOFF.md`、`TESTING.md`、`LINTING.md`、`SILENT_EXCEPTIONS.md` 等；含 11 领域子包与 8 项架构红线说明）
 - 历史调研与旧拆分记录：`docs/archive/`（仅溯源，不作派活依据）
