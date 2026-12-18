@@ -69,11 +69,11 @@ FUNC_EXEMPT = {
     # 反而更难对照。属「数据」不是「逻辑」。
     ("petcore/qss_chat.py", "chat_qss"): 320,
     # 默认配置字段清单（纯数据字典）。
-    ("petcore/config_defaults.py", "default_config"): 140,
+    ("petcore/config/defaults.py", "default_config"): 140,
     # 提醒扩展字段的校验清单（逐字段 if，线性结构）。
-    ("petcore/config_fields.py", "_merge_remind_extras"): 140,
+    ("petcore/config/fields.py", "_merge_remind_extras"): 140,
     # 聊天参数迁移的字段清单（同上）。
-    ("petcore/config_validate.py", "_migrate_chat_params"): 140,
+    ("petcore/config/validate.py", "_migrate_chat_params"): 140,
     # 模型能力判定表（纯映射数据 + 少量判断）。
     ("petcore/vision.py", "model_caps"): 120,
     # 物理积分主循环：顺序敏感，拆开会把中间量暴露成参数，
@@ -388,6 +388,39 @@ def check_file_size_ratchet():
     return bad
 
 
+# 底层领域子包：严禁反向导入 Qt 或上层 UI/应用编排模块
+LAYERED_PURE_PACKAGES = ("petcore/config",)
+_FORBIDDEN_UPPER_PREFIXES = (
+    "PySide6", "PyQt5", "PyQt6",
+    "petcore.settings", "petcore.app_", "petcore.pet_window",
+    "petcore.chat", "petcore.island",
+)
+
+
+def check_layered_dependencies():
+    """红线 7：底层领域子包不得反向依赖 Qt 或上层 UI/编排模块。"""
+    bad = []
+    for full, rel in _iter_py():
+        if not any(rel.startswith(pkg + "/") for pkg in LAYERED_PURE_PACKAGES):
+            continue
+        src = io.open(full, "r", encoding="utf-8", errors="replace").read()
+        tree = _parse_or_none(src)
+        if tree is None:
+            bad.append("%s 解析失败，无法校验依赖方向" % rel)
+            continue
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            for nm in names:
+                if any(nm == p or nm.startswith(p + ".") or (p.endswith("_") and nm.startswith(p))
+                       for p in _FORBIDDEN_UPPER_PREFIXES):
+                    bad.append("%s:%d 违规反向导入 %s" % (rel, node.lineno, nm))
+    return bad
+
+
 def main():
     checks = [
         ("红线1 纯逻辑层不依赖 Qt", check_no_qt_in_pure_logic),
@@ -396,6 +429,7 @@ def main():
         ("红线4 拆分模块运行态符号完整", check_runtime_symbols),
         ("红线5 禁止新增 Mixin 文件", check_frozen_mixins),
         ("红线6 业务文件体积棘轮(<=25KB)", check_file_size_ratchet),
+        ("红线7 底层领域子包依赖方向", check_layered_dependencies),
         ("附加 豁免清单有效性", check_exempt_entries_valid),
     ]
     failed = 0

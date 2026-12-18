@@ -976,7 +976,7 @@ FEATURE_HIDDEN_IN_LIST = {"capture_hide", "reminders", "remind_todo",
 # 注意：被 re-export 的模块内部用「函数内延迟导入」取本文件的常量，
 # 所以这里可以在模块顶层安全地 import 它们，不会形成循环。
 # ============================================================================
-from petcore.config_defaults import (          # noqa: F401
+from petcore.config.defaults import (          # noqa: F401
     CONFIG_VERSION,
     VALID_MODES,
     _default_features,
@@ -988,14 +988,14 @@ from petcore.config_defaults import (          # noqa: F401
     default_config,
     default_pet_name,
 )
-from petcore.config_validate import (          # noqa: F401
+from petcore.config.validate import (          # noqa: F401
     _coerce_pet,
     _is_number,
     _merge_remind_extras,
     _valid_hhmm,
     migrate_and_validate,
 )
-from petcore.config_store import load_config_safe   # noqa: F401
+from petcore.config.store import load_config_safe   # noqa: F401
 
 # VALID_SIZES 依赖本文件上面的 SIZE_LEVELS，而 config_defaults 为避免
 # 循环导入不持有它，所以在这里按同一口径补一份。
