@@ -141,10 +141,11 @@ datas += [
     ("tools/rvc_convert_cli.py", "tools"),
 ]
 
-# 图标 + **素材包**（单文件核心）
+# 图标 + **素材包**（单文件核心）+ 外置静态数据
 datas += [
     ("icon.ico", "."),
     ("sprites.zip", "."),
+    ("assets/data", "assets/data"),
 ]
 
 a = Analysis(

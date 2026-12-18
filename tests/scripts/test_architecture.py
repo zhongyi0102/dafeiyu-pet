@@ -90,13 +90,13 @@ FUNC_EXEMPT = {
 # 文件豁免：正在拆分中的大文件，预算按实测设定，拆完应下调。
 FILE_EXEMPT = {
     "petcore/chat.py": 1450,
-    "petcore/consts.py": 1500,
+    "petcore/consts.py": 1100,
     "petcore/pet_window.py": 1400,
     "petcore/settings.py": 1100,
 }
 
 # 纯逻辑层：必须不依赖 Qt，且能被单独 import
-PURE_LOGIC = ["physics.py", "lyrics.py", "weather_cn.py"]
+PURE_LOGIC = ["physics.py", "lyrics.py", "weather_cn.py", "petcore/data_loader.py"]
 
 # Qt 相关的 import 特征（用于红线 1）
 QT_MARKERS = ("PySide6", "PyQt5", "PyQt6")
@@ -325,7 +325,7 @@ FROZEN_MIXINS = frozenset({
     "petcore/vision_tools_mixin.py",
 })
 FILE_SIZE_RATCHET = {
-    "petcore/consts.py": 63 * 1024,
+    "petcore/consts.py": 43 * 1024,
     "petcore/pet_window.py": 62 * 1024,
     "petcore/settings_chat.py": 60 * 1024,
     "petcore/app_controls.py": 59 * 1024,
@@ -341,12 +341,11 @@ FILE_SIZE_RATCHET = {
     "proactive.py": 47 * 1024,
     "petcore/app_reminder_delivery.py": 46 * 1024,
     "petcore/app_social_mixin.py": 45 * 1024,
-    "petcore/consts_actions.py": 45 * 1024,
     "petcore/settings.py": 44 * 1024,
     "petcore/app_proactive.py": 42 * 1024,
     "petcore/chat_widgets.py": 40 * 1024,
     "petcore/pet_render_mixin.py": 40 * 1024,
-    "petcore/persona_lines.py": 38 * 1024,
+    "petcore/persona_lines.py": 33 * 1024,
     "petcore/chat_sessions.py": 38 * 1024,
     "petcore/settings_voice.py": 37 * 1024,
     "petcore/chat_voice_card.py": 36 * 1024,
