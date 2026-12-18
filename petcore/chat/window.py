@@ -79,7 +79,7 @@ from petcore.chat.widgets import (  # noqa: F401
     SendButton, SidebarDragHandle, ChatBubble,
     ColorSwatchRow, ColorCard, TimeDivider,
 )
-from petcore.chat.ui_mixin import ChatUiMixin
+from petcore.chat import layout_ui, message_view, model_picker, scroll_theme
 
 
 from petcore.chat.memory import ChatMemoryDomain
@@ -88,7 +88,7 @@ from petcore.chat.requests import ChatRequestDomain
 from petcore.chat.attachments import ChatAttachmentDomain
 from petcore.chat.audio import ChatAudioDomain
 
-class ChatWindow(ChatUiMixin, ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAttachmentDomain, ChatAudioDomain, QWidget):
+class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAttachmentDomain, ChatAudioDomain, QWidget):
     _voice_ready = Signal(str, float, str, object)   # 语音文件就绪: path, 秒, 原文, 消息
     _cover_ready = Signal(str, str, str, str)        # 翻唱完成: 路径, 歌名, 歌手, 错误
     _vision_tool_done = Signal(bool, str, str)         # 视觉工具完成: 成功, 文字, 附图路径
@@ -504,255 +504,40 @@ class ChatWindow(ChatUiMixin, ChatMemoryDomain, ChatSessionDomain, ChatRequestDo
 
     # ---------- 左栏收起/展开 ----------
     def _save_sidebar_width(self, w):
-        """拖拽结束后保存侧栏宽度。"""
-        try:
-            w = int(max(CHAT_LEFT_MIN, min(CHAT_LEFT_MAX, int(w))))
-            self.pet.cfg["chat_sidebar_width"] = w
-            self.pet.save_cfg()
-            log("[聊天] 侧栏宽度 -> %d" % w)
-        except Exception as ex:
-            log("[聊天] 保存侧栏宽度失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
+        return model_picker._save_sidebar_width(self, w)
 
     def _set_sidebar_collapsed(self, collapsed):
-        self._sidebar_collapsed = bool(collapsed)
-        try:
-            self.sidebar.setVisible(not collapsed)
-            self.sidebar_mini.setVisible(bool(collapsed))
-            if hasattr(self, "drag_handle"):
-                self.drag_handle.setVisible(not collapsed)
-            self.pet.cfg["chat_sidebar_collapsed"] = bool(collapsed)
-            self.pet._save_cfg()
-        except Exception as ex:
-            log("切换会话栏失败: %s" % ex, logging.WARNING)
+        return model_picker._set_sidebar_collapsed(self, collapsed)
 
     def _set_sidebar_collapsed_quiet(self, collapsed):
-        """只改界面不落盘（恢复几何时用）。"""
-        self._sidebar_collapsed = bool(collapsed)
-        try:
-            self.sidebar.setVisible(not collapsed)
-            self.sidebar_mini.setVisible(bool(collapsed))
-            if hasattr(self, "drag_handle"):
-                self.drag_handle.setVisible(not collapsed)
-        except Exception:
-            pass
+        return model_picker._set_sidebar_collapsed_quiet(self, collapsed)
 
-    # ---------- 输入框自动增高 ----------
     def _exec_menu_in_window(self, menu, anchor_widget):
-        """在窗口内弹出菜单，自动避开窗口边界。
-
-        优先显示在 anchor 下方；下方放不下就翻到上方；
-        左右也做夹紧，保证菜单不会溢出聊天窗口。
-        """
-        from PySide6.QtCore import QPoint
-        win = self.geometry()          # 聊天窗口的屏幕矩形
-        size = menu.sizeHint()
-        mw, mh = size.width(), size.height()
-
-        # anchor 左下角的全局坐标
-        r = anchor_widget.rect()
-        below = anchor_widget.mapToGlobal(QPoint(r.left(), r.bottom() + 2))
-        above = anchor_widget.mapToGlobal(QPoint(r.left(), r.top() - mh - 2))
-
-        # 垂直：优先下方，放不下就上方
-        y = below.y()
-        if y + mh > win.bottom():
-            y = above.y()
-            if y < win.top():
-                y = max(win.top(), win.bottom() - mh)
-
-        # 水平：夹在窗口内
-        x = below.x()
-        if x + mw > win.right():
-            x = win.right() - mw
-        x = max(win.left(), x)
-
-        menu.exec(QPoint(int(x), int(y)))
+        return model_picker._exec_menu_in_window(self, menu, anchor_widget)
 
     def _open_dialog_params(self):
-        """对话参数弹窗：上下文条数 / 温度 / Top P / 流式输出。"""
-        try:
-            dlg = DialogParamsDialog(self, self.pet)
-            dlg.exec()
-            self._refresh_model_label()
-        except Exception as ex:
-            log("[聊天] 打开对话参数失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
+        return model_picker._open_dialog_params(self)
 
     def _known_models(self):
-        """收集可选模型：用过的历史 + 设置页识别过的 + 当前生效的 + 内置。"""
-        out = []
-        seen = set()
-
-        def _add(n):
-            n = (n or "").strip()
-            if n and n not in seen:
-                seen.add(n)
-                out.append(n)
-
-        # 1) 用过的模型（最近在前）
-        try:
-            for n in (self.pet.cfg.get("model_history") or []):
-                _add(n)
-        except Exception:
-            pass
-        # 2) 当前生效的
-        _add(self.pet.cfg.get("chat_model") or "")
-        # 3) 设置页识别过的
-        try:
-            sw = getattr(self.pet, "settings_window", None)
-            cb = getattr(sw, "chat_model", None) if sw is not None else None
-            if cb is not None:
-                for i in range(cb.count()):
-                    _add(cb.itemText(i))
-        except Exception:
-            pass
-        # 4) 内置兜底
-        for n in ("deepseek-chat", "deepseek-reasoner"):
-            _add(n)
-        return out
+        return model_picker._known_models(self)
 
     def _show_model_menu(self):
-        """模型按钮菜单：模型 › / 推理等级 ›"""
-        m = QMenu(self)
-        m.setObjectName("ModelMenu")
-
-        # ---- 模型二级菜单 ----
-        mm = m.addMenu("模型")
-        cur_model = (self.pet.cfg.get("chat_model") or "").strip()
-        for name in self._known_models():
-            act = mm.addAction(name)
-            act.setCheckable(True)
-            act.setChecked(name == cur_model)
-            act.triggered.connect(
-                lambda _=False, n=name: self._set_model(n))
-
-        # ---- 推理等级二级菜单 ----
-        rm = m.addMenu("推理等级")
-        cur_lv = (self.pet.cfg.get("reasoning_effort") or "").strip()
-        for key, label in REASONING_LEVELS:
-            act = rm.addAction(label)
-            act.setCheckable(True)
-            act.setChecked(key == cur_lv)
-            act.triggered.connect(
-                lambda _=False, k=key: self._set_reasoning(k))
-
-        self._exec_menu_in_window(m, self.model_btn)
+        return model_picker._show_model_menu(self)
 
     def _set_model(self, name):
-        try:
-            name = (name or "").strip()
-            if not name:
-                return
-            old = (self.pet.cfg.get("chat_model") or "").strip()
-            self.pet.cfg["chat_model"] = name
-            # 记进历史：新模型排最前，旧模型也要留下（首次切换时它还没进过历史）
-            hist = []
-            for n in [name, old] + list(self.pet.cfg.get("model_history") or []):
-                if isinstance(n, str) and n and n not in hist:
-                    hist.append(n)
-            self.pet.cfg["model_history"] = hist[:10]
-            self.pet.save_cfg()
-            self._refresh_model_label()
-            log("[聊天] 模型 -> %s（历史 %d 个）"
-                % (name, len(hist[:10])))
-        except Exception as ex:
-            log("[聊天] 切换模型失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
+        return model_picker._set_model(self, name)
 
     def _set_reasoning(self, key):
-        try:
-            key = (key or "").strip()
-            self.pet.cfg["reasoning_effort"] = key
-            self.pet.save_cfg()
-            self._refresh_model_label()
-            log("[聊天] 推理等级 -> %r" % key)
-        except Exception as ex:
-            log("[聊天] 设置推理等级失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
+        return model_picker._set_reasoning(self, key)
 
     def _refresh_model_label(self):
-        """刷新底部工具行的模型按钮文字（模型名 · 推理等级）。"""
-        try:
-            name = (self.pet.cfg.get("chat_model") or "").strip()
-            name = name or "未配置模型"
-            if len(name) > 22:
-                name = name[:20] + "…"
-            lv = (self.pet.cfg.get("reasoning_effort") or "").strip()
-            if lv:
-                label = dict((k, v) for k, v in REASONING_LEVELS).get(lv, lv)
-                name = "%s · %s" % (name, label)
-            _btn = getattr(self, "model_btn", None)
-            if _btn is not None:
-                _btn.setText(name + "  ⌄")
-                _btn.setToolTip("点击切换模型 / 推理等级")
-        except Exception:
-            pass
+        return model_picker._refresh_model_label(self)
 
     def _autosize_input(self):
-        """默认 1 行，随内容增高，最多 6 行。"""
-        try:
-            fm = QFontMetrics(self.input.font())
-            line_h = max(15, fm.lineSpacing())
-            doc = self.input.document()
-            doc.setTextWidth(max(80, self.input.viewport().width()))
-            lines = max(2, min(CHAT_INPUT_MAX_LINES,
-                               doc.size().height() / max(1.0, line_h)))
-            h = int(lines * line_h + 12)
-            h = max(CHAT_INPUT_MIN_H, h)
-            if abs(self.input.height() - h) > 1:
-                self.input.setFixedHeight(h)
-        except Exception:
-            pass
+        return model_picker._autosize_input(self)
 
     def _maybe_auto_title(self, text):
-        """新对话发第一条消息后自动命名（默认名才生效）。
-
-        - 取第一条真实用户消息的前 12 个字（跳过主动搭话等占位符）
-        - 第一条是纯图片 → 「图片对话」
-        - 全是宠物主动消息 → 「主动搭话」
-        - 已有标题保持不变
-        """
-        s = self._current_session()
-        if s is None:
-            return
-        if not re.match(r"^新对话\s*\d*$", (s.get("title") or "").strip()):
-            return
-        msgs = s.get("messages") or []
-        # 找第一条真实用户消息（跳过占位符）
-        first_user = None
-        for m in msgs:
-            if m.get("role") != "user":
-                continue
-            if _is_proactive_placeholder(m.get("content")):
-                continue
-            first_user = m
-            break
-        if first_user is None:
-            # 没有真实用户消息：有宠物消息就是主动搭话
-            if any(m.get("role") == "assistant" for m in msgs):
-                s["title"] = "主动搭话"
-                s["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                self._refresh_combo()
-            return
-        raw = " ".join((first_user.get("content") or "").split())
-        # 去掉附件标记，只看用户真正打的字
-        raw = re.sub(r"【附件[:：][^】]*】", "", raw).strip()
-        raw = re.sub(r"【用户发送了图片[:：][^】]*】", "", raw).strip()
-        has_img = bool(first_user.get("attachments")) or bool(
-            first_user.get("image"))
-        if not raw:
-            if has_img:
-                s["title"] = "图片对话"
-                s["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                self._refresh_combo()
-            return
-        title = raw[:12].strip()
-        if not title:
-            return
-        s["title"] = title
-        s["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
-        self._refresh_combo()
+        return model_picker._maybe_auto_title(self, text)
 
     # ---------- 流式渲染节流 ----------
     # 每个 chunk 都 set_text 会反复重排长文本，长回复时肉眼可见地卡。
@@ -766,246 +551,46 @@ class ChatWindow(ChatUiMixin, ChatMemoryDomain, ChatSessionDomain, ChatRequestDo
     _STREAM_FLUSH_MS = 60
 
     def _ensure_flush_timer(self):
-        t = self._flush_timer
-        if t is None:
-            t = QTimer(self)
-            t.setSingleShot(True)
-            t.setInterval(self._STREAM_FLUSH_MS)
-            t.timeout.connect(self._flush_stream)
-            self._flush_timer = t
-        return t
+        return message_view._ensure_flush_timer(self)
 
     def _on_chunk(self, text):
-        """节流入口：先攒着，定时器到点再交给原来的渲染逻辑。"""
-        try:
-            if not self.busy:
-                return
-            self._stream_buf += (text or "")
-            t = self._ensure_flush_timer()
-            if not t.isActive():
-                t.start()
-        except Exception as ex:
-            # 节流出问题就退回逐 chunk 直渲染，绝不能把字丢掉
-            log("[聊天] 流式节流失败，退回直渲染: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
-            self._stream_buf = ""
-            try:
-                ChatRequestDomain._on_chunk(self, text)
-            except Exception as ex2:
-                # 双层回退都失败：这段文字会**彻底丢失**（用户看到回复
-                # 缺一段）。注释写着「绝不能把字丢掉」，所以这里必须
-                # 留痕，否则只能看到回复莫名少字却查不到原因。
-                log("[聊天] 直渲染也失败，本段文字丢失（%d 字）: %s: %s"
-                    % (len(text or ""), type(ex2).__name__, ex2),
-                    logging.ERROR)
+        return message_view._on_chunk(self, text)
 
     def _flush_stream(self):
-        """把缓冲的 chunk 一次性交给原渲染逻辑（含打字节奏与滚动跟随）。"""
-        try:
-            t = self._flush_timer
-            if t is not None:
-                t.stop()
-        except Exception:
-            pass
-        buf, self._stream_buf = self._stream_buf, ""
-        if not buf:
-            return
-        try:
-            ChatRequestDomain._on_chunk(self, buf)
-        except Exception as ex:
-            log("[聊天] 流式批量渲染失败: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
+        return message_view._flush_stream(self)
 
     def _stream_throttle_reset(self):
-        """停表并清空缓冲（新一轮开始 / 收尾后调用）。"""
-        try:
-            if self._flush_timer is not None:
-                self._flush_timer.stop()
-        except Exception:
-            pass
-        self._stream_buf = ""
+        return message_view._stream_throttle_reset(self)
 
     def _on_done(self, full, usage):
-        # 收尾必须立即 flush：不能等 60ms，也不能把残留缓冲留给下一轮
-        self._flush_stream()
-        self._stream_throttle_reset()
-        return ChatRequestDomain._on_done(self, full, usage)
+        return message_view._on_done(self, full, usage)
 
     def _on_failed(self, msg):
-        self._flush_stream()
-        self._stream_throttle_reset()
-        return ChatRequestDomain._on_failed(self, msg)
+        return message_view._on_failed(self, msg)
 
     def _finalize_stop(self):
-        # 中断时也要先把攒下的字放出来，否则用户看到的内容比实际少
-        self._flush_stream()
-        self._stream_throttle_reset()
-        return ChatRequestDomain._finalize_stop(self)
+        return message_view._finalize_stop(self)
 
-    def _add_bubble(self, role, text, image_path=None, voice_path=None,
-                    voice_sec=0.0, ts=None, voice_text="", attachments=None):
-        b = ChatBubble(role, text, image_path=image_path,
-                       voice_path=voice_path, voice_sec=voice_sec, ts=ts,
-                       voice_text=voice_text, attachments=attachments)
-        wrap = QWidget()
-        h = QHBoxLayout(wrap)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(8)
-        if role == "user":
-            h.addStretch(1)
-            h.addWidget(b)
-        elif role == "assistant":
-            # 消息合并：连续同发送者且 5 分钟内，不重复显示头像（占位留白）
-            # 参考 workadventure #5682 的 5-minute threshold
-            _grouped = self._is_grouped_with_prev(role, ts)
-            av = QLabel()
-            if not _grouped and self._avatar_small and not self._avatar_small.isNull():
-                av.setPixmap(self._avatar_small)
-            av.setFixedSize(CHAT_AVATAR_SIZE, CHAT_AVATAR_SIZE)
-            av.setAlignment(Qt.AlignmentFlag.AlignTop)
-            h.addWidget(av, 0, Qt.AlignmentFlag.AlignTop)
-            h.addWidget(b)
-            h.addStretch(1)
-        else:
-            h.addSpacing(CHAT_AVATAR_SIZE + 8)
-            h.addWidget(b)
-            h.addStretch(1)
-        b._wrap = wrap
-        # 实时消息：与上一条间隔超过 5 分钟就插时间分隔线
-        prev = getattr(self, "_last_msg_ts", None)
-        if ts and (prev is None or _needs_time_divider(prev, ts)):
-            self.msg_layout.insertWidget(
-                self.msg_layout.count() - 1, TimeDivider(ts))
-        if ts:
-            self._last_msg_ts = ts
-        # 记录「上一条是谁发的」，供下一条判断是否合并
-        self._last_role = role
-        self.msg_layout.insertWidget(self.msg_layout.count() - 1, wrap)
-        self._update_empty_state()
-        if role == "user":
-            # 自己发消息 = 主动行为，强制回到底部并恢复跟随
-            self._scroll_bottom_force()
-        else:
-            self._scroll_bottom_if_follow()
-        return b
+    def _add_bubble(self, role, text, image_path=None, voice_path=None, voice_sec=0.0, ts=None, voice_text='', attachments=None):
+        return message_view._add_bubble(self, role, text, image_path, voice_path, voice_sec, ts, voice_text, attachments)
 
     def _is_grouped_with_prev(self, role, ts):
-        """这条消息是否该与上一条合并（不重复头像）。
-
-        规则（workadventure #5682 的 5 分钟阈值）：
-          - 上一条是同角色
-          - 且时间差 < 5 分钟
-        首条、换角色、超时都算新组。
-        """
-        try:
-            prev_role = getattr(self, "_last_role", None)
-            if prev_role != role:
-                return False
-            prev_ts = getattr(self, "_last_msg_ts", None)
-            if ts is None or prev_ts is None:
-                return False
-            return (float(ts) - float(prev_ts)) < 300.0
-        except Exception:
-            return False
+        return message_view._is_grouped_with_prev(self, role, ts)
 
     def _remove_bubble(self, b):
-        if b is None:
-            return
-        try:
-            # 会话切换重渲染可能已把 C++ 对象删掉，此时无需再删
-            import shiboken6 as _sb
-            if not _sb.isValid(b):
-                return
-            wrap = getattr(b, "_wrap", None)
-            if wrap is not None:
-                if _sb.isValid(wrap):
-                    self.msg_layout.removeWidget(wrap)
-                    wrap.deleteLater()
-        except Exception as ex:
-            log("[%s] %s 失败: %s: %s"
-                % (__name__, "_remove_bubble", type(ex).__name__, ex),
-                logging.WARNING)
+        return message_view._remove_bubble(self, b)
 
-    def render_message(self, role, text, image_path=None, voice_path=None,
-                       voice_sec=0.0, ts=None, voice_text="", attachments=None):
-        return self._add_bubble(role, text, image_path=image_path,
-                                voice_path=voice_path, voice_sec=voice_sec,
-                                ts=ts, voice_text=voice_text,
-                                attachments=attachments)
+    def render_message(self, role, text, image_path=None, voice_path=None, voice_sec=0.0, ts=None, voice_text='', attachments=None):
+        return message_view.render_message(self, role, text, image_path, voice_path, voice_sec, ts, voice_text, attachments)
 
-
-    def append_external(self, role, text, notice=None, image_path=None,
-                        voice_path=None, voice_sec=0.0, ts=None,
-                        voice_text=""):
-        """外部功能（如「看看屏幕」）把消息追加到当前会话。
-
-        作用：
-          - 写入 self.messages 并落盘 → 下次打开还在，可继续追问
-          - 立刻在界面上显示气泡
-          - 可选在消息前插一条 notice（提示气泡，不入会话历史）
-          - image_path: 本地图片路径，给了就在气泡里显示缩略图（点击放大）
-          - voice_text: 语音对应的原文（TTS 念的内容 / 歌词），供转文字用
-
-        返回写入的消息对象；无当前会话时返回 None。
-        """
-        sess = self._current_session()
-        if sess is None:
-            return None
-        text = (text or "").strip()
-        if not text:
-            return None
-        if ts is None:
-            ts = time.time()
-        msg = {"role": role, "content": text, "ts": float(ts)}
-        if image_path:
-            msg["image"] = str(image_path)
-        if voice_path:
-            msg["voice"] = str(voice_path)
-            msg["voice_sec"] = float(voice_sec or 0.0)
-            if voice_text:
-                msg["voice_text"] = str(voice_text)
-        self.messages.append(msg)
-        if notice:
-            self._add_bubble("note", notice)
-        self._add_bubble(role, text, image_path=image_path,
-                         voice_path=voice_path, voice_sec=voice_sec, ts=ts,
-                         voice_text=voice_text)
-        self.save_history()
-        self._update_empty_state()
-        return msg
-
+    def append_external(self, role, text, notice=None, image_path=None, voice_path=None, voice_sec=0.0, ts=None, voice_text=''):
+        return message_view.append_external(self, role, text, notice, image_path, voice_path, voice_sec, ts, voice_text)
 
     def _clear_bubbles(self):
-        # 重建气泡前，先放弃对「正在翻唱」状态气泡的引用：
-        # 它马上会被 deleteLater 销毁，留着就是悬空引用，
-        # 后续 _close_cover_status/_update_cover_status 操作它会静默失效，
-        # 导致切回会话时残留一个永不消失的「正在翻唱」气泡。
-        self._cover_status_bubble = None
-        for i in range(self.msg_layout.count() - 1, -1, -1):
-            item = self.msg_layout.itemAt(i)
-            w = item.widget() if item is not None else None
-            if w is None:
-                continue
-            self.msg_layout.takeAt(i)
-            if w is self.load_more_btn:
-                w.setParent(None)
-            else:
-                w.deleteLater()
-        self._update_empty_state()
+        return message_view._clear_bubbles(self)
 
     def _empty_greetings(self):
-        """空聊天问候语：按人设缓存 → 中性池 → 内置。"""
-        try:
-            from petcore import persona_lines as PL
-            from petcore.consts import persona_from_cfg
-            lines = PL.get_pool(
-                "CHAT_EMPTY_GREETINGS",
-                persona_from_cfg(self.pet.cfg), APP_DIR)
-            if lines:
-                return lines
-        except Exception:
-            pass
-        return list(CHAT_EMPTY_GREETINGS)
+        return message_view._empty_greetings(self)
 
 
     # ---------- 窗口 ----------
@@ -1340,4 +925,116 @@ class ChatWindow(ChatUiMixin, ChatMemoryDomain, ChatSessionDomain, ChatRequestDo
         self._render_current_session()
         self._set_usage_label("")
         self.input.clear()
+
+    # ---- 原 ChatUiMixin 布局/主题/滚底委托 ----
+    def _build_layout(self):
+        return layout_ui._build_layout(self)
+
+    def _build_sidebar(self, root):
+        return layout_ui._build_sidebar(self, root)
+
+    def _build_sidebar_head(self, side):
+        return layout_ui._build_sidebar_head(self, side)
+
+    def _build_session_list(self, side):
+        return layout_ui._build_session_list(self, side)
+
+    def _build_sidebar_foot(self, side):
+        return layout_ui._build_sidebar_foot(self, side)
+
+    def _apply_menu_shadow(self):
+        return layout_ui._apply_menu_shadow(self)
+
+    def _build_sidebar_mini(self, root):
+        return layout_ui._build_sidebar_mini(self, root)
+
+    def _build_right_pane(self):
+        return layout_ui._build_right_pane(self)
+
+    def _build_top_bar(self, right, rlay):
+        return layout_ui._build_top_bar(self, right, rlay)
+
+    def _build_message_area(self, right, rlay):
+        return layout_ui._build_message_area(self, right, rlay)
+
+    def _build_input_card(self, right, rlay):
+        return layout_ui._build_input_card(self, right, rlay)
+
+    def _build_input_tool_row(self):
+        return layout_ui._build_input_tool_row(self)
+
+    def _build_usage_row(self, rlay):
+        return layout_ui._build_usage_row(self, rlay)
+
+    def _show_settings_menu(self):
+        return layout_ui._show_settings_menu(self)
+
+    def _restore_settings_btn_style(self):
+        return layout_ui._restore_settings_btn_style(self)
+
+    def _refresh_settings_menu(self):
+        return layout_ui._refresh_settings_menu(self)
+
+    def _apply_theme(self):
+        return scroll_theme._apply_theme(self)
+
+    def _load_avatar(self):
+        return scroll_theme._load_avatar(self)
+
+    def _round_icon(self, pix, size):
+        return scroll_theme._round_icon(self, pix, size)
+
+    def _build_empty_state(self):
+        return scroll_theme._build_empty_state(self)
+
+    def _show_full_image(self, path):
+        return scroll_theme._show_full_image(self, path)
+
+    def _update_empty_state(self):
+        return scroll_theme._update_empty_state(self)
+
+    def _fit_empty_state(self):
+        return scroll_theme._fit_empty_state(self)
+
+    def _restore_geometry(self):
+        return scroll_theme._restore_geometry(self)
+
+    def _save_geometry(self):
+        return scroll_theme._save_geometry(self)
+
+    def resizeEvent(self, e):
+        return scroll_theme.resizeEvent(self, e)
+
+    def showEvent(self, e):
+        return scroll_theme.showEvent(self, e)
+
+    def _is_at_bottom(self, threshold=40):
+        return scroll_theme._is_at_bottom(self, threshold)
+
+    def _scroll_bottom(self):
+        return scroll_theme._scroll_bottom(self)
+
+    def _on_scroll_range_changed(self, _min_v, max_v):
+        return scroll_theme._on_scroll_range_changed(self, _min_v, max_v)
+
+    def _on_scroll_changed(self, value):
+        return scroll_theme._on_scroll_changed(self, value)
+
+    def _scroll_bottom_if_follow(self):
+        return scroll_theme._scroll_bottom_if_follow(self)
+
+    def _scroll_bottom_force(self):
+        return scroll_theme._scroll_bottom_force(self)
+
+    def _update_scroll_btn(self):
+        return scroll_theme._update_scroll_btn(self)
+
+    def _build_scroll_bottom_btn(self, parent):
+        return scroll_theme._build_scroll_bottom_btn(self, parent)
+
+    def _on_scroll_bottom_clicked(self):
+        return scroll_theme._on_scroll_bottom_clicked(self)
+
+    def _place_scroll_bottom_btn(self):
+        return scroll_theme._place_scroll_bottom_btn(self)
 

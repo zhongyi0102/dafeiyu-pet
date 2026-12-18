@@ -1,3 +1,4 @@
+from petcore.chat import prompt_builder, stream_handler
 # -*- coding: utf-8 -*-
 """现有ChatWindow领域方法；配置/窗口/运行状态仍由宿主持有。
 
@@ -185,251 +186,25 @@ class ChatRequestDomain:
         self._finish_busy()
 
     def _partner_cfg(self):
-        """取伙伴层配置（未配置时返回 None，保持向后兼容）。"""
-        try:
-            raw = self.pet.cfg.get("partner")
-            if not raw:
-                return None
-            from petcore import partner as _PT
-            p = _PT.normalize(raw)
-            # 全空就别加进 prompt，免得输出空段
-            if (not p["identity"].get("name") and not p["identity"].get("nature")
-                    and not p["user_profile"] and not p["self_model"]):
-                return None
-            return p
-        except Exception:
-            return None
+        return prompt_builder._partner_cfg(self)
 
     def _estimate_tokens(self):
-        _persona = self._chat_runtime['persona_from_cfg'](self.pet.cfg)
-        total = len(self._chat_runtime['build_system_prompt'](
-            _persona, self._partner_cfg(), app_dir=self._chat_runtime['APP_DIR'])) + len(self.summary)
-        for m in self.messages[self.summarized_upto:]:
-            total += len(m.get("content") or "")
-        return int(total / 1.6)
+        return prompt_builder._estimate_tokens(self)
 
     def _need_summary(self):
-        return (self._estimate_tokens() > self._chat_runtime['SUMMARIZE_AT_TOKENS'] or
-                self._estimate_tokens() > self._chat_runtime['CONTEXT_LIMIT_TOKENS'] * 0.7)
+        return prompt_builder._need_summary(self)
 
     def _prepare_system_and_weather(self, sys_text, timeout_sec=1.2):
-        """并行拉取语义记忆与过期天气（带短超时熔断），避免串行拖慢首字响应。
+        return prompt_builder._prepare_system_and_weather(self, sys_text, timeout_sec)
 
-        任一外部请求超时或失败立即回退本地关键词记忆 / 已有天气缓存，绝不卡住聊天。
-        """
-        from concurrent.futures import ThreadPoolExecutor
-
-        query = self._current_user_query()
-        sem_cfg = self._cfg_with_semantic()
-        digest = self._digest_text()
-
-        # 读取现有天气缓存并判断是否过期
-        weather = None
-        need_weather = False
-        svc = None
-        city = ""
-        try:
-            state = getattr(self.pet, "state", None)
-            if state is not None:
-                w = state.data("weather") or {}
-                weather = w.get("snapshot")
-            ci = (self.pet.cfg.get("context_inject") or {})
-            if ci.get("dynamic_env"):
-                svc = getattr(self.pet, "_weather_service", None)
-                city = str(self.pet.cfg.get("city") or "").strip()
-                stale = True
-                if weather is not None:
-                    try:
-                        age = time.time() - float(weather.get("fetched_at") or 0)
-                        stale = not (0 <= age < 21600)
-                    except Exception:
-                        stale = True
-                need_weather = bool(stale and svc is not None and city)
-        except Exception:
-            need_weather = False
-
-        ex = ThreadPoolExecutor(max_workers=2)
-        try:
-            f_sys = ex.submit(
-                self.pet.memory.system_content,
-                sys_text, query=query, cfg=sem_cfg, digest_text=digest)
-            f_weather = (
-                ex.submit(svc.refresh_blocking, city, timeout=timeout_sec)
-                if need_weather else None
-            )
-
-            try:
-                sys_content = f_sys.result(timeout=timeout_sec)
-            except Exception:
-                self._chat_runtime['log'](
-                    "[记忆] 语义检索超时或异常（>%.1fs），回退本地关键词匹配" % timeout_sec,
-                    self._chat_runtime['logging'].WARNING)
-                sys_content = self.pet.memory.system_content(
-                    sys_text, query=query, cfg=None, digest_text=digest)
-
-            if f_weather is not None:
-                try:
-                    w_wait = (0.05 if f_sys.done() else timeout_sec)
-                    fresh = f_weather.result(timeout=w_wait)
-                    if fresh:
-                        weather = fresh
-                except Exception:
-                    # 后台继续更新缓存供下轮用，本轮直接用旧缓存不等待
-                    pass
-        finally:
-            ex.shutdown(wait=False)
-
-        return sys_content, weather
-
-    def _try_match_cached_cover(self, user_text, sing_query=""):
-        """若用户点播/想听的歌已在「她的歌单」中且未要求重唱，直接命中曲库秒播。"""
-        try:
-            from petcore import consts as _C
-            from petcore.voice import cover_library as _cl
-            if _cl.is_force_recover(user_text):
-                return None
-            matched_play, q = _cl.parse_play_cached_request(user_text)
-            if matched_play:
-                return _cl.find_track(_C.DATA_VOICE_COVER_DIR, q)
-            if sing_query:
-                return _cl.find_track(_C.DATA_VOICE_COVER_DIR, sing_query)
-        except Exception:
-            pass
-        return None
+    def _try_match_cached_cover(self, user_text, sing_query=''):
+        return prompt_builder._try_match_cached_cover(self, user_text, sing_query)
 
     def _deliver_cached_cover(self, track):
-        """把命中的已翻唱曲目直接发出语音卡片并触发播放（不调模型、不重跑翻唱）。"""
-        try:
-            path = track.get("path") or ""
-            title = track.get("title") or "翻唱"
-            artist = track.get("artist") or ""
-            sec = float(track.get("duration") or 0.0)
-            lyrics = track.get("lyrics") or ""
-            label = ("🎵 %s - %s" % (title, artist)) if artist else ("🎵 %s" % title)
-            self._finish_busy()
-            self.append_external("assistant", label, voice_path=path,
-                                 voice_sec=sec, voice_text=lyrics)
-            self.append_external("assistant", "《%s》之前唱过啦，直接放给你听～" % title)
-            # 若灵动岛正在运行，同步交由灵动岛歌单或语音卡片播放
-            try:
-                _isl = getattr(self.pet, "_island", None)
-                if _isl is not None and hasattr(_isl, "play_track"):
-                    _isl.play_track(track.get("id") or path)
-                else:
-                    # 自动播放最新一条语音卡片
-                    for i in range(self.msg_layout.count() - 1, -1, -1):
-                        it = self.msg_layout.itemAt(i)
-                        w = it.widget() if it else None
-                        if w is not None and hasattr(w, "play_voice") and getattr(w, "_voice_path", "") == path:
-                            w.play_voice()
-                            break
-            except Exception:
-                pass
-            self._chat_runtime['log']("[歌单] 聊天秒播命中：《%s》(%s)" % (title, path))
-        except Exception as ex:
-            self._finish_busy()
-            self._chat_runtime['log']("[歌单] 聊天秒播失败: %s" % ex, self._chat_runtime['logging'].WARNING)
+        return prompt_builder._deliver_cached_cover(self, track)
 
     def _build_request_messages(self):
-        # 开头永远是同一段 system（伙伴 + 人设 + 功能规则 + 长期记忆）。
-        # 伙伴层和人设不变则 system 恒定 → 前缀缓存稳定。
-        persona = self._chat_runtime['persona_from_cfg'](self.pet.cfg)
-        sys_text = self._chat_runtime['build_system_prompt'](
-            persona, self._partner_cfg(),
-            app_dir=self._chat_runtime['APP_DIR'], cfg=self.pet.cfg)
-        # 唱歌场景：**联网搜真实歌词**，搜到就直接用（跳过模型）
-        # 搜不到才回退到"让模型写歌词"
-        self._sing_lyrics = None
-        self._sing_title = ""
-        self._sing_query = ""
-        self._cached_cover_track = None
-        try:
-            _last_user = next(
-                (m.get("content") or "" for m in reversed(self.messages) if m.get("role") == "user"),
-                "",
-            )
-            _hit = self._try_match_cached_cover(_last_user)
-            if _hit is not None:
-                self._cached_cover_track = _hit
-                return [{"role": "user", "content": _last_user}]
-            from petcore.voice import tts as _V
-            # 只有「唱歌」意图才搜歌词走翻唱；
-            # 「用语言说X」「念一下X」是说话，走普通 TTS（模型正常回复）
-            if _V.is_sing_request(_last_user) and _V.is_cover_request(_last_user):
-                from petcore.island import lyrics as _LY
-                # 从用户话里提取歌名（去掉"唱""给我听"等）
-                _q = _V.strip_actions(_last_user)
-                # 先剥长词组，再剥单字动词，避免「唱指纹」把"唱"留在 query 里
-                for w in ("唱一首", "唱个", "唱一段", "唱首", "唱一曲",
-                          "来一首", "来首", "来一曲",
-                          "哼一首", "哼一段", "哼个", "哼一句", "哼一下",
-                          "唱唱歌", "唱歌", "唱唱", "清唱", "翻唱",
-                          "给我听", "给我", "放一首", "放首",
-                          "念一下", "念一段", "放一下", "看一下", "一下",
-                          "吧", "好吗", "好不好", "可以吗", "行吗",
-                          "一首", "一曲", "一句",
-                          "唱", "哼", "听", "来"):
-                    _q = _q.replace(w, " ")
-                _q = " ".join(_q.split()).strip()
-                if _q:
-                    # 曲库里已有这首歌且用户没说「重唱」→ 秒播缓存，不重跑 5 分钟翻唱
-                    _hit2 = self._try_match_cached_cover(_last_user, sing_query=_q)
-                    if _hit2 is not None:
-                        self._cached_cover_track = _hit2
-                        return [{"role": "user", "content": _last_user}]
-                    self._sing_query = _q
-                    _text, _name, _artist = _LY.build_sing_text(_q)
-                    if _text:
-                        self._sing_lyrics = _text
-                        self._sing_title = ("%s - %s" % (_name, _artist)
-                                            if _artist else _name)
-                        # 同步把优先匹配到的歌手（如女声原唱）带给翻唱下载，避免下载到男声翻唱
-                        if _artist and _artist.lower() not in _q.lower():
-                            self._sing_query = "%s %s" % (_name or _q, _artist)
-                        self._chat_runtime['log']("[歌词] 搜到《%s》%d 行，跳过模型"
-                            % (self._sing_title, len(_text.splitlines())))
-                    else:
-                        self._chat_runtime['log']("[歌词] 没搜到 %r 的歌词，回退让模型写" % _q)
-                        sys_text = sys_text + self._chat_runtime['build_sing_hint']("")
-                else:
-                    sys_text = sys_text + self._chat_runtime['build_sing_hint']("")
-        except Exception as ex:
-            self._sing_lyrics = None
-            self._chat_runtime['log']("[歌词] 搜索异常: %s" % ex, self._chat_runtime['logging'].WARNING)
-        _sys_content, _weather = self._prepare_system_and_weather(sys_text)
-        msgs = [{"role": "system", "content": _sys_content}]
-        if self.summary:
-            msgs.append({"role": "system",
-                         "content": "以下是你和用户更早的聊天摘要（原始记录保留在本地，不再重复发送）：\n" + self.summary})
-        # 当前会话的历史按原顺序追加，但受「上下文消息条数上限」约束
-        try:
-            limit = int(self.pet.cfg.get("history_msg_limit",
-                                         self._chat_runtime['HISTORY_MSG_LIMIT']) or self._chat_runtime['HISTORY_MSG_LIMIT'])
-        except Exception:
-            limit = self._chat_runtime['HISTORY_MSG_LIMIT']
-        limit = max(self._chat_runtime['HISTORY_MSG_MIN'], min(self._chat_runtime['HISTORY_MSG_MAX'], limit))
-        hist = self.messages[self.summarized_upto:]
-        if len(hist) > limit:
-            # 只保留最近 limit 条；条数对齐到偶数，避免把一问一答拆开
-            keep = limit if limit % 2 == 0 else limit - 1
-            keep = max(self._chat_runtime['HISTORY_MSG_MIN'], keep)
-            hist = hist[-keep:]
-        for m in hist:
-            msgs.append({"role": m["role"], "content": m["content"]})
-        # 动态环境块（时间/城市/天气）：追加在历史**末尾**（稳定前缀不动，易变内容殿后）
-        try:
-            from petcore.context_env import dynamic_env_text
-            _dyn = dynamic_env_text(self.pet.cfg, weather=_weather)
-            if _dyn:
-                msgs.append({"role": "user", "content": _dyn})
-        except Exception as ex:
-            try:
-                self._chat_runtime['log'](
-                    "[环境] 动态块注入失败: %s: %s" % (type(ex).__name__, ex),
-                    self._chat_runtime['logging'].WARNING)
-            except Exception:
-                pass
-        return msgs
+        return prompt_builder._build_request_messages(self)
 
     def _on_summary_done(self, text, cut):
         if text:
@@ -684,348 +459,46 @@ class ChatRequestDomain:
         self.worker.start()
 
     def _on_chunk(self, text):
-        if self.pet._work_state == "thinking":
-            self.pet.set_work_state("working")
-        if not self.busy:
-            return
-        # 语音回复模式：流式阶段不建文字气泡（否则会先闪一段文字再被删）。
-        # 只累积文本，收尾时直接出语音条。明确要求「唱/念」时仍保留
-        # 文字气泡（那条路径本来就要语音条 + 文字）。
-        if self._is_voice_reply_mode():
-            self._n_chunk = getattr(self, "_n_chunk", 0) + 1
-            self.current_text += text
-            if self._n_chunk <= 3 or self._n_chunk % 20 == 0:
-                self._chat_runtime['log'](
-                    "[语音] chunk#%d len=%d 累计=%d字"
-                    % (self._n_chunk, len(text or ""),
-                       len(self.current_text or "")))
-            self._scroll_bottom_if_follow()
-            return
-        # 打字节奏：等待窗口内只攒不渲染（「正在想…」继续转）。
-        # _pace_hold 返回 None = 继续等；返回字符串 = 立即渲染这段（可能为空）。
-        if not self._pace_open:
-            _r = self._pace_hold(text)
-            if _r is None:
-                return
-            text = _r
-        if self.current_bubble is None:
-            self._hide_typing()
-            self.current_bubble = self._add_bubble("assistant", "")
-        self.current_text += text
-        self.current_bubble.set_text(self.current_text)
-        self._scroll_bottom_if_follow()
+        return stream_handler._on_chunk(self, text)
 
     def _is_voice_reply_mode(self):
-        """当前是否处于「只语音、不文字」的聊天回复模式。
-
-        条件：顶栏开关打开（chat_voice_reply=True）且本轮不是明确
-        要求唱歌/念台词（那种情况语音条和文字都要）。
-
-        **一轮内必须稳定**：本方法在流式阶段（_on_chunk）与收尾阶段
-        （_done_prepare_text）都会被调用。如果每次都去读
-        `voice_cfg().chat_voice_reply`，用户在回复生成中途切换开关，
-        就会前半段按语音、收尾按文字 → 气泡该建没建 / 建了又被删。
-
-        所以轮次开始时（_start_plain_chat / send_message）就把结果
-        算好存进 `_turn_voice_mode`，这里只读缓存。
-        """
-        cached = getattr(self, "_turn_voice_mode", None)
-        if cached is not None:
-            return bool(cached)
-        # 兜底：没走过轮次初始化（理论上不该发生）时才实时读
-        try:
-            if bool(getattr(self, "_turn_is_sing", False)):
-                return False
-            return bool(self.pet.voice_cfg().get("chat_voice_reply"))
-        except Exception:
-            return False
+        return stream_handler._is_voice_reply_mode(self)
 
     def _resolve_turn_voice_mode(self, is_sing):
-        """轮次开始时算一次「本轮走纯语音模式吗」，供全程复用。
-
-        与 _is_voice_reply_mode 的兜底逻辑同源，区别只是「算一次」。
-        """
-        if is_sing:
-            return False
-        try:
-            return bool(self.pet.voice_cfg().get("chat_voice_reply"))
-        except Exception:
-            return False
+        return stream_handler._resolve_turn_voice_mode(self, is_sing)
 
     def _resolve_turn_is_sing(self, user_text):
-        """轮次开始时判定「本轮是不是明确要求唱/念」。
-
-        与 _done_prepare_text 里的判定同源（都用 pet_voice.is_sing_request），
-        提前算一次，让流式阶段就能走对分支。
-        """
-        try:
-            from petcore.voice import tts as _V
-            return bool(_V.is_sing_request(user_text or ""))
-        except Exception:
-            return False
+        return stream_handler._resolve_turn_is_sing(self, user_text)
 
     def _on_done(self, full, usage):
-        """一轮回复结束：分语音/文字两条收尾路径。
-
-        流程：打字节奏挂起 → 文本预处理（剥情绪标签/判唱歌）→
-        语音分支 或 文字分支（含分条）→ 收尾记账。
-        """
-        _turn_user = self._turn_user_text or ""
-        self.pet.set_work_state("success")
-        if not self.busy:
-            return
-        # 打字节奏：还在等待窗口内就把收尾挂起，等 _pace_open_gate 放行后再走。
-        # 用 full 覆盖攒下的流式文本（full 是最终权威全文），避免重复累计。
-        if not self._pace_open:
-            self._pace_deferred = (full, usage)
-            self._pace_hold(full or "", replace=True)
-            return
-        self._hide_typing()
-
-        prepared = self._done_prepare_text(full, _turn_user)
-        full = prepared["full"]
-        turn_emotion = prepared["emotion"]
-        is_sing = prepared["is_sing"]
-        voice_reply_mode = prepared["voice_reply_mode"]
-
-        if is_sing or voice_reply_mode:
-            # 语音分支也要过去 AI 痕迹：pending 会进历史、气泡（唱/念时）、
-            # 以及被 TTS 念出来。之前只有文字分支调 _done_humanize，
-            # 语音模式（chat_voice_reply=True）下 AI 腔调会原样保留。
-            #
-            # 注意：分条对语音没意义（语音整段合成），所以只取第一条文本，
-            # 保留去标记 + 填充音规整的效果。
-            try:
-                _vparts = self._done_humanize(full)
-                if _vparts:
-                    full = "".join(p[0] for p in _vparts)
-            except Exception as _hz_ex:
-                self._chat_runtime['log'](
-                    "[拟人化] 语音分支处理失败，按原文: %s: %s"
-                    % (type(_hz_ex).__name__, _hz_ex),
-                    self._chat_runtime['logging'].WARNING)
-            self._done_voice_branch(full, usage, _turn_user, is_sing,
-                                    voice_reply_mode, turn_emotion)
-            return
-
-        parts = self._done_humanize(full)
-        self._done_text_branch(full, usage, _turn_user, parts)
-        self._done_tail(full, usage, _turn_user)
+        return stream_handler._on_done(self, full, usage)
 
     def _done_prepare_text(self, full, turn_user):
-        """剥情绪标签、兜底空文本、判是否唱歌、读回复形式开关。"""
-        full = (full or "").strip()
-        # 情绪标签：[emo:happy] 这类标记只用于合成语音，不显示给用户。
-        # 在一切文本处理之前先剥掉，避免它进入气泡/历史/记忆。
-        turn_emotion = ""
-        try:
-            from petcore.consts import split_emotion_tag as _split_emo
-            full, turn_emotion = _split_emo(full)
-        except Exception:
-            pass
-        if not full:
-            full = "（这轮没有返回内容）"
+        return stream_handler._done_prepare_text(self, full, turn_user)
 
-        # 唱歌/念台词：语音没就绪前**不显示文字回复**，等语音条好了
-        # 再一起显示（"先用语音回复，然后才是文字"）
-        # 与轮次开始时的判定同源（_resolve_turn_is_sing），避免
-        # 「流式阶段认为不是唱歌、收尾认为是在唱歌」的分叉。
-        is_sing = self._resolve_turn_is_sing(turn_user)
-        # 供 _on_chunk 判断：本轮是明确要求（唱/念）还是纯语音模式
-        self._turn_is_sing = is_sing
-
-        # 顶栏回复形式开关（语音/文字二选一）：
-        #   开（chat_voice_reply=True）→ 日常回复也走语音条，不出文字气泡
-        #   关 → 只出文字气泡
-        # 「唱/念」等明确要求不受开关限制，永远走语音。
-        #
-        # 读轮次开始时算好的缓存（_turn_voice_mode），不在这里重新读配置——
-        # 否则用户生成中途切开关，流式阶段按旧值、收尾按新值，两者分叉。
-        voice_reply_mode = self._is_voice_reply_mode()
-        return {"full": full, "emotion": turn_emotion, "is_sing": is_sing,
-                "voice_reply_mode": voice_reply_mode}
-
-    def _done_voice_branch(self, full, usage, turn_user, is_sing,
-                           voice_reply_mode, turn_emotion):
-        """语音分支：暂存文字，等语音条就绪后由 _on_voice_ready 收尾。"""
-        self._chat_runtime['log'](
-            "[语音] 进入语音分支: full=%d字 is_sing=%s mode=%s current_text=%d字"
-            % (len(full), is_sing, voice_reply_mode,
-               len(self.current_text or "")))
-        # 暂存文字，等语音条就绪后再处理
-        self._pending_voice_text = full
-        self._pending_voice_user = turn_user
-        self._pending_voice_usage = usage
-        # 记录是「明确要求」还是「开关开的语音模式」：
-        # 决定语音条就绪后要不要补文字气泡
-        self._pending_voice_is_sing = is_sing
-        self._turn_user_bubble = None
-        self._turn_user_text = ""
-        # 流式期间若已建过文字气泡，记下它（收尾时按模式决定删/留）。
-        # 语音模式下 _on_chunk 不会建气泡，这里通常是 None。
-        self._stream_bubble_for_sing = self.current_bubble
-        self.current_bubble = None
-        self.current_text = ""
-        self._n_chunk = 0
-        # 记下进入语音分支时的消息区长度：收尾校验只数这之后新增的气泡，
-        # 否则会把历史文字气泡也算进来（日志里「语音条=2 文字气泡=3」
-        # 就是口径错误，不是真残留）。
-        try:
-            self._voice_round_mark = self.msg_layout.count()
-        except Exception:
-            self._voice_round_mark = 0
-        self._finish_busy()
-        # 唱歌：走完整翻唱流水线（有旋律）；翻唱卡片自带「转文字」，不保留流式纯文字歌词气泡
-        _q = getattr(self, "_sing_query", "") or ""
-        if _q:
-            if self._stream_bubble_for_sing is not None:
-                try:
-                    self._remove_bubble(self._stream_bubble_for_sing)
-                except Exception:
-                    pass
-                self._stream_bubble_for_sing = None
-            self._gen_voice_bubble(full, sing_query=_q)
-        else:
-            # 情绪标签来自模型回复（[emo:xxx]），决定 TTS 用哪套参考音频
-            self._gen_voice_bubble(full, emotion=turn_emotion)
+    def _done_voice_branch(self, full, usage, turn_user, is_sing, voice_reply_mode, turn_emotion):
+        return stream_handler._done_voice_branch(self, full, usage, turn_user, is_sing, voice_reply_mode, turn_emotion)
 
     def _done_humanize(self, full):
-        """拟人化：去 AI 标记 + 填充音规整 + 分条。
-
-        对比 Lowkey / dsh-huoren / characteristic-voice 的做法。
-        返回 [(文本, 延迟秒), ...]，至少一条。
-        """
-        parts = [(full, 0)]
-        try:
-            from petcore import humanize as _HZ
-            parts, info = _HZ.humanize_reply(full)
-            if not parts:
-                parts = [(full, 0)]
-            if info.get("tells") or info.get("parts", 1) > 1:
-                self._chat_runtime['log'](
-                    "[拟人化] 去标记=%s 分%d条" % (info.get("tells"), len(parts)))
-        except Exception as _hz_ex:
-            self._chat_runtime['log']("[拟人化] 处理失败，按原文显示: %s: %s"
-                % (type(_hz_ex).__name__, _hz_ex),
-                self._chat_runtime['logging'].WARNING)
-            parts = [(full, 0)]
-        return parts
+        return stream_handler._done_humanize(self, full)
 
     def _done_text_branch(self, full, usage, turn_user, parts):
-        """文字分支：单条直接上屏，多条先上第一条再用定时器追加。"""
-        if len(parts) <= 1:
-            # 单条：保持原逻辑
-            if self.current_bubble is None:
-                self.current_bubble = self._add_bubble("assistant", parts[0][0])
-            else:
-                self.current_bubble.set_text(parts[0][0])
-            return
-        # 多条：先显示第一条，其余用定时器逐条追加
-        self._burst_parts = list(parts[1:])
-        self._burst_full = full
-        self._burst_usage = usage
-        self._burst_user = turn_user
-        if self.current_bubble is None:
-            self.current_bubble = self._add_bubble("assistant", parts[0][0])
-        else:
-            self.current_bubble.set_text(parts[0][0])
-        self._burst_next()
+        return stream_handler._done_text_branch(self, full, usage, turn_user, parts)
 
     def _done_tail(self, full, usage, turn_user):
-        """收尾：记历史、清轮次态、更新用量、说首句、情绪动作、自省。"""
-        self.messages.append({"role": "assistant", "content": full,
-                              "ts": self._chat_runtime['time'].time()})
-        self._turn_user_bubble = None
-        self._turn_user_text = ""
-        self.save_history()
-        self._finish_busy()
-        self._update_usage(usage, full)
-        first = self._first_sentence(full)
-        if first:
-            self.pet.say(first)
-        # 情绪反馈：按这轮对话内容播一个对应动作
-        # （_mood_action 内部会停掉 work_hold_timer 并重置 work_state，
-        #   所以能覆盖掉 work_ok）
-        try:
-            self.pet._mood_action(turn_user, full)
-        except Exception:
-            pass
-        # 自我认知：每 N 轮在后台跑一次反思（不阻塞对话）
-        try:
-            if hasattr(self.pet, "self_on_turn"):
-                self.pet.self_on_turn()
-        except Exception:
-            pass
+        return stream_handler._done_tail(self, full, usage, turn_user)
 
     def _burst_next(self):
-        """分条发送：等延迟后追加下一条。"""
-        try:
-            parts = getattr(self, "_burst_parts", None)
-            if not parts:
-                return
-            text, delay = parts[0]
-            timer = getattr(self, "_burst_timer", None)
-            if timer is None:
-                timer = self._chat_runtime['QTimer']()
-                timer.setSingleShot(True)
-                self._burst_timer = timer
-                timer.timeout.connect(self._burst_fire)
-            timer.start(max(200, int(delay or 800)))
-        except Exception as ex:
-            self._chat_runtime['log']("[拟人化] 分条调度失败: %s: %s"
-                % (type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
-            self._burst_flush()
+        return stream_handler._burst_next(self)
 
     def _burst_fire(self):
-        """定时器到点：追加一条，还有就继续排。"""
-        try:
-            parts = getattr(self, "_burst_parts", None)
-            if not parts:
-                return
-            text, _delay = parts.pop(0)
-            bubble = self.current_bubble
-            if bubble is not None:
-                try:
-                    cur = bubble.plain_text() if callable(getattr(bubble, "plain_text", None)) else ""
-                except Exception:
-                    cur = ""
-                # 把已有文本 + 新的一条拼起来（视觉上像连发）
-                bubble.set_text((cur + "\n" + text).strip())
-            if parts:
-                self._burst_next()
-            else:
-                self._burst_flush()
-        except Exception as ex:
-            self._chat_runtime['log']("[拟人化] 分条追加失败: %s: %s"
-                % (type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
-            self._burst_flush()
+        return stream_handler._burst_fire(self)
 
     def _burst_flush(self):
-        """收尾：清状态、停定时器。"""
-        try:
-            timer = getattr(self, "_burst_timer", None)
-            if timer is not None:
-                try:
-                    timer.stop()
-                except Exception:
-                    pass
-            self._burst_parts = []
-        except Exception:
-            pass
+        return stream_handler._burst_flush(self)
 
     def _say_cover_busy(self):
-        """翻唱进行中又来请求：回一句傲娇短话，不启动新任务。"""
-        try:
-            line = self._chat_runtime['random'].choice(self._chat_runtime['COVER_BUSY_LINES'])
-            self.append_external("assistant", line)
-            try:
-                self.pet.say(self._first_sentence(line))
-            except Exception as ex:
-                self._chat_runtime['log']("[翻唱] 忙碌提示桌宠气泡失败: %s: %s"
-                    % (type(ex).__name__, ex), self._chat_runtime['logging'].DEBUG)
-        except Exception as ex:
-            self._chat_runtime['log']("[翻唱] 忙碌提示失败（会话 %s）: %s: %s"
-                % (self.current_id, type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
+        return stream_handler._say_cover_busy(self)
 
     def _rollback_user_turn(self):
         """失败时把这一轮已写盘的 user 消息撤回，避免历史里出现连续两条 user"""

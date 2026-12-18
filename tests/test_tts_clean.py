@@ -182,7 +182,7 @@ class TestWiring:
 
     def test_语音分支调了done_humanize(self):
         """语音模式（chat_voice_reply=True）下 AI 腔调不能被跳过。"""
-        src = self._src("petcore/chat/requests.py")
+        src = self._src("petcore/chat/stream_handler.py")
         # 在 is_sing or voice_reply_mode 分支里应有 _done_humanize
         idx = src.find("if is_sing or voice_reply_mode:")
         assert idx > 0, "找不到语音分支"

@@ -108,7 +108,7 @@ class TestMemoryEntryExists:
     """
 
     def test_聊天窗口有长期记忆菜单项(self):
-        src = _read("petcore/chat/window.py") + "\n" + _read("petcore/chat/ui_mixin.py")
+        src = _read("petcore/chat/window.py") + "\n" + _read("petcore/chat/layout_ui.py")
         assert "长期记忆" in src, "聊天窗口没有「长期记忆」入口"
         assert "_open_memory" in src, "没有 _open_memory 方法"
 

@@ -89,7 +89,7 @@ FUNC_EXEMPT = {
 
 # 文件豁免：正在拆分中的大文件，预算按实测设定，拆完应下调。
 FILE_EXEMPT = {
-    "petcore/chat/window.py": 1450,
+    "petcore/chat/window.py": 1050,
     "petcore/consts.py": 1100,
     "petcore/pet/window.py": 950,
     "petcore/settings/window.py": 1100,
@@ -99,6 +99,7 @@ FILE_EXEMPT = {
 PURE_LOGIC = [
     "petcore/pet/physics.py", "petcore/island/lyrics.py",
     "weather_cn.py", "petcore/data_loader.py", "petcore/settings/schema.py",
+    "petcore/chat/prompt_builder.py",
 ]
 
 # Qt 相关的 import 特征（用于红线 1）
@@ -220,7 +221,9 @@ def check_file_budget():
 
 # 需做真实运行态符号审计的拆分/通配导入模块（防止 import * 掩盖漏导入）
 SYMBOL_AUDIT_MODULES = (
-    "petcore.chat.window", "petcore.chat.dialogs", "petcore.chat.widgets", "petcore.chat.ui_mixin",
+    "petcore.chat.window", "petcore.chat.dialogs", "petcore.chat.widgets",
+    "petcore.chat.layout_ui", "petcore.chat.scroll_theme",
+    "petcore.chat.message_view", "petcore.chat.model_picker",
     "petcore.pet.window", "petcore.pet.render_mixin", "petcore.todo.remind_bubble",
     "petcore.settings.window", "petcore.settings.widgets", "petcore.settings.core_pages",
     "petcore.settings.reminder", "petcore.settings.ocr_island", "petcore.settings.voice",
@@ -319,7 +322,6 @@ def check_exempt_entries_valid():
 BUDGET_NEW_FILE_BYTES = 25 * 1024
 FROZEN_MIXINS = frozenset({
     "petcore/app/social_mixin.py",
-    "petcore/chat/ui_mixin.py",
     "petcore/pet/render_mixin.py",
     "petcore/vision/capture_mixin.py",
     "petcore/vision/config_mixin.py",
@@ -335,10 +337,9 @@ FILE_SIZE_RATCHET = {
     "petcore/settings/vision.py": 43 * 1024,
     "petcore/settings/proactive.py": 38 * 1024,
     "桌宠.py": 56 * 1024,
-    "petcore/chat/window.py": 56 * 1024,
+    "petcore/chat/window.py": 42 * 1024,
     "petcore/island/widget.py": 54 * 1024,
     "petcore/voice/tts.py": 54 * 1024,
-    "petcore/chat/requests.py": 53 * 1024,
     "petcore/todo/form.py": 49 * 1024,
     "petcore/pet/interactions.py": 32 * 1024,
     "petcore/proactive/engine.py": 47 * 1024,
@@ -356,7 +357,6 @@ FILE_SIZE_RATCHET = {
     "petcore/memory/store.py": 35 * 1024,
     "petcore/todo/manager.py": 35 * 1024,
     "petcore/settings/vision_test.py": 34 * 1024,
-    "petcore/chat/ui_mixin.py": 33 * 1024,
     "petcore/chat/audio.py": 33 * 1024,
     "petcore/vision/screen_vision.py": 32 * 1024,
     "petcore/voice/cover.py": 30 * 1024,
