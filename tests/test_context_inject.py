@@ -152,7 +152,7 @@ class TestRefreshBlocking:
     def test_成功也记录冷却起点(self, tmp_path, monkeypatch):
         """成功后 _last_block 更新（下次过期判断从新的算）。"""
         svc = self._svc(tmp_path)
-        svc._last_block["重庆"] = 0.0     # 很久以前
+        svc._last_block["重庆"] = -1e9    # 很久以前（兼容刚开机 monotonic < 300s 的 CI VM）
         monkeypatch.setattr(
             "petcore.weather_service.requests.get",
             lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))

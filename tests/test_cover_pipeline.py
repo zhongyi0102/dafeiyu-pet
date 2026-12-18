@@ -24,6 +24,8 @@ import os
 import re
 import sys
 
+import pytest
+
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE not in sys.path:
@@ -246,6 +248,7 @@ class TestUniversalStudioMix:
 
     def test_studio混音输出立体声不削波(self, tmp_path):
         """_mix_studio 应保留立体声伴奏、产出双声道 16-bit WAV 且峰值不超过 0.95。"""
+        pytest.importorskip("scipy")
         import math
         import struct
         import wave
@@ -341,6 +344,7 @@ class TestUniversalStudioMix:
             "分段拼接必须按原始时间戳写入总缓冲区，避免交叉淡化吃掉时长导致越唱越抢拍")
 
     def test_自动音高检测男声升八度女声不变(self, tmp_path):
+        pytest.importorskip("librosa")
         import math
         import struct
         import wave

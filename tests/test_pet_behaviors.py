@@ -397,7 +397,12 @@ def test_combo_cooldown_and_sleep_guard():
 
 def test_builtin_custom_actions_loaded():
     """验证刚安装的扒边探头与窗边晃腿 3 套动作已正确加载进运行时 ACTIONS。"""
+    import os
+    import pytest
     from petcore import consts as C, custom_actions as CA
+
+    if not os.path.isdir(os.path.join(C.FRAME_ANIM_DIR, "perch_sit")):
+        pytest.skip("sprites/anim/ 资产目录在干净 CI 环境中未入库")
 
     CA.reload_custom_actions(C.FRAME_ANIM_DIR, C.ACTIONS, C.ACTION_LABELS, C.ACTION_CATEGORY_LABELS)
     for name in (

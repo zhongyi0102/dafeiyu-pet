@@ -273,9 +273,8 @@ def test_rvc_valley_split_avoids_mid_note():
     import importlib.util
     import numpy as np
 
-    spec = importlib.util.spec_from_file_location(
-        "rvc_cli_mod", r"E:\dafeiyu-pet\tools\rvc_convert_cli.py"
-    )
+    rvc_cli = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "rvc_convert_cli.py")
+    spec = importlib.util.spec_from_file_location("rvc_cli_mod", rvc_cli)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
