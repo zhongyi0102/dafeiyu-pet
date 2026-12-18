@@ -95,7 +95,7 @@ def test_pet_config_preserves_per_pet_outfit():
 def test_wardrobe_section_filter_and_click():
     """验证设置页 WardrobeSection：缩略图加载、按形态筛选、单击换装与一键变身按钮联动。"""
     from PySide6.QtWidgets import QApplication
-    from petcore.settings_wardrobe import WardrobeSection
+    from petcore.settings.wardrobe import WardrobeSection
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
@@ -137,7 +137,7 @@ def test_wardrobe_section_filter_and_click():
 
 def test_short_outfit_label_and_multi_pet_perch_no_overlap():
     """验证衣橱短名去冗余不截断，以及多只宠物同时趴窗时自动错开不叠罗汉。"""
-    from petcore.settings_wardrobe import short_outfit_label
+    from petcore.settings.wardrobe import short_outfit_label
     from petcore.pet.interactions import PetInteractionMixin
 
     assert short_outfit_label("经典女仆装（默认）") == "经典女仆装"

@@ -13,7 +13,7 @@ from petcore.consts import (
     SIZE_LEVELS, SPACE, TURN_STRENGTH_CHOICES, TURN_STRENGTH_DEFAULT,
     _CHAT_THEME, log,
 )
-from petcore.settings_widgets import CollapsibleSection
+from petcore.settings.widgets import CollapsibleSection
 from petcore.toggle_switch import SettingToggleRow
 
 
@@ -107,7 +107,7 @@ class CoreSettingsPages:
 
         控件创建顺序与拆分前逐行一致（形态与衣橱插在选中宠物下方）。
         """
-        from petcore.settings_wardrobe import WardrobeSection
+        from petcore.settings.wardrobe import WardrobeSection
         self._title(lay, "宠物管理", "可以养多只。至少要留一只。")
         self._build_pet_list_group(self._card(lay, "已养宠物"))
         self._build_pet_selected_group(self._card(lay, "选中的宠物"))

@@ -114,7 +114,7 @@ class TestMemoryEntryExists:
 
     def test_没有残留的死代码MemoryGroup(self):
         """_MemoryGroup 定义了但没用，已删。防止有人又加回来。"""
-        src = _read("petcore/settings.py")
+        src = _read("petcore/settings/window.py")
         assert "_MemoryGroup" not in src, (
             "settings.py 里又出现了 _MemoryGroup —— 它从未被使用，"
             "会误导「记忆入口在设置页」")

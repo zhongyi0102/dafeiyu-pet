@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QSystemTrayIcon,
 from petcore.consts import *          # noqa: F401,F403
 from petcore.form_layout import form_sizing_qss
 from petcore.qss_settings import settings_qss
-from petcore.settings_nav import SettingsNavPanel
+from petcore.settings.nav import SettingsNavPanel
 from petcore.toggle_switch import ToggleSwitch, SettingControlRow, SettingToggleRow, ValuePill
 from petcore.proactive import screen as PS  # noqa: F401  主动看屏配置（设置页要用）
 from petcore.vision import services as VS  # noqa: F401  多服务多 Key（设置页要用）
@@ -50,23 +50,23 @@ from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa:
                             _merge_remind_extras, _migrate_legacy_features,
                             _setup_logging, _thread_excepthook, _valid_hhmm)
 
-from petcore.settings_widgets import (  # noqa: F401
+from petcore.settings.widgets import (  # noqa: F401
     _VisionBus, _ChatBus, CollapsibleSection, ChatGroupBox,
     _ChatModelGroup, _VisionGroup, _FieldDialog, _CityDialog, ReminderTabs,
 )
-from petcore.settings_core_pages import CoreSettingsPages
+from petcore.settings.core_pages import CoreSettingsPages
 
 
-from petcore.settings_partner import PartnerSettingsPage
-from petcore.settings_chat import ChatSettingsPage
-from petcore.settings_vision import VisionSettingsPage
-from petcore.settings_persona import PersonaSettingsPage
-from petcore.settings_proactive import ProactiveSettingsPage
-from petcore.settings_pet_motion import PetMotionSettingsPage
-from petcore.settings_services import ServiceSettingsPages
-from petcore.settings_general import GeneralSettingsPage
-from petcore.settings_data import DataSettingsPage
-from petcore.settings_context import ContextSettingsPage
+from petcore.settings.partner import PartnerSettingsPage
+from petcore.settings.chat import ChatSettingsPage
+from petcore.settings.vision import VisionSettingsPage
+from petcore.settings.persona import PersonaSettingsPage
+from petcore.settings.proactive import ProactiveSettingsPage
+from petcore.settings.pet_motion import PetMotionSettingsPage
+from petcore.settings.services import ServiceSettingsPages
+from petcore.settings.general import GeneralSettingsPage
+from petcore.settings.data import DataSettingsPage
+from petcore.settings.context import ContextSettingsPage
 
 class SettingsWindow(CoreSettingsPages, PartnerSettingsPage, ChatSettingsPage, VisionSettingsPage, PersonaSettingsPage, ProactiveSettingsPage, PetMotionSettingsPage, ServiceSettingsPages, GeneralSettingsPage, DataSettingsPage, ContextSettingsPage, QDialog):
     """统一设置窗口：左侧分页，右侧内容。所有入口都从这里进（右键「设置…」/ 托盘）。"""

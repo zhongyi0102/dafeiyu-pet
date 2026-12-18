@@ -92,11 +92,14 @@ FILE_EXEMPT = {
     "petcore/chat/window.py": 1450,
     "petcore/consts.py": 1100,
     "petcore/pet/window.py": 1400,
-    "petcore/settings.py": 1100,
+    "petcore/settings/window.py": 1100,
 }
 
 # 纯逻辑层：必须不依赖 Qt，且能被单独 import
-PURE_LOGIC = ["petcore/pet/physics.py", "petcore/island/lyrics.py", "weather_cn.py", "petcore/data_loader.py"]
+PURE_LOGIC = [
+    "petcore/pet/physics.py", "petcore/island/lyrics.py",
+    "weather_cn.py", "petcore/data_loader.py", "petcore/settings/schema.py",
+]
 
 # Qt 相关的 import 特征（用于红线 1）
 QT_MARKERS = ("PySide6", "PyQt5", "PyQt6")
@@ -219,10 +222,10 @@ def check_file_budget():
 SYMBOL_AUDIT_MODULES = (
     "petcore.chat.window", "petcore.chat.dialogs", "petcore.chat.widgets", "petcore.chat.ui_mixin",
     "petcore.pet.window", "petcore.pet.render_mixin", "petcore.todo.remind_bubble",
-    "petcore.settings", "petcore.settings_widgets", "petcore.settings_core_pages",
-    "petcore.settings_reminder", "petcore.settings_ocr_island", "petcore.settings_voice",
+    "petcore.settings.window", "petcore.settings.widgets", "petcore.settings.core_pages",
+    "petcore.settings.reminder", "petcore.settings.ocr_island", "petcore.settings.voice",
     "petcore.island.widget", "petcore.island.todo_table", "petcore.island.controller",
-    "petcore.settings_vision", "petcore.settings_vision_test",
+    "petcore.settings.vision", "petcore.settings.vision_test",
     "petcore.todo.manager", "petcore.todo.form",
     "petcore.todo.app_reminders", "petcore.todo.app_reminder_delivery",
 )
@@ -327,10 +330,10 @@ FROZEN_MIXINS = frozenset({
 FILE_SIZE_RATCHET = {
     "petcore/consts.py": 43 * 1024,
     "petcore/pet/window.py": 62 * 1024,
-    "petcore/settings_chat.py": 60 * 1024,
+    "petcore/settings/chat.py": 60 * 1024,
     "petcore/app/controls.py": 59 * 1024,
-    "petcore/settings_vision.py": 57 * 1024,
-    "petcore/settings_proactive.py": 57 * 1024,
+    "petcore/settings/vision.py": 57 * 1024,
+    "petcore/settings/proactive.py": 57 * 1024,
     "桌宠.py": 56 * 1024,
     "petcore/chat/window.py": 56 * 1024,
     "petcore/island/widget.py": 54 * 1024,
@@ -341,18 +344,18 @@ FILE_SIZE_RATCHET = {
     "petcore/proactive/engine.py": 47 * 1024,
     "petcore/todo/app_reminder_delivery.py": 46 * 1024,
     "petcore/app/social_mixin.py": 45 * 1024,
-    "petcore/settings.py": 44 * 1024,
+    "petcore/settings/window.py": 44 * 1024,
     "petcore/proactive/app_proactive.py": 42 * 1024,
     "petcore/chat/widgets.py": 40 * 1024,
     "petcore/pet/render_mixin.py": 40 * 1024,
     "petcore/persona_lines.py": 33 * 1024,
     "petcore/chat/sessions.py": 38 * 1024,
-    "petcore/settings_voice.py": 37 * 1024,
+    "petcore/settings/voice.py": 37 * 1024,
     "petcore/chat/voice_card.py": 36 * 1024,
     "petcore/island/controller.py": 35 * 1024,
     "petcore/memory/store.py": 35 * 1024,
     "petcore/todo/manager.py": 35 * 1024,
-    "petcore/settings_vision_test.py": 34 * 1024,
+    "petcore/settings/vision_test.py": 34 * 1024,
     "petcore/chat/ui_mixin.py": 33 * 1024,
     "petcore/chat/audio.py": 33 * 1024,
     "petcore/vision/screen_vision.py": 32 * 1024,

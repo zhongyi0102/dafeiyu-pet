@@ -8,7 +8,7 @@
 from petcore import ui_style
 
 
-from petcore.settings_vision_test import VisionTestMixin
+from petcore.settings.vision_test import VisionTestMixin
 
 
 class VisionSettingsPage(VisionTestMixin):

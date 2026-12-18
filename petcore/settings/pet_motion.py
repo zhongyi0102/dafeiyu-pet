@@ -148,7 +148,7 @@ class PetMotionSettingsPage:
         from PySide6.QtWidgets import QListWidgetItem
         from petcore import consts as _C
         from petcore.pet import outfits as _OF
-        from petcore.settings_wardrobe import make_centered_icon, short_outfit_label
+        from petcore.settings.wardrobe import make_centered_icon, short_outfit_label
         pets_cfg = self.app.cfg.get("pets") or []
         cur_row = self.pet_list.currentRow()
         try:

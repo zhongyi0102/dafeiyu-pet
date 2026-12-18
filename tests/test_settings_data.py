@@ -19,7 +19,7 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE not in sys.path:
     sys.path.insert(0, BASE)
 
-from petcore.settings_data import DataSettingsPage, _dir_size, _fmt_size
+from petcore.settings.data import DataSettingsPage, _dir_size, _fmt_size
 
 
 # ============================================================
@@ -94,7 +94,7 @@ class TestDataRows:
         所以这里检查的是**源码**里没有硬编码路径。
         """
         import io
-        p = os.path.join(BASE, "petcore", "settings_data.py")
+        p = os.path.join(BASE, "petcore", "settings", "data.py")
         src = io.open(p, encoding="utf-8").read()
         assert "E:\\" not in src, "settings_data.py 里写死了 E 盘路径"
         assert "C:\\" not in src, "settings_data.py 里写死了 C 盘路径"
@@ -154,7 +154,7 @@ class TestNoDeleteButton:
 
     def test_源码里没有删除调用(self):
         import io
-        p = os.path.join(BASE, "petcore", "settings_data.py")
+        p = os.path.join(BASE, "petcore", "settings", "data.py")
         src = io.open(p, encoding="utf-8").read()
         for bad in ("shutil.rmtree", "os.remove", "os.unlink"):
             assert bad not in src, "数据管理页出现了删除操作：%s" % bad
@@ -173,7 +173,7 @@ class TestDiagExport:
     def test_导出不写Key(self):
         """诊断信息可能发给别人，绝不能带 Key。"""
         import io
-        p = os.path.join(BASE, "petcore", "settings_data.py")
+        p = os.path.join(BASE, "petcore", "settings", "data.py")
         src = io.open(p, encoding="utf-8").read()
         # 摘要里只允许取这些非敏感字段
         for safe in ("engine", "enabled", "sovits_path", "gpt_path"):
