@@ -36,25 +36,27 @@ class PersonaSettingsPage:
         self._persona_reasons.setStyleSheet(ui_style.box_qss(muted=True))
         self._persona_reasons.hide()
 
-        # 动作按钮（弹窗里显示，写进设置页也能用）
-        self._persona_retry_btn = self._settings_runtime['QPushButton']("重试")
+        # 动作按钮（弹窗里显示，写进设置页也能用；必须带 parent 且默认隐藏，防顶层泄漏）
+        self._persona_retry_btn = R['QPushButton']("重试", self)
         self._persona_retry_btn.setFixedWidth(64)
         self._persona_retry_btn.clicked.connect(self._regen_persona_lines)
         self._persona_retry_btn.hide()
-        self._persona_retry_failed_btn = self._settings_runtime['QPushButton']("重试失败项")
+        self._persona_retry_failed_btn = R['QPushButton']("重试失败项", self)
         self._persona_retry_failed_btn.setFixedWidth(96)
         self._persona_retry_failed_btn.clicked.connect(
             self._retry_failed_persona_pools)
         self._persona_retry_failed_btn.hide()
-        self._persona_reason_btn = self._settings_runtime['QPushButton']("查看原因")
+        self._persona_reason_btn = R['QPushButton']("查看原因", self)
         self._persona_reason_btn.setFixedWidth(84)
         self._persona_reason_btn.setCheckable(True)
         self._persona_reason_btn.hide()
-        self._persona_reset_lines_btn = self._settings_runtime['QPushButton']("恢复默认台词")
+        self._persona_reset_lines_btn = R['QPushButton']("恢复默认台词", self)
         self._persona_reset_lines_btn.clicked.connect(
             self._reset_persona_lines)
-        self._persona_regen_btn = self._settings_runtime['QPushButton']("重新生成")
+        self._persona_reset_lines_btn.hide()
+        self._persona_regen_btn = R['QPushButton']("重新生成", self)
         self._persona_regen_btn.clicked.connect(self._regen_persona_lines)
+        self._persona_regen_btn.hide()
         # 状态位（原折叠组，已移除；保留占位避免方法报错）
         self._persona_section = None
 

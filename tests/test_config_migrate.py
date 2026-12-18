@@ -186,3 +186,39 @@ class TestMigrateRobustness:
         # 核心字段必须被补齐
         for key in ("pets", "voice", "city"):
             assert key in out, "迁移后缺 %s" % key
+
+
+class TestPersonaToPartnerMigration:
+    """旧 persona 字段向 partner 声音层的单一数据源迁移与幂等性。"""
+
+    def test_旧persona自动迁入partner且幂等(self):
+        raw = {
+            "pet_name": "小蓝",
+            "persona": "性格：九分撒娇一分傲娇\n说话：短句为主，口语化",
+        }
+        out, changed, issues = C.migrate_and_validate(raw)
+        assert changed is True
+        assert "partner.migrated" in issues
+        assert not out.get("persona"), "旧 persona 文本应被清空，不再回写"
+        pt = out.get("partner") or {}
+        assert isinstance(pt, dict)
+        voice_txt = C.persona_from_cfg(out)
+        assert "撒娇" in voice_txt or "短句" in voice_txt
+
+        # 二次迁移幂等，不再重复触发 partner.migrated
+        out2, _c2, issues2 = C.migrate_and_validate(out)
+        assert "partner.migrated" not in issues2
+        assert C.persona_from_cfg(out2) == voice_txt
+
+    def test_废弃persona参数不影响单一数据源(self):
+        out = C.migrate_and_validate({
+            "partner": {"identity": {"name": "大肥鱼"}, "personality": "爱吃小鱼干"},
+        })[0]
+        # 即使注入脏 persona 字段，persona_from_cfg 与 build_system_prompt 仍只认 partner
+        out_dirty = dict(out, persona="绝不该出现的旧人设文本")
+        assert "绝不该出现" not in C.persona_from_cfg(out_dirty)
+        sys_prompt = C.build_system_prompt(
+            persona="绝不该出现的旧人设文本", partner=out["partner"],
+        )
+        assert "绝不该出现" not in sys_prompt
+        assert "爱吃小鱼干" in sys_prompt
