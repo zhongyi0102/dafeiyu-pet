@@ -5,10 +5,25 @@
 """
 
 from petcore import ui_style
-from petcore.timeouts import PROACTIVE_TEST, LOOK_VISION
+from petcore.settings.proactive_test import ProactiveTestRunner
+from petcore.settings.proactive_watch import ScreenWatchPanel
 
 
 class ProactiveSettingsPage:
+
+    def _sw_panel(self):
+        p = getattr(self, "_pro_watch_panel", None)
+        if p is None:
+            p = ScreenWatchPanel(self)
+            self._pro_watch_panel = p
+        return p
+
+    def _pro_tester(self):
+        t = getattr(self, "_pro_test_runner", None)
+        if t is None:
+            t = ProactiveTestRunner(self)
+            self._pro_test_runner = t
+        return t
 
     def _build_proactive_page(self, lay):
         """主动搭话设置页。
@@ -247,266 +262,25 @@ class ProactiveSettingsPage:
     # ---------- 主动看屏 ----------
 
     def _build_screen_watch_section(self, lay):
-        """主动看屏 + 她现在的状态。
-
-        控件创建顺序与拆分前逐行一致：
-          ① _build_sw_toggle  开关 + 说明
-          ② _build_sw_mode    感知模式
-          ③ _build_sw_limits  频控四项
-          ④ _build_sw_whitelist 窗口白名单 + 黑名单展示
-          ⑤ _build_sw_status  状态摘要
-          ⑥ _build_mood_panel 她现在的状态（参考信息，非配置项）
-        """
-        try:
-            cfg = self.app.screen_watch_cfg()
-        except Exception:
-            cfg = self._settings_runtime['PS'].normalize_cfg(None)
-
-        _sec = self._pro_section(lay, "主动看屏", expanded=False)
-        self._build_sw_toggle(_sec, cfg)
-        self._build_sw_mode(_sec, cfg)
-        self._build_sw_limits(_sec, cfg)
-        self._build_sw_whitelist(_sec, cfg)
-        self._build_sw_status(_sec)
-
-    def _build_sw_toggle(self, sec, cfg):
-        """① 启用开关 + 说明。"""
-        self._sw_enable = self._settings_runtime['QCheckBox']("启用主动看屏")
-        self._sw_enable.setChecked(bool(cfg.get("enabled")))
-        self._sw_enable.toggled.connect(
-            lambda on: self._sw_save({"enabled": bool(on)}))
-        sec.body_add(self._sw_enable)
-        sec.body_add(self._sub_hint(
-            "默认关闭。开启后她会在你停手时自己看一眼屏幕，"
-            "变化够大才说话。会消耗视觉模型 token（每天上限封顶）。"))
-
-    def _build_sw_mode(self, sec, cfg):
-        """② 感知模式：被动 / 主动 / 安静 + 两条说明。"""
-        _mrow = self._settings_runtime['QHBoxLayout']()
-        _mrow.setSpacing(8)
-        _mrow.addWidget(self._settings_runtime['QLabel']("感知模式"))
-        self._sw_mode = self._settings_runtime['QComboBox']()
-        for _val, _label in (("passive", "被动（只存不看）"),
-                             ("active", "主动（变化就说话）"),
-                             ("quiet", "安静（完全不看）")):
-            self._sw_mode.addItem(_label, _val)
-        _idx = self._sw_mode.findData(cfg.get("mode", "passive"))
-        self._sw_mode.setCurrentIndex(max(0, _idx))
-        self._sw_mode.currentIndexChanged.connect(
-            lambda _i: self._sw_save({"mode": self._sw_mode.currentData()}))
-        _mrow.addWidget(self._sw_mode)
-        _mrow.addStretch(1)
-        sec.body_add_layout(_mrow)
-        sec.body_add(self._sub_hint(
-            "被动：截图先存着，不自动触发（等主动搭话取用）；"
-            "主动：检测到变化就自动看并说话；安静：完全不看，只记录历史。"))
-        # 视觉模型配置在「视觉」页，这里只做说明，避免用户到处找
-        sec.body_add(self._sub_hint(
-            "看屏用的视觉模型 / Key / 地址取「视觉」页的配置；"
-            "这里只管「什么时候看」。"))
-
-    def _build_sw_limits(self, sec, cfg):
-        """③ 频控四项：冷却 / 每日上限 / 停留门限 / 闲置门限。"""
-        self._sw_cool = self._pro_spin_row(
-            sec, "冷却时间", int(cfg.get("cooldown_sec", 300) // 60), 1, 120, "分钟",
-            "两次自动看屏之间至少隔多久", "cooldown_sec_min")
-        self._sw_daily = self._pro_spin_row(
-            sec, "每日上限", int(cfg.get("daily_cap", 15)), 1, 100, "次",
-            "一天最多自动看几次，跨天自动重置", "daily_cap")
-        self._sw_dwell = self._pro_spin_row(
-            sec, "停留门限", int(cfg.get("dwell_sec", 60)), 5, 600, "秒",
-            "同一个窗口连续停留多久才看（切窗口太频繁不看）", "dwell_sec")
-        self._sw_idle = self._pro_spin_row(
-            sec, "闲置门限", int(cfg.get("min_idle_sec", 30)), 5, 600, "秒",
-            "你多久没动键鼠才看（正在打字时别打扰）", "min_idle_sec")
-        sec.body_add(self._sub_hint(
-            "注意：以上是「主动看屏」独立的频控，与上方「主动搭话」的"
-            "冷却/每日上限互不影响。"))
-
-    def _build_sw_whitelist(self, sec, cfg):
-        """④ 窗口白名单输入 + 黑名单只读展示。"""
-        _wlrow = self._settings_runtime['QHBoxLayout']()
-        _wlrow.setSpacing(8)
-        _wlrow.addWidget(self._settings_runtime['QLabel']("只看这些窗口"))
-        self._sw_white = self._settings_runtime['QLineEdit'](
-            ", ".join(cfg.get("whitelist") or []))
-        self._sw_white.setPlaceholderText("留空 = 不限制；例如 code.exe, *bilibili*")
-        self._sw_white.editingFinished.connect(self._sw_save_whitelist)
-        _wlrow.addWidget(self._sw_white, 1)
-        sec.body_add_layout(_wlrow)
-        sec.body_add(self._sub_hint(
-            "逗号分隔。支持通配符 * 和 ?；写「标题:关键词」可只匹配窗口标题。"))
-
-        # 黑名单（只读展示，敏感词不建议用户改掉）
-        _bl = cfg.get("blacklist") or []
-        if _bl:
-            sec.body_add(self._sub_hint(
-                "已自动跳过这些窗口：" + "、".join(str(x) for x in _bl[:8])))
-
-    def _build_sw_status(self, sec):
-        """⑤ 状态摘要行。"""
-        self._sw_status = self._settings_runtime['QLabel']("")
-        self._sw_status.setStyleSheet(ui_style.HINT)
-        sec.body_add(self._sw_status)
-        self._sw_refresh_status()
+        return self._sw_panel().build_section(lay)
 
     def _build_mood_panel(self, lay):
-        """⑥ 她现在的状态（放最后：参考信息，非配置项）。"""
-        self._pro_line(lay)
-        _msec = self._pro_section(lay, "她现在的状态", expanded=False)
-        _msec.body_add(self._sub_hint("仅展示当前状态，不可修改。"))
-        self._pro_mood = self._settings_runtime['QLabel']("")
-        self._pro_mood.setTextFormat(
-            self._settings_runtime['Qt'].TextFormat.RichText)
-        self._pro_mood.setWordWrap(True)
-        self._pro_mood.setStyleSheet(
-            "background:#fafbfc;border:1px solid #eef1f6;"
-            "border-radius:8px;padding:10px;")
-        _msec.body_add(self._pro_mood)
-        _mbtn = self._settings_runtime['QPushButton']("刷新")
-        _mbtn.setFixedWidth(64)
-        _mbtn.clicked.connect(self._pro_refresh_mood)
-        _msec.body_add(_mbtn)
-        _msec.body_add(self._sub_hint(
-            "想念 / 社交 / 好奇 是驱动她开口的三个需求，随时间累积；"
-            "你和她互动会降低。冲动值超过阈值她才会考虑说话。"))
-        self._pro_refresh_mood()
+        return self._sw_panel().build_mood_panel(lay)
 
     def _sw_refresh_status(self):
-        """状态摘要：已关闭 / 今日 N/M 次 / 冷却剩余。"""
-        try:
-            cfg = self.app.screen_watch_cfg()
-            st = getattr(self.app, "_sw_state", None)
-            if not cfg.get("enabled"):
-                self._sw_status.setText("已关闭")
-                self._sw_status.setStyleSheet(ui_style.HINT)
-                return
-            used = int(getattr(st, "used_today", 0) or 0)
-            mx = int(cfg.get("daily_cap") or 0)
-            mode = cfg.get("mode", "passive")
-            _mname = {"passive": "被动", "active": "主动", "quiet": "安静"}.get(mode, mode)
-            if mode == "quiet":
-                self._sw_status.setText("安静模式 · 不会自动看屏")
-                self._sw_status.setStyleSheet(ui_style.HINT)
-                return
-            self._sw_status.setText("模式：%s · 今日 %d/%d 次" % (_mname, used, mx))
-            self._sw_status.setStyleSheet(ui_style.OK)
-        except Exception:
-            pass
+        return self._sw_panel().refresh_status()
 
     def _sw_save(self, patch):
-        """保存主动看屏配置（秒/分钟换算在这里处理）。"""
-        try:
-            cur = self.app.screen_watch_cfg()
-            # 分钟字段换算成秒
-            if "cooldown_sec_min" in patch:
-                patch = dict(patch)
-                patch["cooldown_sec"] = int(patch.pop("cooldown_sec_min")) * 60
-            cur.update(patch)
-            self.app.cfg["proactive_screen"] = self._settings_runtime['PS'].normalize_cfg(cur)
-            self.app.save_cfg()
-            self._sw_refresh_status()
-            # 开/关时立即启停定时器，不用重启程序
-            self._sw_sync_timer()
-            return True
-        except Exception as ex:
-            try:
-                self._settings_runtime['log']("[主动看屏] 保存失败: %s: %s"
-                    % (type(ex).__name__, ex))
-            except Exception:
-                pass
-            return False
+        return self._sw_panel().save(patch)
 
     def _sw_save_whitelist(self):
-        """白名单单独保存（逗号分隔 → list）。"""
-        try:
-            raw = (self._sw_white.text() or "").strip()
-            items = [x.strip() for x in raw.replace("，", ",").split(",") if x.strip()]
-            self._sw_save({"whitelist": items})
-        except Exception:
-            pass
+        return self._sw_panel().save_whitelist()
 
     def _sw_sync_timer(self):
-        """配置变化后立即同步定时器状态。"""
-        try:
-            timer = getattr(self.app, "_screen_watch_timer", None)
-            if timer is None:
-                return
-            on = bool(self.app.screen_watch_cfg().get("enabled"))
-            if on and not timer.isActive():
-                timer.start(8000)
-            elif not on and timer.isActive():
-                timer.stop()
-        except Exception:
-            pass
+        return self._sw_panel().sync_timer()
 
     def _pro_refresh_mood(self):
-        """刷新情绪状态面板（P2）。
-
-        数据来源：needs_engine 的实时快照 + RuntimeState 的渴望度/计数。
-        任何一步取不到都渲染空串，不影响设置页。
-        """
-        try:
-            from petcore.proactive import mood_panel as MP
-            snap = {}
-            impulse = None
-            desire = None
-            used = None
-            dmax = None
-            cooldown = None
-
-            # ① 需求快照（引擎可能在首次 tick 前还不存在）
-            try:
-                eng = getattr(self.app, "_pro_needs_engine", None)
-                if eng is not None:
-                    snap = eng.snapshot()
-            except Exception:
-                snap = {}
-
-            # ② 渴望度 / 今日计数
-            try:
-                st = getattr(self.app, "_pro_state", None)
-                if st is not None:
-                    desire = float(getattr(st, "desire", 0.0) or 0.0)
-            except Exception:
-                pass
-            try:
-                if getattr(self.app, "_care", None) is not None:
-                    used = self.app._care.used_today("chat")
-            except Exception:
-                pass
-
-            # ③ 配置里的上限与冷却
-            try:
-                cfg = self.app.proactive_cfg()
-                dmax = int(cfg.get("daily_max") or 0)
-                cooldown = self.app._proactive_cooldown_left(cfg)
-            except Exception:
-                pass
-
-            # ④ 冲动值：优先用上次 tick 记下的，没有就不显示
-            try:
-                info = getattr(self.app, "_pro_last_impulse", None)
-                if info is not None:
-                    impulse = float(info)
-            except Exception:
-                pass
-
-            html = MP.render(snap, impulse=impulse, desire=desire,
-                             cooldown_left=cooldown, used_today=used,
-                             daily_max=dmax)
-            if not html:
-                html = (('<span style="color:%s;font-size:11px;">' % ui_style.theme_colors()["sub"])
-                        + '暂无数据（她还没开始计时，或主动搭话未启用）</span>')
-            self._pro_mood.setText(html)
-        except Exception as ex:
-            try:
-                self._settings_runtime['log'](
-                    "[主动] 刷新情绪面板失败: %s: %s"
-                    % (type(ex).__name__, ex),
-                    self._settings_runtime['logging'].DEBUG)
-            except Exception:
-                pass
+        return self._sw_panel().refresh_mood()
 
     def _pro_line(self, lay):
         """各段已由独立卡片分隔，不再额外插入横线。"""
@@ -1023,179 +797,16 @@ class ProactiveSettingsPage:
         return True
 
     def _pro_set_test_real(self, on):
-        if not self._save_settings({"proactive_test_real": bool(on)}):
-            self._pro_sync_values()
-            self._pro_save_error()
-            return False
-        self._pro_refresh_status()
-        return True
+        return self._pro_tester().set_test_real(on)
 
     def _pro_set_test_out(self, text, color="#2f3542"):
-        try:
-            self._pro_test_out.setText(text)
-            self._pro_test_out.setStyleSheet(
-                "color:%s;font-size:11px;background:#f5f7fb;"
-                "border-radius:6px;padding:8px;" % color)
-            self._pro_test_out.setVisible(bool(text))
-        except Exception:
-            pass
+        return self._pro_tester().set_test_out(text, color)
 
     def _pro_run_test(self, welcome=False):
-        """测试：忽略时间段/阈值/冷却，直接调一次模型。
-
-        分四段：前置检查 → 组装消息 → 置测试态 → 起线程。
-        """
-        if getattr(self, "_pro_testing", False):
-            return
-        cfg = self.app.proactive_cfg()
-        ready, base, key, model = self.app._proactive_chat_ready()
-        if not ready:
-            self._pro_set_test_out(
-                "✗ 聊天 Key / 地址 / 模型还没配好，先去「聊天」页配置并点「测试」。",
-                "#c0392b")
-            return
-
-        req = self._pro_build_test_messages(cfg, welcome)
-        self._pro_test_begin(req["info"])
-        shot_img = self._pro_test_shot()
-
-        self._pro_test_seq = getattr(self, "_pro_test_seq", 0) + 1
-        seq = self._pro_test_seq
-        import threading
-        threading.Thread(
-            target=lambda: self._pro_test_work(
-                seq, req, shot_img, base, key, model), daemon=True).start()
-
-    def _pro_build_test_messages(self, cfg, welcome):
-        """取前台窗口 + 组装 system/user。返回 dict。"""
-        from petcore.proactive import engine as _P
-        # 取当前前台窗口（测试不看时间段）
-        try:
-            _h, _proc, _title = _P.foreground_window()
-            info = {"proc": _proc, "title": _title, "hwnd": _h}
-        except Exception:
-            info = {"proc": "", "title": "", "hwnd": 0}
-
-        # 组装消息：用当前配置的提示词与阈值（假装刚发呆到阈值）
-        idle_sec = max(60, int(cfg.get("idle_min") or 10) * 60)
-        recent = []
-        try:
-            recent = list(getattr(self.app._pro_state, "recent", []) or [])
-        except Exception:
-            pass
-        if welcome:
-            system, user = _P.build_welcome_messages(cfg, info, recent)
-        else:
-            system, user = _P.build_messages(cfg, info, idle_sec, recent)
-        # 预览要发送的内容（可折叠显示在结果里）
-        preview = user if len(user) <= 300 else user[:300] + "…"
-        return {"info": info, "system": system, "user": user,
-                "preview": preview, "welcome": welcome}
-
-    def _pro_test_begin(self, info):
-        """置测试态：禁用按钮、显示取消、写提示。"""
-        self._pro_testing = True
-        self._pro_test_btn.setEnabled(False)
-        self._pro_test_welcome_btn.setEnabled(False)
-        self._pro_test_cancel_btn.show()
-        self._pro_test_cancel_btn.setEnabled(True)
-        self._pro_set_test_out(
-            "…正在调用模型（前台：%s）" % (info.get("proc") or "未知"), "#8a8f9c")
-
-    def _pro_test_shot(self):
-        """截全屏（与正式触发一致）。失败返回 None。"""
-        shot_img = None
-        try:
-            from PySide6.QtCore import QBuffer, QIODevice
-            from PySide6.QtWidgets import QApplication as _QA
-            screen = _QA.screenAt(_QA.primaryScreen().geometry().center()) or \
-                _QA.primaryScreen()
-            pix = screen.grabWindow(0)
-            if pix and not pix.isNull():
-                buf = QBuffer()
-                buf.open(QIODevice.OpenModeFlag.WriteOnly)
-                pix.save(buf, "PNG")
-                from PIL import Image as _PIL
-                shot_img = _PIL.open(
-                    self._settings_runtime['io'].BytesIO(
-                        bytes(buf.data()))).convert("RGB")
-                buf.close()
-        except Exception:
-            shot_img = None
-        return shot_img
-
-    def _pro_test_work(self, seq, req, shot_img, base, key, model):
-        """线程主体：可选视觉观察 → 调聊天模型 → 回报结果。"""
-        from petcore.proactive import engine as _P
-        t0 = self._settings_runtime['time'].time()
-        observe_text = self._pro_test_observe(shot_img, req["info"], _P)
-        user2 = req["user"] + ("\n\n【屏幕观察】\n" + observe_text
-                               if observe_text else "")
-        text, err = _P.call_chat(base, key, model, req["system"], user2,
-                                 timeout=PROACTIVE_TEST)
-        dt = self._settings_runtime['time'].time() - t0
-        if seq != getattr(self, "_pro_test_seq", 0):
-            return          # 已取消/作废
-        self._pro_test_done.emit(seq, text, err, dt, req["preview"],
-                                 req["welcome"],
-                                 bool(self._pro_test_real.isChecked()))
-
-    def _pro_test_observe(self, shot_img, info, _P):
-        """用视觉页配置做一次观察。返回观察文本（失败为空串）。"""
-        if shot_img is None:
-            return ""
-        try:
-            _ls = self.app.cfg.get("look_screen") or {}
-            _vb = (_ls.get("vision_base") or "").strip()
-            _vk = (_ls.get("vision_key") or "").strip()
-            _vm = (_ls.get("vision_model") or "").strip()
-            if not (_vb and _vk and _vm):
-                return ""
-            from petcore.consts import LOOK_SCREEN_QUALITY_DEFAULT
-            du = _P.shrink_for_vision(
-                shot_img, max_side=1024,
-                quality=int(_ls.get("quality") or LOOK_SCREEN_QUALITY_DEFAULT))
-            omsg = _P.build_observe_messages(info, du)
-            if not omsg:
-                return ""
-            obs, _oerr = _P.call_chat(
-                _vb, _vk, _vm, "", omsg,
-                timeout=LOOK_VISION, max_tokens=200, temperature=0.2)
-            return obs.strip() if obs else ""
-        except Exception:
-            return ""
+        return self._pro_tester().run_test(welcome=welcome)
 
     def _pro_cancel_test(self):
-        self._pro_test_seq = getattr(self, "_pro_test_seq", 0) + 1
-        self._pro_testing = False
-        self._pro_test_btn.setEnabled(True)
-        self._pro_test_welcome_btn.setEnabled(True)
-        self._pro_test_cancel_btn.hide()
-        self._pro_set_test_out("已取消（已发出的请求无法中断，结果会被丢弃）",
-                               "#8a8f9c")
+        return self._pro_tester().cancel_test()
 
     def _pro_refresh_status(self):
-        """顶部状态摘要：已关闭 / 当前不在工作时间段 / 工作时间内 · 今日 N/M 次。"""
-        try:
-            cfg = self.app.proactive_cfg()
-            if not cfg.get("enabled"):
-                self._pro_status.setText("已关闭")
-                self._pro_status.setStyleSheet(ui_style.HINT)
-                return
-            inside = False
-            try:
-                from petcore.proactive import engine as _P
-                inside, _seg = _P.in_work_session(cfg)
-            except Exception:
-                pass
-            if not inside:
-                self._pro_status.setText("当前不在工作时间段")
-                self._pro_status.setStyleSheet(ui_style.HINT)
-                return
-            st = getattr(self.app, "_pro_state", None)
-            used = int(getattr(st, "used", 0) or 0)
-            mx = int(cfg.get("daily_max") or 0)
-            self._pro_status.setText("工作时间内 · 今日 %d/%d 次" % (used, mx))
-            self._pro_status.setStyleSheet(ui_style.OK)
-        except Exception:
-            pass
+        return self._pro_tester().refresh_status()

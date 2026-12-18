@@ -111,3 +111,20 @@ def test_schema_form_binder_qt_lifecycle():
     host.close()
     host.deleteLater()
     app.processEvents()
+
+
+def test_screen_watch_schema_and_packaging_manifest():
+    import ast
+    import os
+    from petcore.settings.proactive_watch import SCREEN_WATCH_SCHEMA
+
+    assert [f.key for f in SCREEN_WATCH_SCHEMA.basic_fields()] == ["enabled", "mode"]
+    assert [f.key for f in SCREEN_WATCH_SCHEMA.advanced_fields()] == [
+        "cooldown_sec_min", "daily_cap", "dwell_sec", "min_idle_sec",
+    ]
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec_src = open(os.path.join(base, "桌宠.spec"), encoding="utf-8").read()
+    ast.parse(spec_src)
+    assert 'assets/data' in spec_src
+    assert 'collect_submodules("petcore")' in spec_src
+    assert 'tools/_separate.py' in spec_src and 'tools/rvc_convert_cli.py' in spec_src

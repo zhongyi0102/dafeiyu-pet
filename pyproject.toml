@@ -14,6 +14,45 @@
 # 收紧节奏：后续清理一批，就从 per-file-ignores 里删掉对应条目。
 # ============================================================
 
+[project]
+name = "dafeiyu-pet"
+version = "1.5.0"
+description = "大肥鱼桌宠 — Windows PySide6 AI 桌面宠物（多宠互动 / 视觉看屏 / 灵动岛 / 语音翻唱）"
+requires-python = ">=3.11"
+# 核心桌宠最小运行时依赖（不含 OCR / GPU 语音服务端重依赖）
+dependencies = [
+    "PySide6>=6.5",
+    "requests>=2.31",
+    "psutil>=5.9",
+    "Pillow>=10.0",
+    "pywin32>=306; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+# 本地划词取字 / 离线 OCR 环境（与 tools/ocr_requirements.txt 对齐）
+ocr = [
+    "rapidocr-onnxruntime>=1.4",
+    "onnxruntime>=1.20",
+    "numpy>=1.26",
+    "opencv-python>=4.9",
+    "pyclipper>=1.3",
+    "Shapely>=2.0",
+    "PyYAML>=6.0",
+    "keyboard>=0.13",
+    "pyperclip>=1.9",
+]
+# 语音合成 / 翻唱高阶音频分析与混音（可选）
+voice-server = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "librosa>=0.10",
+]
+# 开发与 CI 门禁工具
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.17",
+]
+
 [tool.ruff]
 # 与存量代码现状匹配（F 规则不检查行长，此值仅作基线声明）
 line-length = 120

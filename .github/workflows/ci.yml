@@ -35,5 +35,9 @@ jobs:
       - name: Architecture red-line checks
         run: python -u tests/scripts/test_architecture.py
 
+      - name: Validate PyInstaller spec & packaging manifest
+        run: |
+          python -c "import ast; src=open('桌宠.spec',encoding='utf-8').read(); ast.parse(src); assert 'assets/data' in src and 'collect_submodules(\"petcore\")' in src"
+
       - name: Run offline unit & regression tests
         run: python -m pytest -m "not live_api"
