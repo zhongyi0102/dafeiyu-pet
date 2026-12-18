@@ -27,7 +27,9 @@ import io
 import os
 import sys
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+BASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if BASE not in sys.path:
+    sys.path.insert(0, BASE)
 
 # 不参与架构检查的目录（第三方/数据/素材/一次性脚本）
 SKIP_DIRS = {

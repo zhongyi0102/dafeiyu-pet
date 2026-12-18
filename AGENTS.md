@@ -137,8 +137,9 @@ $py  = Join-Path $dir '.venv\Scripts\python.exe'
 # 语法检查
 & $py -m py_compile (Join-Path $dir '桌宠.py')
 
-# 跑测试
-& $py -u (Join-Path $dir 'test_physics.py')
+# 跑测试（默认自动排除 live_api）
+& $py -m pytest
+& $py -u (Join-Path $dir 'tests\scripts\test_physics.py')
 
 # 杀进程（测试/打包前必须）
 Get-Process pythonw,python,'大肥鱼桌宠' -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -175,10 +176,10 @@ os.environ["DFY_TEST_MODE"] = "1"          # 不弹窗
 
 | 文件 | 用例数 |
 |---|---|
-| `test_physics.py` | 45 |
-| `test_region_select.py` | 29 |
-| `test_vision24b.py` | 65 |
-| `test_vision_style.py` | 56 |
+| `tests/scripts/test_physics.py` | 45 |
+| `tests/scripts/test_region_select.py` | 29 |
+| `tests/scripts/test_vision24b.py` | 65 |
+| `tests/scripts/test_vision_style.py` | 56 |
 | **合计** | **195/195** |
 
-`test_lookscreen_e2e.py`（5 项）依赖外部视觉 API，网络波动会偶发 4/5，不计入基线。
+`tests/scripts/test_lookscreen_e2e.py`（5 项，已标记 `e2e` / `live_api`）依赖外部视觉 API，网络波动会偶发 4/5，默认不计入基线。

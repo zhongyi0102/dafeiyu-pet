@@ -9,7 +9,7 @@ import shutil
 import sys
 import tempfile
 
-APP = os.path.dirname(os.path.abspath(__file__))
+APP = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TESTDIR = os.path.join(tempfile.gettempdir(), "physics-verify")
 shutil.rmtree(TESTDIR, ignore_errors=True)
 os.makedirs(TESTDIR, exist_ok=True)

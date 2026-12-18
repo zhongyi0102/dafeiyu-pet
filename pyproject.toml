@@ -98,5 +98,5 @@ select = ["F"]
 # ---- 测试与工具脚本 ----
 # `app = QApplication.instance() or QApplication([])` 是创建 Qt 单例的
 # 刻意副作用，变量本身不用；其余为验证脚本里的遗留。
-"test_*.py" = ["F401", "F841", "F811"]
+"tests/scripts/test_*.py" = ["F401", "F841", "F811"]
 "tools/*.py" = ["F401", "F841", "F811"]

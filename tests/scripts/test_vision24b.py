@@ -9,7 +9,9 @@ import shutil
 import sys
 import tempfile
 
-APP = os.path.dirname(os.path.abspath(__file__))    # 自适应：测试文件所在目录即项目根
+APP = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))    # 自适应：回溯到项目根
+if APP not in sys.path:
+    sys.path.insert(0, APP)
 # ★ 用隔离目录，避免覆盖用户配置
 TESTDIR = os.path.join(tempfile.gettempdir(), "vision24-verify")
 shutil.rmtree(TESTDIR, ignore_errors=True)

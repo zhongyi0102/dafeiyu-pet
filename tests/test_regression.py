@@ -41,15 +41,15 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 脚本式测试：(文件名, 展示名, 是否计入基线)
 # lookscreen_e2e 依赖外部视觉 API，网络波动会偶发失败，不计入基线。
 SCRIPT_TESTS = [
-    ("test_physics.py", "physics", True),
-    ("test_region_select.py", "region_select", True),
-    ("test_vision24b.py", "vision24b", True),
-    ("test_vision_style.py", "vision_style", True),
-    ("test_lookscreen_e2e.py", "lookscreen_e2e", False),
+    pytest.param("tests/scripts/test_physics.py", "physics", True, id="test_physics.py", marks=pytest.mark.integration),
+    pytest.param("tests/scripts/test_region_select.py", "region_select", True, id="test_region_select.py", marks=pytest.mark.integration),
+    pytest.param("tests/scripts/test_vision24b.py", "vision24b", True, id="test_vision24b.py", marks=pytest.mark.integration),
+    pytest.param("tests/scripts/test_vision_style.py", "vision_style", True, id="test_vision_style.py", marks=pytest.mark.integration),
+    pytest.param("tests/scripts/test_lookscreen_e2e.py", "lookscreen_e2e", False, id="test_lookscreen_e2e.py", marks=[pytest.mark.e2e, pytest.mark.live_api]),
 ]
 
 # test_architecture.py 是纯 Python（不建 Qt），可以直接子进程跑
-ARCH_TEST = ("test_architecture.py", "architecture")
+ARCH_TEST = ("tests/scripts/test_architecture.py", "architecture")
 
 _RESULT_RE = re.compile(r"RESULT:\s*(\d+)\s*/\s*(\d+)")
 _FAILED_RE = re.compile(r"FAILED:\s*(.+)")
@@ -103,7 +103,6 @@ def _case_id(script, label):
 @pytest.mark.parametrize(
     "script,label,counted",
     SCRIPT_TESTS,
-    ids=[c[0] for c in SCRIPT_TESTS],
 )
 def test_script(script, label, counted):
     """跑一个脚本式回归测试。
@@ -126,8 +125,9 @@ def test_script(script, label, counted):
     assert passed == total, "%s: %d / %d" % (script, passed, total)
 
 
+@pytest.mark.unit
 @pytest.mark.parametrize(
-    "script,label", [ARCH_TEST], ids=[ARCH_TEST[0]],
+    "script,label", [ARCH_TEST], ids=["test_architecture.py"],
 )
 def test_architecture(script, label):
     """跑架构红线检查（test_architecture.py）。"""
