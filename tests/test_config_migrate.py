@@ -11,8 +11,6 @@
 
 被测：petcore.consts.migrate_and_validate / load_config_safe
 """
-import json
-import os
 
 import pytest
 

@@ -14,7 +14,6 @@
   island_avoidance 遮挡检测
   check_state     校验结果持久化
 """
-import io
 import os
 import time
 

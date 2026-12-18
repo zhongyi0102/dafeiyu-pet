@@ -312,12 +312,91 @@ def check_exempt_entries_valid():
     return bad
 
 
+# 文件体积棘轮（M1-2 守卫）：新业务文件一律 <= 25 KB；存量超大文件只许减、不许涨。
+BUDGET_NEW_FILE_BYTES = 25 * 1024
+FROZEN_MIXINS = frozenset({
+    "petcore/app_social_mixin.py",
+    "petcore/chat_ui_mixin.py",
+    "petcore/pet_render_mixin.py",
+    "petcore/vision_capture_mixin.py",
+    "petcore/vision_config_mixin.py",
+    "petcore/vision_look_mixin.py",
+    "petcore/vision_reply_mixin.py",
+    "petcore/vision_tools_mixin.py",
+})
+FILE_SIZE_RATCHET = {
+    "petcore/consts.py": 63 * 1024,
+    "petcore/pet_window.py": 62 * 1024,
+    "petcore/settings_chat.py": 60 * 1024,
+    "petcore/app_controls.py": 59 * 1024,
+    "petcore/settings_vision.py": 57 * 1024,
+    "petcore/settings_proactive.py": 57 * 1024,
+    "桌宠.py": 56 * 1024,
+    "petcore/chat.py": 56 * 1024,
+    "petcore/island.py": 54 * 1024,
+    "pet_voice.py": 54 * 1024,
+    "petcore/chat_requests.py": 53 * 1024,
+    "petcore/todo_form.py": 49 * 1024,
+    "petcore/pet_interactions.py": 49 * 1024,
+    "proactive.py": 47 * 1024,
+    "petcore/app_reminder_delivery.py": 46 * 1024,
+    "petcore/app_social_mixin.py": 45 * 1024,
+    "petcore/consts_actions.py": 45 * 1024,
+    "petcore/settings.py": 44 * 1024,
+    "petcore/app_proactive.py": 42 * 1024,
+    "petcore/chat_widgets.py": 40 * 1024,
+    "petcore/pet_render_mixin.py": 40 * 1024,
+    "petcore/persona_lines.py": 38 * 1024,
+    "petcore/chat_sessions.py": 38 * 1024,
+    "petcore/settings_voice.py": 37 * 1024,
+    "petcore/chat_voice_card.py": 36 * 1024,
+    "petcore/island_controller.py": 35 * 1024,
+    "petcore/memory_store.py": 35 * 1024,
+    "petcore/todo_manager.py": 35 * 1024,
+    "petcore/settings_vision_test.py": 34 * 1024,
+    "petcore/chat_ui_mixin.py": 33 * 1024,
+    "petcore/chat_audio.py": 33 * 1024,
+    "screen_vision.py": 32 * 1024,
+    "cover.py": 30 * 1024,
+    "petcore/ocr_service.py": 30 * 1024,
+    "petcore/event_editor.py": 30 * 1024,
+    "petcore/pet_remind_bubble.py": 30 * 1024,
+    "petcore/chat_attachments.py": 28 * 1024,
+    "petcore/screen_avoid.py": 28 * 1024,
+    "petcore/vision_look_mixin.py": 28 * 1024,
+}
+
+
+def check_frozen_mixins():
+    """红线 5：禁止新增 *_mixin.py（新能力一律用独立服务类或组件组合注入）。"""
+    bad = []
+    for _full, rel in _iter_py():
+        if rel.endswith("_mixin.py") and rel not in FROZEN_MIXINS:
+            bad.append("%s 不在存量白名单内（禁止新增 Mixin，请用组合组件）" % rel)
+    return bad
+
+
+def check_file_size_ratchet():
+    """红线 6：业务文件体积棘轮（新文件 <= 25 KB，存量白名单只许减不许反弹）。"""
+    bad = []
+    for full, rel in _iter_py():
+        if rel.startswith("tests/") or rel.startswith("tools/"):
+            continue
+        sz = os.path.getsize(full)
+        limit = FILE_SIZE_RATCHET.get(rel, BUDGET_NEW_FILE_BYTES)
+        if sz > limit:
+            bad.append("%s 体积 %.1f KB（上限 %.1f KB）" % (rel, sz / 1024.0, limit / 1024.0))
+    return bad
+
+
 def main():
     checks = [
         ("红线1 纯逻辑层不依赖 Qt", check_no_qt_in_pure_logic),
         ("红线2 单函数行数预算", check_func_budget),
         ("红线3 文件行数预算", check_file_budget),
         ("红线4 拆分模块运行态符号完整", check_runtime_symbols),
+        ("红线5 禁止新增 Mixin 文件", check_frozen_mixins),
+        ("红线6 业务文件体积棘轮(<=25KB)", check_file_size_ratchet),
         ("附加 豁免清单有效性", check_exempt_entries_valid),
     ]
     failed = 0

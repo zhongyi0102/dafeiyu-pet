@@ -3,7 +3,6 @@
 
 被测：petcore/geo_locate.py（纯逻辑，get 替身注入）。
 """
-import pytest
 
 from petcore.geo_locate import locate_city
 

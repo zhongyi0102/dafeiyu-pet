@@ -100,3 +100,24 @@ def pytest_report_header(config):
     """会话开始打印一句说明，便于确认这是「子进程包装」模式。"""
     return ("dafeiyu-pet 回归测试（脚本式测试在独立子进程运行，"
             "避免 Qt 单例冲突）")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """进程退出前统一释放遗留 Qt 顶层窗口，避免 Windows PySide6 析构 0xC0000409。"""
+    if "PySide6.QtWidgets" not in sys.modules:
+        return
+    try:
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is not None:
+            _QT_APP[0] = app
+            for w in list(app.topLevelWidgets()):
+                try:
+                    w.close()
+                    w.deleteLater()
+                except Exception:
+                    pass
+            app.processEvents()
+            app.quit()
+    except Exception:
+        pass

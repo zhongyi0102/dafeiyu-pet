@@ -16,7 +16,6 @@
    `remove_todo` 只删数据，没撤掉正在显示的提醒。
    修复：新增 `_dismiss_reminder_for` / `_dismiss_schedule_reminder_for`。
 """
-import pytest
 
 from petcore.app_reminders import ReminderDomain
 from petcore.chat_requests import ChatRequestDomain

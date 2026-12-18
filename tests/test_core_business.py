@@ -8,9 +8,7 @@
 台词池错了 → 桌宠说话不像设定的人设
 记忆错了 → 它记错用户的事，或该记的没记住
 """
-import json
 import os
-import time
 
 import pytest
 

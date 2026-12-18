@@ -62,10 +62,10 @@ def test_recognize_with_fallback_recovers_dark_banner_and_single_line():
 def test_ocr_result_overlay_widget_selection_and_url():
     os.environ.setdefault("DFY_TEST_MODE", "1")
     from PySide6.QtGui import QPixmap
-    from PySide6.QtWidgets import QApplication
+    from conftest import get_qapp
     from petcore.ocr_overlay import OcrResultOverlay
 
-    app = QApplication.instance() or QApplication(sys.argv)
+    app = get_qapp()
     pix = QPixmap(460, 78)
     items = [{"box": [[80.0, 16.0], [390.0, 16.0], [390.0, 62.0], [80.0, 62.0]], "text": "www.dongman.to", "score": 0.9995}]
     ov = OcrResultOverlay(pix, items, "www.dongman.to", auto_copy=False)
@@ -75,3 +75,5 @@ def test_ocr_result_overlay_widget_selection_and_url():
     ov._toggle_editor()
     assert (not ov._editor.isHidden()) and ov._editor.toPlainText() == "www.dongman.to"
     ov.close()
+    ov.deleteLater()
+    app.processEvents()

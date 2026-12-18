@@ -20,7 +20,6 @@ import io
 import os
 import re
 
-import pytest
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

@@ -12,7 +12,6 @@
     必须用独立的 _remind_firing 标志」——早期只看 remind_text
     导致 200ms 窗口内能叠出多个气泡。
 """
-import pytest
 
 from petcore.app_reminders import ReminderDomain
 

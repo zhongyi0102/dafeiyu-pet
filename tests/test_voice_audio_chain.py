@@ -470,7 +470,7 @@ def test_voice_speed_config_and_passthrough():
 def test_chat_top_bar_voice_linkage():
     """顶栏自动播放按钮仅在「语音模式 + 语音总开关开」时显示，且点击正确发信号。"""
     from PySide6.QtWidgets import QApplication
-    from petcore.chat import ChatTopBar
+    from petcore.chat_topbar import ChatTopBar
 
     app = QApplication.instance() or QApplication([])
     assert app is not None

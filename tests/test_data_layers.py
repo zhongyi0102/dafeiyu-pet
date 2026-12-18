@@ -14,7 +14,6 @@
   diary           _valid_day 返回日期串或空串（不是布尔）
   chat_attach     附件类型判定
 """
-import json
 import os
 import time
 
