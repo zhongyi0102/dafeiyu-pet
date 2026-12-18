@@ -376,12 +376,13 @@ def check_frozen_mixins():
 
 
 def check_file_size_ratchet():
-    """红线 6：业务文件体积棘轮（新文件 <= 25 KB，存量白名单只许减不许反弹）。"""
+    """红线 6：业务文件体积棘轮（新文件 <= 25 KB，存量白名单只许减不许反弹；按 LF 归一化字节计数避免 CRLF 跨机漂移）。"""
     bad = []
     for full, rel in _iter_py():
         if rel.startswith("tests/") or rel.startswith("tools/"):
             continue
-        sz = os.path.getsize(full)
+        with open(full, "rb") as _f:
+            sz = len(_f.read().replace(b"\r\n", b"\n"))
         limit = FILE_SIZE_RATCHET.get(rel, BUDGET_NEW_FILE_BYTES)
         if sz > limit:
             bad.append("%s 体积 %.1f KB（上限 %.1f KB）" % (rel, sz / 1024.0, limit / 1024.0))
