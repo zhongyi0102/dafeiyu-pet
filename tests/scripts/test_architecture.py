@@ -350,7 +350,7 @@ FILE_SIZE_RATCHET = {
     "petcore/settings_voice.py": 37 * 1024,
     "petcore/chat_voice_card.py": 36 * 1024,
     "petcore/island_controller.py": 35 * 1024,
-    "petcore/memory_store.py": 35 * 1024,
+    "petcore/memory/store.py": 35 * 1024,
     "petcore/todo_manager.py": 35 * 1024,
     "petcore/settings_vision_test.py": 34 * 1024,
     "petcore/chat_ui_mixin.py": 33 * 1024,
@@ -389,9 +389,12 @@ def check_file_size_ratchet():
 
 
 # 底层领域子包：严禁反向导入 Qt 或上层 UI/应用编排模块
-LAYERED_PURE_PACKAGES = ("petcore/config",)
+LAYERED_PURE_PACKAGES = ("petcore/config", "petcore/memory")
+_LAYERED_QT_EXEMPT = frozenset({
+    # QThread 后台提取线程包装器，仅使用 PySide6.QtCore，仍严禁反向依赖上层 UI/应用模块
+    "petcore/memory/extract.py",
+})
 _FORBIDDEN_UPPER_PREFIXES = (
-    "PySide6", "PyQt5", "PyQt6",
     "petcore.settings", "petcore.app_", "petcore.pet_window",
     "petcore.chat", "petcore.island",
 )
@@ -408,6 +411,9 @@ def check_layered_dependencies():
         if tree is None:
             bad.append("%s 解析失败，无法校验依赖方向" % rel)
             continue
+        prefixes = _FORBIDDEN_UPPER_PREFIXES + (
+            () if rel in _LAYERED_QT_EXEMPT else QT_MARKERS
+        )
         for node in ast.walk(tree):
             names = []
             if isinstance(node, ast.Import):
@@ -416,7 +422,7 @@ def check_layered_dependencies():
                 names = [node.module or ""]
             for nm in names:
                 if any(nm == p or nm.startswith(p + ".") or (p.endswith("_") and nm.startswith(p))
-                       for p in _FORBIDDEN_UPPER_PREFIXES):
+                       for p in prefixes):
                     bad.append("%s:%d 违规反向导入 %s" % (rel, node.lineno, nm))
     return bad
 
