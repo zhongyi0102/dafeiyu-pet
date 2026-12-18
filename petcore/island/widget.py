@@ -6,19 +6,17 @@ import datetime
 import re
 import time
 
-from PySide6.QtCore import (Qt, QTimer, QRect, QRectF, QPoint, QVariantAnimation, QCoreApplication,
+from PySide6.QtCore import (Qt, QTimer, QRect, QPoint, QVariantAnimation, QCoreApplication,
                             QEasingCurve, QEvent)
-from PySide6.QtGui import (QColor, QPainter, QPainterPath, QRegion, QCursor, QFont)
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
-                               QLabel, QTabWidget, QFrame,
-                               QApplication, QScrollArea, QLayout, QSizePolicy)
+from PySide6.QtGui import (QFont)
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QPushButton,
+                               QLabel, QFrame,
+                               QApplication, QLayout)
 
 from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
                             TEST_MODE)
 from petcore.island.theme import THEMES, theme_key, theme_stylesheet
-from petcore.island.layout import placement, offset_for_delta
-from petcore import ui_style
-from petcore.bluetooth_service import MAX_DEVICES
+from petcore.island import gesture_paint, panels
 
 
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
@@ -97,295 +95,34 @@ class IslandWindow(QWidget):
         self._capture_scale_baseline(root)
 
     def _build_header(self, root):
-        """顶部按钮：点击展开/收起，长按后沿边拖动。"""
-        self.header = QPushButton("大肥鱼 · 提醒与日常")
-        self.header.setObjectName("IslandHeader")
-        self.header.setFixedHeight(44)
-        self.header.setAccessibleName("展开或收起大肥鱼灵动岛")
-        self.header.clicked.connect(self.toggle)
-        self.header.installEventFilter(self)
-        self.installEventFilter(self)
-        root.addWidget(self.header)
+        return panels._build_header(self, root)
 
     def _build_body(self, root):
-        """提醒卡 + 四个页面容器。"""
-        self.body = QWidget()
-        self.body.setMinimumWidth(0)
-        content = QVBoxLayout(self.body)
-        content.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-        content.setContentsMargins(0, 0, 0, 0)
-        content.setSpacing(8)
-        content.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self._build_alert(content)
-        self.tabs = QTabWidget()
-        self.tabs.setStyleSheet("QStackedWidget { background: transparent; }")
-        self.tabs.setMinimumWidth(0)
-        self.tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
-        content.addWidget(self.tabs)
-        self._build_todo_page()
-        self._build_health_page()
-        self._build_weather_page()
-        self._build_bluetooth_page()
-        self._build_music_page()
-        self.tabs.currentChanged.connect(self._on_tab_changed)
+        return panels._build_body(self, root)
 
     def _build_alert(self, content):
-        """提醒卡：标题 + 可滚动正文 + 知道了/稍后再提醒。"""
-        owner = self.owner
-        self.alert = QFrame()
-        self.alert.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-        alert_layout = QVBoxLayout(self.alert)
-        alert_layout.setContentsMargins(0, 0, 0, 8)
-        self.alert_title = QLabel()
-        self.alert_title.setTextFormat(Qt.TextFormat.PlainText)
-        self.alert_title.setProperty("islandTone", "accent")
-        self.alert_title.setProperty("islandEmphasis", True)
-        self.alert_text = QLabel()
-        self.alert_text.setTextFormat(Qt.TextFormat.PlainText)
-        self.alert_text.setWordWrap(True)
-        self.alert_text.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self.alert_scroll = QScrollArea()
-        self.alert_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.alert_scroll.setWidgetResizable(False)
-        self.alert_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.alert_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.alert_scroll.setStyleSheet(ui_style.SCROLL_FLAT)
-        self.alert_scroll.setAccessibleName("提醒正文，可滚动阅读完整内容")
-        self.alert_scroll.setWidget(self.alert_text)
-        self.alert_scroll.viewport().setAutoFillBackground(False)
-        alert_layout.addWidget(self.alert_title)
-        alert_layout.addWidget(self.alert_scroll)
-        buttons = QHBoxLayout()
-        self.know = self.button("知道了", lambda: owner.respond("know"), buttons)
-        self.later = self.button("稍后再提醒", lambda: owner.respond("snooze"), buttons)
-        alert_layout.addLayout(buttons)
-        content.addWidget(self.alert)
-        self.alert.hide()
+        return panels._build_alert(self, content)
 
     def _build_todo_page(self):
-        """待办页：表格 + 添加/全部待办按钮 + 空态提示。"""
-        owner = self.owner
-        self.todos = IslandTodoTable(self.theme)
-        self.todo_delegate = self.todos.delegate
-        self.todo_page, layout = self.page("待办")
-        self.todo_count = self.hint("待处理", layout)
-        self.todo_count.setProperty("islandTone", "primary")
-        self.todo_count.setProperty("islandEmphasis", True)
-        self.todo_status = self.hint("", layout)
-        self.todo_status.setTextFormat(Qt.TextFormat.PlainText)
-        self.todo_status.setAccessibleName("待办提醒暂停原因")
-        self.todo_status.hide()
-        layout.addWidget(self.todos)
-        self.todo_empty = self.hint("暂无待处理事项\n添加一条待办，提醒时间会显示在这里。", layout)
-        self.todo_actions = QWidget()
-        row = QHBoxLayout(self.todo_actions)
-        row.setContentsMargins(0, 0, 0, 0)
-        self.todo_add = self.button("添加待办", owner.add_todo, row)
-        self.todo_add.setObjectName("IslandTodoAdd")
-        self.todo_all = self.button("全部待办", owner.open_todo_manager, row)
-        layout.addWidget(self.todo_actions)
-        self.todo_hint = self.hint("点击事项，在桌宠中编辑。", layout)
-        self.todo_hint.hide()
-        self.todos.setToolTip("单击事项或用方向键选择后按 Enter，在桌宠中编辑。")
-        self.todos.itemClicked.connect(owner.edit_todo)
-        self.todos.itemActivated.connect(owner.edit_todo)
+        return panels._build_todo_page(self)
 
     def _build_health_page(self):
-        """健康页：喝水/起身/护眼三行 + 共同暂停原因 + 提醒设置入口。"""
-        owner = self.owner
-        self.health_page, layout = self.page("健康")
-        self.health_reason = self.hint("", layout)
-        self.health_reason.setProperty("islandTone", "accent")
-        self.health_reason.setProperty("islandSmall", True)
-        self.health_reason.setAccessibleName("健康提醒共同暂停原因")
-        self.health_reason.hide()
-        self.health_labels = {}
-        self.health_intervals = {}
-        for index, kind in enumerate(("water", "stand", "eyes")):
-            if index:
-                self.divider(layout)
-            row = QWidget()
-            body = QVBoxLayout(row)
-            body.setContentsMargins(0, 4, 0, 4)
-            body.setSpacing(4)
-            heading = QHBoxLayout()
-            primary = self.hint("", heading)
-            primary.setObjectName("IslandHealthPrimary")
-            primary.setTextFormat(Qt.TextFormat.RichText)
-            primary.setProperty("islandTone", "primary")
-            primary.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-            interval = self.hint("", heading)
-            interval.setProperty("islandSmall", True)
-            interval.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            body.addLayout(heading)
-            secondary = self.hint("", body)
-            secondary.setProperty("islandSmall", True)
-            self.health_labels[kind] = (primary, secondary)
-            self.health_intervals[kind] = interval
-            layout.addWidget(row)
-        self.health_settings = self.button("提醒设置", lambda: owner.app.open_settings("reminder"), layout)
-        self.health_settings.setToolTip("在桌宠设置中调整喝水、起身、护眼提醒与免打扰。")
+        return panels._build_health_page(self)
 
     def _build_weather_page(self):
-        """天气页：当前天气 + 7 行预建预报 + 刷新/城市设置。"""
-        owner = self.owner
-        self.weather_page, layout = self.page("天气")
-        current = QHBoxLayout()
-        description = QVBoxLayout()
-        description.setSpacing(4)
-        self.weather_city = self.hint("", description)
-        self.weather_city.setObjectName("IslandWeatherCity")
-        self.weather_city.setProperty("islandTone", "primary")
-        self.weather = self.hint("暂无天气数据", description)
-        self.weather.setProperty("islandSmall", True)
-        current.addLayout(description, 1)
-        self.weather_temperature = self.hint("", current)
-        self.weather_temperature.setTextFormat(Qt.TextFormat.RichText)
-        self.weather_temperature.setObjectName("IslandReading")
-        self.weather_temperature.setProperty("islandTone", "primary")
-        self.weather_temperature.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.weather_temperature.hide()
-        layout.addLayout(current)
-        self.weather_extra = self.hint("", layout)
-        self.weather_extra.setProperty("islandSmall", True)
-        self.weather_extra.hide()
-        # 预报是显示行，不是第二层滚动列表；预建上限行以复用原缩放基准。
-        self.forecast = QWidget()
-        self.forecast.setAccessibleName("天气预报，接口实际返回天数")
-        forecast_layout = QVBoxLayout(self.forecast)
-        forecast_layout.setContentsMargins(0, 0, 0, 0)
-        forecast_layout.setSpacing(0)
-        self.forecast_rows = []
-        for _index in range(7):
-            row = QWidget()
-            body = QVBoxLayout(row)
-            body.setContentsMargins(0, 0, 0, 0)
-            self.divider(body)
-            line = QHBoxLayout()
-            line.setContentsMargins(0, 4, 0, 4)
-            dates = QVBoxLayout()
-            dates.setSpacing(4)
-            day = self.hint("", dates)
-            day.setProperty("islandTone", "primary")
-            day.setProperty("islandEmphasis", True)
-            date = self.hint("", dates)
-            date.setProperty("islandSmall", True)
-            line.addLayout(dates)
-            conditions = QVBoxLayout()
-            conditions.setSpacing(4)
-            condition = self.hint("", conditions)
-            condition.setProperty("islandTone", "primary")
-            rain = self.hint("", conditions)
-            rain.setProperty("islandSmall", True)
-            line.addLayout(conditions, 1)
-            temperature = self.hint("", line)
-            temperature.setObjectName("IslandForecastRange")
-            temperature.setProperty("islandTone", "primary")
-            temperature.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            body.addLayout(line)
-            forecast_layout.addWidget(row)
-            row.hide()
-            self.forecast_rows.append((row, day, date, condition, rain, temperature))
-        layout.addWidget(self.forecast)
-        self.forecast.hide()
-        self.forecast_empty = self.hint("", layout)
-        self.forecast_empty.setProperty("islandSmall", True)
-        self.forecast_empty.hide()
-        query = QHBoxLayout()
-        self.weather_status = self.hint("尚未查询 · wttr.in", query)
-        self.weather_status.setProperty("islandSmall", True)
-        query.setStretch(0, 1)
-        self.weather_button = self.button("刷新", owner.weather_action, query)
-        self.weather_button.setAccessibleName("刷新天气")
-        self.weather_settings = self.button("城市设置", owner.open_weather_settings, query)
-        self.weather_settings.setAccessibleName("在桌宠中设置天气城市")
-        self.weather_settings.setToolTip("进入桌宠设置 → 通用 → 设置城市。")
-        layout.addLayout(query)
-        self.weather_message = self.hint("", layout)
-        self.weather_message.setProperty("islandSmall", True)
-        self.weather_message.setProperty("islandTone", "accent")
-        self.weather_message.hide()
+        return panels._build_weather_page(self)
 
     def _build_bluetooth_page(self):
-        """蓝牙页：预建设备行 + 刷新/蓝牙设置。"""
-        owner = self.owner
-        self.bluetooth_page, layout = self.page("蓝牙")
-        self.bluetooth_count = self.hint("已连接设备", layout)
-        self.bluetooth_count.setProperty("islandTone", "primary")
-        self.bluetooth_count.setProperty("islandEmphasis", True)
-        self.bluetooth_empty = self.hint("打开此页后读取已连接设备。", layout)
-        self.bluetooth_rows = []
-        for _index in range(MAX_DEVICES):
-            row = QWidget()
-            body = QVBoxLayout(row)
-            body.setContentsMargins(0, 0, 0, 0)
-            self.divider(body)
-            line = QHBoxLayout()
-            line.setContentsMargins(0, 4, 0, 4)
-            description = QVBoxLayout()
-            description.setSpacing(4)
-            name = self.hint("", description)
-            name.setObjectName("IslandBluetoothName")
-            name.setProperty("islandTone", "primary")
-            connection = self.hint("已连接", description)
-            connection.setProperty("islandSmall", True)
-            line.addLayout(description, 1)
-            battery = self.hint("", line)
-            battery.setObjectName("IslandBluetoothBattery")
-            battery.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            battery.setProperty("islandTone", "primary")
-            body.addLayout(line)
-            layout.addWidget(row)
-            row.hide()
-            self.bluetooth_rows.append((row, name, connection, battery))
-        self.bluetooth_status = self.hint("尚未读取", layout)
-        self.bluetooth_status.setProperty("islandSmall", True)
-        actions = QHBoxLayout()
-        self.bluetooth_button = self.button("刷新", owner.query_bluetooth, actions)
-        self.bluetooth_button.setAccessibleName("刷新已连接蓝牙设备状态")
-        self.bluetooth_settings = self.button("蓝牙设置", owner.open_bluetooth_settings, actions)
-        self.bluetooth_settings.setToolTip("打开 Windows 蓝牙设置；配对和连接由系统负责。")
-        layout.addLayout(actions)
+        return panels._build_bluetooth_page(self)
 
     def _build_music_page(self):
-        """歌单页：播放/管理已翻唱曲库。"""
-        from petcore.island.music import IslandMusicPage
-        self.music_page = IslandMusicPage(self)
-        self.music_page.playback_changed.connect(self._on_music_playback_changed)
-        self.tabs.addTab(self.music_page, "歌单")
+        return panels._build_music_page(self)
 
-    def _on_music_playback_changed(self, title: str):
-        try:
-            if title:
-                self.header.setText("🎵 正在播：%s" % title)
-            else:
-                self.header.setText(self._header_summary)
-            app = getattr(getattr(self, "controller", None), "app", None)
-            if app is not None and hasattr(app, "notify_music_changed"):
-                app.notify_music_changed(title)
-        except Exception:
-            pass
+    def _on_music_playback_changed(self, title):
+        return panels._on_music_playback_changed(self, title)
 
     def _build_scroll(self, root):
-        """页面滚动容器：滚动位置记忆 + 岛内控件事件观察。"""
-        self.scroll = QScrollArea()
-        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setStyleSheet(ui_style.SCROLL_FLAT)
-        self.scroll.setWidget(self.body)
-        self.scroll.viewport().installEventFilter(self)
-        for bar in (self.scroll.horizontalScrollBar(), self.scroll.verticalScrollBar()):
-            bar.sliderMoved.connect(self._reminder_scroll_changed)
-            bar.actionTriggered.connect(self._reminder_scroll_changed)
-            bar.valueChanged.connect(self._remember_page_scroll)
-        self._scroll_page = self.tabs.currentWidget()
-        self.body.setAutoFillBackground(False)
-        self.scroll.viewport().setAutoFillBackground(False)
-        root.addWidget(self.scroll)
-        self.scroll.hide()
-        # 仅观察岛内原控件；提醒按钮不算转去操作其他功能，不劫持输入。
-        for widget in self.body.findChildren(QWidget):
-            widget.installEventFilter(self)
+        return panels._build_scroll(self, root)
 
     def _build_fade(self):
         """展开/收起的淡入动画。"""
@@ -441,216 +178,40 @@ class IslandWindow(QWidget):
         return page, layout
 
     def place(self):
-        restoring = self._scroll_restoring
-        self._scroll_restoring = True
-        try:
-            self._place()
-            if hasattr(self, "scroll") and self.expanded and not self.reminder:
-                self._restore_scroll(self._page_scroll.get(self.tabs.currentWidget(), (0, 0)))
-        finally:
-            self._scroll_restoring = restoring
+        return gesture_paint.place(self)
 
     def _place(self):
-        self._cancel_position_gesture(reposition=False)
-        screen = self.owner.target_screen()
-        if screen is None:
-            return
-        area = _screen_area(screen)
-        self._screen = screen
-        self.fade.stop()
-        self.setWindowOpacity(1.0)
-        options = self.owner.state.data["display"]
-        self._apply_scale(options["size"] / 100)
-        minimal = self.minimal
-        side = not self.expanded and options["dock"] != "top"
-        scale = self._scale
-        margin = 0 if minimal else round((4 if side else 16) * scale)
-        self.layout().setContentsMargins(margin, round(4 * scale) if side and not minimal else 0,
-                                         margin, 0 if minimal else round((4 if side else 16 if self.expanded else 0) * scale))
-        self.header.setVisible(not minimal)
-        self.header.setFixedHeight(round((120 if side else 44) * scale))
-        content_width = self._todo_panel_width()
-        panel_width = placement((area.x(), area.y(), area.width(), area.height()), options, True,
-                                bool(self.reminder), content_width=content_width)[2]
-        self._fit_todo_preview(panel_width - round(32 * scale))
-        page_layout = self.tabs.currentWidget().layout()
-        page_layout.invalidate()
-        page_width = max(1, panel_width - round(32 * scale))
-        page_height = (page_layout.heightForWidth(page_width) if page_layout.hasHeightForWidth()
-                       else page_layout.sizeHint().height())
-        self.tabs.setFixedHeight(self.tabs.tabBar().sizeHint().height() + page_height)
-        compact = self.expanded and not self.reminder
-        self.body.setMinimumHeight(0 if self.expanded else round((410 - 68) * scale))
-        self.body.layout().invalidate()
-        content_height = (self.body.layout().sizeHint().height() / scale + 68) if compact else None
-        self._content_height = content_height
-        self.header.setText("大\n肥\n鱼" if side else self._header_summary)
-        self.header.setToolTip((self._header_summary + "\n" if side else "") + "短按展开/收起 · 长按半秒后沿边拖动")
-        x, y, width, height = placement((area.x(), area.y(), area.width(), area.height()), options,
-                                        self.expanded, bool(self.reminder), minimal, content_height,
-                                        content_width=content_width)
-        self.setFixedSize(width, height)
-        if self.reminder:
-            self._fit_alert_text(width, height)
-        self.move(x, y)
-        self._open_position = self.pos()
-        self._update_mask()
-        self.setAccessibleDescription("应用避让中，点击细线展开" if minimal else
-                                      "已展开" if self.expanded else "已收起")
-        self.setToolTip("应用避让中 · 短按展开 · 长按半秒后沿边拖动" if minimal else "")
-        self.update()
+        return gesture_paint._place(self)
 
     def _todo_panel_width(self):
-        return TODO_PANEL_WIDTH if self.expanded and not self.reminder and self.tabs.currentWidget() is self.todo_page else None
+        return gesture_paint._todo_panel_width(self)
 
     def _begin_position_gesture(self, point):
-        if self.owner._editing or not self.isVisible():
-            return
-        # 按下时先停止原淡入/位移动画，预览从正式位置起算，不累计动画偏移。
-        self.place()
-        if self._screen is None:
-            return
-        self._position_gesture = {"started": time.monotonic(), "current": point,
-                                  "press": point, "anchor": point, "armed": False,
-                                  "click_cancelled": False,
-                                  "area": _screen_area(self._screen),
-                                  "options": dict(self.owner.state.data["display"]),
-                                  "offset": self.owner.state.data["display"]["offset"]}
-        self.header.setDown(True)
-        self.header.setFocus(Qt.FocusReason.MouseFocusReason)
-        self._position_hold.start(POSITION_HOLD_MS)
+        return gesture_paint._begin_position_gesture(self, point)
 
     def _arm_position_gesture(self):
-        gesture = self._position_gesture
-        if gesture is None:
-            return
-        if not QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
-            self._cancel_position_gesture()
-            return
-        # 精确定时器仍可能被事件循环推迟；不在半秒前开启移动。
-        remaining = POSITION_HOLD_MS - (time.monotonic() - gesture["started"]) * 1000
-        if remaining > 0:
-            self._position_hold.start(max(1, int(remaining) + 1))
-            return
-        gesture["armed"] = True
-        gesture["anchor"] = gesture["current"]  # 半秒前的鼠标位移不补跳到新位置。
-        self.header.setDown(False)
-        self.setCursor(Qt.CursorShape.ClosedHandCursor)
-        self.header.setCursor(Qt.CursorShape.ClosedHandCursor)
+        return gesture_paint._arm_position_gesture(self)
 
     def _move_position_gesture(self, point):
-        gesture = self._position_gesture
-        if gesture is None:
-            return
-        gesture["current"] = point
-        if (point - gesture["press"]).manhattanLength() >= QApplication.startDragDistance():
-            gesture["click_cancelled"] = True
-        if not gesture["armed"]:
-            return
-        area = gesture["area"]
-        options = dict(gesture["options"])
-        delta = point - gesture["anchor"]
-        offset = offset_for_delta((area.x(), area.y(), area.width(), area.height()), options,
-                                  delta.x() if options["dock"] == "top" else delta.y(),
-                                  expanded=self._todo_panel_width() is not None,
-                                  content_width=self._todo_panel_width())
-        if offset == gesture["offset"]:
-            return
-        gesture["offset"] = options["offset"] = offset
-        x, y, _w, _h = placement((area.x(), area.y(), area.width(), area.height()), options,
-                                 self.expanded, bool(self.reminder), self.minimal, self._content_height,
-                                 content_width=self._todo_panel_width())
-        # 只移动现有窗口，不逐帧重建控件或写配置；松手才原子保存一次。
-        self.move(x, y)
-        self._open_position = self.pos()
+        return gesture_paint._move_position_gesture(self, point)
 
     def _finish_position_gesture(self, point):
-        gesture = self._position_gesture
-        if gesture is None:
-            return
-        self._move_position_gesture(point)
-        long_press = gesture["armed"] or (time.monotonic() - gesture["started"]) * 1000 >= POSITION_HOLD_MS
-        offset = gesture["offset"]
-        changed = offset != gesture["options"]["offset"]
-        self._cancel_position_gesture(reposition=False)
-        if changed:
-            if not self.owner.set_display_options({"offset": offset}):
-                self.place()  # 写盘失败返回原位置，不保留看似已保存的预览。
-                self.header.setToolTip("位置保存失败，已恢复原位置；请重试。")
-                self.setToolTip("位置保存失败，已恢复原位置；请重试。")
-                self.owner.signals.display_changed.emit()
-        elif not long_press and not gesture["click_cancelled"]:
-            self.toggle()
+        return gesture_paint._finish_position_gesture(self, point)
 
     def _cancel_position_gesture(self, reposition=True):
-        if self._position_gesture is None:
-            return
-        self._position_gesture = None
-        self._position_hold.stop()
-        self.header.setDown(False)
-        self.header.unsetCursor()
-        self.unsetCursor()
-        self._last_tick = time.monotonic()
-        if reposition:
-            self.place()
+        return gesture_paint._cancel_position_gesture(self, reposition)
 
     def eventFilter(self, watched, event):
-        kind = event.type()
-        if self.reminder is not None and kind == QEvent.Type.Wheel:
-            self._reminder_scroll_changed()
-        if (self.reminder is not None and self._reminder_view is not None
-                and self.tabs.isAncestorOf(watched)
-                and kind in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress, QEvent.Type.Wheel)):
-            self._reminder_view["expanded"] = True
-            self._reminder_view["scroll_changed"] = True
-        if kind in (QEvent.Type.Hide, QEvent.Type.WindowDeactivate, QEvent.Type.UngrabMouse):
-            self._cancel_position_gesture()
-        if watched is self.header or watched is self:
-            if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
-                if event.button() == Qt.MouseButton.LeftButton and (watched is self.header or not self.expanded):
-                    self._begin_position_gesture(event.globalPosition().toPoint())
-                    event.accept()
-                    return True
-            elif kind == QEvent.Type.MouseMove and self._position_gesture is not None:
-                if event.buttons() & Qt.MouseButton.LeftButton:
-                    self._move_position_gesture(event.globalPosition().toPoint())
-                else:
-                    self._cancel_position_gesture()
-                event.accept()
-                return True
-            elif kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
-                if self._position_gesture is not None:
-                    self._finish_position_gesture(event.globalPosition().toPoint())
-                    event.accept()
-                    return True
-        return super().eventFilter(watched, event)
+        return gesture_paint.eventFilter(self, watched, event)
 
-    @property
     def minimal(self):
-        return self.avoiding and not self.expanded and not self.reminder
+        return gesture_paint.minimal(self)
 
     def set_avoiding(self, avoiding):
-        if self.avoiding == bool(avoiding):
-            return
-        self.avoiding = bool(avoiding)
-        if self.avoiding and self.expanded and not self.reminder and not self.owner._editing:
-            if not self.pointer_inside() and not self.isActiveWindow():
-                self.set_expanded(False)
-                return
-        self.place()
+        return gesture_paint.set_avoiding(self, avoiding)
 
     def pointer_inside(self):
-        cursor = QCursor.pos()
-        if self.rect().contains(self.mapFromGlobal(cursor)):
-            return True
-        # 顶部细线贴边，而展开面板有8px间距；停在原细线也算悬停，避免反复开合。
-        # 仅检测原细线安全区，不创建挡鼠标的大透明窗口。
-        if self.avoiding and self.expanded and self._screen is not None:
-            area = _screen_area(self._screen)
-            x, y, w, h = placement((area.x(), area.y(), area.width(), area.height()),
-                                   self.owner.state.data["display"], minimal=True)
-            return x <= cursor.x() < x + w and y <= cursor.y() < y + h
-        return False
+        return gesture_paint.pointer_inside(self)
 
     def _apply_scale(self, scale):
         if self._scale == scale:
@@ -1017,46 +578,19 @@ class IslandWindow(QWidget):
             self.owner.refresh()
 
     def pulse(self):
-        now = time.monotonic()
-        elapsed = max(0.0, now - self._last_tick)
-        self._last_tick = now
-        if self._position_gesture is not None:
-            return  # 长按/拖动时提醒计时暂停，松手重新起算，不清理失败提醒。
-        hovered = self.pointer_inside()
-        if (self.reminder and self._reminder_controls_visible() and not self._response_failed
-                and not hovered and not self.isActiveWindow()):
-            self._remaining -= elapsed
-            if self._remaining <= 0:
-                self.clear_reminder()
-        if self.expanded and not self.reminder and not hovered and not self.isActiveWindow():
-            self.set_expanded(False)
+        return gesture_paint.pulse(self)
 
     def _update_mask(self):
-        path = QPainterPath()
-        radius = min(round((24 if self.expanded else 22) * (self._scale or 1)),
-                     self.width() / 2, self.height() / 2)
-        path.addRoundedRect(QRectF(self.rect()), radius, radius)
-        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
+        return gesture_paint._update_mask(self)
 
     def resizeEvent(self, event):
-        self._update_mask()
-        super().resizeEvent(event)
+        return gesture_paint.resizeEvent(self, event)
 
     def hideEvent(self, event):
-        self._cancel_position_gesture()
-        self.fade.stop()
-        self.setWindowOpacity(1.0)
-        self.owner.sync_bluetooth()
-        super().hideEvent(event)
+        return gesture_paint.hideEvent(self, event)
 
     def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QColor(self.theme.border))
-        painter.setBrush(QColor(self.theme.muted if self.minimal else self.theme.surface))
-        radius = min(round((24 if self.expanded else 22) * (self._scale or 1)),
-                     self.width() / 2, self.height() / 2)
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), radius, radius)
+        return gesture_paint.paintEvent(self, event)
 
 
 from petcore.island.controller import (  # noqa: F401

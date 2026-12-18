@@ -194,7 +194,7 @@ def _save_geometry(self):
         log("保存聊天窗口位置失败: %s" % ex, logging.WARNING)
 
 def resizeEvent(self, e):
-    super().resizeEvent(e)
+    QWidget.resizeEvent(self, e)
     try:
         self._fit_empty_state()
         self._autosize_input()
@@ -203,7 +203,7 @@ def resizeEvent(self, e):
         pass
 
 def showEvent(self, e):
-    super().showEvent(e)
+    QWidget.showEvent(self, e)
     try:
         QTimer.singleShot(0, self._fit_empty_state)
         QTimer.singleShot(0, self._update_empty_state)

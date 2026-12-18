@@ -99,7 +99,8 @@ FILE_EXEMPT = {
 PURE_LOGIC = [
     "petcore/pet/physics.py", "petcore/island/lyrics.py",
     "weather_cn.py", "petcore/data_loader.py", "petcore/settings/schema.py",
-    "petcore/chat/prompt_builder.py",
+    "petcore/chat/prompt_builder.py", "petcore/todo/form_rules.py",
+    "petcore/todo/reminder_policy.py",
 ]
 
 # Qt 相关的 import 特征（用于红线 1）
@@ -338,12 +339,11 @@ FILE_SIZE_RATCHET = {
     "petcore/settings/proactive.py": 38 * 1024,
     "桌宠.py": 56 * 1024,
     "petcore/chat/window.py": 42 * 1024,
-    "petcore/island/widget.py": 54 * 1024,
+    "petcore/island/widget.py": 29 * 1024,
     "petcore/voice/tts.py": 54 * 1024,
-    "petcore/todo/form.py": 49 * 1024,
+    "petcore/todo/form.py": 33 * 1024,
     "petcore/pet/interactions.py": 32 * 1024,
     "petcore/proactive/engine.py": 47 * 1024,
-    "petcore/todo/app_reminder_delivery.py": 46 * 1024,
     "petcore/app/social_mixin.py": 45 * 1024,
     "petcore/settings/window.py": 44 * 1024,
     "petcore/proactive/app_proactive.py": 42 * 1024,
@@ -400,9 +400,10 @@ LAYERED_PURE_PACKAGES = (
 _LAYERED_QT_EXEMPT = frozenset({
     # QThread 后台提取线程包装器，仅使用 PySide6.QtCore，仍严禁反向依赖上层 UI/应用模块
     "petcore/memory/extract.py",
-    # todo 子包中的 UI 视图层（其余 7 个纯模型/调度文件严格零 Qt）
+    # todo 子包中的 UI 视图层（其余 10 个纯模型/调度/策略文件严格零 Qt）
     "petcore/todo/render.py",
     "petcore/todo/form.py",
+    "petcore/todo/form_sections.py",
     "petcore/todo/manager.py",
     "petcore/todo/event_editor.py",
     "petcore/todo/remind_bubble.py",

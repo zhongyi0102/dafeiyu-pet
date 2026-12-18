@@ -10,8 +10,8 @@
 import importlib
 
 _SUBMODULES = frozenset({
-    "avoidance", "controller", "layout", "lyrics", "music",
-    "screen_avoid", "state", "theme", "todo_table", "widget",
+    "avoidance", "controller", "gesture_paint", "layout", "lyrics", "music",
+    "panels", "screen_avoid", "state", "theme", "todo_table", "widget",
 })
 
 

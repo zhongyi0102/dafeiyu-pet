@@ -3,12 +3,13 @@
 import random
 import time
 from PySide6.QtCore import Qt, QPoint
+from PySide6.QtWidgets import QWidget
 from petcore.consts import *  # noqa: F401,F403
 
 def leaveEvent(self, e):
     if self.remind_hover:
         self.remind_hover = False
-    super().leaveEvent(e)
+    QWidget.leaveEvent(self, e)
 
 def _zone_at(self, pt):
     left = self.win_mx
@@ -121,7 +122,7 @@ def keyPressEvent(self, e):
     except Exception as ex:
         log("[提醒] 键盘处理失败: %s: %s"
             % (type(ex).__name__, ex), logging.DEBUG)
-    super().keyPressEvent(e)
+    QWidget.keyPressEvent(self, e)
 
 def _ack_via_keyboard(self, which):
     """键盘触发与点按钮完全等价（共用 acknowledge/snooze 逻辑）。"""
