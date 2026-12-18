@@ -1,3 +1,4 @@
+from petcore.app import capture_guard, menus
 # -*- coding: utf-8 -*-
 """现有PetApp领域方法；配置/窗口/运行状态仍由宿主持有。
 
@@ -651,180 +652,22 @@ class ControlsDomain(SocialAvoidMixin):
             self._app_runtime['log']("应用功能开关失败(%s): %s" % (key, ex), self._app_runtime['logging'].WARNING)
 
     def apply_capture_exclude(self, pet=None):
-        """截屏时隐藏：让系统截图/录屏 API 直接拍不到窗口；关掉开关则恢复可拍"""
-        targets = [pet] if pet is not None else list(self.pets)
-        island = getattr(self, "_island", None)
-        if pet is None and island is not None:
-            targets.append(island.window)
-            if island.todo_manager is not None:
-                targets.append(island.todo_manager)
-        enabled = bool(self.is_enabled("capture_hide"))
-        aff = 0x11 if enabled else 0x0  # WDA_EXCLUDEFROMCAPTURE / WDA_NONE
-        for w in targets:
-            try:
-                hwnd = int(w.winId())
-                self._app_runtime['ctypes'].windll.kernel32.SetLastError(0)
-                ok = bool(self._app_runtime['ctypes'].windll.user32.SetWindowDisplayAffinity(hwnd, aff))
-                if ok:
-                    self._app_runtime['log']("[截屏] 排除截屏: %s" % ("开" if enabled else "关"))
-                else:
-                    self._app_runtime['log']("[截屏] 排除截屏设置失败, err=%s" % self._app_runtime['ctypes'].get_last_error(), self._app_runtime['logging'].WARNING)
-            except Exception as ex:
-                self._app_runtime['log']("[截屏] 排除截屏异常: %s" % ex, self._app_runtime['logging'].ERROR)
+        return capture_guard.apply_capture_exclude(self, pet)
 
     def set_animation_mode(self, mode):
-        """动画效果：auto 跟随系统「显示动画」，on 总开，off 总关（跳过挤压与淡入）"""
-        if mode not in ("auto", "on", "off"):
-            return False
-        if not self.save_settings_changes({"animation_mode": mode}):
-            return False
-        for w in self.pets:
-            w._sys_anim_cache = None
-            if not w._anim_enabled():
-                w.cross_t = 0.0
-                w.squash_t = 0.0
-                w._clear_action_transition()
-            w.update()
-        label = dict((k, l) for l, k in self._app_runtime['ANIMATION_MODE_CHOICES']).get(mode, mode)
-        self.say_main("动画效果：" + label)
-        return True
+        return capture_guard.set_animation_mode(self, mode)
 
     def _physics_cfg(self):
-        cfg, _bad = self._app_runtime['sanitize_physics'](self.cfg.get("physics"), self._app_runtime['DEFAULT_PHYSICS'])
-        return cfg
+        return capture_guard._physics_cfg(self)
 
     def set_physics(self, key, value):
-        """修改 physics 字段并落盘（设置页在第 5 批做，先给菜单入口）"""
-        ph = self._physics_cfg()
-        ph[key] = value
-        if not self.save_settings_changes({"physics": ph}):
-            return False
-        for w in self.pets:
-            w._body_state()
-            w.update()
-        label = {"top_bounce": "顶部反弹", "pet_collision": "宠物互撞"}.get(key, key)
-        self.say_main("%s：%s" % (label, "开" if value else "关" if isinstance(value, bool) else value))
-        return True
+        return capture_guard.set_physics(self, key, value)
 
     def _capture_guard_tick(self):
-        island = getattr(self, "_island", None)
-        if not self.is_enabled("capture_hide"):
-            # 关掉「截屏时隐藏」：不做任何隐藏/排除，随便拍
-            if self._capture_hidden:
-                self._capture_hidden = False
-                for w in self.pets:
-                    if w.pet.get("display", True):
-                        w.show()
-                        w.raise_()
-            if island is not None:
-                island.sync_todo_capture(False)
-            return
-        try:
-            # 聊天窗口打开时不按“全屏覆盖层”隐藏，保证聊天时桌宠一直在
-            chat_open = self.chat_window is not None and self.chat_window.isVisible()
-            active = self._capture_overlay_active(allow_generic=not chat_open)
-        except Exception:
-            active = False
-        if active:
-            if not self._capture_hidden:
-                self._capture_hidden = True
-                for w in self.pets:
-                    w.hide()
-        elif self._capture_hidden:
-            self._capture_hidden = False
-            for w in self.pets:
-                if w.pet.get("display", True):
-                    w.show()
-                    w.raise_()
-        if island is not None:
-            island.sync_todo_capture(self._capture_hidden)
+        return capture_guard._capture_guard_tick(self)
 
     def _capture_overlay_active(self, allow_generic=True):
-        """检测截图工具/全屏覆盖层：命中时自动隐藏桌宠，免得被拍进图里"""
-        user32 = self._app_runtime['ctypes'].windll.user32
-        sw = user32.GetSystemMetrics(0)
-        sh = user32.GetSystemMetrics(1)
-        own = self._app_runtime['os'].getpid()
-        found = [False]
-
-        def class_of(h):
-            buf = self._app_runtime['ctypes'].create_unicode_buffer(256)
-            user32.GetClassNameW(h, buf, 256)
-            return buf.value.lower()
-
-        def title_of(h):
-            buf = self._app_runtime['ctypes'].create_unicode_buffer(256)
-            user32.GetWindowTextW(h, buf, 256)
-            return buf.value.strip().lower()
-
-        def covers(h):
-            r = self._app_runtime['_RECT']()
-            if not user32.GetWindowRect(h, self._app_runtime['ctypes'].byref(r)):
-                return False
-            # 必须是真正铺满整屏（最大化 UWP 窗口会因阴影比屏幕还大一点，用 99% 排除）
-            return (r.right - r.left) >= sw * 0.99 and (r.bottom - r.top) >= sh * 0.99
-
-        def big(h):
-            r = self._app_runtime['_RECT']()
-            if not user32.GetWindowRect(h, self._app_runtime['ctypes'].byref(r)):
-                return False
-            return (r.right - r.left) >= sw * 0.5 and (r.bottom - r.top) >= sh * 0.5
-
-        def cb(h, lp):
-            if not user32.IsWindowVisible(h):
-                return True
-            pid = self._app_runtime['ctypes'].c_ulong()
-            user32.GetWindowThreadProcessId(h, self._app_runtime['ctypes'].byref(pid))
-            if pid.value == own:
-                return True
-            cls = class_of(h)
-            if cls in self._app_runtime['SHELL_CLASSES']:
-                return True
-            if cls in self._app_runtime['SCREENSHOT_CLASSES']:
-                found[0] = True
-                return False
-            pname = self._proc_name_of_pid(pid.value)
-            if pname in self._app_runtime['SCREENSHOT_PROCS'] and big(h):
-                found[0] = True
-                return False
-            title = title_of(h)
-            if any(k in title for k in self._app_runtime['SCREENSHOT_TITLE_HINTS']):
-                found[0] = True
-                return False
-            if allow_generic and covers(h):
-                if cls in ("applicationframewindow", "windows.ui.core.corewindow"):
-                    return True
-                ex = user32.GetWindowLongPtrW(h, -20)
-                if ex & 0x8:  # WS_EX_TOPMOST：全屏置顶覆盖层（截图/游戏/视频）
-                    found[0] = True
-                    return False
-            return True
-
-        # 先看前台窗口：Windows 自带截图（ms-screenclip:）是 CoreWindow + 标题「屏幕截图」，
-        # 盖满整屏但并不带 WS_EX_TOPMOST，所以要单独判一次
-        try:
-            fg = user32.GetForegroundWindow()
-            if fg:
-                pid = self._app_runtime['ctypes'].c_ulong()
-                user32.GetWindowThreadProcessId(fg, self._app_runtime['ctypes'].byref(pid))
-                if pid.value != own:
-                    cls = class_of(fg)
-                    if cls not in self._app_runtime['SHELL_CLASSES']:
-                        if any(k in title_of(fg) for k in self._app_runtime['SCREENSHOT_TITLE_HINTS']):
-                            return True
-                        if self._proc_name_of_pid(pid.value) in self._app_runtime['SCREENSHOT_PROCS'] and big(fg):
-                            return True
-                        if allow_generic and covers(fg):
-                            return True
-        except Exception:
-            pass
-
-        try:
-            cb_t = self._app_runtime['ctypes'].WINFUNCTYPE(self._app_runtime['ctypes'].c_bool, self._app_runtime['ctypes'].c_void_p, self._app_runtime['ctypes'].c_void_p)(cb)
-            user32.EnumWindows(cb_t, 0)
-        except Exception:
-            pass
-        return found[0]
+        return capture_guard._capture_overlay_active(self, allow_generic)
 
     def _open_chat(self):
         if self.chat_window is None:
@@ -874,164 +717,16 @@ class ControlsDomain(SocialAvoidMixin):
             self.say_main(text)
 
     def build_menu(self, pet=None):
-        """宠物右键菜单：只保留常用项，其余全部进「设置…」。
-
-        保持：模式 / 聊天 / 动作 / 看看屏幕 / 查看天气 / 查看余额 /
-             时节特效 / 设置… / 退出
-        """
-        pet = pet or self.main_pet
-        m = self._app_runtime['QMenu'](pet)
-        try:
-            from petcore import ui_style as _US
-            from petcore.consts import apply_theme_mode
-            t = apply_theme_mode(self.cfg.get("ui_theme", "auto"))
-            m.setStyleSheet(_US.menu_qss(t))
-        except Exception:
-            pass
-
-        mode_menu = m.addMenu("模式")
-        for label, key in [("自由散步", "wander"), ("跟随鼠标", "follow"), ("原地待着", "still")]:
-            a = mode_menu.addAction(label)
-            a.setCheckable(True)
-            a.setChecked(pet.mode == key)
-            a.triggered.connect(lambda _, k=key, p=pet: p.set_mode(k))
-        mode_menu.addSeparator()
-        a_perch = mode_menu.addAction("趴在窗口上")
-        a_perch.setCheckable(True)
-        a_perch.setChecked(bool(getattr(pet, "perch_enabled", lambda: False)()))
-        a_perch.triggered.connect(lambda on, p=pet: p.set_perch_enabled(on))
-
-        side_menu = mode_menu.addMenu("趴窗方位")
-        cur_side = pet.perch_side() if hasattr(pet, "perch_side") else "auto"
-        for slabel, skey in (("自动（默认）", "auto"), ("上方", "top"), ("右侧", "right"), ("左侧", "left"), ("下方", "bottom")):
-            sa = side_menu.addAction(slabel)
-            sa.setCheckable(True)
-            sa.setChecked(cur_side == skey)
-            sa.triggered.connect(lambda _=False, s=skey, p=pet: p.set_perch_side(s))
-        side_menu.addSeparator()
-        side_menu.addAction("重置沿边位置", lambda p=pet: p.reset_perch_position())
-
-        m.addAction("聊天", self._open_chat)
-        self._build_action_menu(m, pet)
-        self._build_outfit_menu(m, pet)
-
-        m.addSeparator()
-        m.addAction("设置…", lambda: self.open_settings())
-        m.addAction("退出", self.quit_app)
-        return m
+        return menus.build_menu(self, pet)
 
     def _build_outfit_menu(self, menu, pet):
-        """右键「换装与形态」子菜单：一键切换 Q 版↔成人版，按形态分组展示衣橱套装。"""
-        try:
-            from petcore import consts as _C
-            from petcore.pet import outfits as _OF
-            om = menu.addMenu("换装与形态")
-            cur = pet.current_outfit_id() if hasattr(pet, "current_outfit_id") else _OF.DEFAULT_OUTFIT_ID
-            cur_form = pet.current_form() if hasattr(pet, "current_form") else _OF.FORM_CHIBI
-            items = _OF.list_outfits(_C.SPRITE_DIR)
-            has_other = any(it["form"] != cur_form for it in items)
-            toggle_lbl = "切换回 Q 版形态" if cur_form == _OF.FORM_ADULT else "切换为成人形态"
-            tact = om.addAction(toggle_lbl, lambda p=pet: p.toggle_form())
-            tact.setEnabled(has_other)
-            for fkey in (_OF.FORM_CHIBI, _OF.FORM_ADULT):
-                group = [it for it in items if it["form"] == fkey]
-                if not group:
-                    continue
-                om.addSeparator()
-                hdr = om.addAction("── %s ──" % _OF.FORM_LABELS[fkey])
-                hdr.setEnabled(False)
-                for item in group:
-                    act = om.addAction(item["label"])
-                    act.setCheckable(True)
-                    act.setChecked(item["id"] == cur)
-                    act.triggered.connect(lambda _=False, oid=item["id"], p=pet: p.set_outfit(oid))
-            om.addSeparator()
-            om.addAction("打开衣橱目录", lambda p=pet: p.open_outfits_dir())
-        except Exception:
-            pass
+        return menus._build_outfit_menu(self, menu, pet)
 
     def _add_tray_ocr_action(self, menu):
-        """托盘里显示本地取字状态，点它直接取字。
-
-        为什么要放托盘：OCR 就绪状态原先只有设置页能看到，
-        用户每次都得进设置确认「F2 到底能不能用」。放到托盘后
-        右键一眼就知道，而且能直接点它取字。
-
-        菜单项文字随状态变：
-          开关关着        → 「本地取字（已关闭）」
-          已就绪          → 「本地取字（F2）」        点击 → 直接取字
-          启动中/重启中   → 「本地取字（启动中…）」
-          出错            → 「本地取字（失败，点此重试）」
-        """
-        try:
-            svc = getattr(self, "_ocr_service", None)
-            if svc is None:
-                return
-            key = "F2"
-            try:
-                key = (svc.config() or {}).get("hotkey", "f2").upper()
-            except Exception:
-                pass
-            if not svc.enabled:
-                label, tip, enabled = "本地取字（已关闭）", "到 设置 →「本地取字」里开启", False
-            elif svc.ready:
-                label, tip, enabled = ("本地取字（%s）" % key,
-                                       "按 %s 框选取字；点这里也可以" % key, True)
-            elif svc.phase in ("starting", "pending"):
-                label, tip, enabled = ("本地取字（启动中…）",
-                                       "取字服务正在启动，稍等就好", False)
-            elif svc.phase == "error":
-                label, tip, enabled = ("本地取字（失败，点此重试）",
-                                       svc.status or "取字服务异常", True)
-            elif svc.phase == "blocked":
-                label, tip, enabled = ("本地取字（被占用）",
-                                       svc.status or "原 F2 工具仍在运行", False)
-            else:
-                # idle 但没 ready：可能刚好在退避重启
-                label, tip, enabled = ("本地取字（未就绪，点此启动）",
-                                       svc.status or "取字服务未启动", True)
-
-            act = menu.addAction(label, self.open_local_ocr)
-            act.setEnabled(enabled)
-            if tip:
-                act.setToolTip(tip)
-        except Exception as ex:
-            # 托盘菜单不能因为这一项失败就整个建不出来
-            try:
-                self._app_runtime['log'](
-                    "[取字] 托盘状态项构建失败: %s: %s"
-                    % (type(ex).__name__, ex),
-                    self._app_runtime['logging'].WARNING)
-            except Exception:
-                pass
+        return menus._add_tray_ocr_action(self, menu)
 
     def build_tray_menu(self):
-        """托盘菜单：显示/隐藏、本地取字、回到屏幕内、设置…、退出。"""
-        pet = self.main_pet
-        m = self._app_runtime['QMenu'](pet)
-        m.addAction("显示/隐藏", lambda: self.toggle_visible(self.main_pet))
-        # 本地取字：一眼看到状态，点它直接取字（不用先进设置页确认）
-        self._add_tray_ocr_action(m)
-        m.addAction("回到屏幕内", lambda: pet.snap_into_screen())
-        m.addSeparator()
-        # 「别吵我」：全局静默，不影响待办/日程（那是约定）
-        _mute_left = 0
-        try:
-            if self._care is not None:
-                _mute_left = int(self._care.global_muted_left() // 60)
-        except Exception:
-            pass
-        if _mute_left > 0:
-            m.addAction("取消静默（还剩 %d 分钟）" % _mute_left,
-                         self._clear_care_mute)
-        else:
-            m.addAction("别吵我（4 小时）", lambda: self.mute_care_all(4))
-        m.addSeparator()
-        m.addAction("设置…", lambda: self.open_settings())
-        # 「重启」：重新加载代码，调试时免去手动开关
-        m.addAction("重启", self.restart_app)
-        m.addAction("退出", self.quit_app)
-        return m
+        return menus.build_tray_menu(self)
 
     def set_passthrough(self, on):
         if not self.save_settings_changes({"passthrough": bool(on)}):

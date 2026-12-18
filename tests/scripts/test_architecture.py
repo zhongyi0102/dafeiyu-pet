@@ -91,7 +91,7 @@ FUNC_EXEMPT = {
 FILE_EXEMPT = {
     "petcore/chat/window.py": 1450,
     "petcore/consts.py": 1100,
-    "petcore/pet/window.py": 1400,
+    "petcore/pet/window.py": 950,
     "petcore/settings/window.py": 1100,
 }
 
@@ -329,9 +329,9 @@ FROZEN_MIXINS = frozenset({
 })
 FILE_SIZE_RATCHET = {
     "petcore/consts.py": 43 * 1024,
-    "petcore/pet/window.py": 62 * 1024,
+    "petcore/pet/window.py": 38 * 1024,
     "petcore/settings/chat.py": 27 * 1024,
-    "petcore/app/controls.py": 59 * 1024,
+    "petcore/app/controls.py": 44 * 1024,
     "petcore/settings/vision.py": 43 * 1024,
     "petcore/settings/proactive.py": 38 * 1024,
     "桌宠.py": 56 * 1024,
@@ -340,7 +340,7 @@ FILE_SIZE_RATCHET = {
     "petcore/voice/tts.py": 54 * 1024,
     "petcore/chat/requests.py": 53 * 1024,
     "petcore/todo/form.py": 49 * 1024,
-    "petcore/pet/interactions.py": 49 * 1024,
+    "petcore/pet/interactions.py": 32 * 1024,
     "petcore/proactive/engine.py": 47 * 1024,
     "petcore/todo/app_reminder_delivery.py": 46 * 1024,
     "petcore/app/social_mixin.py": 45 * 1024,
