@@ -635,7 +635,7 @@ class VoiceSettingsPage:
         self._voice_status.setText("…正在重启语音服务（换音色后必须重启）")
 
         import threading
-        import pet_voice as V
+        from petcore.voice import tts as V
 
         result = {}
 
@@ -684,7 +684,7 @@ class VoiceSettingsPage:
         self._voice_status.setText("…正在启动语音服务（首次需加载模型）")
 
         import threading
-        import pet_voice as V
+        from petcore.voice import tts as V
 
         result = {}
         cfg = self.app.voice_cfg()
@@ -746,7 +746,7 @@ class VoiceSettingsPage:
         import threading
 
         def work():
-            import pet_voice as V
+            from petcore.voice import tts as V
             t0 = self._settings_runtime['time'].time()
             # 走当前引擎的合成路径，与日常使用完全一致
             out, err = V.synthesize(cfg, "哼，笨蛋主人，听见了吗？")
@@ -774,7 +774,7 @@ class VoiceSettingsPage:
         try:
             self.app._voice_player._play_bytes(
                 out, self.app.voice_cfg().get("volume", 80))
-            from petcore.voice_coordinator import _wav_duration_sec
+            from petcore.voice.coordinator import _wav_duration_sec
             dur = _wav_duration_sec(out)
             cps = (9.0 / dur) if dur > 0.1 else 0.0
             vname = getattr(self, "_voice_loaded_name", "") or ""

@@ -111,7 +111,7 @@ class ChatRequestDomain:
         # 视觉工具意图（找元素/列元素/主色/对比/长图OCR/抠图）
         # 本地关键词识别，命中才触发，不命中继续走普通聊天
         try:
-            from petcore import vision_intent as _VI
+            from petcore.vision import intent as _VI
             _vi, _vt = _VI.detect_intent(text)
         except Exception:
             _vi, _vt = "", ""
@@ -284,7 +284,8 @@ class ChatRequestDomain:
     def _try_match_cached_cover(self, user_text, sing_query=""):
         """若用户点播/想听的歌已在「她的歌单」中且未要求重唱，直接命中曲库秒播。"""
         try:
-            from petcore import consts as _C, cover_library as _cl
+            from petcore import consts as _C
+            from petcore.voice import cover_library as _cl
             if _cl.is_force_recover(user_text):
                 return None
             matched_play, q = _cl.parse_play_cached_request(user_text)
@@ -351,11 +352,11 @@ class ChatRequestDomain:
             if _hit is not None:
                 self._cached_cover_track = _hit
                 return [{"role": "user", "content": _last_user}]
-            import pet_voice as _V
+            from petcore.voice import tts as _V
             # 只有「唱歌」意图才搜歌词走翻唱；
             # 「用语言说X」「念一下X」是说话，走普通 TTS（模型正常回复）
             if _V.is_sing_request(_last_user) and _V.is_cover_request(_last_user):
-                import lyrics as _LY
+                from petcore.island import lyrics as _LY
                 # 从用户话里提取歌名（去掉"唱""给我听"等）
                 _q = _V.strip_actions(_last_user)
                 # 先剥长词组，再剥单字动词，避免「唱指纹」把"唱"留在 query 里
@@ -500,7 +501,7 @@ class ChatRequestDomain:
         if self._pace_open:
             return None
         try:
-            from petcore import typing_pace as _TP
+            from petcore.proactive import typing_pace as _TP
         except Exception as ex:
             self._chat_runtime['log']("加载 typing_pace 失败，跳过等待: %s" % ex,
                                       self._chat_runtime['logging'].WARNING)
@@ -758,7 +759,7 @@ class ChatRequestDomain:
         提前算一次，让流式阶段就能走对分支。
         """
         try:
-            import pet_voice as _V
+            from petcore.voice import tts as _V
             return bool(_V.is_sing_request(user_text or ""))
         except Exception:
             return False

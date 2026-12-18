@@ -28,7 +28,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 sys.path.insert(0, APP)
-import physics as P
+from petcore.pet import physics as P
 
 ok = []
 

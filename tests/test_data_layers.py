@@ -19,14 +19,14 @@ import time
 
 import pytest
 
-from petcore import chat_attach as CA
-from petcore import diary as DR
-from petcore import memory_digest as MD
-from petcore import memory_vector as MV
-from petcore import needs_engine as NE
-from petcore import screen_dedup as SD
+from petcore.chat import attach as CA
+from petcore.memory import diary as DR
+from petcore.memory import digest as MD
+from petcore.memory import vector as MV
+from petcore.proactive import needs_engine as NE
+from petcore.vision import screen_dedup as SD
 from petcore import self_model as SM
-from petcore import todo_schedule as TS
+from petcore.todo import schedule as TS
 
 
 # ============================================================

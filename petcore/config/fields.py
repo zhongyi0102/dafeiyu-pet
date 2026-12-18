@@ -237,7 +237,7 @@ def _merge_remind_extras(cfg, raw, issues):
                                  and math.isfinite(it["completed_at"])
                                  and it["completed_at"] > 0 else 0.0),
             })
-            from petcore.todo_events import load_fields
+            from petcore.todo.events import load_fields
             event_fields = load_fields(it)
             cleaned[-1].update(event_fields)
             if event_fields.get("event_error"):

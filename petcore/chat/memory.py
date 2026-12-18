@@ -115,7 +115,7 @@ class ChatMemoryDomain:
             if not (_b and _k and _m):
                 return
             existing = [dict(x) for x in self.pet.memory.sorted_items()]
-            from petcore.memory_extract import MemoryExtractWorker
+            from petcore.memory.extract import MemoryExtractWorker
             sid = self.current_id
             w = MemoryExtractWorker(sid, new_upto, lines, existing,
                                     (_b, _k, _m))

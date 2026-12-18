@@ -19,7 +19,7 @@ import re
 from PIL import Image
 
 from petcore import json_store
-from petcore.outfits import (
+from petcore.pet.outfits import (
     DEFAULT_ADULT_SCALE,
     FORM_ADULT,
     FORM_CHIBI,

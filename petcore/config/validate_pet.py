@@ -129,7 +129,7 @@ def _migrate_scalars(ctx):
 
     # physics: 甩抛/弹跳/摩擦/力度/顶部反弹/互撞
     from petcore.consts import DEFAULT_PHYSICS
-    from physics import sanitize_physics
+    from petcore.pet.physics import sanitize_physics
     ph, bad_ph = sanitize_physics(raw.get("physics"), DEFAULT_PHYSICS)
     cfg["physics"] = ph
     for k in bad_ph:

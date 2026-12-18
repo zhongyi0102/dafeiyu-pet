@@ -48,16 +48,16 @@ from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa:
                             _setup_logging, _thread_excepthook, _valid_hhmm)
 
 # 兼容原导入入口；存储与后台请求不再依赖窗口。
-from petcore.memory_store import MemoryStore  # noqa: F401
-from petcore.chat_workers import ChatWorker, SummaryWorker  # noqa: F401
+from petcore.memory.store import MemoryStore  # noqa: F401
+from petcore.chat.workers import ChatWorker, SummaryWorker  # noqa: F401
 from petcore import ui_style
-from petcore.chat_voice_card import VoiceCardMixin, WaveBar  # noqa: F401
+from petcore.chat.voice_card import VoiceCardMixin, WaveBar  # noqa: F401
 
 
 # ===== 格式化工具（已拆分到 chat_format）=====
 # 这些函数只做时间/大小/文案/HTML 转换，与窗口交互无关。
 # chat_requests / chat_sessions 也引用其中 4 个，故保留同名 re-export。
-from petcore.chat_format import (          # noqa: F401
+from petcore.chat.format import (          # noqa: F401
     build_sing_hint,
     _wav_duration,
     _fmt_time,
@@ -72,21 +72,21 @@ from petcore.chat_format import (          # noqa: F401
     chat_render_markdown,
 )
 
-from petcore.chat_dialogs import (  # noqa: F401
+from petcore.chat.dialogs import (  # noqa: F401
     LinesDialog, DialogParamsDialog, MemoryDialog,
 )
-from petcore.chat_widgets import (  # noqa: F401
+from petcore.chat.widgets import (  # noqa: F401
     SendButton, SidebarDragHandle, ChatBubble,
     ColorSwatchRow, ColorCard, TimeDivider,
 )
-from petcore.chat_ui_mixin import ChatUiMixin
+from petcore.chat.ui_mixin import ChatUiMixin
 
 
-from petcore.chat_memory import ChatMemoryDomain
-from petcore.chat_sessions import ChatSessionDomain
-from petcore.chat_requests import ChatRequestDomain
-from petcore.chat_attachments import ChatAttachmentDomain
-from petcore.chat_audio import ChatAudioDomain
+from petcore.chat.memory import ChatMemoryDomain
+from petcore.chat.sessions import ChatSessionDomain
+from petcore.chat.requests import ChatRequestDomain
+from petcore.chat.attachments import ChatAttachmentDomain
+from petcore.chat.audio import ChatAudioDomain
 
 class ChatWindow(ChatUiMixin, ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAttachmentDomain, ChatAudioDomain, QWidget):
     _voice_ready = Signal(str, float, str, object)   # 语音文件就绪: path, 秒, 原文, 消息
@@ -263,7 +263,7 @@ class ChatWindow(ChatUiMixin, ChatMemoryDomain, ChatSessionDomain, ChatRequestDo
             self.session_list.clear()
             ordered = sorted(self.sessions, key=lambda s: s.get("updated") or "", reverse=True)
             _q = self.session_search.text().strip() if hasattr(self, "session_search") else ""
-            from petcore.chat_search_export import search_sessions as _search_sessions
+            from petcore.chat.search_export import search_sessions as _search_sessions
             matched = _search_sessions(ordered, _q)
             cur_row = -1
             # 侧栏可用宽度 → 单行省略号（保留完整标题在 tooltip）
@@ -1201,7 +1201,7 @@ class ChatWindow(ChatUiMixin, ChatMemoryDomain, ChatSessionDomain, ChatRequestDo
     def _mem_is_sing_text(text):
         """点歌 / 翻唱类消息不计数、不送提取。"""
         try:
-            import pet_voice as _V
+            from petcore.voice import tts as _V
             return bool(_V.is_sing_request(text or ""))
         except Exception:
             return False

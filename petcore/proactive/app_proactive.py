@@ -16,7 +16,7 @@ class ProactiveDomain:
         """惰性创建冲动引擎实例（持久化在 pet 上，跨 tick 复用）。"""
         eng = getattr(self, "_pro_needs_engine", None)
         if eng is None:
-            from petcore.needs_engine import NeedsEngine
+            from petcore.proactive.needs_engine import NeedsEngine
             eng = NeedsEngine()
             # 从存档恢复（若之前存过）
             try:
@@ -283,7 +283,7 @@ class ProactiveDomain:
 
         返回 True 表示「可以真的调模型了」。
         """
-        from petcore.needs_engine import should_speak as _should_speak
+        from petcore.proactive.needs_engine import should_speak as _should_speak
         tracker = self._pro_tracker
         st = self._pro_state
 

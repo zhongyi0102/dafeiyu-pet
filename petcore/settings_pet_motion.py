@@ -146,7 +146,8 @@ class PetMotionSettingsPage:
         """
         # ---- 列表：带当前衣服头像 {名称} · {衣装} · {模式} · {状态} ----
         from PySide6.QtWidgets import QListWidgetItem
-        from petcore import consts as _C, outfits as _OF
+        from petcore import consts as _C
+        from petcore.pet import outfits as _OF
         from petcore.settings_wardrobe import make_centered_icon, short_outfit_label
         pets_cfg = self.app.cfg.get("pets") or []
         cur_row = self.pet_list.currentRow()

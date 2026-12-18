@@ -232,7 +232,7 @@ def _recognize_pil(img):
     root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if root_dir not in sys.path:
         sys.path.insert(0, root_dir)
-    from petcore.ocr_layout import recognize_with_fallback, sort_and_merge_ocr_items
+    from petcore.vision.ocr_layout import recognize_with_fallback, sort_and_merge_ocr_items
     engine = get_engine()
     items = recognize_with_fallback(engine, img)
     return sort_and_merge_ocr_items(items)
@@ -353,7 +353,7 @@ def on_hotkey(from_command=False):
 def validate_hotkey(value):
     # 共享的是快捷键校验，不是 OCR 引擎或看屏模块。
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from petcore.ocr_hotkey import normalize_hotkey
+    from petcore.vision.ocr_hotkey import normalize_hotkey
     key = normalize_hotkey(value)
     keyboard.parse_hotkey(key)
     return key

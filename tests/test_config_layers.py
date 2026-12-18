@@ -15,11 +15,11 @@ import os
 
 import pytest
 
-from petcore import config_defaults as CD
-from petcore import config_fields as CF
-from petcore import config_store as CS
-from petcore import config_validate_media as CVM
-from petcore import config_validate_pet as CVP
+from petcore.config import defaults as CD
+from petcore.config import fields as CF
+from petcore.config import store as CS
+from petcore.config import validate_media as CVM
+from petcore.config import validate_pet as CVP
 
 
 # ============================================================
@@ -174,7 +174,7 @@ def _ctx(raw=None):
     真实类型是 config_fields._Ctx（有 raw/cfg/issues/changed 属性），
     不是普通字典——各 _migrate_* 通过 ctx.raw / ctx.cfg 访问。
     """
-    from petcore.config_fields import _Ctx
+    from petcore.config.fields import _Ctx
     return _Ctx(raw or {})
 
 

@@ -363,7 +363,7 @@ def _migrate_proactive_screen(ctx):
     _ps = raw.get("proactive_screen")
     if isinstance(_ps, dict):
         try:
-            from petcore import proactive_screen as _PS
+            from petcore.proactive import screen as _PS
             cfg["proactive_screen"] = _PS.normalize_cfg(_ps)
         except Exception:
             cfg["proactive_screen"] = dict(_ps)

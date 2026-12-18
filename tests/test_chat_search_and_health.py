@@ -4,7 +4,7 @@
 
 def test_cross_session_search_and_export():
     """验证跨会话搜索标题/正文/语音原文，以及 Markdown 与 TXT 导出格式。"""
-    from petcore import chat_search_export as CSE
+    from petcore.chat import search_export as CSE
 
     sessions = [
         {
@@ -45,7 +45,7 @@ def test_cross_session_search_and_export():
 
 def test_filter_memories_by_kind_and_query():
     """验证长期记忆按分类（全部/核心/手动/自动）与关键词精确筛选。"""
-    from petcore.chat_search_export import filter_memories
+    from petcore.chat.search_export import filter_memories
 
     items = [
         {"id": 1, "text": "喜欢喝珍珠奶茶", "source": "manual", "pinned": True},

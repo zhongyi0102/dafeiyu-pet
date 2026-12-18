@@ -239,7 +239,7 @@ class TestUniversalStudioMix:
         src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
         assert "RVC_INDEX_RATE" in src
         assert "--index-rate" in src
-        import cover
+        from petcore.voice import cover
         val = float(cover.RVC_INDEX_RATE)
         assert 0.0 <= val <= 0.75, f"通用 index_rate 应在 0.0~0.75，当前 {val}"
         assert 0.33 <= float(cover.RVC_PROTECT) <= 0.50
@@ -249,7 +249,7 @@ class TestUniversalStudioMix:
         import math
         import struct
         import wave
-        import cover
+        from petcore.voice import cover
 
         sr = 16000
         n = sr  # 1 秒
@@ -293,7 +293,7 @@ class TestUniversalStudioMix:
         import math
         import struct
         import wave
-        import cover
+        from petcore.voice import cover
 
         sr = 16000
         n = sr // 2
@@ -315,7 +315,7 @@ class TestUniversalStudioMix:
         import math
         import struct
         import wave
-        import cover
+        from petcore.voice import cover
 
         sr = 16000
         n = sr // 2
@@ -344,7 +344,7 @@ class TestUniversalStudioMix:
         import math
         import struct
         import wave
-        import cover
+        from petcore.voice import cover
 
         sr = 16000
         n = sr * 2
@@ -368,7 +368,7 @@ class TestUniversalStudioMix:
             )
 
     def test_自动音高支持环境变量覆盖(self, tmp_path, monkeypatch):
-        import cover
+        from petcore.voice import cover
         monkeypatch.setenv("RVC_PITCH", "-2")
         pitch, _ = cover._estimate_auto_pitch(str(tmp_path / "none.wav"))
         assert pitch == -2
@@ -391,7 +391,7 @@ class TestCoverLibrary:
     def test_清理去重与聊天路径重定向(self, tmp_path):
         import json
         import time
-        from petcore import cover_library as cl
+        from petcore.voice import cover_library as cl
 
         cover_dir = tmp_path / "cover"
         cover_dir.mkdir()
@@ -458,7 +458,7 @@ class TestCoverLibrary:
         assert time.time() > 0
 
     def test_聊天秒播意图与强制重唱(self):
-        from petcore import cover_library as cl
+        from petcore.voice import cover_library as cl
 
         assert cl.parse_play_cached_request("放歌") == (True, "")
         assert cl.parse_play_cached_request("放你唱的茶汤") == (True, "茶汤")
@@ -469,8 +469,8 @@ class TestCoverLibrary:
 
     def test_灵动岛歌单页播控与整理去重(self, tmp_path):
         from PySide6.QtWidgets import QApplication
-        from petcore import cover_library as cl
-        from petcore.island_music import IslandMusicPage
+        from petcore.voice import cover_library as cl
+        from petcore.island.music import IslandMusicPage
 
         app = QApplication.instance() or QApplication([])
         assert app is not None

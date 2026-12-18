@@ -26,8 +26,8 @@ from PySide6.QtWidgets import (
 )
 
 from petcore import consts as _C
-from petcore import outfit_importer as _OI
-from petcore import outfits as _OF
+from petcore.pet import outfit_importer as _OI
+from petcore.pet import outfits as _OF
 
 
 def short_outfit_label(label: str) -> str:

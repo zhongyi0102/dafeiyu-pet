@@ -12,7 +12,7 @@ import os
 
 import pytest
 
-from petcore import memory_store as MS
+from petcore.memory import store as MS
 from petcore import persona_lines as PL
 
 

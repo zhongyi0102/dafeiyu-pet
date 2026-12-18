@@ -15,8 +15,8 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
 
 from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
                             TEST_MODE)
-from petcore.island_theme import THEMES, theme_key, theme_stylesheet
-from petcore.island_layout import placement, offset_for_delta
+from petcore.island.theme import THEMES, theme_key, theme_stylesheet
+from petcore.island.layout import placement, offset_for_delta
 from petcore import ui_style
 from petcore.bluetooth_service import MAX_DEVICES
 
@@ -24,7 +24,7 @@ from petcore.bluetooth_service import MAX_DEVICES
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
 POSITION_HOLD_MS = 500
 TODO_PANEL_WIDTH = 720  # 仅待办展开页；Qt逻辑像素，沿用岛自身显示比例。
-from petcore.island_todo_table import (  # noqa: F401
+from petcore.island.todo_table import (  # noqa: F401
     TODO_DISPLAY_ROLE, todo_display_fields, IslandTodoDelegate,
     IslandTodoTable, snooze_stamp,
 )
@@ -349,7 +349,7 @@ class IslandWindow(QWidget):
 
     def _build_music_page(self):
         """歌单页：播放/管理已翻唱曲库。"""
-        from petcore.island_music import IslandMusicPage
+        from petcore.island.music import IslandMusicPage
         self.music_page = IslandMusicPage(self)
         self.music_page.playback_changed.connect(self._on_music_playback_changed)
         self.tabs.addTab(self.music_page, "歌单")
@@ -1059,6 +1059,6 @@ class IslandWindow(QWidget):
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), radius, radius)
 
 
-from petcore.island_controller import (  # noqa: F401
+from petcore.island.controller import (  # noqa: F401
     IslandSignals, IslandController,
 )

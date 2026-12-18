@@ -20,7 +20,7 @@ class ChatAttachmentDomain:
                 if intent == "colors":
                     # 主色：走卡片渲染，这里只取结构化数据
                     try:
-                        from petcore import vision_tools as VT
+                        from petcore.vision import tools as VT
                         pil = self.pet._vision_tool_shot()
                         cols = VT.dominant_colors(pil, top=8) if pil else []
                         if cols:
@@ -129,14 +129,14 @@ class ChatAttachmentDomain:
         2) 有图片未命中 → 视觉模型描述 → 再交聊天模型
         3) 文本文件 → 拼进用户消息，只调聊天模型
         """
-        from petcore import chat_attach as CA
+        from petcore.chat import attach as CA
         imgs = [a for a in atts if a.get("kind") == "image"]
         texts = [a for a in atts if a.get("kind") == "text"]
 
         # ---- 1) 图片 + 本地工具命中 ----
         if imgs:
             try:
-                from petcore import vision_intent as _VI
+                from petcore.vision import intent as _VI
                 _vi, _vt = _VI.detect_intent(text)
             except Exception:
                 _vi, _vt = "", ""
@@ -184,7 +184,7 @@ class ChatAttachmentDomain:
             descs = []
             err = ""
             try:
-                from petcore import chat_attach as CA2
+                from petcore.chat import attach as CA2
                 from petcore.consts import LOOK_SCREEN_QUALITY_DEFAULT
                 _ls = self.pet.cfg.get("look_screen") or {}
                 side = int(_ls.get("max_side") or 1024)
@@ -285,7 +285,7 @@ class ChatAttachmentDomain:
 
     def _on_vision_attach_done(self):
         """视觉描述完成（主线程）：拼进用户消息后走聊天模型。"""
-        from petcore import chat_attach as CA
+        from petcore.chat import attach as CA
         res = getattr(self, "_vision_attach_result", None) or {}
         self._vision_attach_result = None
         self._hide_typing()
@@ -362,7 +362,7 @@ class ChatAttachmentDomain:
 
         def work():
             try:
-                from petcore import vision_tools as VT
+                from petcore.vision import tools as VT
                 from PIL import Image
                 pil = Image.open(img_path).convert("RGB")
                 self._vision_colors = None
@@ -421,7 +421,7 @@ class ChatAttachmentDomain:
 
     def _add_attachment_path(self, path):
         """加一个附件（图片或文本）。返回是否加入。"""
-        from petcore import chat_attach as CA
+        from petcore.chat import attach as CA
         try:
             if not self._chat_runtime['os'].path.exists(path):
                 return False
@@ -464,7 +464,7 @@ class ChatAttachmentDomain:
     def _refresh_attach_bar(self):
         """重绘附件缩略条。"""
         try:
-            from petcore import chat_attach as CA
+            from petcore.chat import attach as CA
             lay = self.attach_bar.layout()
             while lay.count():
                 it = lay.takeAt(0)

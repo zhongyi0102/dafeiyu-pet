@@ -447,7 +447,7 @@ class ProactiveSettingsPage:
         任何一步取不到都渲染空串，不影响设置页。
         """
         try:
-            from petcore import proactive_mood_panel as MP
+            from petcore.proactive import mood_panel as MP
             snap = {}
             impulse = None
             desire = None
@@ -996,7 +996,7 @@ class ProactiveSettingsPage:
         return self._pro_save({"prompt": self._pro_prompt.toPlainText()})
 
     def _pro_reset_skip(self):
-        import proactive as _P
+        from petcore.proactive import engine as _P
         if not self._pro_save({"skip_words": list(_P.DEFAULT_SKIP_WORDS)}):
             return False
         self._pro_skip.blockSignals(True)
@@ -1005,7 +1005,7 @@ class ProactiveSettingsPage:
         return True
 
     def _pro_reset_prompt(self):
-        import proactive as _P
+        from petcore.proactive import engine as _P
         if not self._pro_save({"prompt": _P.DEFAULT_PROMPT}):
             return False
         self._pro_prompt.blockSignals(True)
@@ -1014,7 +1014,7 @@ class ProactiveSettingsPage:
         return True
 
     def _pro_reset_welcome(self):
-        import proactive as _P
+        from petcore.proactive import engine as _P
         if not self._pro_save({"welcome_prompt": _P.DEFAULT_WELCOME_PROMPT}):
             return False
         self._pro_welcome_prompt.blockSignals(True)
@@ -1068,7 +1068,7 @@ class ProactiveSettingsPage:
 
     def _pro_build_test_messages(self, cfg, welcome):
         """取前台窗口 + 组装 system/user。返回 dict。"""
-        import proactive as _P
+        from petcore.proactive import engine as _P
         # 取当前前台窗口（测试不看时间段）
         try:
             _h, _proc, _title = _P.foreground_window()
@@ -1126,7 +1126,7 @@ class ProactiveSettingsPage:
 
     def _pro_test_work(self, seq, req, shot_img, base, key, model):
         """线程主体：可选视觉观察 → 调聊天模型 → 回报结果。"""
-        import proactive as _P
+        from petcore.proactive import engine as _P
         t0 = self._settings_runtime['time'].time()
         observe_text = self._pro_test_observe(shot_img, req["info"], _P)
         user2 = req["user"] + ("\n\n【屏幕观察】\n" + observe_text
@@ -1184,7 +1184,7 @@ class ProactiveSettingsPage:
                 return
             inside = False
             try:
-                import proactive as _P
+                from petcore.proactive import engine as _P
                 inside, _seg = _P.in_work_session(cfg)
             except Exception:
                 pass

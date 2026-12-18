@@ -19,8 +19,8 @@ from petcore.consts import (
 )
 
 
-from petcore.chat_topbar import ChatTopBar
-from petcore.chat_widgets import ChatBubble, SendButton, SidebarDragHandle
+from petcore.chat.topbar import ChatTopBar
+from petcore.chat.widgets import ChatBubble, SendButton, SidebarDragHandle
 
 
 class ChatUiMixin:

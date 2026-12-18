@@ -11,7 +11,7 @@ if BASE not in sys.path:
 
 
 def test_sort_merge_selection_and_url_extraction():
-    from petcore.ocr_layout import boxes_in_selection, extract_first_url, sort_and_merge_ocr_items
+    from petcore.vision.ocr_layout import boxes_in_selection, extract_first_url, sort_and_merge_ocr_items
 
     # 乱序输入两行（第 1 行两块左右分布，第 2 行一个网址）
     raw_items = [
@@ -31,7 +31,7 @@ def test_sort_merge_selection_and_url_extraction():
 
 
 def test_recognize_with_fallback_recovers_dark_banner_and_single_line():
-    from petcore.ocr_layout import recognize_with_fallback
+    from petcore.vision.ocr_layout import recognize_with_fallback
 
     # 1) 模拟暗底白字：首次返回空，反色增强后识别成功，且坐标映射回原图范围
     calls = {"n": 0}
@@ -63,7 +63,7 @@ def test_ocr_result_overlay_widget_selection_and_url():
     os.environ.setdefault("DFY_TEST_MODE", "1")
     from PySide6.QtGui import QPixmap
     from conftest import get_qapp
-    from petcore.ocr_overlay import OcrResultOverlay
+    from petcore.vision.ocr_overlay import OcrResultOverlay
 
     app = get_qapp()
     pix = QPixmap(460, 78)

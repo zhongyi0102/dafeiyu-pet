@@ -29,7 +29,7 @@ def test_proc_actions_all_five_and_spin_views():
 
 
 def test_proc_action_lifecycle_and_ambient_trigger():
-    from petcore.pet_interactions import PetInteractionMixin
+    from petcore.pet.interactions import PetInteractionMixin
 
     class _DummyPet(PetInteractionMixin):
         def __init__(self, oid="adult_maid"):
@@ -64,7 +64,7 @@ def test_proc_action_lifecycle_and_ambient_trigger():
 
 
 def test_pet_social_dialogues_and_cooldown():
-    from petcore.pet_social import SocialCooldown, pick_feed_envy_line, pick_pair_dialogue
+    from petcore.pet.social import SocialCooldown, pick_feed_envy_line, pick_pair_dialogue
     from petcore.proc_actions import PROC_ACTIONS
 
     # 角色专属双人对话（正反顺序都应命中专属台词且返回合法程序化动作）
@@ -93,19 +93,19 @@ def test_pet_social_dialogues_and_cooldown():
     assert cd.can_feed_envy(130.0) is True
 
     # 角色专属单击/摸头/戳脸台词：Gemini/Claude/GPT 有专属池，大肥鱼返回 None 走原池
-    from petcore.pet_social import pick_role_touch_line
+    from petcore.pet.social import pick_role_touch_line
     for role in ("gemini", "claude", "gpt"):
         for kind in ("head_pat", "poke", "click"):
             assert pick_role_touch_line(role, kind)
     assert pick_role_touch_line("dafeiyu", "head_pat") is None
 
     # 配置迁移保留 pet_auto_social
-    from petcore.config_validate import migrate_and_validate
+    from petcore.config.validate import migrate_and_validate
     cfg, _c, issues = migrate_and_validate({"pet_auto_social": False})
     assert cfg["pet_auto_social"] is False and "pet_auto_social" not in issues
 
     # 吃醋争宠跟踪器、互撞斗嘴与串门冷却
-    from petcore.pet_social import JealousyTracker, pick_bump_banter, pick_jealous_line
+    from petcore.pet.social import JealousyTracker, pick_bump_banter, pick_jealous_line
     jt = JealousyTracker(window_sec=20.0, cooldown_sec=40.0, threshold=2)
     assert jt.record_and_check("main", 100.0) is False
     assert jt.record_and_check("main", 105.0) is True
@@ -125,7 +125,7 @@ def test_pet_social_dialogues_and_cooldown():
 
 def test_island_companion_reactions_zero_token():
     """方案 A 灵动岛 × 多宠协同（0 token）：待办庆祝、音乐切歌、雨雪/极端天气、深夜护眼。"""
-    from petcore.pet_social import (
+    from petcore.pet.social import (
         pick_celebrate_line,
         pick_late_night_line,
         pick_music_react_line,

@@ -21,8 +21,8 @@ import traceback
 
 import requests
 
-import physics as PHYS
-from physics import (SpringFollower, VelocityTracker, PhysicsBody, WobbleSpring,
+from petcore.pet import physics as PHYS
+from petcore.pet.physics import (SpringFollower, VelocityTracker, PhysicsBody, WobbleSpring,
                      step_body, screen_at, sanitize_physics, DEFAULT_PHYSICS)
 from PySide6.QtCore import (Qt, QTimer, QPoint, QPointF, QRectF, QThread, Signal,
                             QEvent, QObject, QBuffer, QIODevice)
@@ -87,13 +87,13 @@ class FoodPanel(QWidget):
         self.raise_()
 
 
-from petcore.action_scheduler import ActionScheduler
+from petcore.pet.action_scheduler import ActionScheduler
 
-from petcore.action_playback import ActionPlayback
+from petcore.pet.action_playback import ActionPlayback
 
-from petcore.pet_interactions import PetInteractionMixin
-from petcore.pet_render_mixin import PetRenderMixin
-from petcore.pet_remind_bubble import PetRemindBubbleMixin
+from petcore.pet.interactions import PetInteractionMixin
+from petcore.pet.render_mixin import PetRenderMixin
+from petcore.todo.remind_bubble import PetRemindBubbleMixin
 
 
 class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionScheduler, PetInteractionMixin, QWidget):
@@ -132,12 +132,12 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         self._place_initial(initially_hidden)
 
     def _outfit_height(self, mult: float) -> int:
-        from petcore import outfits as _OF
+        from petcore.pet import outfits as _OF
         return _OF.outfit_height_for(SPRITE_DIR, self.current_outfit_id(), mult, base_px=340)
 
     def _load_sprites(self):
         """按尺寸档位与当前衣橱套装加载三视图精灵，并算窗口尺寸。"""
-        from petcore import outfits as _OF
+        from petcore.pet import outfits as _OF
         oid = self.current_outfit_id()
         self.sprites = {}
         for label, mult in SIZE_LEVELS.items():
@@ -457,7 +457,7 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         near_perch_edge = False
         if perched:
             try:
-                from petcore.pet_interactions import detect_perch_snap
+                from petcore.pet.interactions import detect_perch_snap
                 wr = self._foreground_win_rect() or getattr(self, "_last_ext_wrect", None)
                 if wr:
                     geo = (self.screen() or QApplication.primaryScreen()).availableGeometry()
@@ -891,7 +891,8 @@ class PetWindow(PetRenderMixin, PetRemindBubbleMixin, ActionPlayback, ActionSche
         return "body"
 
     def _role_touch_line(self, kind: str):
-        from petcore import outfits as _OF, pet_social as _PS
+        from petcore.pet import outfits as _OF
+        from petcore.pet import social as _PS
         return _PS.pick_role_touch_line(_OF.outfit_role(self.current_outfit_id()), kind)
 
     def _touch_head(self):

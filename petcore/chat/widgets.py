@@ -17,8 +17,8 @@ from petcore.consts import (
     log, _CHAT_THEME,
 )
 from petcore.wrapped_text import WrappedPlainLabel
-from petcore.chat_voice_card import VoiceCardMixin, WaveBar
-from petcore.chat_format import (
+from petcore.chat.voice_card import VoiceCardMixin, WaveBar
+from petcore.chat.format import (
     _wav_duration, _fmt_time, _fmt_time_with_day,
     _fmt_size,
     chat_render_markdown,
@@ -199,7 +199,7 @@ class SidebarDragHandle(QWidget):
         super().mouseReleaseEvent(e)
 
 
-from petcore.chat_topbar import ChatTopBar  # noqa: F401
+from petcore.chat.topbar import ChatTopBar  # noqa: F401
 
 
 # ---------- Markdown 渲染（Qt 原生 QTextDocument.setMarkdown，零依赖） ----------

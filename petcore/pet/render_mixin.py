@@ -45,7 +45,7 @@ class PetRenderMixin:
 
     def _frame_list(self, action):
         """取（并按需加载）该动作的帧；非默认套装无专属帧时返回 None 防穿帮。"""
-        from petcore import outfits as _OF
+        from petcore.pet import outfits as _OF
         oid = self.current_outfit_id()
         if oid != _OF.DEFAULT_OUTFIT_ID and not _OF.outfit_has_action_frames(SPRITE_DIR, oid, action):
             return None

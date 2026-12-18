@@ -25,7 +25,7 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE not in sys.path:
     sys.path.insert(0, BASE)
 
-import lx_source as LX
+from petcore.voice import lx_source as LX
 
 
 # ============================================================
@@ -179,7 +179,7 @@ class TestRunnerScript:
 
 def test_external_lx_sources_dir_env_override(tmp_path, monkeypatch):
     """DFY_LX_SOURCES_DIR 可将音源插件目录重定向到外部目录。"""
-    import lx_source as LX
+    from petcore.voice import lx_source as LX
 
     ext = tmp_path / "ext_lx"
     ext.mkdir()

@@ -170,7 +170,7 @@ class ChatAudioDomain:
         self._cover_timer.start(2000)
 
         def work_cover():
-            import cover as _CV
+            from petcore.voice import cover as _CV
             def prog(msg):
                 try:
                     self._cover_progress.emit(msg)
@@ -341,7 +341,8 @@ class ChatAudioDomain:
     def _record_cover_library(self, path, name, artist, lyrics):
         """把刚翻唱好的成品（含歌词）登记进「她的歌单」并刷新灵动岛。"""
         try:
-            from petcore import consts as _C, cover_library as _cl
+            from petcore import consts as _C
+            from petcore.voice import cover_library as _cl
             _cl.register_track(
                 _C.DATA_VOICE_COVER_DIR, path,
                 title=name or "", artist=artist or "",

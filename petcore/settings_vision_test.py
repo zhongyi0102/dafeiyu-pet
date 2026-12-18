@@ -516,7 +516,7 @@ class VisionTestMixin:
         # 失败则退回 petcore.vision.filter_and_rank。
         ranked_found = raw_found
         try:
-            import screen_vision as _SV
+            from petcore.vision import screen_vision as _SV
             ranked_found = _SV.pick_vision_model(list(raw_found))
             # pick_vision_model 会把非视觉模型也保留（-1 分排最后），
             # 这里只保留它认为能用的（分数 >= 0 的排前面部分）

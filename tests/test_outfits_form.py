@@ -23,8 +23,8 @@ def _make_synthetic_turnaround(path: str):
 
 
 def test_turnaround_importer_preserves_inner_white_and_strips_labels():
-    from petcore.outfit_importer import import_turnaround_sheet
-    from petcore.outfits import FORM_ADULT, FORM_CHIBI, list_outfits, outfit_height_for, pick_toggle_form_outfit
+    from petcore.pet.outfit_importer import import_turnaround_sheet
+    from petcore.pet.outfits import FORM_ADULT, FORM_CHIBI, list_outfits, outfit_height_for, pick_toggle_form_outfit
 
     with tempfile.TemporaryDirectory(prefix="dfy-outfit-") as tmp:
         sprite_dir = os.path.join(tmp, "sprites")
@@ -69,7 +69,7 @@ def test_turnaround_importer_preserves_inner_white_and_strips_labels():
         assert back is not None and back["id"] == "default"
 
         # 重命名与删除自定义套装，同时保护 default 不可删/不可改
-        from petcore.outfits import delete_outfit, find_outfit, rename_outfit
+        from petcore.pet.outfits import delete_outfit, find_outfit, rename_outfit
         assert rename_outfit(sprite_dir, "default", "非法") is False
         assert delete_outfit(sprite_dir, "default") is False
         assert rename_outfit(sprite_dir, "adult_demo", "星海蓝女仆") is True
@@ -79,7 +79,7 @@ def test_turnaround_importer_preserves_inner_white_and_strips_labels():
 
 
 def test_pet_config_preserves_per_pet_outfit():
-    from petcore.config_validate import migrate_and_validate
+    from petcore.config.validate import migrate_and_validate
 
     cfg, _changed, issues = migrate_and_validate({
         "pets": [
@@ -138,7 +138,7 @@ def test_wardrobe_section_filter_and_click():
 def test_short_outfit_label_and_multi_pet_perch_no_overlap():
     """验证衣橱短名去冗余不截断，以及多只宠物同时趴窗时自动错开不叠罗汉。"""
     from petcore.settings_wardrobe import short_outfit_label
-    from petcore.pet_interactions import PetInteractionMixin
+    from petcore.pet.interactions import PetInteractionMixin
 
     assert short_outfit_label("经典女仆装（默认）") == "经典女仆装"
     assert short_outfit_label("成人版 · 黑色晚礼服") == "黑色晚礼服"
@@ -212,7 +212,8 @@ def test_short_outfit_label_and_multi_pet_perch_no_overlap():
     assert p1.perch_enabled() is True and p2.perch_enabled() is False
 
     # 同角色双形态切换：Claude Q版 -> Claude 成人版，大肥鱼 Q版 -> adult_maid
-    from petcore import consts as _C, outfits as _OF
+    from petcore import consts as _C
+    from petcore.pet import outfits as _OF
     assert _OF.pick_toggle_form_outfit(_C.SPRITE_DIR, "chibi_claude")["id"] == "adult_claude"
     assert _OF.pick_toggle_form_outfit(_C.SPRITE_DIR, "chibi_gemini")["id"] == "adult_gemini"
     assert _OF.pick_toggle_form_outfit(_C.SPRITE_DIR, "chibi_gpt")["id"] == "adult_gpt"

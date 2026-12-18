@@ -5,7 +5,7 @@ import json
 
 def test_outfits_list_resolve_and_guard(tmp_path):
     """验证默认套装、新服装目录发现、视角路径回退与防穿帮动作隔离。"""
-    from petcore import outfits as OF
+    from petcore.pet import outfits as OF
 
     sp = tmp_path / "sprites"
     sp.mkdir()
@@ -41,7 +41,7 @@ def test_outfits_list_resolve_and_guard(tmp_path):
 
 def test_outfits_webp_priority_and_png_compat(tmp_path):
     """验证 .webp 服装发现、同视角优先 .webp 以及老 .png 兼容。"""
-    from petcore import outfits as OF
+    from petcore.pet import outfits as OF
 
     sp = tmp_path / "sprites"
     sp.mkdir()

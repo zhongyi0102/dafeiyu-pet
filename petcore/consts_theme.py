@@ -152,7 +152,7 @@ def chat_detect_theme():
 
 # chat_qss 已抽到 petcore/qss_chat.py（纯 QSS 字符串，与配置无关）。
 # 这里保留同名 re-export，全项目 ``consts.chat_qss(...)`` 的调用点无需改动。
-from petcore.qss_chat import chat_qss   # noqa: F401
+from petcore.chat.qss import chat_qss   # noqa: F401
 
 
 # 气泡圆角：主 16px，指向头像那侧 5px（方案 B）

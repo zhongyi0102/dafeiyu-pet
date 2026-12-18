@@ -369,14 +369,8 @@ FILE_SIZE_RATCHET = {
 def check_frozen_mixins():
     """红线 5：禁止新增 *_mixin.py（新能力一律用独立服务类或组件组合注入）。"""
     bad = []
-    for full, rel in _iter_py():
+    for _full, rel in _iter_py():
         if rel.endswith("_mixin.py") and rel not in FROZEN_MIXINS:
-            # 跳过过渡期兼容转发桩（< 300B 且含「兼容桩」）
-            try:
-                if os.path.getsize(full) < 300 and "兼容桩" in io.open(full, encoding="utf-8").read():
-                    continue
-            except OSError:
-                pass
             bad.append("%s 不在存量白名单内（禁止新增 Mixin，请用组合组件）" % rel)
     return bad
 
@@ -419,7 +413,7 @@ _LAYERED_QT_EXEMPT = frozenset({
 _FORBIDDEN_UPPER_PREFIXES = (
     "petcore.settings", "petcore.app_", "petcore.app",
     "petcore.pet_window", "petcore.pet.window",
-    "petcore.chat", "petcore.island",
+    "petcore.chat", "petcore.island.widget", "petcore.island.controller",
 )
 
 

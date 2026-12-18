@@ -27,8 +27,8 @@ from logging.handlers import RotatingFileHandler
 
 import requests
 
-import physics as PHYS
-from physics import (SpringFollower, VelocityTracker, PhysicsBody, WobbleSpring,
+from petcore.pet import physics as PHYS
+from petcore.pet.physics import (SpringFollower, VelocityTracker, PhysicsBody, WobbleSpring,
                      step_body, screen_at, sanitize_physics, DEFAULT_PHYSICS)
 from PySide6.QtCore import (Qt, QTimer, QPoint, QPointF, QRect, QRectF, QThread, Signal,
                           QEvent, QObject, QBuffer, QIODevice)
@@ -49,26 +49,26 @@ from petcore.consts import *          # noqa: F401,F403
 from petcore.consts import mask_secrets, is_default_vision_system  # noqa: F401
 
 # 看看屏幕增强模块（场景分类 / OCR / 预处理 / 看屏记忆 / 视觉模型排序）
-import screen_vision as SV   # noqa: E402
+from petcore.vision import screen_vision as SV  # noqa: E402
 from weather_cn import weather_cn, weather_tip  # noqa: E402
-import pet_voice as VOICE  # noqa: E402
+from petcore.voice import tts as VOICE  # noqa: E402
 VOICE.log = log          # 让 pet_voice 的日志写进本程序的 error.log
-import proactive as PRO      # noqa: E402  主动搭话
-import petcore.proactive_screen as PS   # noqa: E402  主动看屏（纯逻辑）
-from petcore.care import CareState      # noqa: E402  主动关心引擎
+from petcore.proactive import engine as PRO  # noqa: E402  主动搭话
+from petcore.proactive import screen as PS  # noqa: E402  主动看屏（纯逻辑）
+from petcore.proactive.care import CareState      # noqa: E402  主动关心引擎
 from petcore.source_launcher import desktop_launch_command, update_autostart  # noqa: E402
-from petcore.ocr_service import OcrService  # noqa: E402  独立 Tkinter 取字
+from petcore.vision.ocr_service import OcrService  # noqa: E402  独立 Tkinter 取字
 from petcore.island import IslandController  # noqa: E402  同进程信息岛
 from petcore.weather_service import WeatherService, summary as weather_summary
-from petcore.app_state import AppState
-from petcore import todo_events as TE
-from petcore import diary as DIARY      # noqa: E402  按天沉淀的日记摘要（纯文件 IO）
-from petcore.todo_commands import TodoCommands
-from petcore.reminder_status import ReminderStatusReader
-from petcore.chat_history import ChatHistoryFiles
-from petcore.config_transactions import ConfigTransactions
+from petcore.app.state import AppState
+from petcore.todo import events as TE
+from petcore.memory import diary as DIARY  # noqa: E402  按天沉淀的日记摘要（纯文件 IO）
+from petcore.todo.commands import TodoCommands
+from petcore.todo.reminder_status import ReminderStatusReader
+from petcore.chat.history import ChatHistoryFiles
+from petcore.config.transactions import ConfigTransactions
 from petcore.balance_coordinator import BalanceCoordinator
-from petcore.voice_coordinator import VoiceCoordinator
+from petcore.voice.coordinator import VoiceCoordinator
 
 from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
@@ -88,7 +88,7 @@ from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa:
 
 
 # ===== 宠物窗口（已拆分到 petcore.pet_window）=====
-from petcore.pet_window import PetWindow, FoodPanel   # noqa: F401
+from petcore.pet.window import PetWindow, FoodPanel   # noqa: F401
 
 
 # 保留原入口，网络线程与错误解释独立于主控制器。
@@ -378,16 +378,16 @@ from petcore.chat import (MemoryStore, ChatWorker, SummaryWorker,   # noqa: F401
 from petcore.settings import SettingsWindow   # noqa: F401
 
 
-from petcore.app_proactive import ProactiveDomain
-from petcore.app_reminders import ReminderDomain
-from petcore.app_vision import VisionDomain
-from petcore.app_screen_watch import ScreenWatchDomain
-from petcore.app_self import SelfDomain
-from petcore.app_dream import DreamDomain
-from petcore.app_seasonal import SeasonalDomain
-from petcore.app_controls import ControlsDomain
+from petcore.proactive.app_proactive import ProactiveDomain
+from petcore.todo.app_reminders import ReminderDomain
+from petcore.vision.app_vision import VisionDomain
+from petcore.proactive.screen_watch import ScreenWatchDomain
+from petcore.app.self_reflect import SelfDomain
+from petcore.app.dream import DreamDomain
+from petcore.app.seasonal import SeasonalDomain
+from petcore.app.controls import ControlsDomain
 
-from petcore.app_actions import AppActionDomain
+from petcore.app.actions import AppActionDomain
 
 class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
              ScreenWatchDomain, SelfDomain, DreamDomain, SeasonalDomain,

@@ -239,7 +239,7 @@ def long_screenshot_ocr(img, chunk_h=1200, overlap=100, max_chars=4000,
 
     if ocr_func is None:
         try:
-            from screen_vision import run_ocr as ocr_func  # noqa: F811
+            from petcore.vision.screen_vision import run_ocr as ocr_func  # noqa: F811
         except Exception as ex:
             _log("[视觉] OCR 不可用: %s" % ex, logging.WARNING)
             return {"markdown": "", "chunks": [], "count": 0}

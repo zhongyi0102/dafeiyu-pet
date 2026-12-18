@@ -980,7 +980,7 @@ class RuntimeState:
         避免因为取不到值而永久静默）。
         """
         try:
-            import proactive as _P
+            from petcore.proactive import engine as _P
             idle = float(_P.input_idle_seconds() or 0)
             return time.time() - max(0.0, idle)
         except Exception:

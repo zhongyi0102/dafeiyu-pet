@@ -17,7 +17,7 @@ def _make_busy_left_blank_right_screen():
 
 
 def test_find_empty_spots_moves_pets_out_of_text_and_no_overlap():
-    from petcore.screen_avoid import find_empty_spots
+    from petcore.island.screen_avoid import find_empty_spots
 
     img = _make_busy_left_blank_right_screen()
     pets = [
@@ -36,7 +36,7 @@ def test_find_empty_spots_moves_pets_out_of_text_and_no_overlap():
 
 
 def test_find_empty_spots_stays_put_when_already_in_blank_area():
-    from petcore.screen_avoid import find_empty_spots
+    from petcore.island.screen_avoid import find_empty_spots
 
     img = _make_busy_left_blank_right_screen()
     pets = [{"id": "main", "w": 180, "h": 240, "bubble_h": 60, "x": 920, "y": 260}]
@@ -46,14 +46,14 @@ def test_find_empty_spots_stays_put_when_already_in_blank_area():
 
 
 def test_pet_screen_avoid_config_migration():
-    from petcore.config_validate import migrate_and_validate
+    from petcore.config.validate import migrate_and_validate
 
     cfg, _c, issues = migrate_and_validate({"pet_screen_avoid": True})
     assert cfg["pet_screen_avoid"] is True and "pet_screen_avoid" not in issues
 
 
 def test_mask_self_prevents_dodging_own_sprite_and_dark_theme_works():
-    from petcore.screen_avoid import find_empty_spots
+    from petcore.island.screen_avoid import find_empty_spots
 
     # 1) 纯白屏中只在宠物自己当前占位内画密集纹样（模拟未开 capture_hide 拍到自己）：
     # mask_self=True 应抹平自身并保持原地不动，绝不「自己躲自己」
@@ -80,9 +80,9 @@ def test_mask_self_prevents_dodging_own_sprite_and_dark_theme_works():
 
 
 def test_fixed_rects_and_pos_locked_grace_period():
-    from petcore.screen_avoid import find_empty_spots
-    from petcore.pet_interactions import PetInteractionMixin
-    from petcore.config_validate import migrate_and_validate
+    from petcore.island.screen_avoid import find_empty_spots
+    from petcore.pet.interactions import PetInteractionMixin
+    from petcore.config.validate import migrate_and_validate
 
     # 1) fixed_rects（鼠标禁区或锁定宠物）必须被严格绕开
     blank = Image.new("RGB", (1200, 720), (255, 255, 255))
@@ -121,7 +121,7 @@ def test_modern_three_pane_layout_nearest_blank_corridor_no_cross_screen():
     """模拟三栏软件（左浅灰侧栏 + 左2纯白走廊 + 中间正文 + 右上概览卡 + 右下纯白区）：
     左宠应就近退入左2纯白走廊（不压侧栏、不横穿正文），右上宠应就近退入右下纯白区。
     """
-    from petcore.screen_avoid import find_empty_spots
+    from petcore.island.screen_avoid import find_empty_spots
 
     img = Image.new("RGB", (1200, 720), (255, 255, 255))
     dr = ImageDraw.Draw(img)
@@ -155,7 +155,7 @@ def test_universal_topology_avoids_chart_and_chat_sandwich_and_supports_center_s
     1) 四面包围带 1px 浅灰网格线的图表框、以及上下夹心的聊天列均应被自动避开；
     2) 左右分屏、中间留空桌面时，宠物应能正常停入正中间开放空白走廊（证明无写死中央禁区）。
     """
-    from petcore.screen_avoid import plan_screen_avoid
+    from petcore.island.screen_avoid import plan_screen_avoid
 
     # 场景 A：左空白边栏 (0..220) + 右侧被卡片/输入框上下包围的夹心区与 1px 浅灰网格图表 (260..1180)
     img = Image.new("RGB", (1200, 720), (255, 255, 255))
@@ -194,7 +194,7 @@ def test_incremental_monitor_keeps_healthy_pet_still_and_masks_own_animation():
     3) 浮动小窗口 fg_rect 激活时，压在小窗上的宠物自动退到窗口外侧桌面；
     4) 满屏密集界面标记 dense=True，且连续巡检 moved=False 绝不反复横跳。
     """
-    from petcore.screen_avoid import fingerprint_diff, plan_screen_avoid, screen_fingerprint
+    from petcore.island.screen_avoid import fingerprint_diff, plan_screen_avoid, screen_fingerprint
 
     srect = (0, 0, 1200, 720)
     f1 = Image.new("RGB", (1200, 720), (255, 255, 255))
@@ -255,7 +255,7 @@ def test_local_roi_and_settle_cooldown_semi_transparent_transition():
     3) 发现压在表格/文字上且有纯空白好空位 (dense=False) 时，立刻挪去好位恢复 100% 不透明，不被死锁；
     4) 刚挪完 4.5s 内无纯白好位 (dense=True) 或 15s 内连挪 ≥ 3 次时，先原地 0.38 半透明过渡，期满/换界面立即解除。
     """
-    from petcore.screen_avoid import (
+    from petcore.island.screen_avoid import (
         _SCENE_CUT_RATIO,
         decide_pet_avoid_action,
         pet_roi_fingerprints,
@@ -308,7 +308,7 @@ def test_local_roi_and_settle_cooldown_semi_transparent_transition():
 
 
 def test_avoid_winevents_only_treat_foreground_change_as_window_switch():
-    from petcore.app_social_mixin import SocialAvoidMixin
+    from petcore.app.social_mixin import SocialAvoidMixin
 
     assert SocialAvoidMixin._avoid_win_event_policy(0x0003) == (380, True)
     assert SocialAvoidMixin._avoid_win_event_policy(0x000B) == (260, False)
@@ -320,7 +320,7 @@ def test_avoid_winevents_only_treat_foreground_change_as_window_switch():
 
 
 def test_debounce_waits_until_avoidance_glide_finishes():
-    from petcore.app_social_mixin import SocialAvoidMixin
+    from petcore.app.social_mixin import SocialAvoidMixin
 
     class Timer:
         active = False

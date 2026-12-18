@@ -187,7 +187,7 @@ def make_cover(query, progress=None, timeout=COVER_TOTAL):
             except Exception:
                 pass
 
-    import lyrics as L
+    from petcore.island import lyrics as L
 
     work = _cover_dir()
     os.makedirs(work, exist_ok=True)
@@ -238,7 +238,7 @@ def make_cover(query, progress=None, timeout=COVER_TOTAL):
         return "", name, artist, "混音失败：%s" % err
     # 翻唱成功后自动清理中间产物 + 同名去重并登记进「她的歌单」
     try:
-        from petcore import cover_library as _cl
+        from petcore.voice import cover_library as _cl
         _cl.clean_intermediates_in_dir(out_dir, final, mp3_path=mp3)
         _cl.register_track(work, final, title=name, artist=artist, dedup=True)
     except Exception as _ex:

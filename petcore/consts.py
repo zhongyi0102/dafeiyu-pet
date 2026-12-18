@@ -24,8 +24,8 @@ import traceback
 
 import requests
 
-import physics as PHYS
-from physics import (SpringFollower, VelocityTracker, PhysicsBody, WobbleSpring,
+from petcore.pet import physics as PHYS
+from petcore.pet.physics import (SpringFollower, VelocityTracker, PhysicsBody, WobbleSpring,
                      step_body, screen_at, sanitize_physics, DEFAULT_PHYSICS)
 from PySide6.QtCore import (Qt, QTimer, QPoint, QPointF, QRectF, QThread, Signal,
                             QEvent, QObject, QBuffer, QIODevice)

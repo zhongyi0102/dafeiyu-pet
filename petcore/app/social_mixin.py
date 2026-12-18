@@ -19,7 +19,7 @@ class SocialAvoidMixin:
     def _social_cooldown(self):
         cd = getattr(self, "_pet_social_cd", None)
         if cd is None:
-            from petcore.pet_social import SocialCooldown
+            from petcore.pet.social import SocialCooldown
             cd = SocialCooldown()
             self._pet_social_cd = cd
         return cd
@@ -193,7 +193,7 @@ class SocialAvoidMixin:
 
     def _check_screen_dirty_tick(self, vis: list):
         """600ms 多屏轻量监控心跳：Qt C++ 侧缩至 192w (~60KB) 判场景切换/局部 ROI，零大图带宽浪费。"""
-        from petcore.screen_avoid import (
+        from petcore.island.screen_avoid import (
             _SCENE_CUT_RATIO,
             pet_roi_fingerprints,
             roi_fingerprints_changed,
@@ -326,7 +326,7 @@ class SocialAvoidMixin:
     def avoid_single_pet(self, pet, cursor_xy=None) -> bool:
         """鼠标悬停挡住身后密集卡片时，仅把这一只宠物平滑挪到附近低干扰位，并给 6s 防回弹保护。"""
         from PySide6.QtWidgets import QApplication
-        from petcore.screen_avoid import pet_roi_fingerprints, plan_screen_avoid
+        from petcore.island.screen_avoid import pet_roi_fingerprints, plan_screen_avoid
         if pet is None or not pet.isVisible() or not pet.can_auto_avoid():
             return False
         scr = pet.screen() or QApplication.primaryScreen()
@@ -432,7 +432,7 @@ class SocialAvoidMixin:
                 and wr >= full.right() - 2 and wb >= full.bottom() - 2)
 
     def _apply_avoid_plan(self, movable: list, plan: dict, now: float, *, force: bool, on_window_change: bool) -> int:
-        from petcore.screen_avoid import decide_pet_avoid_action
+        from petcore.island.screen_avoid import decide_pet_avoid_action
         moved = 0
         for p in movable:
             info = plan.get(p.pet_id)
@@ -459,7 +459,7 @@ class SocialAvoidMixin:
         return moved
 
     def _avoid_screen_group(self, scr, grp: list, now: float, *, force: bool, on_window_change: bool) -> int:
-        from petcore.screen_avoid import pet_roi_fingerprints, plan_screen_avoid, screen_fingerprint
+        from petcore.island.screen_avoid import pet_roi_fingerprints, plan_screen_avoid, screen_fingerprint
         if not force and self._is_fullscreen_media_active(scr):
             return 0
         img = self._grab_screen_pil(scr, max_w=960)
@@ -603,7 +603,8 @@ class SocialAvoidMixin:
             return False
         import random
         from PySide6.QtCore import QTimer as _QT
-        from petcore import outfits as _OF, pet_social as _PS
+        from petcore.pet import outfits as _OF
+        from petcore.pet import social as _PS
         now = time.monotonic()
         cd = self._social_cooldown()
         if not cd.can_visit(now):
@@ -663,7 +664,8 @@ class SocialAvoidMixin:
     def notify_pet_pampered(self, fav_pet) -> bool:
         """连续宠爱同一只宠物（摸头/戳脸/喂食）时，旁边另一只气鼓鼓跺脚吃醋。"""
         from PySide6.QtCore import QTimer as _QT
-        from petcore import outfits as _OF, pet_social as _PS
+        from petcore.pet import outfits as _OF
+        from petcore.pet import social as _PS
         if fav_pet is None or not self.auto_social_enabled():
             return False
         tr = getattr(self, "_jealousy_tracker", None)
@@ -689,7 +691,7 @@ class SocialAvoidMixin:
     def notify_pet_bumped(self, pet_a, pet_b) -> bool:
         """两只宠物物理互撞弹开时，触发短平快斗嘴与和好彩蛋（12s 冷却）。"""
         from PySide6.QtCore import QTimer as _QT
-        from petcore import pet_social as _PS
+        from petcore.pet import social as _PS
         if pet_a is None or pet_b is None or not self.auto_social_enabled():
             return False
         now = time.monotonic()
@@ -708,7 +710,8 @@ class SocialAvoidMixin:
     def trigger_pet_social(self, pet_a, pet_b=None, *, manual: bool = False, force: bool = False) -> bool:
         """触发两只可见宠物的双人微剧场互动（面对面转向 + 角色专属接力台词 + 通用动作 + 粒子）。"""
         from PySide6.QtCore import QTimer as _QT
-        from petcore import outfits as _OF, pet_social as _PS
+        from petcore.pet import outfits as _OF
+        from petcore.pet import social as _PS
         if pet_a is None or not pet_a.isVisible():
             return False
         if not force and not manual and not self.auto_social_enabled():
@@ -742,7 +745,8 @@ class SocialAvoidMixin:
     def notify_pet_fed(self, fed_pet, food_label: str) -> bool:
         """喂食一只宠物时，附近清醒的同伴转头围观并冒馋嘴台词（尊重自动聊天开关与冷却防刷屏）。"""
         from PySide6.QtCore import QTimer as _QT
-        from petcore import outfits as _OF, pet_social as _PS
+        from petcore.pet import outfits as _OF
+        from petcore.pet import social as _PS
         if fed_pet is None or not self.auto_social_enabled():
             return False
         peer = self._nearest_peer(fed_pet, max_dist=900)
@@ -799,7 +803,8 @@ class SocialAvoidMixin:
     def notify_todo_celebrate(self, kind: str = "todo"):
         """待办完成或确认提醒时，全员波浪开心蹦跶 + 1 只伙伴送上一句 0 token 庆祝短句（15s 冷却）。"""
         import random
-        from petcore import outfits as _OF, pet_social as _PS
+        from petcore.pet import outfits as _OF
+        from petcore.pet import social as _PS
         vis = self._awake_visible_pets()
         if not self._can_ambient_react(vis):
             return
@@ -817,7 +822,8 @@ class SocialAvoidMixin:
     def notify_music_changed(self, title: str):
         """灵动岛放歌/切歌时全员原地节拍摇摆（兼容看屏避让），暂停时立刻停止摇摆。"""
         import random
-        from petcore import outfits as _OF, pet_social as _PS
+        from petcore.pet import outfits as _OF
+        from petcore.pet import social as _PS
         vis = self._awake_visible_pets()
         if not title:
             for p in (self.pets or []):
@@ -839,7 +845,8 @@ class SocialAvoidMixin:
     def notify_weather_updated(self, weather_state: dict):
         """天气进入雨/雪/高低温时，由 1 只清醒伙伴给一句 0 token 关心（同类天气 4 小时内仅 1 次）。"""
         import random
-        from petcore import outfits as _OF, pet_social as _PS
+        from petcore.pet import outfits as _OF
+        from petcore.pet import social as _PS
         if not isinstance(weather_state, dict) or not self.auto_social_enabled():
             return
         vis = self._awake_visible_pets()
@@ -868,7 +875,8 @@ class SocialAvoidMixin:
     def maybe_late_night_care(self, vis: list) -> bool:
         """深夜（23:00~04:59）每 90 分钟轻播一次角色打瞌睡 + 护眼早睡关心（0 token）。"""
         import datetime, random
-        from petcore import outfits as _OF, pet_social as _PS
+        from petcore.pet import outfits as _OF
+        from petcore.pet import social as _PS
         if not self._can_ambient_react(vis):
             return False
         now = time.monotonic()

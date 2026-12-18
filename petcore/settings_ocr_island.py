@@ -101,7 +101,7 @@ class OcrIslandSettingsPage:
         """② 显示设置：主题 / 停靠位置 / 显示屏 / 岛体大小 / 水平位置。"""
         display_form = self._settings_runtime['QFormLayout']()
         display_form.setFieldGrowthPolicy(self._settings_runtime['QFormLayout'].FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        from petcore.island_theme import THEMES
+        from petcore.island.theme import THEMES
         self._island_theme = self._settings_runtime['QComboBox']()
         for key, theme in THEMES.items():
             self._island_theme.addItem(theme.name, key)
@@ -283,7 +283,7 @@ class OcrIslandSettingsPage:
         self._refresh_island_controls("避让设置已保存。" if saved else "避让设置保存失败，未改变；请重试。")
 
     def _add_island_avoid_app(self, path):
-        from petcore.island_avoidance import executable_path
+        from petcore.island.avoidance import executable_path
         path = executable_path(path)
         paths = self.app._island.state.data["avoidance"]["apps"]
         if not path:

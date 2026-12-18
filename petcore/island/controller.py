@@ -9,13 +9,13 @@ from PySide6.QtWidgets import QApplication
 from petcore.consts import (
     REMIND_TITLES, REMIND_BUBBLE_HOLD, TEST_MODE, APP_DIR, log, mask_secrets,
 )
-from petcore.island_state import IslandState
-from petcore.island_layout import placement, select_screen, screen_identity
-from petcore.island_avoidance import WindowsAvoidance
-from petcore.todo_manager import TodoManagerWindow, todo_rows
+from petcore.island.state import IslandState
+from petcore.island.layout import placement, select_screen, screen_identity
+from petcore.island.avoidance import WindowsAvoidance
+from petcore.todo.manager import TodoManagerWindow, todo_rows
 from petcore.weather_service import FRESH_SECONDS
 from petcore.bluetooth_service import BluetoothService
-from petcore.island_todo_table import snooze_stamp, todo_display_fields
+from petcore.island.todo_table import snooze_stamp, todo_display_fields
 
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
 
@@ -187,7 +187,7 @@ class IslandController:
             return
         self._temporary_hidden = False
         self.window._last_tick = time.monotonic()
-        from proactive import screen_locked
+        from petcore.proactive.engine import screen_locked
         if self.app._capture_hidden or self.app._notification_paused() or screen_locked():
             self._temporary_hidden = True
             self.window.hide()
@@ -257,7 +257,7 @@ class IslandController:
                 self.window.header.setFocus()
 
     def tick(self):
-        from proactive import screen_locked
+        from petcore.proactive.engine import screen_locked
         blocked = self.app._capture_hidden or self.app._notification_paused() or screen_locked()
         if blocked and not self._temporary_hidden:
             self._temporary_hidden = True

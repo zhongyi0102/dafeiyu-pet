@@ -237,7 +237,7 @@ class ChatSessionDomain:
             if sess is None:
                 return
             from PySide6.QtWidgets import QFileDialog, QMessageBox
-            from petcore import chat_search_export as CSE
+            from petcore.chat import search_export as CSE
             pet_name = self._chat_runtime['pet_name_from_cfg'](self.pet.cfg)
             default_name = CSE.safe_export_filename(sess.get("title") or "聊天记录", fmt)
             flt = "Markdown 文件 (*.md)" if fmt == "md" else "文本文件 (*.txt)"
@@ -358,7 +358,7 @@ class ChatSessionDomain:
         # 先清附件
         for sid in sids:
             try:
-                from petcore import chat_attach as CA
+                from petcore.chat import attach as CA
                 CA.delete_session_images(self._chat_runtime['APP_DIR'], sid)
             except Exception:
                 pass
@@ -505,7 +505,7 @@ class ChatSessionDomain:
         self.sessions = [x for x in self.sessions if x.get("id") != sid]
         # 同时清理该会话的附件缩略图
         try:
-            from petcore import chat_attach as CA
+            from petcore.chat import attach as CA
             n = CA.delete_session_images(self._chat_runtime['APP_DIR'], sid)
             if n:
                 self._chat_runtime['log']("[聊天] 已清理会话 %s 的 %d 个附件图片" % (sid, n))

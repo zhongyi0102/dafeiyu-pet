@@ -150,7 +150,7 @@ _AUTO_ROLE_NAMES = {
 
 
 def _auto_role_name_for_outfit(outfit_id: str) -> str:
-    from petcore.outfits import outfit_role
+    from petcore.pet.outfits import outfit_role
     return _AUTO_ROLE_NAMES.get(outfit_role(outfit_id), "")
 
 
@@ -164,7 +164,7 @@ class PetInteractionMixin:
 
     def _init_desktop_behaviors(self):
         """初始化趴活动窗口低频定时器与情绪粒子系统（桌宠始终完整留在屏内）。"""
-        from petcore.pet_particles import EmotionParticleSystem
+        from petcore.pet.particles import EmotionParticleSystem
         self._perch_active = False
         self._perch_manual_hold_rect = None
         self._last_ext_wrect = None
@@ -194,7 +194,7 @@ class PetInteractionMixin:
     def current_outfit_id(self) -> str:
         """优先读取本宠物独立 outfit，缺省时兼容旧顶层 pet_outfit（主宠）。"""
         try:
-            from petcore import outfits as _OF
+            from petcore.pet import outfits as _OF
             pet_cfg = getattr(self, "pet", None)
             if isinstance(pet_cfg, dict):
                 own = str(pet_cfg.get("outfit") or "").strip()
@@ -209,7 +209,8 @@ class PetInteractionMixin:
     def current_form(self) -> str:
         """返回当前形态：chibi（Q 版）或 adult（成人版）。"""
         try:
-            from petcore import consts as _C, outfits as _OF
+            from petcore import consts as _C
+            from petcore.pet import outfits as _OF
             return _OF.find_outfit(_C.SPRITE_DIR, self.current_outfit_id())["form"]
         except Exception:
             return "chibi"
@@ -217,7 +218,8 @@ class PetInteractionMixin:
     def toggle_form(self) -> bool:
         """在 Q 版与成人版之间一键变身。"""
         try:
-            from petcore import consts as _C, outfits as _OF
+            from petcore import consts as _C
+            from petcore.pet import outfits as _OF
             mem = getattr(self, "_last_outfit_by_form", None)
             nxt = _OF.pick_toggle_form_outfit(_C.SPRITE_DIR, self.current_outfit_id(), mem)
             if nxt is None:
@@ -230,7 +232,8 @@ class PetInteractionMixin:
     def set_outfit(self, outfit_id: str) -> bool:
         """一键整套换装/变身：单宠独立持久化、重载三视图、适配成人高度并防跨衣穿帮。"""
         try:
-            from petcore import consts as _C, outfits as _OF
+            from petcore import consts as _C
+            from petcore.pet import outfits as _OF
             old_form = self.current_form()
             info = _OF.find_outfit(_C.SPRITE_DIR, outfit_id)
             oid = info["id"]
@@ -294,7 +297,8 @@ class PetInteractionMixin:
         try:
             from PySide6.QtCore import QUrl as _QUrl
             from PySide6.QtGui import QDesktopServices as _QDS
-            from petcore import consts as _C, outfits as _OF
+            from petcore import consts as _C
+            from petcore.pet import outfits as _OF
             odir = _OF.outfits_dir_for(_C.SPRITE_DIR)
             os.makedirs(odir, exist_ok=True)
             _QDS.openUrl(_QUrl.fromLocalFile(odir))
@@ -381,7 +385,8 @@ class PetInteractionMixin:
                 self._proc_dur = 0.0
             return
         # 默认 Q 版已有丰富序列帧；非默认套装（成人版/四大 AI 娘）由程序化动作定期注入活力
-        from petcore import outfits as _OF, proc_actions as _PA
+        from petcore import proc_actions as _PA
+        from petcore.pet import outfits as _OF
         if self.current_outfit_id() == _OF.DEFAULT_OUTFIT_ID:
             return
         if interrupted or getattr(self, "_idle_stage", "normal") == "sleep" or self._is_music_playing():

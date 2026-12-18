@@ -62,7 +62,7 @@ def test_custom_actions_autodiscover_and_json_reload(tmp_path):
 def test_context_action_weight_music_coding_night():
     """验证情境动作联动：播歌/写代码/深夜分别正确提高对应动作权重。"""
     from types import SimpleNamespace
-    from petcore.action_scheduler import ActionScheduler
+    from petcore.pet.action_scheduler import ActionScheduler
 
     class DummySched(ActionScheduler):
         def __init__(self, playing=False, fg="", hour=14):
@@ -94,7 +94,7 @@ def test_context_action_weight_music_coding_night():
 
 def test_window_perch_geometry():
     """验证趴活动窗口顶栏计算（普通窗坐顶边、最大化窗落右上角安全区、真全屏/窄窗退避）。"""
-    from petcore.pet_interactions import compute_perch_target
+    from petcore.pet.interactions import compute_perch_target
 
     # 1) 正常普通窗口 → 脚底坐在窗口顶边（含气泡区高度扣除）
     pos = compute_perch_target((300, 320, 1400, 900), 200, 320, (0, 0, 1920, 1040), bubble_h=100)
@@ -119,7 +119,7 @@ def test_window_perch_geometry():
     assert compute_perch_target((300, 300, 450, 500), 200, 320, (0, 0, 1920, 1040), bubble_h=100) is None
 
     # 5) 趴在窗边开关重启迁移后必须保留
-    from petcore.config_validate import migrate_and_validate
+    from petcore.config.validate import migrate_and_validate
     cfg, _changed, _issues = migrate_and_validate({"pet_perch_enabled": True, "pet_outfit": "maid"})
     assert cfg.get("pet_perch_enabled") is True
     assert cfg.get("pet_outfit") == "maid"
@@ -127,7 +127,7 @@ def test_window_perch_geometry():
 
 def test_perch_does_not_override_other_actions():
     """验证趴在窗口上后，_tick_perch 只锚定位置，不会打断/覆盖正在播放的其他动作或动画链。"""
-    from petcore.pet_interactions import PetInteractionMixin
+    from petcore.pet.interactions import PetInteractionMixin
 
     class _DummyScreen:
         def availableGeometry(self):
@@ -189,7 +189,7 @@ def test_perch_does_not_override_other_actions():
     assert abs(pet._x - pet._perch_target[0]) <= 1 and abs(pet._y - pet._perch_target[1]) <= 1
 
     # 方位感知 + 窗边动作去重轮换
-    from petcore.pet_interactions import compute_perch_pose
+    from petcore.pet.interactions import compute_perch_pose
     assert compute_perch_pose((300, 320, 1400, 900), 200, 320, (0, 0, 1920, 1040), bubble_h=100)[2] == "top"
     assert compute_perch_pose((0, 60, 520, 960), 200, 320, (0, 0, 1920, 1040), bubble_h=100)[2] == "right"
     assert compute_perch_pose((1400, 60, 1920, 960), 200, 320, (0, 0, 1920, 1040), bubble_h=100)[2] == "left"
@@ -204,8 +204,8 @@ def test_perch_does_not_override_other_actions():
 
 def test_perch_direction_and_snap_memory():
     """验证方案 B：手动指定上下左右 + 放不下回退 + 窗边拖拽吸附记住边与比例 + 配置迁移保留。"""
-    from petcore.pet_interactions import compute_perch_pose, detect_perch_snap
-    from petcore.config_validate import migrate_and_validate
+    from petcore.pet.interactions import compute_perch_pose, detect_perch_snap
+    from petcore.config.validate import migrate_and_validate
 
     scr = (0, 0, 1920, 1040)
     win = (350, 260, 1350, 740)  # 四周外侧空间都充足
@@ -240,7 +240,7 @@ def test_perch_direction_and_snap_memory():
 
 def test_perch_drag_memory_when_pet_foreground():
     """验证拖桌宠松手时（桌宠短暂为前台窗，_foreground_win_rect=None）仍能记住位置且切回窗口不恢复原状。"""
-    from petcore.pet_interactions import PetInteractionMixin
+    from petcore.pet.interactions import PetInteractionMixin
 
     class _DummyGeo:
         def left(self): return 0
@@ -314,7 +314,7 @@ def test_perch_drag_memory_when_pet_foreground():
 
 def test_gentle_move_does_not_drop_from_high():
     """验证方案 A：高处轻移松手原地稳停不掉落，趴窗模式下防误坠，真正猛甩才触发甩抛。"""
-    from petcore.pet_window import PetWindow
+    from petcore.pet.window import PetWindow
 
     class _FakeBody:
         def __init__(self):
@@ -361,7 +361,7 @@ def test_gentle_move_does_not_drop_from_high():
 
 def test_combo_cooldown_and_sleep_guard():
     """验证连招带冷却不复读，且 sleep 态下不触发清醒连招。"""
-    from petcore.action_scheduler import ActionScheduler
+    from petcore.pet.action_scheduler import ActionScheduler
 
     class _Dummy(ActionScheduler):
         def __init__(self):
@@ -414,7 +414,7 @@ def test_builtin_custom_actions_loaded():
 
 def test_emotion_particle_lifecycle_and_cap():
     """验证情绪粒子发射、上限裁剪、向上飘动与到期自动回收。"""
-    from petcore.pet_particles import EmotionParticleSystem, _MAX_PARTICLES
+    from petcore.pet.particles import EmotionParticleSystem, _MAX_PARTICLES
 
     ps = EmotionParticleSystem()
     ps.emit("heart", 100, 120, count=5)

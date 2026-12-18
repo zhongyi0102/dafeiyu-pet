@@ -22,25 +22,25 @@ def _make_wav_bytes(sr, nframes, channels=1):
 
 class TestVoiceDurationAndCache:
     def test_32k_wav_真实时长准确(self):
-        from petcore.voice_coordinator import _wav_duration_sec
+        from petcore.voice.coordinator import _wav_duration_sec
         wav = _make_wav_bytes(32000, 32000 * 5, channels=1)
         sec = _wav_duration_sec(wav)
         assert abs(sec - 5.0) < 0.01, f"32kHz 5 秒音频算成 {sec}"
 
     def test_40k_立体声_wav_真实时长准确(self):
-        from petcore.voice_coordinator import _wav_duration_sec
+        from petcore.voice.coordinator import _wav_duration_sec
         wav = _make_wav_bytes(40000, 40000 * 3, channels=2)
         sec = _wav_duration_sec(wav)
         assert abs(sec - 3.0) < 0.01, f"40kHz 立体声 3 秒算成 {sec}"
 
     def test_48k_wav_真实时长准确(self):
-        from petcore.voice_coordinator import _wav_duration_sec
+        from petcore.voice.coordinator import _wav_duration_sec
         wav = _make_wav_bytes(48000, 48000 * 4, channels=1)
         sec = _wav_duration_sec(wav)
         assert abs(sec - 4.0) < 0.01
 
     def test_缓存文件名同毫秒不覆盖(self, tmp_path):
-        from petcore.voice_coordinator import _unique_voice_path
+        from petcore.voice.coordinator import _unique_voice_path
         p1 = _unique_voice_path(str(tmp_path))
         open(p1, "wb").write(b"1")
         p2 = _unique_voice_path(str(tmp_path))
@@ -51,7 +51,7 @@ class TestVoiceDurationAndCache:
 
 class TestTrueStreamFeeder:
     def test_feeder_push_and_stop(self):
-        import pet_voice as pv
+        from petcore.voice import tts as pv
         f = pv._PcmStreamFeeder(sample_rate=32000, volume=80)
         f.push(b"\x01\x00" * 100)
         f.push(b"\x02\x00" * 50)
@@ -64,7 +64,7 @@ class TestTrueStreamFeeder:
 
     def test_无Qt后端时流式回退整句不中途打断(self, monkeypatch):
         """无 QAudioSink 时必须整句一次性播放，绝不能像旧版那样每块 setSource 掐断吞字。"""
-        import pet_voice as pv
+        from petcore.voice import tts as pv
 
         played = []
 
@@ -100,7 +100,7 @@ class TestTrueStreamFeeder:
 class TestSingVoiceNoTextLeak:
     def test_点歌命中歌词时直接进翻唱不弹纯文字歌词气泡(self):
         """点歌命中歌词直出时，不应被 typing_pace 拦住并在屏上残留纯文字歌词气泡。"""
-        from petcore.chat_requests import ChatRequestDomain
+        from petcore.chat.requests import ChatRequestDomain
         import logging
         import time
 
@@ -152,7 +152,7 @@ class TestSingVoiceNoTextLeak:
 
 def test_lyrics_full_not_truncated(monkeypatch):
     """build_sing_text 默认返回完整歌词，不再截断在 16 行。"""
-    import lyrics
+    from petcore.island import lyrics
 
     fake_lrc = "\n".join(f"[00:{i:02d}.00]这是第{i + 1}句完整的测试歌词内容" for i in range(36))
     monkeypatch.setattr(
@@ -169,7 +169,7 @@ def test_lyrics_full_not_truncated(monkeypatch):
 
 def test_lyrics_rank_prefers_female_singer():
     """未指定歌手时优先女歌手并降权 Live/伴奏；显式指定男歌手时尊重用户输入。"""
-    import lyrics
+    from petcore.island import lyrics
 
     candidates = [
         {"name": "我不难过", "singer": "李荣浩"},
@@ -190,7 +190,7 @@ def test_voice_card_lyrics_scrollable():
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QPlainTextEdit, QVBoxLayout, QWidget
 
-    from petcore.chat_voice_card import VoiceCardMixin
+    from petcore.chat.voice_card import VoiceCardMixin
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
@@ -223,7 +223,7 @@ def test_start_chat_stream_non_blocking():
     from types import SimpleNamespace
     from PySide6.QtWidgets import QApplication, QWidget
 
-    from petcore.chat_requests import ChatRequestDomain
+    from petcore.chat.requests import ChatRequestDomain
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
@@ -293,7 +293,7 @@ def test_rvc_valley_split_avoids_mid_note():
 def test_cover_soft_limit_tames_peaks():
     """透明软拐点限幅：knee 以下无染色，高音瞬态尖峰平滑压在 ceil 以下。"""
     import numpy as np
-    import cover
+    from petcore.voice import cover
 
     x = np.array([-1.5, -0.95, -0.5, 0.0, 0.5, 0.95, 1.5], dtype=np.float32)
     y = cover._soft_limit(x, knee=0.80, ceil=0.92)
@@ -342,7 +342,7 @@ def test_chat_worker_retries_503_and_ssl_error(monkeypatch):
     import requests
     from types import SimpleNamespace
     from petcore import http_client
-    from petcore.chat_workers import ChatWorker
+    from petcore.chat.workers import ChatWorker
 
     calls = []
 
@@ -365,7 +365,7 @@ def test_chat_worker_retries_503_and_ssl_error(monkeypatch):
 def test_normal_voice_card_has_no_sing_caption():
     """普通聊天语音条不应写死「🎵 唱给你听」，点歌/念台词才保留该标题。"""
     from types import SimpleNamespace
-    from petcore.chat_audio import ChatAudioDomain
+    from petcore.chat.audio import ChatAudioDomain
 
     recorded = []
 
@@ -408,8 +408,8 @@ def test_voice_coordinator_stream_play_and_save(tmp_path):
     """stream_play=True 时边推流播放边攒 PCM，结束后落盘有效 WAV 供语音条回放。"""
     import os
     from types import SimpleNamespace
-    import pet_voice
-    from petcore.voice_coordinator import VoiceCoordinator
+    from petcore.voice import tts as pet_voice
+    from petcore.voice.coordinator import VoiceCoordinator
 
     pushed = []
     finished = []
@@ -459,7 +459,7 @@ def test_voice_coordinator_stream_play_and_save(tmp_path):
 
 def test_voice_speed_config_and_passthrough():
     """voice.speed 规范化到 0.85~1.10，默认 0.96。"""
-    import pet_voice
+    from petcore.voice import tts as pet_voice
 
     assert pet_voice.normalize_voice_cfg({})["speed"] == 0.96
     assert pet_voice.normalize_voice_cfg({"speed": 0.5})["speed"] == 0.85
@@ -470,7 +470,7 @@ def test_voice_speed_config_and_passthrough():
 def test_chat_top_bar_voice_linkage():
     """顶栏自动播放按钮仅在「语音模式 + 语音总开关开」时显示，且点击正确发信号。"""
     from PySide6.QtWidgets import QApplication
-    from petcore.chat_topbar import ChatTopBar
+    from petcore.chat.topbar import ChatTopBar
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
@@ -504,7 +504,7 @@ def test_parallel_memory_and_weather_with_timeout():
     """语义记忆与过期天气并行执行，且超时自动熔断回退本地关键词与旧缓存。"""
     import time
     from types import SimpleNamespace
-    from petcore.chat_requests import ChatRequestDomain
+    from petcore.chat.requests import ChatRequestDomain
 
     class DummyMemory:
         def __init__(self, delay):
@@ -563,9 +563,9 @@ def test_parallel_memory_and_weather_with_timeout():
 def test_dnd_blocks_speak_voice_and_remind_voice():
     """免打扰时段拦截外放朗读；提醒语音轻播报受免打扰/开关/翻唱互斥保护。"""
     from types import SimpleNamespace
-    import pet_voice
-    from petcore.app_reminders import ReminderDomain
-    from petcore.voice_coordinator import VoiceCoordinator
+    from petcore.voice import tts as pet_voice
+    from petcore.todo.app_reminders import ReminderDomain
+    from petcore.voice.coordinator import VoiceCoordinator
 
     spoken = []
 
@@ -621,7 +621,7 @@ def test_vision_post_retry_and_voice_linkage():
     import threading
     from types import SimpleNamespace
     import requests
-    from petcore.vision_look_mixin import VisionLookMixin
+    from petcore.vision.look_mixin import VisionLookMixin
 
     calls = []
     spoken = []
@@ -671,7 +671,7 @@ def test_vision_post_retry_and_voice_linkage():
 def test_proactive_say_voice_linkage():
     """主动搭话语音轻播报严格受免打扰、自动播开关与翻唱互斥保护。"""
     from types import SimpleNamespace
-    from petcore.app_proactive import ProactiveDomain
+    from petcore.proactive.app_proactive import ProactiveDomain
 
     spoken = []
 
@@ -705,7 +705,7 @@ def test_proactive_say_voice_linkage():
 def test_island_cover_progress_sync_and_restore():
     """翻唱阶段同步到灵动岛顶部摘要，结束后自动恢复原摘要。"""
     from types import SimpleNamespace
-    from petcore.chat_audio import ChatAudioDomain
+    from petcore.chat.audio import ChatAudioDomain
 
     class FakePill:
         def __init__(self):
@@ -726,8 +726,8 @@ def test_summary_worker_retry_and_dream_voice(monkeypatch):
     """SummaryWorker 遇到 503 自动重试成功；梦境睡醒语音受免打扰与翻唱互斥保护。"""
     from types import SimpleNamespace
     from petcore import http_client
-    from petcore.app_dream import DreamDomain
-    from petcore.chat_workers import SummaryWorker
+    from petcore.app.dream import DreamDomain
+    from petcore.chat.workers import SummaryWorker
 
     calls = []
 
@@ -792,7 +792,7 @@ def test_island_low_battery_and_severe_weather_alerts():
 
 def test_proactive_screen_and_typing_pace_survive_migrate():
     """主动看屏与打字节奏配置经 migrate_and_validate 后不能被丢弃（防重启重置关闭）。"""
-    from petcore.config_validate import migrate_and_validate
+    from petcore.config.validate import migrate_and_validate
 
     raw = {
         "config_version": 2,
@@ -814,9 +814,9 @@ def test_voice_coordinator_auto_boot_and_topbar_status(monkeypatch, tmp_path):
     from PySide6.QtCore import QEvent, QPointF, Qt
     from PySide6.QtGui import QMouseEvent
     from PySide6.QtWidgets import QApplication
-    import pet_voice
-    from petcore.chat_topbar import ChatTopBar
-    from petcore.voice_coordinator import VoiceCoordinator
+    from petcore.voice import tts as pet_voice
+    from petcore.chat.topbar import ChatTopBar
+    from petcore.voice.coordinator import VoiceCoordinator
 
     app = QApplication.instance() or QApplication([])
     assert app is not None

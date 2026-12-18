@@ -148,7 +148,7 @@ class DreamDomain:
             now = time.time()
             if now - getattr(self, "_dream_last_ts", 0.0) < DREAM_MIN_GAP:
                 return
-            from petcore import memory_dream as MD
+            from petcore.memory import dream as MD
             mem = getattr(self, "memory", None)
             if mem is None:
                 return
@@ -185,7 +185,7 @@ class DreamDomain:
                 _log.info("[梦境] 没有可用模型，跳过")
                 return False
 
-            from petcore import memory_dream as MD
+            from petcore.memory import dream as MD
             prompt = MD.build_prompt(items)
             w = DreamWorker(prompt, (base, key, model))
             w.done.connect(self._dream_on_done)
@@ -206,7 +206,7 @@ class DreamDomain:
         try:
             self._dream_worker = None
             raw = (payload or {}).get("raw") or ""
-            from petcore import memory_dream as MD
+            from petcore.memory import dream as MD
             actions, err = MD.parse_actions(raw)
             if err:
                 _log.info("[梦境] 解析失败（忽略）: %s", err)
@@ -283,7 +283,7 @@ class DreamDomain:
         按时间归组，取每组的代表文本」，保证 prompt 里能有一份稳定印象。
         """
         try:
-            from petcore import memory_digest as DG
+            from petcore.memory import digest as DG
             mem = getattr(self, "memory", None)
             if mem is None:
                 return False
@@ -324,7 +324,7 @@ class DreamDomain:
     def digest_text(self):
         """取可注入 prompt 的长期印象文本（空串 = 没有）。"""
         try:
-            from petcore import memory_digest as DG
+            from petcore.memory import digest as DG
             app_dir = self._app_runtime["APP_DIR"]
             return DG.render(DG.load(app_dir))
         except Exception:

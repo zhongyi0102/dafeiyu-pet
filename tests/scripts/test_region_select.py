@@ -69,8 +69,8 @@ app.processEvents()
 pet = c.main_pet
 
 print("=== 1. 模块与方法存在 ===")
-ck("有 region_select 模块", os.path.isfile(os.path.join(APP, "petcore", "region_select.py")))
-from petcore.region_select import RegionSelectOverlay
+ck("有 region_select 模块", os.path.isfile(os.path.join(APP, "petcore", "vision", "region_select.py")))
+from petcore.vision.region_select import RegionSelectOverlay
 ck("有 RegionSelectOverlay", RegionSelectOverlay is not None)
 ck("有 _begin_region_select", hasattr(c, "_begin_region_select"))
 ck("有 _on_region_selected", hasattr(c, "_on_region_selected"))
@@ -195,7 +195,7 @@ ck("无临时文件（tmp/temp）",
 print("=== 10. 代码中无截图落盘调用 ===")
 import re as _re
 src_ok = True
-for rel in ("桌宠.py", "petcore/region_select.py"):
+for rel in ("桌宠.py", "petcore/vision/region_select.py"):
     txt = open(os.path.join(APP, rel.replace("/", os.sep)), encoding="utf-8").read()
     for pat, label in ((r"save\([^)]*\.png", "save 到 png"),
                        (r"save\([^)]*\.jpg", "save 到 jpg"),

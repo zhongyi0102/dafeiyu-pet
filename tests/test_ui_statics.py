@@ -245,7 +245,7 @@ class TestFacingOfDir:
 
     @pytest.fixture(autouse=True)
     def _import(self):
-        from petcore.pet_window import PetWindow
+        from petcore.pet.window import PetWindow
         self.fn = PetWindow._facing_of_dir
 
     @pytest.mark.parametrize("d,expect", [

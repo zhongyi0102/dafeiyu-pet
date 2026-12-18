@@ -501,7 +501,7 @@ class MemoryDialog(QDialog):
         mem = self.app.memory
         now = time.localtime()
         all_items = mem.sorted_items()
-        from petcore.chat_search_export import filter_memories as _filter_memories
+        from petcore.chat.search_export import filter_memories as _filter_memories
         q = self.search_edit.text() if hasattr(self, "search_edit") else ""
         k = self.kind_combo.currentData() if hasattr(self, "kind_combo") else "all"
         shown = _filter_memories(all_items, q, k)

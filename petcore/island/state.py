@@ -4,9 +4,9 @@ import json
 import os
 
 from petcore import json_store
-from petcore.island_layout import display_options
-from petcore.island_avoidance import avoidance_options
-from petcore.island_theme import theme_key
+from petcore.island.layout import display_options
+from petcore.island.avoidance import avoidance_options
+from petcore.island.theme import theme_key
 
 
 def _state_dir(app_dir):

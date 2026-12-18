@@ -17,13 +17,13 @@ import os
 
 import pytest
 
-from petcore import app_state as AS
+from petcore.app import state as AS
 from petcore import balance_worker as BW
-from petcore import island_state as IS
-from petcore import proactive_mood_panel as PMP
+from petcore.island import state as IS
+from petcore.proactive import mood_panel as PMP
 from petcore import source_launcher as SL
 from petcore import ui_style as US
-from petcore import vision_intent as VI
+from petcore.vision import intent as VI
 from petcore import voice_models as VM
 
 

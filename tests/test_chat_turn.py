@@ -13,7 +13,7 @@
 """
 import pytest
 
-from petcore.chat_requests import ChatRequestDomain
+from petcore.chat.requests import ChatRequestDomain
 
 
 class FakeSelf(ChatRequestDomain):
@@ -62,7 +62,7 @@ class TestResolveTurnIsSing:
 
         这是 bug 的核心：两处曾各自独立判断，导致分叉。
         """
-        import pet_voice as V
+        from petcore.voice import tts as V
         s = FakeSelf()
         for text in ("唱首歌", "念一下", "今天不错", "语音呢"):
             begin = s._resolve_turn_is_sing(text)

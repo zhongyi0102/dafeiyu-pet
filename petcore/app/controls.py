@@ -5,7 +5,7 @@
 """
 
 
-from petcore.app_social_mixin import SocialAvoidMixin
+from petcore.app.social_mixin import SocialAvoidMixin
 
 
 class ControlsDomain(SocialAvoidMixin):
@@ -169,7 +169,7 @@ class ControlsDomain(SocialAvoidMixin):
         # 会议 / 游戏自动静默（腾讯会议 / Zoom / 钉钉 / 飞书 / 常见游戏）
         try:
             if self.cfg.get("meeting_auto_quiet", True) and not self._app_runtime.get("TEST_MODE"):
-                from petcore.scene_automation import detect_quiet_app
+                from petcore.proactive.scene_automation import detect_quiet_app
                 ct = self._app_runtime['ctypes']
                 u32 = ct.windll.user32
                 hwnd = u32.GetForegroundWindow()
@@ -923,7 +923,8 @@ class ControlsDomain(SocialAvoidMixin):
     def _build_outfit_menu(self, menu, pet):
         """右键「换装与形态」子菜单：一键切换 Q 版↔成人版，按形态分组展示衣橱套装。"""
         try:
-            from petcore import consts as _C, outfits as _OF
+            from petcore import consts as _C
+            from petcore.pet import outfits as _OF
             om = menu.addMenu("换装与形态")
             cur = pet.current_outfit_id() if hasattr(pet, "current_outfit_id") else _OF.DEFAULT_OUTFIT_ID
             cur_form = pet.current_form() if hasattr(pet, "current_form") else _OF.FORM_CHIBI

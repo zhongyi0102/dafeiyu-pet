@@ -12,7 +12,7 @@
 """
 import pytest
 
-import pet_voice as V
+from petcore.voice import tts as V
 
 
 # ============================================================

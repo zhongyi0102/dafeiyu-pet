@@ -592,7 +592,7 @@ def _get_dedup():
     """懒加载去重单例(不 import 时不加载,避免影响既有导入路径)。"""
     global _DEDUP
     if _DEDUP is None:
-        from petcore.screen_dedup import ScreenDedup
+        from petcore.vision.screen_dedup import ScreenDedup
         _DEDUP = ScreenDedup()
     return _DEDUP
 
@@ -662,7 +662,7 @@ def analyze_screen(img, fg_info, mem, vision_call, is_selection=True,
     # 不等于「画面质量差」,那种情况记 0 分会把正常画面误判进冷却。
     if dedup is not None and fp is not None and ocr_text:
         try:
-            from petcore.screen_dedup import quality_from_ocr
+            from petcore.vision.screen_dedup import quality_from_ocr
             dedup.mark_quality(fp, quality_from_ocr(ocr_text))
         except Exception:
             pass

@@ -8,9 +8,11 @@ from PySide6.QtWidgets import (
     QFrame, QHeaderView, QSizePolicy, QStyle, QStyledItemDelegate,
     QTableWidget, QTableWidgetItem,
 )
-from petcore import todo_events, todo_render, todo_text
-from petcore.todo_manager import todo_state
-from petcore.todo_model import reminder_entries
+from petcore.todo import events as todo_events
+from petcore.todo import render as todo_render
+from petcore.todo import text as todo_text
+from petcore.todo.manager import todo_state
+from petcore.todo.model import reminder_entries
 
 TODO_DISPLAY_ROLE = Qt.ItemDataRole.UserRole + 1
 

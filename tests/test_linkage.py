@@ -17,9 +17,9 @@
    修复：新增 `_dismiss_reminder_for` / `_dismiss_schedule_reminder_for`。
 """
 
-from petcore.app_reminders import ReminderDomain
-from petcore.chat_requests import ChatRequestDomain
-from petcore.todo_commands import TodoCommands
+from petcore.todo.app_reminders import ReminderDomain
+from petcore.chat.requests import ChatRequestDomain
+from petcore.todo.commands import TodoCommands
 
 
 # ============================================================

@@ -23,13 +23,13 @@ from petcore import api_errors as AE
 from petcore import check_state as CKS
 from petcore import http_client as HC
 from petcore import image_b64 as IB
-from petcore import island_avoidance as IA
-from petcore import island_layout as IL
-from petcore import island_theme as IT
+from petcore.island import avoidance as IA
+from petcore.island import layout as IL
+from petcore.island import theme as IT
 from petcore import privacy as PV
 from petcore import sampling as SMP
-from petcore import todo_text as TT
-from petcore import typing_pace as TP
+from petcore.todo import text as TT
+from petcore.proactive import typing_pace as TP
 
 
 # ============================================================

@@ -306,7 +306,7 @@ def _download_via_lx(query, out_path, br=320, timeout=LYRICS_DOWNLOAD):
     任何环节不可用都返回明确原因，调用方据此决定是否回落网易云。
     """
     try:
-        import lx_source as LX
+        from petcore.voice import lx_source as LX
     except Exception as ex:
         return "", "", "洛雪音源不可用（导入失败: %s）" % type(ex).__name__
     if not LX.available():

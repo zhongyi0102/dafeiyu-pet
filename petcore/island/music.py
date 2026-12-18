@@ -8,7 +8,8 @@ from PySide6.QtWidgets import (
     QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
-from petcore import consts as C, cover_library as CL
+from petcore import consts as C
+from petcore.voice import cover_library as CL
 
 
 def _fmt_sec(sec: float) -> str:

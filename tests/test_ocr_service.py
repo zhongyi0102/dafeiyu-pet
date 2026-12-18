@@ -32,7 +32,7 @@ def qapp():
 
 @pytest.fixture()
 def svc(qapp, tmp_path):
-    from petcore import ocr_service as OS
+    from petcore.vision import ocr_service as OS
     s = OS.OcrService(app_dir=str(tmp_path), bundle_dir=BASE, test_mode=True)
     yield s
     try:
@@ -47,13 +47,13 @@ def svc(qapp, tmp_path):
 
 class TestAutoRestartPolicy:
     def test_常量存在且合理(self):
-        from petcore import ocr_service as OS
+        from petcore.vision import ocr_service as OS
         assert OS.RESTART_BASE_SEC > 0
         assert OS.MAX_AUTO_RESTARTS >= 1
 
     def test_退避是指数增长(self, svc):
         """连续崩溃不能立刻重试——2/4/8/16/32 秒。"""
-        from petcore import ocr_service as OS
+        from petcore.vision import ocr_service as OS
         delays = []
         svc.enabled = True
         svc._stopping = False
@@ -67,7 +67,7 @@ class TestAutoRestartPolicy:
         assert delays[0] < delays[-1], "首次与末次间隔该有明显差别"
 
     def test_超过上限不再重试(self, svc):
-        from petcore import ocr_service as OS
+        from petcore.vision import ocr_service as OS
         svc.enabled = True
         svc._stopping = False
         svc._auto_restarts = OS.MAX_AUTO_RESTARTS
@@ -148,12 +148,12 @@ class TestDataDir:
     """OCR 配置与日志统一放 data\\ocr\\，旧版 APP_DIR\\ocr_data 自动搬过来。"""
 
     def test_数据目录在data下(self, qapp, tmp_path):
-        from petcore import ocr_service as OS
+        from petcore.vision import ocr_service as OS
         s = OS.OcrService(app_dir=str(tmp_path), bundle_dir=BASE, test_mode=True)
         assert s.data_dir == os.path.join(str(tmp_path), "data", "ocr")
 
     def test_配置与日志都在该目录(self, qapp, tmp_path):
-        from petcore import ocr_service as OS
+        from petcore.vision import ocr_service as OS
         s = OS.OcrService(app_dir=str(tmp_path), bundle_dir=BASE, test_mode=True)
         for p in (s.config_path, s.enabled_path):
             assert os.path.dirname(p) == s.data_dir
@@ -167,7 +167,7 @@ class TestDataDir:
         (legacy / "service.json").write_text('{"enabled": false}', encoding="utf-8")
         (legacy / "ocr.log").write_text("旧日志", encoding="utf-8")
 
-        from petcore import ocr_service as OS
+        from petcore.vision import ocr_service as OS
         s = OS.OcrService(app_dir=str(tmp_path), bundle_dir=BASE, test_mode=True)
         assert os.path.isfile(os.path.join(s.data_dir, "config.json"))
         assert os.path.isfile(os.path.join(s.data_dir, "service.json"))
@@ -183,7 +183,7 @@ class TestDataDir:
         legacy = tmp_path / "ocr_data"
         legacy.mkdir()
         (legacy / "config.json").write_text('{"auto_copy": true}', encoding="utf-8")
-        from petcore import ocr_service as OS
+        from petcore.vision import ocr_service as OS
         OS.OcrService(app_dir=str(tmp_path), bundle_dir=BASE, test_mode=True)
         assert (legacy / "config.json").is_file(), "旧文件被删了"
 
@@ -196,13 +196,13 @@ class TestDataDir:
         legacy.mkdir()
         (legacy / "config.json").write_text('{"hotkey": "ctrl+f2"}', encoding="utf-8")
 
-        from petcore import ocr_service as OS
+        from petcore.vision import ocr_service as OS
         s = OS.OcrService(app_dir=str(tmp_path), bundle_dir=BASE, test_mode=True)
         cfg = s.config()
         assert cfg["hotkey"].lower() == "f2", "新目录的配置被旧文件覆盖了"
 
     def test_没有旧目录时正常(self, qapp, tmp_path):
-        from petcore import ocr_service as OS
+        from petcore.vision import ocr_service as OS
         s = OS.OcrService(app_dir=str(tmp_path), bundle_dir=BASE, test_mode=True)
         assert s.config()["hotkey"]  # 有默认值，不崩
 
@@ -244,7 +244,7 @@ class TestTrayLabel:
                             "logging": type("L", (), {"WARNING": 30})}
             open_local_ocr = staticmethod(lambda: True)
 
-        from petcore.app_controls import ControlsDomain
+        from petcore.app.controls import ControlsDomain
         menu = _Menu()
         ControlsDomain._add_tray_ocr_action(_Host(), menu)
         return menu.items[0] if menu.items else (None, None)
@@ -285,5 +285,5 @@ class TestTrayLabel:
             def addAction(self, *a, **k):
                 raise AssertionError("没有服务时不该加菜单项")
 
-        from petcore.app_controls import ControlsDomain
+        from petcore.app.controls import ControlsDomain
         ControlsDomain._add_tray_ocr_action(_Host(), _Menu())   # 不抛异常即通过

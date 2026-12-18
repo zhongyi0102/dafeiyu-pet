@@ -4,7 +4,7 @@
 
 def test_detect_quiet_app_meeting_and_game():
     """验证腾讯会议/Zoom/钉钉/飞书与游戏窗口正确识别静默，普通工作软件不误判。"""
-    from petcore.scene_automation import detect_quiet_app
+    from petcore.proactive.scene_automation import detect_quiet_app
 
     assert detect_quiet_app("腾讯会议 - 产品评审")[0] is True
     assert detect_quiet_app("Zoom Meeting")[0] is True
@@ -17,8 +17,8 @@ def test_detect_quiet_app_meeting_and_game():
 def test_speak_voice_respects_meeting_pause(tmp_path):
     """会议/全屏静默期间 speak_voice 必须跳过外放朗读防社死。"""
     from types import SimpleNamespace
-    import pet_voice
-    from petcore.voice_coordinator import VoiceCoordinator
+    from petcore.voice import tts as pet_voice
+    from petcore.voice.coordinator import VoiceCoordinator
 
     spoken = []
     fake_pet = SimpleNamespace(
@@ -35,7 +35,7 @@ def test_speak_voice_respects_meeting_pause(tmp_path):
 
 def test_daily_ritual_window_and_deterministic_greeting():
     """验证早安/晚安时间窗口、每日防重复与程序拼接天气/待办条数。"""
-    from petcore.scene_automation import (
+    from petcore.proactive.scene_automation import (
         build_morning_greeting,
         build_night_greeting,
         should_trigger_ritual,

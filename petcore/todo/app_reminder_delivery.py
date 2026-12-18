@@ -868,7 +868,7 @@ class ReminderDeliveryMixin:
                 return ""
             if self._in_dnd() or self._notification_paused():
                 return ""
-            from petcore import scene_automation as SA
+            from petcore.proactive import scene_automation as SA
             cur = now or self._app_runtime['datetime'].datetime.now()
             today = cur.strftime("%Y-%m-%d")
             st = self.cfg.get("daily_ritual_state")

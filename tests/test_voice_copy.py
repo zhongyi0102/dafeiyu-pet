@@ -151,7 +151,7 @@ class TestMethodPlacement:
     """语音相关方法放在 VoiceCardMixin 里（chat.py 行数预算）。"""
 
     def test_方法在VoiceCardMixin(self):
-        from petcore.chat_voice_card import VoiceCardMixin
+        from petcore.chat.voice_card import VoiceCardMixin
         for name in ("_copy_voice_file", "_save_voice_as",
                      "_bubble_menu", "contextMenuEvent"):
             assert hasattr(VoiceCardMixin, name), "VoiceCardMixin 缺 %s" % name

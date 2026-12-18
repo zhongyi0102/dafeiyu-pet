@@ -13,7 +13,7 @@
     导致 200ms 窗口内能叠出多个气泡。
 """
 
-from petcore.app_reminders import ReminderDomain
+from petcore.todo.app_reminders import ReminderDomain
 
 
 class _FakeRuntime(dict):
