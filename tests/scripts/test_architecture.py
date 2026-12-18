@@ -75,12 +75,12 @@ FUNC_EXEMPT = {
     # 聊天参数迁移的字段清单（同上）。
     ("petcore/config/validate.py", "_migrate_chat_params"): 140,
     # 模型能力判定表（纯映射数据 + 少量判断）。
-    ("petcore/vision.py", "model_caps"): 120,
+    ("petcore/vision/core.py", "model_caps"): 120,
     # 物理积分主循环：顺序敏感，拆开会把中间量暴露成参数，
     # 反而容易在重构中改变数值行为。有 45 个物理回归用例兜底。
     ("physics.py", "step_body"): 130,
     # 看屏编排：已按阶段调用子函数，主函数是流程串联。
-    ("screen_vision.py", "analyze_screen"): 130,
+    ("petcore/vision/screen_vision.py", "analyze_screen"): 130,
     # FastAPI 流式端点：解析请求 → 逐片合成 → yield。
     # 中间量（payload/ref 参数）拆出去要跨函数传 6-7 个参数，
     # 反而更难读；属「一个 HTTP 端点一个函数」的合理粒度。
@@ -318,11 +318,11 @@ FROZEN_MIXINS = frozenset({
     "petcore/app_social_mixin.py",
     "petcore/chat_ui_mixin.py",
     "petcore/pet_render_mixin.py",
-    "petcore/vision_capture_mixin.py",
-    "petcore/vision_config_mixin.py",
-    "petcore/vision_look_mixin.py",
-    "petcore/vision_reply_mixin.py",
-    "petcore/vision_tools_mixin.py",
+    "petcore/vision/capture_mixin.py",
+    "petcore/vision/config_mixin.py",
+    "petcore/vision/look_mixin.py",
+    "petcore/vision/reply_mixin.py",
+    "petcore/vision/tools_mixin.py",
 })
 FILE_SIZE_RATCHET = {
     "petcore/consts.py": 43 * 1024,
@@ -355,22 +355,28 @@ FILE_SIZE_RATCHET = {
     "petcore/settings_vision_test.py": 34 * 1024,
     "petcore/chat_ui_mixin.py": 33 * 1024,
     "petcore/chat_audio.py": 33 * 1024,
-    "screen_vision.py": 32 * 1024,
+    "petcore/vision/screen_vision.py": 32 * 1024,
     "cover.py": 30 * 1024,
-    "petcore/ocr_service.py": 30 * 1024,
+    "petcore/vision/ocr_service.py": 30 * 1024,
     "petcore/todo/event_editor.py": 30 * 1024,
     "petcore/todo/remind_bubble.py": 30 * 1024,
     "petcore/chat_attachments.py": 28 * 1024,
     "petcore/screen_avoid.py": 28 * 1024,
-    "petcore/vision_look_mixin.py": 28 * 1024,
+    "petcore/vision/look_mixin.py": 28 * 1024,
 }
 
 
 def check_frozen_mixins():
     """红线 5：禁止新增 *_mixin.py（新能力一律用独立服务类或组件组合注入）。"""
     bad = []
-    for _full, rel in _iter_py():
+    for full, rel in _iter_py():
         if rel.endswith("_mixin.py") and rel not in FROZEN_MIXINS:
+            # 跳过过渡期兼容转发桩（< 300B 且含「兼容桩」）
+            try:
+                if os.path.getsize(full) < 300 and "兼容桩" in io.open(full, encoding="utf-8").read():
+                    continue
+            except OSError:
+                pass
             bad.append("%s 不在存量白名单内（禁止新增 Mixin，请用组合组件）" % rel)
     return bad
 
@@ -389,7 +395,7 @@ def check_file_size_ratchet():
 
 
 # 底层领域子包：严禁反向导入 Qt 或上层 UI/应用编排模块
-LAYERED_PURE_PACKAGES = ("petcore/config", "petcore/memory", "petcore/todo")
+LAYERED_PURE_PACKAGES = ("petcore/config", "petcore/memory", "petcore/todo", "petcore/vision")
 _LAYERED_QT_EXEMPT = frozenset({
     # QThread 后台提取线程包装器，仅使用 PySide6.QtCore，仍严禁反向依赖上层 UI/应用模块
     "petcore/memory/extract.py",
@@ -399,6 +405,11 @@ _LAYERED_QT_EXEMPT = frozenset({
     "petcore/todo/manager.py",
     "petcore/todo/event_editor.py",
     "petcore/todo/remind_bubble.py",
+    # vision 子包中的 UI 浮层/服务层（其余 14 个纯算法/OCR布局/去重文件严格零 Qt）
+    "petcore/vision/ocr_overlay.py",
+    "petcore/vision/ocr_service.py",
+    "petcore/vision/region_select.py",
+    "petcore/vision/tools_mixin.py",
 })
 _FORBIDDEN_UPPER_PREFIXES = (
     "petcore.settings", "petcore.app_", "petcore.pet_window",
