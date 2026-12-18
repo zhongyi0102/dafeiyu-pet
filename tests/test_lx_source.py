@@ -175,3 +175,16 @@ class TestRunnerScript:
         """Python 侧靠解析 stdout 的 JSON 行拿结果。"""
         src = self._src()
         assert "process.stdout.write" in src
+
+
+def test_external_lx_sources_dir_env_override(tmp_path, monkeypatch):
+    """DFY_LX_SOURCES_DIR 可将音源插件目录重定向到外部目录。"""
+    import lx_source as LX
+
+    ext = tmp_path / "ext_lx"
+    ext.mkdir()
+    (ext / "custom_source.js").write_text("// dummy\n", encoding="utf-8")
+    monkeypatch.setenv("DFY_LX_SOURCES_DIR", str(ext))
+    assert LX.sources_dir() == str(ext)
+    listed = LX.list_sources()
+    assert len(listed) == 1 and listed[0][0].endswith("custom_source.js")

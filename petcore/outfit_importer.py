@@ -310,8 +310,14 @@ def import_turnaround_sheet(
     panels = split_turnaround_image(image_path, bg_tol=bg_tol, max_h=max_h, crop_ratios=crop_ratios)
     saved = {}
     for name, im in panels.items():
-        p = os.path.join(target_dir, f"{name}.png")
-        im.save(p, "PNG")
+        p = os.path.join(target_dir, f"{name}.webp")
+        im.save(p, "WEBP", quality=92, method=6)
+        stale_png = os.path.join(target_dir, f"{name}.png")
+        if os.path.isfile(stale_png):
+            try:
+                os.remove(stale_png)
+            except OSError:
+                pass
         saved[name] = (p, im.size)
     default_lines = (
         ["变身成人形态啦～这样陪你是不是更有安全感？", "长高了一点，但还是你的大肥鱼哦～"]

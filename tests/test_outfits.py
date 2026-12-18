@@ -37,3 +37,27 @@ def test_outfits_list_resolve_and_guard(tmp_path):
     # 非默认套装没有专属帧时返回 False（防穿帮）；默认套装返回 True
     assert OF.outfit_has_action_frames(str(sp), OF.DEFAULT_OUTFIT_ID, "idle_dance") is True
     assert OF.outfit_has_action_frames(str(sp), "pajama", "idle_dance") is False
+
+
+def test_outfits_webp_priority_and_png_compat(tmp_path):
+    """验证 .webp 服装发现、同视角优先 .webp 以及老 .png 兼容。"""
+    from petcore import outfits as OF
+
+    sp = tmp_path / "sprites"
+    sp.mkdir()
+    (sp / "正面.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    wdir = sp / "outfits" / "adult_webp"
+    wdir.mkdir(parents=True)
+    (wdir / "正面.webp").write_bytes(b"RIFF\x00\x00\x00\x00WEBP")
+    (wdir / "侧面.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    items = OF.list_outfits(str(sp))
+    ids = [it["id"] for it in items]
+    assert "adult_webp" in ids
+    front = OF.resolve_sprite_path(str(sp), "adult_webp", "正面", 340)
+    side = OF.resolve_sprite_path(str(sp), "adult_webp", "侧面", 340)
+    back = OF.resolve_sprite_path(str(sp), "adult_webp", "背面", 340)
+    assert front.endswith("正面.webp")
+    assert side.endswith("侧面.png")
+    assert back.endswith("正面.webp")

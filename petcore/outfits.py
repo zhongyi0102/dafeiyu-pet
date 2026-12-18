@@ -20,6 +20,7 @@ from petcore import json_store
 DEFAULT_OUTFIT_ID = "default"
 DEFAULT_OUTFIT_LABEL = "经典女仆装（默认）"
 OUTFIT_META_FILENAME = "outfit.json"
+OUTFIT_IMAGE_EXTS = (".webp", ".png")
 BUILTIN_OUTFIT_IDS = frozenset((
     DEFAULT_OUTFIT_ID,
     "adult_black_gown", "adult_claude", "adult_gemini", "adult_gpt",
@@ -42,6 +43,15 @@ DEFAULT_ADULT_SCALE = 1.32
 
 def outfits_dir_for(sprite_dir: str) -> str:
     return os.path.join(sprite_dir, "outfits")
+
+
+def _find_view_file(directory: str, stem: str) -> str:
+    """在目录内查找视角图（优先 .webp，兼容旧 .png）；找不到返回空串。"""
+    for ext in OUTFIT_IMAGE_EXTS:
+        p = os.path.join(directory, f"{stem}{ext}")
+        if os.path.isfile(p):
+            return p
+    return ""
 
 
 def _normalize_form(raw_form, outfit_id: str) -> str:
@@ -71,7 +81,7 @@ def list_outfits(sprite_dir: str, form: str | None = None) -> list[dict]:
         "form": FORM_CHIBI,
         "scale_hint": 1.0,
         "dir": sprite_dir,
-        "preview": os.path.join(sprite_dir, "正面.png"),
+        "preview": _find_view_file(sprite_dir, "正面") or os.path.join(sprite_dir, "正面.png"),
         "lines": ["换回熟悉的女仆装啦～"],
     }]
     odir = outfits_dir_for(sprite_dir)
@@ -83,8 +93,8 @@ def list_outfits(sprite_dir: str, form: str | None = None) -> list[dict]:
         for e in entries:
             if not e.is_dir():
                 continue
-            front = os.path.join(e.path, "正面.png")
-            if not os.path.isfile(front):
+            front = _find_view_file(e.path, "正面")
+            if not front:
                 continue
             meta_path = os.path.join(e.path, OUTFIT_META_FILENAME)
             meta = json_store.load(meta_path, {}) if os.path.isfile(meta_path) else {}
@@ -162,20 +172,20 @@ def pick_toggle_form_outfit(
 
 
 def resolve_sprite_path(sprite_dir: str, outfit_id: str, view_name: str, height: int = 0) -> str:
-    """解析指定套装的某视角 PNG 路径（支持无预缩放版及仅提供正面图自动兜底）。"""
+    """解析指定套装的某视角图路径（兼容 .webp/.png、无预缩放版及仅提供正面图自动兜底）。"""
     info = find_outfit(sprite_dir, outfit_id)
     base = info["dir"]
     if height and height > 0:
-        sized = os.path.join(base, f"{view_name}_{int(height)}.png")
-        if os.path.isfile(sized):
+        sized = _find_view_file(base, f"{view_name}_{int(height)}")
+        if sized:
             return sized
-    direct = os.path.join(base, f"{view_name}.png")
-    if os.path.isfile(direct):
+    direct = _find_view_file(base, view_name)
+    if direct:
         return direct
-    front = os.path.join(base, "正面.png")
-    if os.path.isfile(front):
+    front = _find_view_file(base, "正面")
+    if front:
         return front
-    return os.path.join(sprite_dir, f"{view_name}.png")
+    return _find_view_file(sprite_dir, view_name) or os.path.join(sprite_dir, f"{view_name}.png")
 
 
 def outfit_has_action_frames(sprite_dir: str, outfit_id: str, action_name: str) -> bool:
@@ -190,7 +200,7 @@ def outfit_has_action_frames(sprite_dir: str, outfit_id: str, action_name: str) 
     if not os.path.isdir(adir):
         return False
     try:
-        return any(f.is_file() and f.name.lower().endswith(".png") for f in os.scandir(adir))
+        return any(f.is_file() and f.name.lower().endswith(OUTFIT_IMAGE_EXTS) for f in os.scandir(adir))
     except OSError:
         return False
 

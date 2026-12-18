@@ -45,8 +45,9 @@ def log(msg, level=logging.INFO):
         pass
 
 
-# 音源脚本目录（相对程序目录）
+# 音源脚本目录（支持外部插件目录：环境变量 → data/lx-sources → voice-server/lx-sources）
 LX_SOURCE_DIR_NAME = os.path.join("voice-server", "lx-sources")
+USER_LX_SOURCE_REL = os.path.join("data", "lx-sources")
 RUNNER_NAME = "lx_source_runner.js"
 
 # 已知能用的音源优先级（文件名关键词 → 分数，越高越先用）
@@ -87,14 +88,32 @@ def runner_path():
     return ""
 
 
+def _has_js_files(path):
+    if not path or not os.path.isdir(path):
+        return False
+    try:
+        return any(f.lower().endswith(".js") for f in os.listdir(path))
+    except OSError:
+        return False
+
+
 def sources_dir():
-    """音源目录（优先 bundle，因为音源属于资源）。"""
-    for base in (_bundle_dir(), _app_dir()):
-        p = os.path.join(base, LX_SOURCE_DIR_NAME)
+    """音源插件目录：优先环境变量 → 用户外部目录 data/lx-sources → 兼容旧 voice-server/lx-sources。"""
+    env_dir = (os.environ.get("DFY_LX_SOURCES_DIR") or "").strip()
+    if env_dir and os.path.isdir(env_dir):
+        return env_dir
+    cands = [
+        os.path.join(_app_dir(), USER_LX_SOURCE_REL),
+        os.path.join(_bundle_dir(), LX_SOURCE_DIR_NAME),
+        os.path.join(_app_dir(), LX_SOURCE_DIR_NAME),
+    ]
+    for p in cands:
+        if _has_js_files(p):
+            return p
+    for p in cands:
         if os.path.isdir(p):
             return p
-    # 都不存在就返回 bundle 下的路径（调用方可能要用它提示用户放文件）
-    return os.path.join(_bundle_dir(), LX_SOURCE_DIR_NAME)
+    return cands[0]
 
 
 def list_sources():

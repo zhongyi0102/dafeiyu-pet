@@ -118,8 +118,11 @@ node_modules/
 # 洛雪音源脚本是「配置性质」的小文件（10 个共约 200 KB），要入库；
 # 其余（引擎 venv、模型权重、RVC 源码）全部忽略。
 # 注意 git 规则：父目录被忽略后无法用 ! 重新包含，所以先放行子目录。
+# 第三方洛雪音源脚本不入库，改由用户自行放入外部插件目录（data/lx-sources/ 或 voice-server/lx-sources/）
 voice-server/*
 !voice-server/lx-sources/
+voice-server/lx-sources/*
+!voice-server/lx-sources/README.md
 package-lock.json
 look_shots/
 

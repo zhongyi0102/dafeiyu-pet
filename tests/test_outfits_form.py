@@ -39,7 +39,7 @@ def test_turnaround_importer_preserves_inner_white_and_strips_labels():
         )
         assert res["id"] == "adult_demo"
         for view in ("正面", "侧面", "背面"):
-            p = os.path.join(res["dir"], f"{view}.png")
+            p = os.path.join(res["dir"], f"{view}.webp")
             assert os.path.isfile(p)
             with Image.open(p) as im:
                 assert im.mode == "RGBA"
