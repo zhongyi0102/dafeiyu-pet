@@ -51,7 +51,11 @@ class VoiceSettingsPage:
         erow.addWidget(elab)
         self._voice_engine = self._settings_runtime['QComboBox']()
         self._voice_engine.addItem(
-            "GPT-SoVITS（推荐·离线直出，支持情绪与自定义音色）", "yin1")
+            "GPT-SoVITS（本地离线·支持情绪与自定义音色）", "yin1")
+        self._voice_engine.addItem(
+            "CosyVoice 2/3（云端指令控声·无独显推荐）", "cosyvoice")
+        self._voice_engine.addItem(
+            "IndexTTS 2/2.5（远程 GPU·情感与语速解耦）", "indextts")
         self._voice_engine.addItem(
             "Edge-TTS + RVC（备用·联网快速）", "edge")
         _eng = cfg.get("engine") or "yin1"
@@ -339,8 +343,9 @@ class VoiceSettingsPage:
         self._voice_need_restart(True)
 
     def _apply_voice_engine_state(self, cfg):
-        """只有 GPT-SoVITS 才需要选音色；其它引擎置灰。"""
-        is_yin1 = (cfg.get("engine") or "edge") == "yin1"
+        """只有 GPT-SoVITS 才需要选本地 .pth 音色；按引擎切换配置面板。"""
+        eng = cfg.get("engine") or "edge"
+        is_yin1 = eng == "yin1"
         for w in (getattr(self, "_voice_pth", None),
                   getattr(self, "_voice_ckpt", None)):
             if w is not None:
@@ -350,10 +355,8 @@ class VoiceSettingsPage:
                   getattr(self, "_voice_ckpt_browse_btn", None)):
             if w is not None:
                 w.setEnabled(is_yin1)
-        if getattr(self, "_voice_rvc_url_box", None) is not None:
-            self._voice_rvc_url_box.setVisible(not is_yin1)
-        if getattr(self, "_voice_gpt_url_box", None) is not None:
-            self._voice_gpt_url_box.setVisible(is_yin1)
+        from petcore.settings.voice_expressive import sync_expressive_voice_boxes
+        sync_expressive_voice_boxes(self, eng)
 
     def _voice_need_restart(self, flag):
         """标记「配置已改、需重启服务」。"""
@@ -429,6 +432,8 @@ class VoiceSettingsPage:
         glay.addWidget(self._sub_hint(
             "默认 127.0.0.1:9882。GPT-SoVITS 专用，本机离线推理，不需要 Edge-TTS。"))
         lay.addWidget(self._voice_gpt_url_box)
+        from petcore.settings.voice_expressive import build_expressive_voice_boxes
+        build_expressive_voice_boxes(self, lay, cfg)
         self._apply_voice_engine_state(cfg)
 
     def _build_voice_volume(self, lay, cfg):

@@ -1,0 +1,110 @@
+# -*- coding: utf-8 -*-
+"""voice_expressive.py — 设置页 CosyVoice 2/3 与 IndexTTS 2/2.5 专属配置区（从 settings/voice.py 拆出）。"""
+
+
+def _add_line_row(owner, parent_lay, label_text, cfg_key, cur_val, *, placeholder="", secret=False):
+    rt = owner._settings_runtime
+    row = rt['QHBoxLayout']()
+    row.setContentsMargins(22, 0, 0, 0)
+    lab = rt['QLabel'](label_text)
+    lab.setFixedWidth(76)
+    row.addWidget(lab)
+    edit = rt['QLineEdit'](str(cur_val or ""))
+    edit.setMinimumHeight(30)
+    if placeholder:
+        edit.setPlaceholderText(placeholder)
+    if secret:
+        edit.setEchoMode(rt['QLineEdit'].EchoMode.Password)
+    edit.editingFinished.connect(
+        lambda _e=edit, _k=cfg_key: owner._set_voice({_k: _e.text().strip()}))
+    row.addWidget(edit, 1)
+    parent_lay.addLayout(row)
+    return edit
+
+
+def build_expressive_voice_boxes(owner, lay, cfg):
+    """构建 CosyVoice 2/3 与 IndexTTS 2/2.5 配置面板，按当前引擎显隐。"""
+    rt = owner._settings_runtime
+    QWidget = rt['QWidget']
+    QVBoxLayout = rt['QVBoxLayout']
+
+    # --- CosyVoice 2 / 3 ---
+    cosy_box = QWidget()
+    clay = QVBoxLayout(cosy_box)
+    clay.setContentsMargins(0, 0, 0, 0)
+    clay.setSpacing(6)
+    owner._voice_cosy_url = _add_line_row(
+        owner, clay, "接口地址", "cosy_url", cfg.get("cosy_url"),
+        placeholder="https://api.siliconflow.cn/v1/audio/speech",
+    )
+    owner._voice_cosy_key = _add_line_row(
+        owner, clay, "API Key", "cosy_api_key", cfg.get("cosy_api_key"),
+        placeholder="填写硅基流动 / 阿里云百炼 API Key", secret=True,
+    )
+    owner._voice_cosy_model = _add_line_row(
+        owner, clay, "模型名", "cosy_model", cfg.get("cosy_model"),
+        placeholder="FunAudioLLM/CosyVoice2-0.5B 或 cosyvoice-v3",
+    )
+    owner._voice_cosy_voice = _add_line_row(
+        owner, clay, "克隆音色", "cosy_voice", cfg.get("cosy_voice"),
+        placeholder="填上传参考音后拿到的 voice ID（留空用模型默认音色）",
+    )
+    owner._voice_cosy_instruct = _add_line_row(
+        owner, clay, "默认语气", "cosy_instruct", cfg.get("cosy_instruct"),
+        placeholder="可留空：由 AI 按每句话语境自动生成语气与语速指令",
+    )
+    clay.addWidget(owner._sub_hint(
+        "CosyVoice 2/3（云端推荐）：本机无需独显，1–2 秒出声；支持用自然语言指令按语境动态控制语速与情绪。"))
+    lay.addWidget(cosy_box)
+    owner._voice_cosy_box = cosy_box
+
+    # --- IndexTTS 2 / 2.5 ---
+    idx_box = QWidget()
+    ilay = QVBoxLayout(idx_box)
+    ilay.setContentsMargins(0, 0, 0, 0)
+    ilay.setSpacing(6)
+    owner._voice_indextts_url = _add_line_row(
+        owner, ilay, "服务地址", "indextts_url", cfg.get("indextts_url"),
+        placeholder="http://127.0.0.1:9883（远程 GPU 填公网/内网地址）",
+    )
+    owner._voice_indextts_key = _add_line_row(
+        owner, ilay, "鉴权 Key", "indextts_api_key", cfg.get("indextts_api_key"),
+        placeholder="可选：远程反代鉴权令牌", secret=True,
+    )
+    owner._voice_indextts_ref = _add_line_row(
+        owner, ilay, "参考音色", "indextts_ref_audio", cfg.get("indextts_ref_audio"),
+        placeholder="服务端参考音频路径或音色名（留空用服务端默认）",
+    )
+    alpha_row = rt['QHBoxLayout']()
+    alpha_row.setContentsMargins(22, 0, 0, 0)
+    alab = rt['QLabel']("情感强度")
+    alab.setFixedWidth(76)
+    alpha_row.addWidget(alab)
+    spin = rt['QDoubleSpinBox']()
+    spin.setRange(0.0, 1.2)
+    spin.setSingleStep(0.05)
+    spin.setDecimals(2)
+    spin.setValue(float(cfg.get("indextts_emo_alpha", 0.85)))
+    spin.setMinimumHeight(30)
+    spin.valueChanged.connect(
+        lambda v: owner._set_voice({"indextts_emo_alpha": round(float(v), 2)}))
+    alpha_row.addWidget(spin)
+    alpha_row.addStretch(1)
+    ilay.addLayout(alpha_row)
+    owner._voice_indextts_alpha = spin
+    ilay.addWidget(owner._sub_hint(
+        "IndexTTS 2/2.5：音色与情绪完全解耦 + 精确时长控速。在云端或独显机运行 tools\\indextts2_server.py 后填入地址即可直连。"))
+    lay.addWidget(idx_box)
+    owner._voice_indextts_box = idx_box
+
+
+def sync_expressive_voice_boxes(owner, eng: str):
+    """按当前引擎精确控制 4 个引擎配置盒的显隐。"""
+    if getattr(owner, "_voice_rvc_url_box", None) is not None:
+        owner._voice_rvc_url_box.setVisible(eng == "edge")
+    if getattr(owner, "_voice_gpt_url_box", None) is not None:
+        owner._voice_gpt_url_box.setVisible(eng == "yin1")
+    if getattr(owner, "_voice_cosy_box", None) is not None:
+        owner._voice_cosy_box.setVisible(eng == "cosyvoice")
+    if getattr(owner, "_voice_indextts_box", None) is not None:
+        owner._voice_indextts_box.setVisible(eng == "indextts")

@@ -11,7 +11,7 @@ _SUBMODULES = frozenset({
     "data", "general", "nav", "ocr_island", "partner", "persona",
     "pet_motion", "proactive", "proactive_test", "proactive_watch",
     "reminder", "schema", "schema_binder", "services", "vision",
-    "vision_service_mgr", "vision_test", "voice", "wardrobe", "widgets",
+    "vision_service_mgr", "vision_test", "voice", "voice_expressive", "wardrobe", "widgets",
     "window",
 })
 
