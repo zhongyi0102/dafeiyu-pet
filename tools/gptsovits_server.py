@@ -283,18 +283,18 @@ TUNED_PARAMS = {
     "speed_factor": float(os.environ.get("GPT_SPEED", "0.96")),
 }
 
-# 各情绪围绕 0.96 做极轻微调（全部落在 0.93~1.00，杜绝 <0.90 的慢放拖音怪声）
+# 各情绪围绕 0.96 做自然语速微调（>1 偏快，<1 偏慢；全部落在 0.88~1.05，杜绝拖音失真）
 _EMOTION_SPEED_MULT = {
     "neutral":  1.00,
-    "calm":     1.00,
-    "happy":    0.98,
-    "excited":  0.98,
-    "gentle":   1.00,
-    "surprise": 0.99,
-    "sad":      1.02,
-    "fearful":  1.02,
+    "calm":     0.98,
+    "happy":    1.03,
+    "excited":  1.05,
+    "gentle":   0.97,
+    "surprise": 1.01,
+    "sad":      0.95,
+    "fearful":  0.96,
     "angry":    1.02,
-    "serious":  1.02,
+    "serious":  0.99,
 }
 
 
@@ -663,18 +663,16 @@ def _run_tts_once(tts, req_inputs):
         raise
 
 
-def _synthesize(text, emotion=None, ref_path="", ref_text=None, speed=None):
-    """合成语音。emotion 为空则自动从文本猜；猜不出用 neutral。
+def _synthesize_pcm(text, emotion=None, ref_path="", ref_text=None, speed=None):
+    """合成单段语音，返回 (int16_pcm_ndarray, sr)。
 
-    ref_path：强制参考音频（单一音色模式）。给了且存在就用它；
-    ref_text：与 ref_path 对应的参考文本（可选；不传则回退默认 REF_TEXT，传 "" 则走无参考文本模式）。
+    情绪合成时不再混入 neutral/happy 作为 aux_ref，避免冲淡李诗雅的情感参考张力。
     """
     _load_model()
     tts = _state["tts"]
     if tts is None:
         raise RuntimeError("模型未加载")
 
-    # 情绪：显式指定优先，否则按原文猜（保留“嘿嘿/嘻嘻”等触发 happy 情绪）
     _emo = (emotion or "").strip().lower() or detect_emotion(text)
     speech_text = _clean_for_speech(text)
     if ref_path and os.path.exists(ref_path):
@@ -693,13 +691,16 @@ def _synthesize(text, emotion=None, ref_path="", ref_text=None, speed=None):
         import numpy as np
         pcm = np.frombuffer(cached, dtype=np.int16)
         _log("缓存命中 (<5ms) %d 采样点" % len(pcm))
-        return _wav_bytes(pcm, 32000)
+        return pcm, 32000
 
-    # 短单句（<=16 字且无句末标点）用 cut0；多句/较长文本按句号切（cut3），
-    # 大幅降低 VITS conv_transpose1d 单次峰值内存，杜绝 Windows bad allocation。
     has_sent_sep = bool(re.search(r"[。！？!?]", speech_text[:-1]))
     split_method = "cut0" if (len(speech_text) <= 16 and not has_sent_sep) else "cut3"
-    aux_refs = _aux_refs_for(_ref_wav) if not (ref_path and os.path.exists(ref_path)) else []
+    # 仅 neutral/calm 用多参考锚定音色；表达性情绪保留 100% 单一情绪参考韵律
+    aux_refs = (
+        _aux_refs_for(_ref_wav)
+        if (_emo in ("neutral", "calm") and not (ref_path and os.path.exists(ref_path)))
+        else []
+    )
     eff_speed = _effective_speed(_emo, speed)
     inputs = {
         "text": speech_text,
@@ -711,7 +712,6 @@ def _synthesize(text, emotion=None, ref_path="", ref_text=None, speed=None):
         "text_split_method": split_method,
         "batch_size": 1,
         "seed": -1,
-        # CPU 上并行推理容易把内存吃满，串行更稳
         "parallel_infer": False,
         **TUNED_PARAMS,
         "speed_factor": eff_speed,
@@ -733,7 +733,6 @@ def _synthesize(text, emotion=None, ref_path="", ref_text=None, speed=None):
         try:
             pcm2, sr2 = _run_tts_once(tts, retry_inputs)
             _, cps2 = _speech_rate_cps(speech_text, len(pcm2), sr2)
-            # 选更接近从容自然语速（4.2 字/秒）的一版
             if cps2 > 0 and abs(cps2 - 4.2) < abs(cps - 4.2):
                 pcm, sr, cps = pcm2, sr2, cps2
                 _log("稳态重试采用（%.1f 字/秒）" % cps)
@@ -745,6 +744,53 @@ def _synthesize(text, emotion=None, ref_path="", ref_text=None, speed=None):
     _log("合成完成 %.1f 秒  %d Hz  %d 采样点  %.1f字/秒  峰值 %.3f RMS %.4f" % (
         dt, sr, len(pcm), cps, float(np.abs(pcm).max())/32768,
         float(np.sqrt((pcm.astype(np.float64)**2).mean()))/32768))
+    return pcm, sr
+
+
+def _silence_pcm(ms, sr=32000):
+    import numpy as np
+    n = int(max(0, min(1500, int(ms or 0))) * int(sr or 32000) / 1000)
+    return np.zeros(n, dtype=np.int16)
+
+
+def _iter_segment_pcm(segments, default_emotion="", ref_path="", ref_text=None, default_speed=None):
+    """逐句合成韵律脚本，依次产出 (pcm_int16, sr) 与句间自然呼吸停顿。"""
+    for idx, seg in enumerate(segments):
+        if not isinstance(seg, dict):
+            continue
+        seg_text = str(seg.get("text") or "").strip()
+        if not seg_text:
+            continue
+        seg_emo = str(seg.get("emotion") or default_emotion or "").strip().lower()
+        seg_sp = seg.get("speed") if seg.get("speed") is not None else default_speed
+        pcm, sr = _synthesize_pcm(
+            seg_text, emotion=seg_emo, ref_path=ref_path,
+            ref_text=ref_text, speed=seg_sp)
+        yield pcm, sr
+        pms = seg.get("pause_ms")
+        if idx < len(segments) - 1 and pms:
+            sil = _silence_pcm(pms, sr)
+            if sil.size > 0:
+                yield sil, sr
+
+
+def _synthesize(text, emotion=None, ref_path="", ref_text=None, speed=None, segments=None):
+    """合成语音；支持逐句 segments 韵律脚本与单段合成。"""
+    if segments and isinstance(segments, list):
+        import numpy as np
+        parts = []
+        out_sr = 32000
+        for pcm, sr in _iter_segment_pcm(
+            segments, default_emotion=emotion or "",
+            ref_path=ref_path, ref_text=ref_text, default_speed=speed,
+        ):
+            parts.append(pcm)
+            out_sr = sr
+        if parts:
+            return _wav_bytes(np.concatenate(parts), out_sr)
+    pcm, sr = _synthesize_pcm(
+        text, emotion=emotion, ref_path=ref_path,
+        ref_text=ref_text, speed=speed)
     return _wav_bytes(pcm, sr)
 
 
@@ -774,8 +820,8 @@ def health():
 
 
 async def _parse_tts_req(request):
-    """解析 /tts 与 /tts_stream 的请求体，返回 (text, emotion, ref_path, ref_text, speed)。"""
-    text, emotion, ref_path, ref_text, speed = "", "", "", None, None
+    """解析 /tts 与 /tts_stream 的请求体，返回 (text, emotion, ref_path, ref_text, speed, segments)。"""
+    text, emotion, ref_path, ref_text, speed, segments = "", "", "", None, None, None
     ctype = (request.headers.get("content-type") or "").lower()
     if "application/json" in ctype:
         try:
@@ -787,35 +833,50 @@ async def _parse_tts_req(request):
                 ref_text = body.get("ref_text")
             if isinstance(body, dict) and body.get("speed") is not None:
                 speed = float(body.get("speed"))
+            if isinstance(body, dict) and isinstance(body.get("segments"), list):
+                segments = body.get("segments")
         except Exception:
             raise HTTPException(400, "bad json")
     else:
         raw = await request.body()
         text = raw.decode("utf-8", errors="ignore")
     text = (text or "").strip()
-    if not text:
+    if not text and not segments:
         raise HTTPException(400, "empty text")
     if len(text) > MAX_LEN:
         _log("文本过长 %d 字，截断到 %d 字" % (len(text), MAX_LEN))
         text = text[:MAX_LEN]
-    return text, emotion, ref_path, ref_text, speed
+    return text, emotion, ref_path, ref_text, speed, segments
 
 
 @app.post("/tts")
 async def tts(request: Request):
-    """接受 JSON {"text": ..., "emotion": "happy"}，也兼容 audio/plain 直传文本。
-
-    emotion 可选：不传则按文本关键词自动猜（0 成本）。
-    可选值：neutral/happy/excited/gentle/calm/sad/angry/surprise/fearful/serious
-    """
-    text, emotion, ref_path, ref_text, speed = await _parse_tts_req(request)
+    """接受 JSON {"text": ..., "emotion": "happy", "segments": [...]}，也兼容纯文本。"""
+    text, emotion, ref_path, ref_text, speed, segments = await _parse_tts_req(request)
     try:
         out = _synthesize(text, emotion=emotion, ref_path=ref_path,
-                          ref_text=ref_text, speed=speed)
+                          ref_text=ref_text, speed=speed, segments=segments)
     except Exception as ex:
         _write_err("tts", ex)
         raise HTTPException(500, "gptsovits failed: %s" % ex)
     return Response(content=out, media_type="audio/wav")
+
+
+def _stream_segments_gen(segments, emotion, ref_path, ref_text, speed):
+    t0 = time.time()
+    n_seg = 0
+    for pcm, _sr in _iter_segment_pcm(
+        segments, default_emotion=emotion or "",
+        ref_path=ref_path, ref_text=ref_text, default_speed=speed,
+    ):
+        b = pcm.tobytes()
+        n_seg += 1
+        if n_seg == 1:
+            _log("逐句流式首句 %.2f 秒" % (time.time() - t0))
+        step = 16384
+        for off in range(0, len(b), step):
+            yield b[off: off + step]
+    _log("逐句流式完成 %.1f 秒  %d 段" % (time.time() - t0, n_seg))
 
 
 @app.post("/tts_stream")
@@ -825,12 +886,23 @@ async def tts_stream(request: Request):
     客户端拿到第一块就能开始播，不必等整句合成完。
     末尾返回 0 字节块表示结束；出错时中断连接（客户端按已收到的播放）。
     """
-    text, emotion, ref_path, ref_text, speed = await _parse_tts_req(request)
+    text, emotion, ref_path, ref_text, speed, segments = await _parse_tts_req(request)
 
     _load_model()
     tts = _state["tts"]
     if tts is None:
         raise HTTPException(500, "model not loaded")
+
+    if segments:
+        return StreamingResponse(
+            _stream_segments_gen(segments, emotion, ref_path, ref_text, speed),
+            media_type="audio/L16",
+            headers={
+                "X-Sample-Rate": "32000",
+                "X-Channels": "1",
+                "X-Sample-Width": "2",
+                "Cache-Control": "no-store",
+            })
 
     # 参考音频：强制 ref_path 优先（单一音色），否则按原文猜情绪再清洗朗读文本
     speech_text = _clean_for_speech(text)

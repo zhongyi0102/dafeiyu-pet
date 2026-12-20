@@ -69,7 +69,7 @@ class VoiceCoordinator:
             return False
         return self.app.cfg["voice"]
 
-    def _try_stream_to_wav(self, cfg, text, emotion=""):
+    def _try_stream_to_wav(self, cfg, text, emotion="", speed=None, segments=None):
         """GPT-SoVITS 流式边合成边播放，并返回完整 WAV 字节供落盘回放。"""
         if cfg.get("engine") != "yin1" or not cfg.get("stream", True):
             return None, ""
@@ -91,11 +91,12 @@ class VoiceCoordinator:
             if feeder_box[0] is not None:
                 feeder_box[0].push(chunk)
 
+        eff_sp = speed if (speed is not None and float(speed or 0) > 0) else cfg.get("speed")
         try:
             pcm, sr, err = stream_fn(
                 cfg.get("gpt_url"), text,
                 timeout=max(120, int(cfg.get("timeout", 25) or 25) * 4),
-                on_chunk=on_chunk, emotion=emotion, speed=cfg.get("speed"))
+                on_chunk=on_chunk, emotion=emotion, speed=eff_sp, segments=segments)
         except TypeError:
             pcm, sr, err = stream_fn(
                 cfg.get("gpt_url"), text,
@@ -107,12 +108,35 @@ class VoiceCoordinator:
             return None, err or "空音频"
         return self.voice.pcm_to_wav(pcm, sr), ""
 
-    def make_voice_file(self, text, emotion="", stream_play=False, instruct="", speed=None):
+    def _plan_voice_segments(self, cfg, text, emotion, instruct, speed, segments):
+        if (cfg.get("engine") or "edge") != "yin1":
+            return None
+        try:
+            from petcore.voice.expressive import plan_prosody_segments
+            return plan_prosody_segments(
+                text, emotion=emotion, instruct=instruct,
+                speed=speed, segments=segments) or None
+        except Exception:
+            return segments or None
+
+    def _synthesize_with_fallback(self, cfg, text, emotion, instruct, speed, segments):
+        try:
+            return self.voice.synthesize(
+                cfg, text, emotion=emotion, instruct=instruct,
+                speed=speed, segments=segments)
+        except TypeError:
+            try:
+                return self.voice.synthesize(
+                    cfg, text, emotion=emotion, instruct=instruct, speed=speed)
+            except TypeError:
+                return self.voice.synthesize(cfg, text, emotion=emotion)
+
+    def make_voice_file(self, text, emotion="", stream_play=False, instruct="", speed=None, segments=None):
         """生成语音文件供聊天里的语音条播放。返回 (path, 秒数, err)。
 
         stream_play=True 时优先走 /tts_stream 边合成边播，播完落盘保留语音条；
         否则只落盘由用户手动点播。
-        emotion/instruct/speed：情绪、中文语气指令与单轮覆盖语速。
+        emotion/instruct/speed/segments：情绪、中文语气指令、语速与逐句韵律脚本。
         """
         try:
             cfg = self.app.voice_cfg()
@@ -124,19 +148,18 @@ class VoiceCoordinator:
 
             if len(t) > 2000:
                 t = t[:2000]
+            eff_segments = self._plan_voice_segments(
+                cfg, t, emotion, instruct, speed, segments)
             wav, err = None, ""
             streamed = False
-            if stream_play and not instruct and speed is None:
-                wav, err = self._try_stream_to_wav(cfg, t, emotion=emotion)
+            if stream_play and (cfg.get("engine") == "yin1" or (not instruct and speed is None)):
+                wav, err = self._try_stream_to_wav(
+                    cfg, t, emotion=emotion, speed=speed, segments=eff_segments)
                 if wav and not err:
                     streamed = True
             if not wav:
-                # 常规/兜底整句合成
-                try:
-                    wav, err = self.voice.synthesize(
-                        cfg, t, emotion=emotion, instruct=instruct, speed=speed)
-                except TypeError:
-                    wav, err = self.voice.synthesize(cfg, t, emotion=emotion)
+                wav, err = self._synthesize_with_fallback(
+                    cfg, t, emotion, instruct, speed, eff_segments)
             if err or not wav:
                 # 本地服务没启动时自动拉起一次再重试（远程/云引擎 cosyvoice/indextts 不拉本地进程）
                 _eng = cfg.get("engine") or "edge"

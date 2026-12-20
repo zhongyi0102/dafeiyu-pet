@@ -148,6 +148,7 @@ def _agent_handle_read_aloud(self, action: dict, usage: dict):
     instruct = (action.get("instruct") or "").strip()
     raw_sp = action.get("speed")
     speed = float(raw_sp) if (raw_sp is not None and float(raw_sp or 0) > 0) else None
+    segments = action.get("segments") or None
     prefix = (action.get("reply_prefix") or "").strip()
     if not read_text:
         self._finish_busy()
@@ -174,7 +175,9 @@ def _agent_handle_read_aloud(self, action: dict, usage: dict):
         self._voice_round_mark = 0
     self._finish_busy()
     try:
-        self._gen_voice_bubble(read_text, emotion=emotion, instruct=instruct, speed=speed)
+        self._gen_voice_bubble(
+            read_text, emotion=emotion, instruct=instruct,
+            speed=speed, segments=segments)
     except TypeError:
         self._gen_voice_bubble(read_text, emotion=emotion)
 

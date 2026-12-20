@@ -52,6 +52,7 @@ class AgentAction:
     target: str = ""
     instruct: str = ""
     speed: float = 0.0
+    segments: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -62,6 +63,7 @@ class AgentAction:
             "target": self.target,
             "instruct": self.instruct,
             "speed": self.speed,
+            "segments": list(self.segments),
         }
 
 
@@ -191,6 +193,7 @@ def _register_media_tools(agent):
         emotion: str = "",
         instruct: str = "",
         speed: float = 0.0,
+        segments: list[dict] | None = None,
         reply_prefix: str = "",
     ) -> str:
         """当用户明确要求朗读、念出来、复述或用语音读出某段文字时调用（如「读这段话」「帮我念一下：xxx」「把刚才那句再读一遍」）。
@@ -202,6 +205,7 @@ def _register_media_tools(agent):
             emotion: 可选情绪标签，仅限 happy/sad/angry/gentle/shy/sleepy/excited/neutral 或空。
             instruct: 中文自然语言语气与节奏指令，按文本语境自动生成（如「语速放慢，温柔略带哽咽与停顿」「轻快活泼一点」）。
             speed: 推荐语速倍率（0.70~1.40，如伤感 0.86、轻快 1.08；0 表示按情绪自动）。
+            segments: 可选逐句韵律脚本（多句长文推荐提供，原文不可增删改字），每项 {"text": 单句, "emotion": 情绪, "speed": 0.88~1.08, "pause_ms": 200~650}；留空则程序自动编排。
             reply_prefix: 仅当用户同时要求先给一句简短回应再朗读时填写，否则留空。
         """
         final_text = resolve_read_aloud_text(
@@ -216,13 +220,25 @@ def _register_media_tools(agent):
                 sp = round(max(0.70, min(1.40, v)), 2)
         except Exception:
             sp = 0.0
+        emo = normalize_emotion(emotion)
+        inst = (instruct or "").strip()
+        planned_segs: list[dict] = []
+        try:
+            from petcore.voice.expressive import plan_prosody_segments
+            planned_segs = plan_prosody_segments(
+                final_text, emotion=emo, instruct=inst,
+                speed=sp or None, segments=segments,
+            )
+        except Exception:
+            planned_segs = []
         ctx.deps.actions.append(AgentAction(
             kind="read_aloud",
             text=final_text,
-            emotion=normalize_emotion(emotion),
+            emotion=emo,
             reply_prefix=(reply_prefix or "").strip(),
-            instruct=(instruct or "").strip(),
+            instruct=inst,
             speed=sp,
+            segments=planned_segs,
         ))
         return "已安排原样朗读。"
 

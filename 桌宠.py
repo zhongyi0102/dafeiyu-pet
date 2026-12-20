@@ -1054,10 +1054,10 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
     def save_voice_cfg(self, patch=None):
         return self._voice_coordinator.save_voice_cfg(patch)
 
-    def make_voice_file(self, text, emotion="", stream_play=False, instruct="", speed=None):
+    def make_voice_file(self, text, emotion="", stream_play=False, instruct="", speed=None, segments=None):
         return self._voice_coordinator.make_voice_file(
             text, emotion=emotion, stream_play=stream_play,
-            instruct=instruct, speed=speed)
+            instruct=instruct, speed=speed, segments=segments)
 
     def speak_voice(self, text, emotion=""):
         return self._voice_coordinator.speak_voice(text, emotion=emotion)

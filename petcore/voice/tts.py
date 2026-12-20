@@ -673,7 +673,7 @@ def start_gpt_server(url="http://127.0.0.1:9882", wait=60):
     return False, "启动超时（%d 秒），看 tools/gptsovits_server.log" % wait
 
 
-def gptsovits_tts(gpt_url, text, timeout=TTS_GPT, emotion="", speed=None):
+def gptsovits_tts(gpt_url, text, timeout=TTS_GPT, emotion="", speed=None, segments=None):
     """GPT-SoVITS 直出语音（文本 → 音色，不经 Edge-TTS）。返回 (wav_bytes, err)。
 
     CPU 下耗时约为音频时长的 1.5 倍，长句要给足超时。
@@ -691,6 +691,8 @@ def gptsovits_tts(gpt_url, text, timeout=TTS_GPT, emotion="", speed=None):
             body["speed"] = round(max(0.85, min(1.10, float(speed))), 2)
         except Exception:
             pass
+    if segments:
+        body["segments"] = segments
     try:
         s = requests.Session()
         s.trust_env = False          # 本机服务，绕过系统代理直连
@@ -787,7 +789,7 @@ def voxcpm_tts(vox_url, text, control="", steps=0, timeout=TTS_VOX):
     if not r.content or len(r.content) < 100:
         return None, "空音频"
     return r.content, ""
-def gptsovits_tts_stream(gpt_url, text, timeout=TTS_GPT, on_chunk=None, emotion="", speed=None):
+def gptsovits_tts_stream(gpt_url, text, timeout=TTS_GPT, on_chunk=None, emotion="", speed=None, segments=None):
     """GPT-SoVITS 流式合成：边生成边回调，返回 (pcm_bytes, sample_rate, err)。
 
     服务端 /tts_stream 返回裸 PCM（audio/L16, 32kHz, mono, 16bit LE）。
@@ -812,6 +814,8 @@ def gptsovits_tts_stream(gpt_url, text, timeout=TTS_GPT, on_chunk=None, emotion=
             body["speed"] = round(max(0.85, min(1.10, float(speed))), 2)
         except Exception:
             pass
+    if segments:
+        body["segments"] = segments
     try:
         s = requests.Session()
         s.trust_env = False          # 本机服务，绕过系统代理
@@ -865,7 +869,7 @@ def pcm_to_wav(pcm_bytes, sample_rate=32000):
     return buf.getvalue()
 
 
-def synthesize(cfg, text, emotion="", instruct="", speed=None):
+def synthesize(cfg, text, emotion="", instruct="", speed=None, segments=None):
     """按配置的引擎合成语音。返回 (wav_bytes, err)。
 
     emotion：情绪名（happy/sad/...）；instruct：中文语气/节奏指令；speed：单轮覆盖语速。
@@ -895,7 +899,8 @@ def synthesize(cfg, text, emotion="", instruct="", speed=None):
             cfg.get("gpt_url"), text,
             timeout=max(base, 60 + len(text) * 4),
             emotion=emotion,
-            speed=eff_sp)
+            speed=eff_sp,
+            segments=segments)
     # 默认 edge + rvc
     eff_sp = speed if (speed is not None and float(speed or 0) > 0) else (cfg.get("speed") or 1.0)
     return tts_rvc(cfg.get("url"), text,

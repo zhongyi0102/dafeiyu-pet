@@ -8,6 +8,7 @@
 """
 import json
 import logging
+import re
 import requests
 
 _logger = logging.getLogger("dafeiyu")
@@ -92,6 +93,233 @@ def resolve_prosody(
     else:
         eff_speed = clamp_speed(float(base_speed or 1.0) * preset_mult)
     return eff_inst, eff_speed, emo
+
+
+# ── 逐句语义导演（GPT-SoVITS 多情绪/语速/呼吸停顿编排，零 Qt）──
+
+_GPT_EMO_ALIAS = {
+    "neutral": "neutral",
+    "calm": "calm",
+    "happy": "happy",
+    "excited": "excited",
+    "gentle": "gentle",
+    "shy": "gentle",
+    "sleepy": "gentle",
+    "sad": "sad",
+    "fearful": "fearful",
+    "angry": "angry",
+    "serious": "serious",
+    "surprise": "surprise",
+}
+
+_SEG_EMO_SPEED = {
+    "sad": 0.91,
+    "fearful": 0.92,
+    "gentle": 0.94,
+    "calm": 0.95,
+    "neutral": 0.96,
+    "serious": 0.97,
+    "surprise": 1.00,
+    "angry": 1.01,
+    "happy": 1.02,
+    "excited": 1.05,
+}
+
+_SEG_EMO_PAUSE_MS = {
+    "sad": 480,
+    "fearful": 440,
+    "gentle": 380,
+    "calm": 340,
+    "neutral": 300,
+    "serious": 340,
+    "surprise": 260,
+    "angry": 240,
+    "happy": 250,
+    "excited": 220,
+}
+
+_SEG_CUE_RULES = (
+    ("sad", (
+        "哽咽", "难过", "伤心", "失落", "遗憾", "孤单", "寂寞", "不舍",
+        "再难", "相逢", "不会再", "不再见", "离别", "别离", "山高路远",
+        "天涯", "歧路", "冗长", "算了", "唉", "委屈", "眼泪", "哭",
+    )),
+    ("gentle", (
+        "祝你", "平安", "幸福", "亲爱的", "晚安", "早点休息", "别怕",
+        "别急", "慢慢", "陪着你", "安心", "温柔", "没事的", "抱抱", "好吧",
+    )),
+    ("surprise", ("天哪", "居然", "竟然", "真的吗", "怎么会", "吓一跳", "咦", "诶？")),
+    ("excited", ("太好了", "太棒", "终于", "耶", "好耶")),
+    ("happy", ("开心", "高兴", "哈哈", "喜欢", "好呀", "嘻嘻", "嘿嘿", "快乐")),
+    ("angry", ("生气", "讨厌", "过分", "气死", "才没有", "才不是", "不可能", "少来")),
+)
+
+_SENT_SPLIT_RE = re.compile(r"[^。！？!?\n]+[。！？!?\n]*")
+_CONTENT_CHAR_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
+
+
+def _map_gpt_emotion(emo: str, fallback: str = "neutral") -> str:
+    e = (emo or "").strip().lower()
+    if e in _GPT_EMO_ALIAS:
+        return _GPT_EMO_ALIAS[e]
+    fb = (fallback or "").strip().lower()
+    return _GPT_EMO_ALIAS.get(fb, "neutral")
+
+
+def _infer_sentence_emotion(sent: str, default_emo: str = "neutral", instruct: str = "") -> str:
+    t = (sent or "").strip()
+    for emo, cues in _SEG_CUE_RULES:
+        for cue in cues:
+            if cue in t:
+                return emo
+    if ("？" in t or "?" in t) and ("！" in t or "!" in t):
+        return "surprise"
+    if t.count("！") + t.count("!") >= 2:
+        return "excited"
+    if default_emo and default_emo != "neutral":
+        return default_emo
+    inst = (instruct or "").strip()
+    if inst:
+        for emo, cues in (
+            ("sad", ("伤感", "哽咽", "难过", "低沉", "悲伤", "无奈", "心疼", "不舍")),
+            ("gentle", ("温柔", "轻声", "轻柔", "舒缓", "哄", "轻缓")),
+            ("happy", ("开心", "欢快", "笑意", "活泼", "轻快")),
+            ("angry", ("生气", "急促", "娇嗔", "严肃")),
+        ):
+            if any(c in inst for c in cues):
+                return emo
+    return default_emo or "neutral"
+
+
+def _split_sentences_for_prosody(text: str) -> list[str]:
+    raw_parts = [m.group(0).strip() for m in _SENT_SPLIT_RE.finditer(text or "") if m.group(0).strip()]
+    if len(raw_parts) <= 1:
+        return raw_parts
+    merged: list[str] = []
+    for part in raw_parts:
+        n_ch = len(_CONTENT_CHAR_RE.findall(part))
+        if merged and n_ch < 4:
+            merged[-1] = merged[-1] + part
+        else:
+            merged.append(part)
+    if len(merged) >= 2 and len(_CONTENT_CHAR_RE.findall(merged[0])) < 4:
+        merged[1] = merged[0] + merged[1]
+        merged.pop(0)
+    return merged
+
+
+def normalize_prosody_segments(
+    segments,
+    *,
+    default_emotion: str = "neutral",
+    default_speed=None,
+) -> list[dict]:
+    """校验并归一化逐句韵律脚本列表 [{text, emotion, speed, pause_ms}]。"""
+    if not isinstance(segments, (list, tuple)) or not segments:
+        return []
+    base_emo = _map_gpt_emotion(default_emotion, "neutral")
+    out: list[dict] = []
+    for item in segments:
+        if not isinstance(item, dict):
+            continue
+        txt = str(item.get("text") or "").strip()
+        if not txt or not _CONTENT_CHAR_RE.search(txt):
+            continue
+        emo = _map_gpt_emotion(str(item.get("emotion") or ""), base_emo)
+        raw_sp = item.get("speed")
+        sp = None
+        if raw_sp is not None and raw_sp != "":
+            try:
+                v = float(raw_sp)
+                if v > 0:
+                    sp = round(max(0.86, min(1.10, v)), 2)
+            except Exception:
+                sp = None
+        if sp is None:
+            sp = _SEG_EMO_SPEED.get(emo, 0.96)
+            if default_speed is not None:
+                try:
+                    dv = float(default_speed)
+                    if dv > 0:
+                        sp = round(max(0.86, min(1.10, sp * (dv / 0.96))), 2)
+                except Exception:
+                    pass
+        raw_p = item.get("pause_ms")
+        try:
+            pms = int(raw_p) if raw_p is not None else _SEG_EMO_PAUSE_MS.get(emo, 300)
+        except Exception:
+            pms = _SEG_EMO_PAUSE_MS.get(emo, 300)
+        pms = max(0, min(900, pms))
+        out.append({"text": txt, "emotion": emo, "speed": sp, "pause_ms": pms})
+    if out:
+        out[-1]["pause_ms"] = 0
+    return out
+
+
+def _segments_match_verbatim(segments: list[dict], full_text: str) -> bool:
+    """确认 LLM 给出的逐句脚本未擅自删改原文（保留 >=85% 有效字）。"""
+    orig = "".join(_CONTENT_CHAR_RE.findall(full_text or ""))
+    joined = "".join(_CONTENT_CHAR_RE.findall("".join(s.get("text", "") for s in segments)))
+    if not orig:
+        return bool(joined)
+    if orig == joined:
+        return True
+    ratio = min(len(orig), len(joined)) / float(max(len(orig), len(joined)))
+    return ratio >= 0.85 and (orig[:8] in joined or joined[:8] in orig)
+
+
+def plan_prosody_segments(
+    text: str,
+    *,
+    emotion: str = "",
+    instruct: str = "",
+    speed=None,
+    segments=None,
+) -> list[dict]:
+    """为多句文本编排逐句韵律脚本；单短句返回 [] 以走轻量单句通道。"""
+    clean = (text or "").strip()
+    if not clean:
+        return []
+    base_emo = _map_gpt_emotion(emotion, "neutral")
+    if segments:
+        norm = normalize_prosody_segments(
+            segments, default_emotion=base_emo, default_speed=speed,
+        )
+        if len(norm) >= 2 and _segments_match_verbatim(norm, clean):
+            return norm
+
+    parts = _split_sentences_for_prosody(clean)
+    if len(parts) < 2:
+        return []
+
+    raw_scale = 1.0
+    if speed is not None:
+        try:
+            sv = float(speed)
+            if sv > 0:
+                raw_scale = max(0.88, min(1.12, sv / 0.96))
+        except Exception:
+            raw_scale = 1.0
+
+    planned: list[dict] = []
+    last_idx = len(parts) - 1
+    for i, sent in enumerate(parts):
+        emo = _infer_sentence_emotion(sent, default_emo=base_emo, instruct=instruct)
+        sp = _SEG_EMO_SPEED.get(emo, 0.96) * raw_scale
+        # 尾句在抒情/伤感语境下轻微放缓收尾，更接近真人自然落气
+        if i == last_idx and emo in ("sad", "gentle", "calm"):
+            sp -= 0.02
+        sp = round(max(0.86, min(1.10, sp)), 2)
+        if i == last_idx:
+            pms = 0
+        else:
+            pms = _SEG_EMO_PAUSE_MS.get(emo, 300)
+            if "……" in sent or "..." in sent:
+                pms = min(700, pms + 120)
+            elif sent.endswith(("？", "?")):
+                pms = max(pms, 380)
+        planned.append({"text": sent, "emotion": emo, "speed": sp, "pause_ms": pms})
+    return planned
 
 
 def _parse_http_err(resp) -> str:

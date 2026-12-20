@@ -117,3 +117,55 @@ def test_validate_config_preserves_indextts_and_cosyvoice_fields():
     assert v["indextts_api_key"] == "dfy-secret"
     assert v["indextts_emo_alpha"] == 0.9
     assert v["cosy_api_key"] == "sk-cosy"
+
+
+def test_plan_prosody_segments_multi_sentence_and_verbatim_guard():
+    passage = (
+        "是的，亲爱的先生，我知天高任鸟飞，也知话说三遍淡如水。"
+        "从此便是人生南北多歧路，君向潇湘我向秦。"
+        "只是这一生冗长，一想到再难与你相逢，难免哽咽。"
+        "好吧，我祝你平安，也祝你幸福。"
+    )
+    segs = expressive.plan_prosody_segments(passage, emotion="gentle")
+    assert len(segs) == 4
+    assert segs[0]["emotion"] == "gentle"
+    assert segs[1]["emotion"] == "sad"
+    assert segs[2]["emotion"] == "sad"
+    assert segs[3]["emotion"] == "gentle"
+    assert all(0.86 <= s["speed"] <= 1.10 for s in segs)
+    assert all(s["pause_ms"] >= 200 for s in segs[:-1])
+    assert segs[-1]["pause_ms"] == 0
+
+    # LLM 若擅自删改原文，必须自动回退为保真自动切句
+    bad_llm_segs = [{"text": "哈哈别难过啦", "emotion": "happy"}, {"text": "晚安", "emotion": "gentle"}]
+    safe = expressive.plan_prosody_segments(passage, emotion="gentle", segments=bad_llm_segs)
+    assert len(safe) == 4
+    assert "亲爱的先生" in safe[0]["text"]
+
+    # 单短句返回空列表，走轻量单句通道
+    assert expressive.plan_prosody_segments("今天天气真好。") == []
+
+
+def test_gptsovits_tts_forwards_segments_payload(monkeypatch):
+    import requests
+    captured = {}
+
+    class FakeSession:
+        trust_env = True
+
+        def post(self, url, json=None, timeout=None):
+            captured["url"] = url
+            captured["json"] = json
+            return SimpleNamespace(status_code=200, content=b"RIFF" + b"\x00" * 120)
+
+    monkeypatch.setattr(requests, "Session", FakeSession)
+    segs = [
+        {"text": "从此山高路远。", "emotion": "sad", "speed": 0.91, "pause_ms": 480},
+        {"text": "我祝你平安。", "emotion": "gentle", "speed": 0.92, "pause_ms": 0},
+    ]
+    cfg = pet_voice.normalize_voice_cfg({"engine": "yin1", "gpt_url": "http://127.0.0.1:9882"})
+    wav, err = pet_voice.synthesize(cfg, "从此山高路远。我祝你平安。", emotion="sad", segments=segs)
+    assert err == ""
+    assert wav and wav.startswith(b"RIFF")
+    assert captured["url"] == "http://127.0.0.1:9882/tts"
+    assert captured["json"]["segments"] == segs
