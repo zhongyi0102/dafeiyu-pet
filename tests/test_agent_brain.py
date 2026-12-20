@@ -187,3 +187,102 @@ def test_stream_handler_on_agent_action_read_aloud_triggers_tts():
     assert c._pending_voice_is_sing is False
     assert c._turn_voice_mode is True
     assert c.busy is False
+
+
+def test_agent_brain_registers_all_five_tools_and_dispatches():
+    """验证其余 4 个工具（set_reminder/save_memory/sing_song/vision_tool）均可被 Agent 调度并短路返回。"""
+    import json
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+
+    cases = [
+        ("set_reminder", {"reminder_text": "提醒我30分钟后喝水", "reply_prefix": "好哒"}, "set_reminder", "提醒我30分钟后喝水", ""),
+        ("save_memory", {"fact": "用户对芒果过敏", "reply_prefix": "记下啦"}, "save_memory", "用户对芒果过敏", ""),
+        ("sing_song", {"song_name": "《晴天》"}, "sing_song", "晴天", ""),
+        ("vision_tool", {"action": "ground", "target": "提交按钮"}, "vision_tool", "ground", "提交按钮"),
+    ]
+    for tool_name, args, exp_kind, exp_text, exp_target in cases:
+        async def fake_stream(messages, info: AgentInfo, _tn=tool_name, _a=args):
+            yield {0: DeltaToolCall(name=_tn, json_args=json.dumps(_a, ensure_ascii=False), tool_call_id="c1")}
+
+        async def fake_model(messages, info: AgentInfo):
+            return ModelResponse(parts=[TextPart(content="")])
+
+        res = agent_brain.run_agent_turn(
+            [{"role": "user", "content": "测试指令"}],
+            api_key="k", base_url="http://example/v1", model_name="m",
+            model_override=FunctionModel(fake_model, stream_function=fake_stream),
+        )
+        assert res.used_agent is True
+        assert len(res.actions) == 1
+        assert res.actions[0].kind == exp_kind
+        assert res.actions[0].text == exp_text
+        assert res.actions[0].target == exp_target
+
+
+def test_stream_handler_dispatches_reminder_memory_sing_vision():
+    reminded, memorized, noticed, bubbles, covers, visions = [], [], [], [], [], []
+
+    class DummyChat:
+        def __init__(self):
+            self.busy = True
+            self._pace_open = False
+            self._pace_deferred = None
+            self._turn_user_text = ""
+            self.current_bubble = None
+            self.current_text = ""
+            self.messages = []
+            self.pet = SimpleNamespace(
+                cfg={},
+                set_work_state=lambda s: None,
+                handle_remind_chat=lambda expr: (reminded.append(expr) or True),
+                memory=SimpleNamespace(add=lambda fact, cfg=None: memorized.append(fact)),
+            )
+            self._chat_runtime = {
+                "log": lambda *a, **k: None,
+                "logging": SimpleNamespace(WARNING=30),
+                "time": SimpleNamespace(time=lambda: 123.0),
+            }
+
+        def _hide_typing(self):
+            pass
+
+        def _add_notice(self, text):
+            noticed.append(text)
+
+        def _add_bubble(self, role, text):
+            bubbles.append((role, text))
+
+        def save_history(self):
+            pass
+
+        def _finish_busy(self):
+            self.busy = False
+
+        def _try_match_cached_cover(self, u, q):
+            return None
+
+        def _gen_voice_bubble(self, text, sing_query="", emotion=""):
+            covers.append((text, sing_query))
+
+        def _run_vision_tool_async(self, act, target=""):
+            visions.append((act, target))
+
+    c = DummyChat()
+    stream_handler._on_agent_action(c, "", {"kind": "set_reminder", "text": "30分钟后喝水", "reply_prefix": "到点叫你"}, {})
+    assert reminded == ["30分钟后喝水"]
+    assert "⏰ 已设置提醒" in noticed
+
+    c.busy = True
+    stream_handler._on_agent_action(c, "", {"kind": "save_memory", "text": "用户住重庆", "reply_prefix": "记住啦"}, {})
+    assert memorized == ["用户住重庆"]
+    assert "✅ 已记住：用户住重庆" in noticed
+
+    c.busy = True
+    stream_handler._on_agent_action(c, "", {"kind": "sing_song", "text": "晴天"}, {})
+    assert covers == [("晴天", "晴天")]
+
+    c.busy = True
+    stream_handler._on_agent_action(c, "", {"kind": "vision_tool", "text": "ground", "target": "提交按钮"}, {})
+    assert visions == [("ground", "提交按钮")]
+

@@ -131,35 +131,28 @@ def _on_done(self, full, usage):
     self._done_tail(full, usage, _turn_user)
 
 
-def _on_agent_action(self, reply_text, action, usage):
-    """处理 pydantic-ai 意图大脑返回的工具行动（当前：read_aloud 原样朗读）。"""
-    kind = (action or {}).get("kind") or ""
-    if kind != "read_aloud":
-        self._on_done(reply_text or "", usage)
+def _emit_agent_prefix(self, prefix: str):
+    if not prefix:
         return
-    self.pet.set_work_state("success")
-    if not self.busy:
-        return
-    self._pace_open = True
-    self._pace_deferred = None
-    self._hide_typing()
-    read_text = ((action or {}).get("text") or "").strip()
-    emotion = ((action or {}).get("emotion") or "").strip()
-    prefix = ((action or {}).get("reply_prefix") or "").strip()
+    self._add_bubble("assistant", prefix)
+    self.messages.append({
+        "role": "assistant", "content": prefix,
+        "ts": self._chat_runtime['time'].time(),
+    })
+    self.save_history()
+
+
+def _agent_handle_read_aloud(self, action: dict, usage: dict):
+    read_text = (action.get("text") or "").strip()
+    emotion = (action.get("emotion") or "").strip()
+    prefix = (action.get("reply_prefix") or "").strip()
     if not read_text:
-        self._on_done(reply_text or "", usage)
+        self._finish_busy()
         return
     self._chat_runtime['log'](
         "[Agent] 命中原样朗读 read_aloud: len=%d emotion=%r prefix=%d字"
         % (len(read_text), emotion, len(prefix)))
-    if prefix:
-        self._add_bubble("assistant", prefix)
-        self.messages.append({
-            "role": "assistant", "content": prefix,
-            "ts": self._chat_runtime['time'].time(),
-        })
-        self.save_history()
-    # 纯原样朗读：只出语音条（点击 Aa 可看原文），不重复刷一段相同纯文字气泡
+    _emit_agent_prefix(self, prefix)
     self._pending_voice_text = read_text
     self._pending_voice_user = self._turn_user_text or ""
     self._pending_voice_usage = usage
@@ -178,6 +171,102 @@ def _on_agent_action(self, reply_text, action, usage):
         self._voice_round_mark = 0
     self._finish_busy()
     self._gen_voice_bubble(read_text, emotion=emotion)
+
+
+def _agent_handle_reminder(self, action: dict, reply_text: str):
+    expr = (action.get("text") or "").strip()
+    prefix = (action.get("reply_prefix") or "").strip()
+    ok = False
+    try:
+        ok = bool(self.pet.handle_remind_chat(expr))
+        if not ok and expr and not expr.startswith("提醒我"):
+            ok = bool(self.pet.handle_remind_chat("提醒我" + expr))
+    except Exception as ex:
+        self._chat_runtime['log']("[Agent] set_reminder 失败: %s" % ex,
+                                  self._chat_runtime['logging'].WARNING)
+    if ok:
+        self._add_notice("⏰ 已设置提醒")
+        _emit_agent_prefix(self, prefix or "好哒，记下啦，到点提醒你～")
+    else:
+        _emit_agent_prefix(self, prefix or reply_text or "没听清具体时间呢，可以说比如「30分钟后提醒我喝水」～")
+    self._finish_busy()
+
+
+def _agent_handle_memory(self, action: dict):
+    fact = (action.get("text") or "").strip()
+    prefix = (action.get("reply_prefix") or "").strip()
+    if fact:
+        try:
+            self.pet.memory.add(fact, cfg=self.pet.cfg)
+            self._add_notice("✅ 已记住：" + fact)
+        except Exception as ex:
+            self._chat_runtime['log']("[Agent] save_memory 失败: %s" % ex,
+                                      self._chat_runtime['logging'].WARNING)
+    _emit_agent_prefix(self, prefix or "记住啦～")
+    self._finish_busy()
+
+
+def _agent_handle_sing(self, action: dict, usage: dict):
+    song = (action.get("text") or "").strip()
+    prefix = (action.get("reply_prefix") or "").strip()
+    if not song:
+        self._finish_busy()
+        return
+    _emit_agent_prefix(self, prefix)
+    track = None
+    try:
+        track = self._try_match_cached_cover(song, song)
+    except Exception:
+        track = None
+    if track:
+        self._deliver_cached_cover(track)
+        return
+    self._pending_voice_text = song
+    self._pending_voice_user = self._turn_user_text or ""
+    self._pending_voice_usage = usage
+    self._pending_voice_is_sing = True
+    self._turn_is_sing = True
+    self._turn_voice_mode = False
+    self._turn_user_bubble = None
+    self._turn_user_text = ""
+    self._stream_bubble_for_sing = self.current_bubble
+    self.current_bubble = None
+    self.current_text = ""
+    self._n_chunk = 0
+    self._finish_busy()
+    self._gen_voice_bubble(song, sing_query=song)
+
+
+def _agent_handle_vision(self, action: dict):
+    v_act = (action.get("text") or "").strip()
+    target = (action.get("target") or "").strip()
+    self._finish_busy()
+    if v_act and hasattr(self, "_run_vision_tool_async"):
+        self._run_vision_tool_async(v_act, target)
+
+
+def _on_agent_action(self, reply_text, action, usage):
+    """统一分发 pydantic-ai 意图大脑返回的工具行动。"""
+    kind = (action or {}).get("kind") or ""
+    if kind not in ("read_aloud", "set_reminder", "save_memory", "sing_song", "vision_tool"):
+        self._on_done(reply_text or "", usage)
+        return
+    self.pet.set_work_state("success")
+    if not self.busy:
+        return
+    self._pace_open = True
+    self._pace_deferred = None
+    self._hide_typing()
+    if kind == "read_aloud":
+        _agent_handle_read_aloud(self, action, usage)
+    elif kind == "set_reminder":
+        _agent_handle_reminder(self, action, reply_text or "")
+    elif kind == "save_memory":
+        _agent_handle_memory(self, action)
+    elif kind == "sing_song":
+        _agent_handle_sing(self, action, usage)
+    elif kind == "vision_tool":
+        _agent_handle_vision(self, action)
 
 def _done_prepare_text(self, full, turn_user):
     """剥情绪标签、兜底空文本、判是否唱歌、读回复形式开关。"""

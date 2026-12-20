@@ -20,6 +20,9 @@ from petcore.consts import log
 _VALID_EMOTIONS = frozenset({
     "", "happy", "sad", "angry", "gentle", "shy", "sleepy", "excited", "neutral",
 })
+_VALID_VISION_ACTIONS = frozenset({
+    "ground", "detect", "colors", "diff", "long_ocr", "foreground",
+})
 
 # 用于从「<正文>。读这段话」或「帮我念一下：<正文>」中剥离首尾指令词，保留 100% 原文
 _SUFFIX_CMD_RE = re.compile(
@@ -46,6 +49,7 @@ class AgentAction:
     text: str = ""
     emotion: str = ""
     reply_prefix: str = ""
+    target: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -53,6 +57,7 @@ class AgentAction:
             "text": self.text,
             "emotion": self.emotion,
             "reply_prefix": self.reply_prefix,
+            "target": self.target,
         }
 
 
@@ -170,15 +175,9 @@ def _usage_to_dict(run_usage) -> dict:
     return {"prompt_tokens": int(inp), "completion_tokens": int(out), "total_tokens": int(tot)}
 
 
-def build_chat_agent(model, system_prompt: str):
-    """构建挂载桌宠工具的 pydantic-ai Agent（保持原有 system prompt 前缀稳定）。"""
-    from pydantic_ai import Agent, RunContext
-
-    agent = Agent(
-        model,
-        deps_type=_TurnDeps,
-        instructions=system_prompt or None,
-    )
+def _register_media_tools(agent):
+    """注册语音朗读与点歌翻唱工具。"""
+    from pydantic_ai import RunContext
 
     @agent.tool
     def read_aloud(
@@ -188,14 +187,14 @@ def build_chat_agent(model, system_prompt: str):
         emotion: str = "",
         reply_prefix: str = "",
     ) -> str:
-        """当用户明确要求朗读、念出来、复述或用语音读出某段文字时调用此工具（例如「读这段话」「帮我念一下：xxx」「把刚才那句再读一遍」「用伤感语气读出来」）。
-        如果用户只是闲聊提到“我在读一本书”等，绝不要调用此工具。
+        """当用户明确要求朗读、念出来、复述或用语音读出某段文字时调用（如「读这段话」「帮我念一下：xxx」「把刚才那句再读一遍」）。
+        普通闲聊提到“我在读一本书”绝不要调用。
 
         Args:
-            source: 原文来源："current_user_message"（朗读用户当前消息里的正文）、"previous_message"（朗读上一条对话内容）、"custom"（朗读指定文本）。
-            text: 需要朗读的精确文本；当 source="current_user_message" 且朗读整段正文时可留空，程序会自动原样截取以防漏字。
-            emotion: 可选情绪标签，仅限 happy/sad/angry/gentle/shy/sleepy/excited/neutral 或空字符串。
-            reply_prefix: 仅当用户同时要求先给一句简短回应再朗读时填写，否则保持空字符串。
+            source: "current_user_message"（当前消息正文）/"previous_message"（上一条对话）/"custom"。
+            text: 待朗读文本；source="current_user_message" 朗读整段时可留空，程序会自动保真截取。
+            emotion: 可选情绪标签，仅限 happy/sad/angry/gentle/shy/sleepy/excited/neutral 或空。
+            reply_prefix: 仅当用户同时要求先给一句简短回应再朗读时填写，否则留空。
         """
         final_text = resolve_read_aloud_text(
             source, text, ctx.deps.user_text, ctx.deps.history_texts,
@@ -208,11 +207,116 @@ def build_chat_agent(model, system_prompt: str):
             emotion=normalize_emotion(emotion),
             reply_prefix=(reply_prefix or "").strip(),
         ))
-        return (
-            f"已安排原样朗读（共{len(final_text)}字）。"
-            "请直接结束本轮，不要重复朗读正文；除非用户额外要求评论，否则只返回空字符串。"
-        )
+        return "已安排原样朗读。"
 
+    @agent.tool
+    def sing_song(
+        ctx: RunContext[_TurnDeps],
+        song_name: str,
+        reply_prefix: str = "",
+    ) -> str:
+        """当用户明确要求唱某首歌或点歌翻唱时调用（如「唱首晴天」「帮我来一首起风了」）。
+        仅讨论音乐或歌名时不要调用。
+
+        Args:
+            song_name: 歌曲名（可带歌手名，不含“唱一首”等动词）。
+            reply_prefix: 可选简短回应（一般留空）。
+        """
+        song = (song_name or "").strip("《》「」『』\"' ")
+        if not song:
+            return "未提供歌名，请直接回复用户。"
+        ctx.deps.actions.append(AgentAction(
+            kind="sing_song",
+            text=song,
+            reply_prefix=(reply_prefix or "").strip(),
+        ))
+        return "已安排点歌翻唱。"
+
+
+def _register_utility_tools(agent):
+    """注册提醒、长期记忆与屏幕视觉工具。"""
+    from pydantic_ai import RunContext
+
+    @agent.tool
+    def set_reminder(
+        ctx: RunContext[_TurnDeps],
+        reminder_text: str,
+        reply_prefix: str = "",
+    ) -> str:
+        """当用户明确要求设定定时提醒、闹钟或待办事项时调用（如「半小时后叫我喝水」「明天早上8点提醒我开会」）。
+
+        Args:
+            reminder_text: 规范后的中文提醒短句，必须包含时间与事项（如「提醒我30分钟后喝水」「提醒我明天8点开会」）。
+            reply_prefix: 可选一句简短确认（如「好哒，到点叫你～」）。
+        """
+        expr = (reminder_text or "").strip()
+        if not expr:
+            return "缺少提醒内容，请直接回复用户。"
+        ctx.deps.actions.append(AgentAction(
+            kind="set_reminder",
+            text=expr,
+            reply_prefix=(reply_prefix or "").strip(),
+        ))
+        return "已安排创建提醒。"
+
+    @agent.tool
+    def save_memory(
+        ctx: RunContext[_TurnDeps],
+        fact: str,
+        reply_prefix: str = "",
+    ) -> str:
+        """当用户明确要求记住某条个人偏好、习惯、约定或重要信息时调用（如「别忘了我对芒果过敏」「记住我住重庆」）。
+
+        Args:
+            fact: 提炼后的简短事实陈述（不含“记住”等指令词，如「用户对芒果过敏」）。
+            reply_prefix: 可选一句简短确认（如「记住啦，以后不会忘～」）。
+        """
+        clean = (fact or "").strip()
+        if not clean:
+            return "缺少记忆内容，请直接回复用户。"
+        ctx.deps.actions.append(AgentAction(
+            kind="save_memory",
+            text=clean,
+            reply_prefix=(reply_prefix or "").strip(),
+        ))
+        return "已写入长期记忆。"
+
+    @agent.tool
+    def vision_tool(
+        ctx: RunContext[_TurnDeps],
+        action: str,
+        target: str = "",
+    ) -> str:
+        """当用户要求对当前屏幕/截图执行本地视觉工具时调用：
+        - ground: 找某个按钮/图标/元素的位置（target 填元素名）
+        - detect: 列出页面有哪些按钮/控件（target 填控件类型，可空）
+        - colors: 提取画面主色/配色
+        - diff: 对比两张截图哪里不一样
+        - long_ocr: 识别长截图里的文字
+        - foreground: 抠图/去背景提取前景主体
+        """
+        act = (action or "").strip().lower()
+        if act not in _VALID_VISION_ACTIONS:
+            return "未知视觉工具，请直接回复用户。"
+        ctx.deps.actions.append(AgentAction(
+            kind="vision_tool",
+            text=act,
+            target=(target or "").strip(),
+        ))
+        return "已触发视觉工具。"
+
+
+def build_chat_agent(model, system_prompt: str):
+    """构建挂载桌宠全套工具的 pydantic-ai Agent（保持原有 system prompt 前缀稳定）。"""
+    from pydantic_ai import Agent
+
+    agent = Agent(
+        model,
+        deps_type=_TurnDeps,
+        instructions=system_prompt or None,
+    )
+    _register_media_tools(agent)
+    _register_utility_tools(agent)
     return agent
 
 
