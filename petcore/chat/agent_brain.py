@@ -440,16 +440,16 @@ def run_agent_turn(
         if model_override is not None:
             model = model_override
         else:
-            import httpx
             from pydantic_ai.models.openai import OpenAIChatModel
             from pydantic_ai.providers.openai import OpenAIProvider
 
-            http_cli = httpx.AsyncClient(timeout=timeout)
-            provider = OpenAIProvider(
-                base_url=base_url,
-                api_key=api_key,
-                http_client=http_cli,
-            )
+            prov_kw = {"base_url": base_url, "api_key": api_key}
+            try:
+                import httpx
+                prov_kw["http_client"] = httpx.AsyncClient(timeout=timeout)
+            except ImportError:
+                pass
+            provider = OpenAIProvider(**prov_kw)
             model = OpenAIChatModel(model_name, provider=provider)
 
         agent = build_chat_agent(model, system_prompt)
