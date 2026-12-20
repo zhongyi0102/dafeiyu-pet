@@ -7,7 +7,7 @@
 import importlib
 
 _SUBMODULES = frozenset({
-    "attach", "attachments", "audio", "dialogs", "format", "history",
+    "agent_brain", "attach", "attachments", "audio", "dialogs", "format", "history",
     "layout_ui", "memory", "message_view", "model_picker", "prompt_builder",
     "qss", "requests", "scroll_theme", "search_export", "sessions",
     "stream_handler", "topbar", "voice_card", "widgets", "window", "workers",

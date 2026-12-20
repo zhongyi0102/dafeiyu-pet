@@ -19,11 +19,12 @@ class ChatWorker(QThread):
     """流式请求 /chat/completions，边生成边把增量发回界面线程"""
     chunk = Signal(str)
     done = Signal(str, dict)
+    action_ready = Signal(str, dict, dict)
     failed = Signal(str)
 
     def __init__(self, messages, api_key, max_tokens=None, base_url=None,
                  model=None, temperature=None, top_p=None, stream=True,
-                 reasoning_effort=None, cfg=None):
+                 reasoning_effort=None, cfg=None, enable_agent=True):
         self.base_url = (base_url or DS_BASE_URL).rstrip("/")
         self.model = model or DS_MODEL
         super().__init__()
@@ -36,6 +37,7 @@ class ChatWorker(QThread):
         self.reasoning_effort = (reasoning_effort or "").strip()
         # 采样去退化读这个配置（None = 只看环境变量）
         self.cfg = cfg if isinstance(cfg, dict) else None
+        self.enable_agent = bool(enable_agent)
         self._stop = False
 
     def request_stop(self):
@@ -94,10 +96,39 @@ class ChatWorker(QThread):
             raise last_ex
         return None
 
+    def _try_agent_turn(self) -> bool:
+        """优先走 pydantic-ai 意图大脑（支持 read_aloud 等工具）；不可用时返回 False 无缝回退。"""
+        if not self.enable_agent or self._stop:
+            return False
+        from petcore.chat import agent_brain
+        res = agent_brain.run_agent_turn(
+            self.messages,
+            api_key=self.api_key,
+            base_url=self.base_url,
+            model_name=self.model,
+            max_tokens=self.max_tokens,
+            temperature=self.temperature,
+            top_p=self.top_p,
+            timeout=CHAT_STREAM,
+            on_chunk=lambda d: self.chunk.emit(d) if not self._stop else None,
+            should_stop=lambda: self._stop,
+        )
+        if self._stop:
+            return True
+        if not res.used_agent:
+            return False
+        if res.actions:
+            self.action_ready.emit(res.reply_text or "", res.actions[0].to_dict(), res.usage or {})
+        else:
+            self.done.emit(res.reply_text or "", res.usage or {})
+        return True
+
     def run(self):
         full = ""
         usage = {}
         try:
+            if self._try_agent_turn():
+                return
             url = self.base_url + "/chat/completions"
             payload = {
                 "model": self.model,

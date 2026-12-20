@@ -99,6 +99,7 @@ FILE_EXEMPT = {
 PURE_LOGIC = [
     "petcore/pet/physics.py", "petcore/island/lyrics.py",
     "weather_cn.py", "petcore/data_loader.py", "petcore/settings/schema.py",
+    "petcore/chat/agent_brain.py",
     "petcore/chat/prompt_builder.py", "petcore/todo/form_rules.py",
     "petcore/todo/reminder_policy.py",
 ]

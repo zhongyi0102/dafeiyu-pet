@@ -451,15 +451,22 @@ class ChatRequestDomain:
             temperature=self.pet.cfg.get("temperature"),
             top_p=self.pet.cfg.get("top_p"),
             stream=bool(self.pet.cfg.get("stream_output", True)),
-            reasoning_effort=self.pet.cfg.get("reasoning_effort") or None)
+            reasoning_effort=self.pet.cfg.get("reasoning_effort") or None,
+            cfg=self.pet.cfg,
+            enable_agent=bool(self.pet.cfg.get("agent_brain_enabled", True)))
         self.pet.set_work_state("thinking")
         self.worker.chunk.connect(self._on_chunk)
         self.worker.done.connect(self._on_done)
+        if hasattr(self.worker, "action_ready"):
+            self.worker.action_ready.connect(self._on_agent_action)
         self.worker.failed.connect(self._on_failed)
         self.worker.start()
 
     def _on_chunk(self, text):
         return stream_handler._on_chunk(self, text)
+
+    def _on_agent_action(self, reply_text, action, usage):
+        return stream_handler._on_agent_action(self, reply_text, action, usage)
 
     def _is_voice_reply_mode(self):
         return stream_handler._is_voice_reply_mode(self)

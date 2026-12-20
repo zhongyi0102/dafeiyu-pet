@@ -130,6 +130,55 @@ def _on_done(self, full, usage):
     self._done_text_branch(full, usage, _turn_user, parts)
     self._done_tail(full, usage, _turn_user)
 
+
+def _on_agent_action(self, reply_text, action, usage):
+    """处理 pydantic-ai 意图大脑返回的工具行动（当前：read_aloud 原样朗读）。"""
+    kind = (action or {}).get("kind") or ""
+    if kind != "read_aloud":
+        self._on_done(reply_text or "", usage)
+        return
+    self.pet.set_work_state("success")
+    if not self.busy:
+        return
+    self._pace_open = True
+    self._pace_deferred = None
+    self._hide_typing()
+    read_text = ((action or {}).get("text") or "").strip()
+    emotion = ((action or {}).get("emotion") or "").strip()
+    prefix = ((action or {}).get("reply_prefix") or "").strip()
+    if not read_text:
+        self._on_done(reply_text or "", usage)
+        return
+    self._chat_runtime['log'](
+        "[Agent] 命中原样朗读 read_aloud: len=%d emotion=%r prefix=%d字"
+        % (len(read_text), emotion, len(prefix)))
+    if prefix:
+        self._add_bubble("assistant", prefix)
+        self.messages.append({
+            "role": "assistant", "content": prefix,
+            "ts": self._chat_runtime['time'].time(),
+        })
+        self.save_history()
+    # 纯原样朗读：只出语音条（点击 Aa 可看原文），不重复刷一段相同纯文字气泡
+    self._pending_voice_text = read_text
+    self._pending_voice_user = self._turn_user_text or ""
+    self._pending_voice_usage = usage
+    self._pending_voice_is_sing = False
+    self._turn_is_sing = False
+    self._turn_voice_mode = True
+    self._turn_user_bubble = None
+    self._turn_user_text = ""
+    self._stream_bubble_for_sing = self.current_bubble
+    self.current_bubble = None
+    self.current_text = ""
+    self._n_chunk = 0
+    try:
+        self._voice_round_mark = self.msg_layout.count()
+    except Exception:
+        self._voice_round_mark = 0
+    self._finish_busy()
+    self._gen_voice_bubble(read_text, emotion=emotion)
+
 def _done_prepare_text(self, full, turn_user):
     """剥情绪标签、兜底空文本、判是否唱歌、读回复形式开关。"""
     full = (full or "").strip()

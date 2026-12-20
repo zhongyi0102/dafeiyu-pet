@@ -25,6 +25,7 @@ dependencies = [
     "requests>=2.31",
     "psutil>=5.9",
     "Pillow>=10.0",
+    "pydantic-ai-slim[openai]>=1.0",
     "pywin32>=306; sys_platform == 'win32'",
 ]
 
