@@ -42,7 +42,12 @@ def create_app(model_dir: str, default_ref: str, api_key: str = "", use_bf16: bo
             cfg_path = os.path.join(model_dir, "config.yaml")
             try:
                 from indextts.infer_v2_5 import IndexTTS2
-                state["tts"] = IndexTTS2(cfg_path=cfg_path, model_dir=model_dir, use_bf16=use_bf16)
+                import torch as _t
+                bf16_ok = bool(use_bf16 and _t.cuda.is_available() and _t.cuda.is_bf16_supported())
+                state["tts"] = IndexTTS2(
+                    cfg_path=cfg_path, model_dir=model_dir,
+                    use_bf16=bf16_ok, use_qwen_emo=True,
+                )
                 state["ver"] = "2.5"
             except ImportError:
                 from indextts.infer_v2 import IndexTTS2
