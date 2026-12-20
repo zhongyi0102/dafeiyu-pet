@@ -101,7 +101,7 @@ PURE_LOGIC = [
     "weather_cn.py", "petcore/data_loader.py", "petcore/settings/schema.py",
     "petcore/chat/agent_brain.py",
     "petcore/chat/prompt_builder.py", "petcore/todo/form_rules.py",
-    "petcore/todo/reminder_policy.py",
+    "petcore/todo/reminder_policy.py", "petcore/voice/expressive.py",
 ]
 
 # Qt 相关的 import 特征（用于红线 1）

@@ -145,13 +145,16 @@ def _emit_agent_prefix(self, prefix: str):
 def _agent_handle_read_aloud(self, action: dict, usage: dict):
     read_text = (action.get("text") or "").strip()
     emotion = (action.get("emotion") or "").strip()
+    instruct = (action.get("instruct") or "").strip()
+    raw_sp = action.get("speed")
+    speed = float(raw_sp) if (raw_sp is not None and float(raw_sp or 0) > 0) else None
     prefix = (action.get("reply_prefix") or "").strip()
     if not read_text:
         self._finish_busy()
         return
     self._chat_runtime['log'](
-        "[Agent] 命中原样朗读 read_aloud: len=%d emotion=%r prefix=%d字"
-        % (len(read_text), emotion, len(prefix)))
+        "[Agent] 命中原样朗读 read_aloud: len=%d emotion=%r speed=%s instruct=%r prefix=%d字"
+        % (len(read_text), emotion, speed, instruct[:24], len(prefix)))
     _emit_agent_prefix(self, prefix)
     self._pending_voice_text = read_text
     self._pending_voice_user = self._turn_user_text or ""
@@ -170,7 +173,10 @@ def _agent_handle_read_aloud(self, action: dict, usage: dict):
     except Exception:
         self._voice_round_mark = 0
     self._finish_busy()
-    self._gen_voice_bubble(read_text, emotion=emotion)
+    try:
+        self._gen_voice_bubble(read_text, emotion=emotion, instruct=instruct, speed=speed)
+    except TypeError:
+        self._gen_voice_bubble(read_text, emotion=emotion)
 
 
 def _agent_handle_reminder(self, action: dict, reply_text: str):

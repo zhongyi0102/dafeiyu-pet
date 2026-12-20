@@ -93,7 +93,7 @@ def normalize_voice_cfg(raw):
     if isinstance(raw.get("gpt_url"), str) and raw["gpt_url"].strip():
         d["gpt_url"] = raw["gpt_url"].strip().rstrip("/")
     eng = raw.get("engine")
-    if eng in ("edge", "voxcpm", "yin1"):
+    if eng in ("edge", "voxcpm", "yin1", "cosyvoice", "indextts"):
         d["engine"] = eng
     if isinstance(raw.get("vox_control"), str):
         d["vox_control"] = raw["vox_control"]
@@ -126,7 +126,8 @@ def normalize_voice_cfg(raw):
     d["timeout"] = max(5, min(120, d["timeout"]))
     d["volume"] = max(0, min(100, d["volume"]))
     d["vox_steps"] = max(4, min(60, d["vox_steps"]))
-    return d
+    from petcore.voice.expressive import normalize_expressive_cfg
+    return normalize_expressive_cfg(raw, d)
 
 
 # 唱歌/发声意图的关键词（只有命中这些才用语音，日常一律文字）
@@ -864,31 +865,42 @@ def pcm_to_wav(pcm_bytes, sample_rate=32000):
     return buf.getvalue()
 
 
-def synthesize(cfg, text, emotion=""):
+def synthesize(cfg, text, emotion="", instruct="", speed=None):
     """按配置的引擎合成语音。返回 (wav_bytes, err)。
 
-    emotion：情绪名（happy/sad/...）；空则由服务端按文本自动猜。
-    仅 yin1（GPT-SoVITS）引擎支持情绪切换。
+    emotion：情绪名（happy/sad/...）；instruct：中文语气/节奏指令；speed：单轮覆盖语速。
     """
     eng = (cfg or {}).get("engine") or "edge"
+    if eng == "cosyvoice":
+        from petcore.voice.expressive import cosyvoice_tts
+        return cosyvoice_tts(
+            cfg, text, emotion=emotion, instruct=instruct, speed=speed,
+            timeout=max(45, int(cfg.get("timeout", 60) or 60)))
+    if eng == "indextts":
+        from petcore.voice.expressive import indextts_tts
+        return indextts_tts(
+            cfg, text, emotion=emotion, instruct=instruct, speed=speed,
+            timeout=max(60, int(cfg.get("timeout", 90) or 90)))
     if eng == "voxcpm":
         return voxcpm_tts(
             cfg.get("vox_url"), text,
-            control=cfg.get("vox_control") or "",
+            control=instruct or cfg.get("vox_control") or "",
             steps=cfg.get("vox_steps") or 0,
             timeout=max(300, int(cfg.get("timeout", 120) or 120) * 5))
     if eng == "yin1":
         # GPT-SoVITS 直出。CPU 慢，超时按文本长度放宽。
         base = max(180, int(cfg.get("timeout", 120) or 120) * 4)
+        eff_sp = speed if (speed is not None and float(speed or 0) > 0) else cfg.get("speed")
         return gptsovits_tts(
             cfg.get("gpt_url"), text,
             timeout=max(base, 60 + len(text) * 4),
             emotion=emotion,
-            speed=cfg.get("speed"))
+            speed=eff_sp)
     # 默认 edge + rvc
+    eff_sp = speed if (speed is not None and float(speed or 0) > 0) else (cfg.get("speed") or 1.0)
     return tts_rvc(cfg.get("url"), text,
                    timeout=max(120, int(cfg.get("timeout", 120) or 120)),
-                   speed=float(cfg.get("speed") or 1.0))
+                   speed=float(eff_sp))
 
 
 class _PcmStreamFeeder:

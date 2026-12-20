@@ -107,12 +107,12 @@ class VoiceCoordinator:
             return None, err or "空音频"
         return self.voice.pcm_to_wav(pcm, sr), ""
 
-    def make_voice_file(self, text, emotion="", stream_play=False):
+    def make_voice_file(self, text, emotion="", stream_play=False, instruct="", speed=None):
         """生成语音文件供聊天里的语音条播放。返回 (path, 秒数, err)。
 
         stream_play=True 时优先走 /tts_stream 边合成边播，播完落盘保留语音条；
         否则只落盘由用户手动点播。
-        emotion：情绪名（happy/sad/...），空则服务端按文本自动猜。
+        emotion/instruct/speed：情绪、中文语气指令与单轮覆盖语速。
         """
         try:
             cfg = self.app.voice_cfg()
@@ -126,18 +126,23 @@ class VoiceCoordinator:
                 t = t[:2000]
             wav, err = None, ""
             streamed = False
-            if stream_play:
+            if stream_play and not instruct and speed is None:
                 wav, err = self._try_stream_to_wav(cfg, t, emotion=emotion)
                 if wav and not err:
                     streamed = True
             if not wav:
                 # 常规/兜底整句合成
-                wav, err = self.voice.synthesize(cfg, t, emotion=emotion)
+                try:
+                    wav, err = self.voice.synthesize(
+                        cfg, t, emotion=emotion, instruct=instruct, speed=speed)
+                except TypeError:
+                    wav, err = self.voice.synthesize(cfg, t, emotion=emotion)
             if err or not wav:
-                # 服务没启动时自动拉起一次再重试（QQ 式无感体验）
-                if ("refused" in (err or "") or "ConnectionError" in (err or "")
-                        or "Max retries" in (err or "")):
-                    _eng = cfg.get("engine") or "edge"
+                # 本地服务没启动时自动拉起一次再重试（远程/云引擎 cosyvoice/indextts 不拉本地进程）
+                _eng = cfg.get("engine") or "edge"
+                if (_eng in ("edge", "voxcpm", "yin1")
+                        and ("refused" in (err or "") or "ConnectionError" in (err or "")
+                             or "Max retries" in (err or ""))):
                     # 先做一次极短探测：服务已在启动中就别再等一轮。
                     # 原来无条件 wait=60，服务起不来时会把整轮回复卡 60 秒，
                     # 用户看到的是「语音条迟迟不出来」。

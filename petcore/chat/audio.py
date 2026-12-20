@@ -85,7 +85,7 @@ class ChatAudioDomain:
             except Exception:
                 pass
 
-    def _gen_voice_bubble(self, text, sing_query="", emotion=""):
+    def _gen_voice_bubble(self, text, sing_query="", emotion="", instruct="", speed=None):
         """后台生成语音。
 
         sing_query 非空 = 唱歌场景：走完整翻唱流水线
@@ -128,10 +128,15 @@ class ChatAudioDomain:
             except Exception:
                 autoplay = True
             try:
-                path, sec, err = self.pet.make_voice_file(speak_text, emotion=emotion, stream_play=autoplay)
+                path, sec, err = self.pet.make_voice_file(speak_text, emotion=emotion, stream_play=autoplay, instruct=instruct, speed=speed)
             except TypeError:
                 try:
-                    path, sec, err = self.pet.make_voice_file(speak_text, emotion=emotion)
+                    path, sec, err = self.pet.make_voice_file(speak_text, emotion=emotion, stream_play=autoplay)
+                except TypeError:
+                    try:
+                        path, sec, err = self.pet.make_voice_file(speak_text, emotion=emotion)
+                    except Exception as ex:
+                        err = "%s: %s" % (type(ex).__name__, ex)
                 except Exception as ex:
                     err = "%s: %s" % (type(ex).__name__, ex)
             except Exception as ex:
