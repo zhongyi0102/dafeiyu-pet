@@ -107,6 +107,38 @@ def _default_pet(pet_id="main", index=0, name=None):
             "pos_locked": False}
 
 
+def _default_voice_cfg():
+    return {
+        "enabled": False,
+        "engine": "edge",
+        "url": "http://127.0.0.1:9880",
+        "vox_url": "http://127.0.0.1:9881",
+        "gpt_url": "http://127.0.0.1:9882",
+        "vox_steps": 24,
+        "vox_control": "",
+        "sovits_path": "",
+        "gpt_path": "",
+        "emotion_dir": "",
+        "ref_text": "",
+        "stream": True,
+        "chat_voice_reply": False,
+        "chat_voice_autoplay": True,
+        "remind_voice": True,
+        "speed": 0.96,
+        "timeout": 25,
+        "volume": 80,
+        "cosy_url": "https://api.siliconflow.cn/v1/audio/speech",
+        "cosy_api_key": "",
+        "cosy_model": "FunAudioLLM/CosyVoice2-0.5B",
+        "cosy_voice": "",
+        "cosy_instruct": "",
+        "indextts_url": "http://127.0.0.1:9883",
+        "indextts_api_key": "",
+        "indextts_ref_audio": "",
+        "indextts_emo_alpha": 0.85,
+    }
+
+
 def default_config():
     """完整的默认配置（字段与旧版一致，额外加 config_version / pets）"""
     c = _consts()
@@ -155,44 +187,7 @@ def default_config():
             "daily_max": 8,
         },
         # 语音（引擎可选：Edge-TTS+RVC / VoxCPM2 / GPT-SoVITS 直出）
-        "voice": {
-            "enabled": False,        # 默认关，服务没起不请求
-            # engine: "edge"   = Edge-TTS + RVC（快，约 2 秒）
-            #         "voxcpm" = VoxCPM2 直出（慢，48kHz 高音质，能克隆音色）
-            #         "yin1"   = GPT-SoVITS 直出（离线、音色由 sovits_path 决定）
-            "engine": "edge",
-            "url": "http://127.0.0.1:9880",       # RVC 服务
-            "vox_url": "http://127.0.0.1:9881",   # VoxCPM2 服务
-            "gpt_url": "http://127.0.0.1:9882",   # GPT-SoVITS 服务
-            "vox_steps": 24,                      # VoxCPM 推理步数
-            "vox_control": "",                    # 空=用服务端默认音色
-            # SoVITS 音色模型（仅 engine=yin1 生效）。相对路径按项目根解析。
-            # 融合模型：voice-server\refs\voice-models-blend\blend_a50.pth
-            "sovits_path": "",
-            # GPT（s1）语调模型。留空 = 服务端默认。s1/s2 必须成对切换，
-            # 否则语调与音色不匹配。
-            "gpt_path": "",
-            # 情绪参考音频目录。留空 = 服务端默认 emotion-refs。
-            # 目录名含 lisy 时服务端自动用 lisY 的参考文本表。
-            "emotion_dir": "",
-            # 单一音色模式的参考文本（与 sovits_path 配套），留空走服务端默认。
-            "ref_text": "",
-            # 流式播放：边合成边播，首音更快（仅 engine=yin1 生效）
-            "stream": True,
-            # 聊天回复形式（聊天窗口顶栏开关切换）：
-            #   True  = 语音：回复只出语音条，不出文字气泡
-            #   False = 文字：只出文字气泡，不出声
-            # 「唱/念」等明确要求仍走语音，不受此开关限制
-            "chat_voice_reply": False,
-            # 聊天语音条自动播放：开启时用 /tts_stream 边合成边播（播完仍保留语音条可回放）
-            "chat_voice_autoplay": True,
-            # 提醒/待办语音轻播报（免打扰时段自动静音）
-            "remind_voice": True,
-            # 语音语速（0.85~1.10，默认 0.96，实时透传 9882 免重启生效）
-            "speed": 0.96,
-            "timeout": 25,
-            "volume": 80,
-        },
+        "voice": _default_voice_cfg(),
         # 「主动搭话」（模型生成，工作时间段内发呆时触发）
         # 具体默认值由 proactive.default_cfg() 提供，这里只放最小占位
         "proactive_ai": {},

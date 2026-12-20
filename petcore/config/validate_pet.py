@@ -263,41 +263,50 @@ def _migrate_ui_prefs(ctx):
     # voice：语音服务配置（逐字段校验，缺失的用默认值补齐）
     _vc = raw.get("voice")
     if isinstance(_vc, dict):
-        _vd = cfg["voice"]          # default_config 里的完整默认值
-        if isinstance(_vc.get("enabled"), bool):
-            _vd["enabled"] = _vc["enabled"]
-        _eng = _vc.get("engine")
-        if _eng in ("edge", "voxcpm", "yin1"):
-            _vd["engine"] = _eng
-        for _k in ("url", "vox_url", "gpt_url"):
-            _v = _vc.get(_k)
-            if isinstance(_v, str) and _v.strip():
-                _vd[_k] = _v.strip().rstrip("/")
-        if isinstance(_vc.get("vox_control"), str):
-            _vd["vox_control"] = _vc["vox_control"]
-        # SoVITS 音色模型路径（决定音色，仅 engine=yin1 生效）
-        if isinstance(_vc.get("sovits_path"), str):
-            _vd["sovits_path"] = _vc["sovits_path"].strip()
-        # 音色配套三件：s1 语调模型 / 情绪参考目录 / 参考文本。
-        # 不同步的话换音色后服务端仍读旧路径的参考音频，直接 500。
-        for _k in ("gpt_path", "emotion_dir", "ref_text"):
-            if isinstance(_vc.get(_k), str):
-                _vd[_k] = _vc[_k].strip()
-        # 流式播放开关
-        if isinstance(_vc.get("stream"), bool):
-            _vd["stream"] = _vc["stream"]
-        # 聊天回复形式：语音（只语音条）或文字（只文字气泡）
-        if isinstance(_vc.get("chat_voice_reply"), bool):
-            _vd["chat_voice_reply"] = _vc["chat_voice_reply"]
-        for _k, _lo, _hi in (("timeout", 5, 120), ("volume", 0, 100),
-                             ("vox_steps", 4, 60)):
-            try:
-                _vd[_k] = max(_lo, min(_hi, int(_vc.get(_k, _vd[_k]))))
-            except Exception:
-                pass
-        cfg["voice"] = _vd
+        cfg["voice"] = _migrate_voice_cfg(_vc, cfg["voice"])
     elif _vc is not None:
         issues.append("voice")
+
+
+def _migrate_voice_cfg(_vc, _vd):
+    if isinstance(_vc.get("enabled"), bool):
+        _vd["enabled"] = _vc["enabled"]
+    _eng = _vc.get("engine")
+    if _eng in ("edge", "voxcpm", "yin1", "cosyvoice", "indextts"):
+        _vd["engine"] = _eng
+    for _k in ("url", "vox_url", "gpt_url", "cosy_url", "indextts_url"):
+        _v = _vc.get(_k)
+        if isinstance(_v, str) and _v.strip():
+            _vd[_k] = _v.strip().rstrip("/")
+    if isinstance(_vc.get("vox_control"), str):
+        _vd["vox_control"] = _vc["vox_control"]
+    if isinstance(_vc.get("sovits_path"), str):
+        _vd["sovits_path"] = _vc["sovits_path"].strip()
+    for _k in ("gpt_path", "emotion_dir", "ref_text",
+               "cosy_api_key", "cosy_model", "cosy_voice", "cosy_instruct",
+               "indextts_api_key", "indextts_ref_audio"):
+        if isinstance(_vc.get(_k), str):
+            _vd[_k] = _vc[_k].strip()
+    try:
+        if _vc.get("indextts_emo_alpha") is not None:
+            _vd["indextts_emo_alpha"] = round(
+                max(0.0, min(1.2, float(_vc["indextts_emo_alpha"]))), 2)
+    except Exception:
+        pass
+    for _bk in ("stream", "chat_voice_reply", "chat_voice_autoplay", "remind_voice"):
+        if isinstance(_vc.get(_bk), bool):
+            _vd[_bk] = _vc[_bk]
+    try:
+        if _vc.get("speed") is not None:
+            _vd["speed"] = round(max(0.85, min(1.10, float(_vc["speed"]))), 2)
+    except Exception:
+        pass
+    for _k, _lo, _hi in (("timeout", 5, 120), ("volume", 0, 100), ("vox_steps", 4, 60)):
+        try:
+            _vd[_k] = max(_lo, min(_hi, int(_vc.get(_k, _vd[_k]))))
+        except Exception:
+            pass
+    return _vd
 
 
 def _migrate_proactive(ctx):

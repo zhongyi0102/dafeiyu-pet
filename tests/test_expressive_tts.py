@@ -95,3 +95,25 @@ def test_indextts_tts_sends_emo_text_and_duration_factor(monkeypatch):
     assert captured["json"]["duration_factor"] == round(1.0 / 0.86, 2)
     assert captured["json"]["emo_alpha"] == 0.9
     assert captured["json"]["spk_audio_path"] == "lisy.wav"
+
+
+def test_validate_config_preserves_indextts_and_cosyvoice_fields():
+    """回归：启动时 migrate_and_validate 不得把 engine=indextts/cosyvoice 及其 URL/Key 抹回 edge。"""
+    from petcore.config.validate import migrate_and_validate
+
+    cfg, *_ = migrate_and_validate({
+        "voice": {
+            "enabled": True,
+            "engine": "indextts",
+            "indextts_url": "https://demo.trycloudflare.com/",
+            "indextts_api_key": "dfy-secret",
+            "indextts_emo_alpha": 0.9,
+            "cosy_api_key": "sk-cosy",
+        },
+    })
+    v = cfg["voice"]
+    assert v["engine"] == "indextts"
+    assert v["indextts_url"] == "https://demo.trycloudflare.com"
+    assert v["indextts_api_key"] == "dfy-secret"
+    assert v["indextts_emo_alpha"] == 0.9
+    assert v["cosy_api_key"] == "sk-cosy"
