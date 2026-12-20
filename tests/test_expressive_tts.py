@@ -91,6 +91,7 @@ def test_indextts_tts_sends_emo_text_and_duration_factor(monkeypatch):
     assert captured["url"] == "http://127.0.0.1:9883/tts"
     assert captured["json"]["emo_text"] == "低沉缓慢带不舍"
     assert captured["json"]["use_emo_text"] is True
-    assert captured["json"]["duration_factor"] == 0.86
+    assert captured["json"]["speed"] == 0.86
+    assert captured["json"]["duration_factor"] == round(1.0 / 0.86, 2)
     assert captured["json"]["emo_alpha"] == 0.9
     assert captured["json"]["spk_audio_path"] == "lisy.wav"

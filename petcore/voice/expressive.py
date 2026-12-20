@@ -211,6 +211,7 @@ def indextts_tts(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
+    dur_factor = round(max(0.5, min(2.0, 1.0 / max(0.5, eff_speed))), 2)
     payload = {
         "text": text,
         "spk_audio_path": ref_audio,
@@ -219,7 +220,7 @@ def indextts_tts(
         "use_emo_text": bool(eff_inst),
         "emo_alpha": round(max(0.0, min(1.2, emo_alpha)), 2),
         "speed": eff_speed,
-        "duration_factor": eff_speed,
+        "duration_factor": dur_factor,
     }
     try:
         r = requests.post(url, headers=headers, json=payload, timeout=max(20, int(timeout or 90)))
