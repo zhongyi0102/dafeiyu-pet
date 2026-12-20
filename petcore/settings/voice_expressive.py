@@ -99,7 +99,9 @@ def build_expressive_voice_boxes(owner, lay, cfg):
 
 
 def sync_expressive_voice_boxes(owner, eng: str):
-    """按当前引擎精确控制 4 个引擎配置盒的显隐。"""
+    """按当前引擎精确控制各引擎配置盒的显隐。"""
+    if getattr(owner, "_voice_gpt_model_box", None) is not None:
+        owner._voice_gpt_model_box.setVisible(eng == "yin1")
     if getattr(owner, "_voice_rvc_url_box", None) is not None:
         owner._voice_rvc_url_box.setVisible(eng == "edge")
     if getattr(owner, "_voice_gpt_url_box", None) is not None:

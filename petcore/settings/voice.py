@@ -83,6 +83,13 @@ class VoiceSettingsPage:
         from petcore import voice_models as VM
         self._vm = VM
 
+        QWidget = self._settings_runtime['QWidget']
+        QVBoxLayout = self._settings_runtime['QVBoxLayout']
+        self._voice_gpt_model_box = QWidget()
+        mlay = QVBoxLayout(self._voice_gpt_model_box)
+        mlay.setContentsMargins(0, 0, 0, 0)
+        mlay.setSpacing(6)
+
         vrow = self._settings_runtime['QHBoxLayout']()
         vrow.setContentsMargins(22, 0, 0, 0)
         vlab = self._settings_runtime['QLabel']("音色")
@@ -108,7 +115,7 @@ class VoiceSettingsPage:
         self._voice_pth_browse_btn.setToolTip("手动指定任意 .pth 文件（含项目外路径）")
         self._voice_pth_browse_btn.clicked.connect(self._voice_browse_pth)
         vrow.addWidget(self._voice_pth_browse_btn)
-        lay.addLayout(vrow)
+        mlay.addLayout(vrow)
 
         # s1 语调模型：自动配对，也可手动改
         srow = self._settings_runtime['QHBoxLayout']()
@@ -128,10 +135,11 @@ class VoiceSettingsPage:
         self._voice_ckpt_browse_btn.setToolTip("手动指定 s1（.ckpt）语调模型")
         self._voice_ckpt_browse_btn.clicked.connect(self._voice_browse_ckpt)
         srow.addWidget(self._voice_ckpt_browse_btn)
-        lay.addLayout(srow)
+        mlay.addLayout(srow)
 
         self._voice_pth_hint = self._sub_hint("")
-        lay.addWidget(self._voice_pth_hint)
+        mlay.addWidget(self._voice_pth_hint)
+        lay.addWidget(self._voice_gpt_model_box)
 
         self._voice_pth.currentIndexChanged.connect(self._on_voice_pth_changed)
         self._voice_ckpt.currentIndexChanged.connect(self._on_voice_ckpt_changed)
