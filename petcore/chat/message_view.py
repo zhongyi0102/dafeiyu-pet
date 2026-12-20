@@ -195,7 +195,7 @@ def append_external(self, role, text, notice=None, image_path=None,
     if sess is None:
         return None
     text = (text or "").strip()
-    if not text:
+    if not text and not image_path and not voice_path:
         return None
     if ts is None:
         ts = time.time()

@@ -389,8 +389,9 @@ def test_normal_voice_card_has_no_sing_caption():
         def _voice_show_text_decision(self):
             return (self._is_sing, self._is_sing)
 
-        def append_external(self, role, text, voice_path="", voice_sec=0.0):
-            recorded.append(text)
+        def append_external(self, role, text, voice_path="", voice_sec=0.0, voice_text=""):
+            recorded.append((text, voice_text))
+            return {"role": role, "content": text, "voice": voice_path}
 
         def _voice_append_text(self, *a):
             pass
@@ -400,7 +401,43 @@ def test_normal_voice_card_has_no_sing_caption():
 
     Dummy(False)._on_voice_ready("a.wav", 3.0, "", "晚上好")
     Dummy(True)._on_voice_ready("b.wav", 3.0, "", "歌词")
-    assert recorded == ["", "\U0001F3B5 唱给你听"]
+    assert recorded == [("", "晚上好"), ("\U0001F3B5 唱给你听", "晚上好")]
+
+
+def test_append_external_allows_empty_text_with_voice_path():
+    """回归：普通语音回复标题为空字符串时，append_external 不能把语音条吞掉。"""
+    from petcore.chat import message_view
+
+    bubbles = []
+
+    class FakeChat:
+        def __init__(self):
+            self.messages = []
+            self.saved = False
+
+        def _current_session(self):
+            return {"id": "s1"}
+
+        def _add_bubble(self, role, text, **kw):
+            bubbles.append((role, text, kw))
+
+        def save_history(self):
+            self.saved = True
+
+        def _update_empty_state(self):
+            pass
+
+    fc = FakeChat()
+    msg = message_view.append_external(
+        fc, "assistant", "", voice_path="a.wav", voice_sec=4.2, voice_text="你好呀",
+    )
+    assert msg is not None
+    assert msg["voice"] == "a.wav"
+    assert msg["voice_text"] == "你好呀"
+    assert len(fc.messages) == 1
+    assert len(bubbles) == 1
+    assert bubbles[0][2]["voice_path"] == "a.wav"
+    assert message_view.append_external(fc, "assistant", "   ") is None
 
 
 def test_voice_coordinator_stream_play_and_save(tmp_path):

@@ -474,9 +474,15 @@ class ChatAudioDomain:
             show_text, sing_req = self._voice_show_text_decision()
             # 1) 先插语音条：只有真正点歌/念台词才显示「🎵 唱给你听」，普通语音回复保持干净无多余标题
             card_title = "\U0001F3B5 唱给你听" if sing_req else ""
-            self.append_external("assistant", card_title,
-                                 voice_path=path, voice_sec=sec)
-            self._chat_runtime['log']("[语音] 语音条已插入：%s（%.1f 秒）" % (path, sec))
+            inserted = self.append_external("assistant", card_title,
+                                            voice_path=path, voice_sec=sec,
+                                            voice_text=pending or text or "")
+            if inserted is None:
+                self._chat_runtime['log'](
+                    "[语音] 语音条未写入（append_external 返回 None）：%s" % path,
+                    self._chat_runtime['logging'].WARNING)
+            else:
+                self._chat_runtime['log']("[语音] 语音条已插入：%s（%.1f 秒）" % (path, sec))
             # 2) 文字回复是否补上：
             #    明确要求（唱/念）→ 语音条+文字都要（老行为）
             #    顶栏开关切到语音 → 只出语音条（互斥，文字点语音条上的
