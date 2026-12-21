@@ -28,6 +28,7 @@ DEFAULT_REF = os.environ.get(
     "SEEDVC_REF",
     os.path.join(SEEDVC_MODELS, "lisy_ref_calm.wav"),
 )
+DEFAULT_CFG_RATE = 0.68
 
 
 def log(msg):
@@ -42,13 +43,48 @@ def _has_cuda():
         return False
 
 
+def _wav_duration_sec(path):
+    """读取 WAV 时长（秒），失败返回 0.0。"""
+    import wave
+    try:
+        with wave.open(path, "rb") as w:
+            sr = w.getframerate()
+            return float(w.getnframes()) / float(sr) if sr > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
+def _select_diffusion_steps(dur_sec, use_cuda=False, cli_steps=0, env_steps=None):
+    """按歌长与硬件动态选扩散步数（支持 CLI --steps 与 SEEDVC_STEPS 覆盖）。
+
+    CPU 动态策略：<=240s: 20步 / 240-330s: 17步 / >330s: 15步。
+    """
+    if cli_steps and int(cli_steps) > 0:
+        return int(cli_steps)
+    raw_env = env_steps if env_steps is not None else os.environ.get("SEEDVC_STEPS", "")
+    if str(raw_env).strip():
+        try:
+            v = int(str(raw_env).strip())
+            if v > 0:
+                return v
+        except ValueError:
+            pass
+    if use_cuda:
+        return 40
+    if dur_sec > 330.0:
+        return 15
+    if dur_sec > 240.0:
+        return 17
+    return 20
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input", help="输入干声 wav 路径")
     ap.add_argument("output", help="输出转换后 wav 路径")
     ap.add_argument("--pitch", type=int, default=0, help="半音移调（与伴奏同步移调保持合调）")
-    ap.add_argument("--steps", type=int, default=0, help="扩散步数（0=自动：GPU 40 / CPU 20）")
-    ap.add_argument("--cfg", type=float, default=0.85, help="音色锁定强度 cfg-rate")
+    ap.add_argument("--steps", type=int, default=0, help="扩散步数（0=按歌长自动选步数）")
+    ap.add_argument("--cfg", type=float, default=DEFAULT_CFG_RATE, help="音色锁定强度 cfg-rate")
     ap.add_argument("--ref", default=DEFAULT_REF, help="参考音频路径")
     ap.add_argument("--ckpt", default=DEFAULT_CKPT, help="微调模型权重路径")
     ap.add_argument("--config", default=DEFAULT_CFG, help="模型配置 yml 路径")
@@ -66,11 +102,12 @@ def main():
             return 2
 
     use_cuda = _has_cuda()
-    steps = args.steps if args.steps > 0 else (40 if use_cuda else 15)
+    dur_sec = _wav_duration_sec(args.input)
+    steps = _select_diffusion_steps(dur_sec, use_cuda=use_cuda, cli_steps=args.steps)
     fp16 = "True" if use_cuda else "False"
 
-    log("模型: %s | 参考: %s | pitch=%+d | steps=%d | cfg=%.2f | device=%s" % (
-        os.path.basename(args.ckpt), os.path.basename(args.ref),
+    log("模型: %s | 参考: %s | dur=%.1fs | pitch=%+d | steps=%d | cfg=%.2f | device=%s" % (
+        os.path.basename(args.ckpt), os.path.basename(args.ref), dur_sec,
         args.pitch, steps, args.cfg, "cuda" if use_cuda else "cpu",
     ))
 

@@ -507,3 +507,139 @@ class TestCoverLibrary:
         page.delete_selected()
         assert page.list_w.count() == 1
         page.close()
+
+
+class TestSingingUpgradeSixFixes:
+    """唱歌/翻唱链路 6 项一次性修复的专项回归测试。"""
+
+    def test_三档参考音频与自动选择(self, tmp_path, monkeypatch):
+        import wave
+        import numpy as np
+        from petcore.voice import cover
+
+        monkeypatch.delenv("SEEDVC_REF", raising=False)
+        mdir = os.path.join(BASE, "voice-server", "models", "seedvc")
+        for fname in ("lisy_ref_calm.wav", "lisy_ref_bright.wav", "lisy_ref_energetic.wav"):
+            p = os.path.join(mdir, fname)
+            assert os.path.isfile(p), f"缺少参考音频: {fname}"
+            with wave.open(p, "rb") as w:
+                dur = w.getnframes() / float(w.getframerate())
+                assert 5.5 <= dur <= 8.5, f"{fname} 时长 {dur:.2f}s 超出 5.5-8.5s"
+
+        # 轻柔低能量音频应优先锁定 calm，高能量明亮音频应优先锁定 energetic
+        sr = 16000
+        t = np.arange(sr * 2, dtype=np.float32) / sr
+        quiet = (0.04 * np.sin(2 * np.pi * 220 * t) * 32767).astype(np.int16)
+        loud = (0.28 * np.sin(2 * np.pi * 1800 * t) * 32767).astype(np.int16)
+        p_q, p_l = tmp_path / "q.wav", tmp_path / "l.wav"
+        for p, arr in ((p_q, quiet), (p_l, loud)):
+            with wave.open(str(p), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(sr)
+                w.writeframes(arr.tobytes())
+        assert os.path.basename(cover._select_seedvc_ref(str(p_q), mdir)) == "lisy_ref_calm.wav"
+        assert os.path.basename(cover._select_seedvc_ref(str(p_l), mdir)) == "lisy_ref_energetic.wav"
+
+    def test_分离层切换VocFT与内存护栏(self):
+        src = _src(SEPARATE)
+        assert "UVR-MDX-NET-Voc_FT.onnx" in src
+        assert "DEFAULT_OVERLAP = 0.35" in src
+        assert "enable_cpu_mem_arena" in src
+        assert "sosfiltfilt" in src
+
+    def test_MIDI_P92安全定调防男低音副歌炸高音与rubberband提质(self):
+        from petcore.voice import cover
+
+        # 男低音但副歌飙高音：P10=46, P50=53 (175Hz), P92=64.5 (339Hz)
+        # 若盲目 +12 会冲到 76.5 > 73.0；应选 (12 + s, s) 且 s < 0 保高音不炸且同调
+        vp, ish = cover._choose_midi_pitch_plan(46.0, 53.0, 64.5)
+        assert vp - ish == 12, f"未保持八度同调: ({vp}, {ish})"
+        assert -5 <= ish <= -1, f"应伴奏微降保高音，实得 ({vp}, {ish})"
+        assert 64.5 + vp <= 74.0
+
+        src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
+        assert "transients=crisp:pitchq=quality" in src
+
+    def test_SeedVC参数校准与按歌长动态步数(self, monkeypatch):
+        import importlib.util
+        from petcore.voice import cover
+
+        assert cover.SEEDVC_CFG_RATE == "0.68"
+        src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
+        assert "max(COVER_MIX, 1200)" in src
+
+        cli_path = os.path.join(BASE, "tools", "seedvc_convert_cli.py")
+        spec = importlib.util.spec_from_file_location("seedvc_convert_cli", cli_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert abs(mod.DEFAULT_CFG_RATE - 0.68) < 1e-6
+        monkeypatch.delenv("SEEDVC_STEPS", raising=False)
+        assert mod._select_diffusion_steps(180.0, use_cuda=False) == 20
+        assert mod._select_diffusion_steps(280.0, use_cuda=False) == 17
+        assert mod._select_diffusion_steps(360.0, use_cuda=False) == 15
+        assert mod._select_diffusion_steps(200.0, use_cuda=True) == 40
+        monkeypatch.setenv("SEEDVC_STEPS", "24")
+        assert mod._select_diffusion_steps(360.0, use_cuda=False) == 24
+
+    def test_活跃帧门控RMS不被静音拉低虚抬(self):
+        import numpy as np
+        from petcore.voice import cover
+
+        sr = 16000
+        t = np.arange(sr * 2, dtype=np.float32) / sr
+        tone = 0.2 * np.sin(2 * np.pi * 440.0 * t)  # RMS ≈ 0.1414
+        # 拼接 50% 静音 + 50% 活跃人声
+        sig = np.concatenate([np.zeros(sr * 2, dtype=np.float32), tone])
+        global_rms = float(np.sqrt(np.mean(sig ** 2)))
+        act_rms = cover._active_rms(sig, sr)
+        assert global_rms < 0.11
+        assert abs(act_rms - 0.1414) < 0.015, f"活跃 RMS 应贴近 0.1414，实得 {act_rms:.4f}"
+
+    def test_唱片级混音防OOM自然混响尾与真峰值限幅(self, tmp_path):
+        pytest.importorskip("scipy")
+        import wave
+        import numpy as np
+        from petcore.voice import cover
+
+        dsp_src = _src(os.path.join(BASE, "petcore", "voice", "cover_dsp.py"))
+        assert "oaconvolve" in dsp_src and "fftconvolve" not in dsp_src
+
+        sr = 16000
+        n = sr * 6  # 6 秒长片段 -> 应带 2.5s 自然混响尾
+        t = np.arange(n, dtype=np.float32) / sr
+        voc = 0.35 * np.sin(2 * np.pi * 440.0 * t) + 0.12 * np.sin(2 * np.pi * 6500.0 * t)
+        inst_l = 0.25 * np.sin(2 * np.pi * 2000.0 * t) + 0.20 * np.sin(2 * np.pi * 220.0 * t)
+        inst_r = 0.25 * np.sin(2 * np.pi * 2000.0 * t) - 0.20 * np.sin(2 * np.pi * 220.0 * t)
+        voc_p, inst_p, out_p = tmp_path / "v6.wav", tmp_path / "i6.wav", tmp_path / "out6.wav"
+
+        with wave.open(str(voc_p), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(np.clip(voc * 32767, -32768, 32767).astype(np.int16).tobytes())
+        with wave.open(str(inst_p), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            st = np.stack([inst_l, inst_r], axis=1)
+            w.writeframes(np.clip(st * 32767, -32768, 32767).astype(np.int16).tobytes())
+
+        err = cover._mix_studio(str(voc_p), str(inst_p), str(out_p))
+        assert err == ""
+        out_arr, out_sr = cover._read_wav_np(str(out_p))
+        assert out_sr == sr
+        assert out_arr.shape[1] == 2
+        # 6s + 2.5s 自然混响尾 = 8.5s
+        assert out_arr.shape[0] == n + int(sr * cover.REVERB_TAIL_SEC)
+        # -1.0 dBTP ≈ 0.8913
+        peak = float(np.max(np.abs(out_arr)))
+        assert peak <= 0.90, f"真峰值超限: {peak:.4f}"
+        # 伴奏 M/S 侧链避让生效：无人声时不压低，有人声时 Mid 2kHz 被动态压低
+        half = sr * 2
+        b_test = np.stack([inst_l[:half * 2], inst_r[:half * 2]], axis=1).astype(np.float32)
+        v_half = np.concatenate([np.zeros(half, dtype=np.float32), np.full(half, 0.25, dtype=np.float32)])
+        ducked = cover._ms_sidechain_duck_inst(b_test, v_half, sr)
+        mid_quiet = float(np.sqrt(np.mean((0.5 * (ducked[:half, 0] + ducked[:half, 1])) ** 2)))
+        mid_active = float(np.sqrt(np.mean((0.5 * (ducked[half:, 0] + ducked[half:, 1])) ** 2)))
+        assert mid_active < mid_quiet * 0.90, f"M/S 侧链避让未生效: quiet={mid_quiet:.4f}, active={mid_active:.4f}"

@@ -15,6 +15,64 @@ import subprocess
 import sys
 import time
 from petcore.timeouts import COVER_TOTAL, COVER_STAGE, COVER_MIX
+from petcore.voice.cover_dsp import (
+    AUTO_PITCH_MAX_BACKING_SHIFT,
+    AUTO_PITCH_SAFE_HIGH_MIDI,
+    AUTO_PITCH_SAFE_LOW_MIDI,
+    AUTO_PITCH_TARGET_CENTER_MIDI,
+    REVERB_TAIL_MIN_SONG_SEC,
+    REVERB_TAIL_SEC,
+    TARGET_INST_RMS,
+    TARGET_VOCAL_RMS,
+    _active_rms,
+    _biquad_peaking,
+    _choose_midi_pitch_plan,
+    _detect_f0_stats as _dsp_detect_f0_stats,
+    _dynamic_deess_zero_phase,
+    _make_bandpass_reverb_ir,
+    _make_studio_plate_ir,
+    _median_filter_1d,
+    _mix_stdlib,
+    _mix_studio,
+    _ms_sidechain_duck_inst,
+    _polish_vocal_stereo,
+    _prepare_inst_stereo,
+    _read_wav,
+    _read_wav_np,
+    _resample,
+    _soft_limit,
+    _true_peak_limit_chunked,
+    _two_stage_compress,
+)
+
+__all__ = [
+    "AUTO_PITCH_MAX_BACKING_SHIFT",
+    "AUTO_PITCH_SAFE_HIGH_MIDI",
+    "AUTO_PITCH_SAFE_LOW_MIDI",
+    "AUTO_PITCH_TARGET_CENTER_MIDI",
+    "REVERB_TAIL_MIN_SONG_SEC",
+    "REVERB_TAIL_SEC",
+    "TARGET_INST_RMS",
+    "TARGET_VOCAL_RMS",
+    "_active_rms",
+    "_biquad_peaking",
+    "_choose_midi_pitch_plan",
+    "_dynamic_deess_zero_phase",
+    "_make_bandpass_reverb_ir",
+    "_make_studio_plate_ir",
+    "_median_filter_1d",
+    "_mix_stdlib",
+    "_mix_studio",
+    "_ms_sidechain_duck_inst",
+    "_polish_vocal_stereo",
+    "_prepare_inst_stereo",
+    "_read_wav",
+    "_read_wav_np",
+    "_resample",
+    "_soft_limit",
+    "_true_peak_limit_chunked",
+    "_two_stage_compress",
+]
 
 _logger = logging.getLogger("dafeiyu")
 
@@ -305,46 +363,18 @@ def _rvc_model_path():
 # 通用翻唱参数（index_rate=0 杜绝 Windows CPU 下 158MB FAISS 索引触发 0xC0000005 崩溃）
 RVC_PROTECT = "0.45"
 RVC_INDEX_RATE = "0"
-# 双阈值自适应移调：
-# - 男低/男中音 (<185Hz)：纯人声 +12（整八度），伴奏不动，落入 260~370Hz 舒适女声区
-# - 男高音 (185~250Hz，如 213~235Hz)：若强行 +12 会顶爆至 450~625Hz 尖嗓；
-#   改为人声与伴奏同步升 +2~+6 半音，对准 lisy 黄金唱歌区 (~290Hz)，既不跑调又不超音域
-# - 女声 (>=250Hz)：保持 (0, 0)
-AUTO_PITCH_LOW_MALE_HZ = 185.0
-AUTO_PITCH_MALE_HZ = 250.0
-AUTO_PITCH_TARGET_HZ = 290.0
+SEEDVC_CFG_RATE = "0.68"
+
+
+def _detect_f0_stats(vocals_path):
+    """估算活跃段基频统计，返回 (p10_midi, p50_midi, p92_midi, med_hz)。"""
+    return _dsp_detect_f0_stats(vocals_path, log_fn=log)
 
 
 def _detect_median_f0(vocals_path):
-    """估算人声活跃段中位基频（Hz），失败返回 0.0。"""
-    try:
-        import librosa
-        import numpy as np
-        arr, sr = _read_wav_np(vocals_path)
-        mono = arr.mean(axis=1).astype(np.float32)
-        if mono.size < sr:
-            return 0.0
-        if sr != 16000:
-            step = max(1, int(round(sr / 16000.0)))
-            mono = mono[::step]
-            sr = sr / float(step)
-        max_n = int(45 * sr)
-        if mono.size > max_n:
-            mid = mono.size // 2
-            mono = mono[mid - max_n // 2:mid + max_n // 2]
-        f0 = librosa.yin(mono, fmin=70.0, fmax=600.0, sr=sr,
-                         frame_length=2048, hop_length=512)
-        rms = librosa.feature.rms(y=mono, frame_length=2048, hop_length=512)[0]
-        n = min(len(f0), len(rms))
-        f0, rms = f0[:n], rms[:n]
-        active = (rms > max(0.015, float(np.percentile(rms, 60)) * 0.5)) & (
-            f0 > 75.0) & (f0 < 580.0)
-        if int(np.sum(active)) < 10:
-            return 0.0
-        return float(np.median(f0[active]))
-    except Exception as ex:
-        log("[翻唱] 自动音高检测跳过（默认 pitch=0）: %s" % ex)
-        return 0.0
+    """兼容接口：估算人声活跃段中位基频（Hz），失败返回 0.0。"""
+    _p10, _p50, _p92, med_hz = _detect_f0_stats(vocals_path)
+    return med_hz
 
 
 def _estimate_auto_pitch_plan(vocals_path):
@@ -354,7 +384,6 @@ def _estimate_auto_pitch_plan(vocals_path):
       - RVC_PITCH：直接指定人声半音（伴奏默认不动，除非同时指定 RVC_PITCH_ALL）
       - RVC_PITCH_ALL：人声与伴奏同步升降半音（类似 AICoverGen -pall）
     """
-    import math
     env_p = (os.environ.get("RVC_PITCH") or "").strip()
     env_all = (os.environ.get("RVC_PITCH_ALL") or "").strip()
     if env_p or env_all:
@@ -365,16 +394,13 @@ def _estimate_auto_pitch_plan(vocals_path):
         except ValueError:
             pass
 
-    med = _detect_median_f0(vocals_path)
-    if med <= 0.0:
+    p10, p50, p92, med_hz = _detect_f0_stats(vocals_path)
+    if med_hz <= 0.0:
         return 0, 0, 0.0
-    if med < AUTO_PITCH_LOW_MALE_HZ:
-        return 12, 0, med
-    if med < AUTO_PITCH_MALE_HZ:
-        shift = int(round(12.0 * math.log2(AUTO_PITCH_TARGET_HZ / med)))
-        shift = max(2, min(6, shift))
-        return shift, shift, med
-    return 0, 0, med
+    vp, ish = _choose_midi_pitch_plan(p10, p50, p92)
+    log("[翻唱] MIDI 定调: P10=%.1f P50=%.1f P92=%.1f (%.1fHz) -> vocal=%+d, inst=%+d"
+        % (p10, p50, p92, med_hz, vp, ish))
+    return vp, ish, med_hz
 
 
 def _estimate_auto_pitch(vocals_path):
@@ -392,7 +418,7 @@ def _pitch_shift_inst(inst_path, semitones, out_path):
     try:
         r = subprocess.run(
             ["ffmpeg", "-y", "-v", "error", "-i", inst_path,
-             "-af", "rubberband=pitch=%.6f" % factor,
+             "-af", "rubberband=pitch=%.6f:transients=crisp:pitchq=quality" % factor,
              "-c:a", "pcm_s16le", out_path],
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=COVER_STAGE,
@@ -424,7 +450,51 @@ def _pitch_shift_inst(inst_path, semitones, out_path):
         return "%s: %s" % (type(ex).__name__, ex)
 
 
-def _seedvc_ready():
+def _select_seedvc_ref(vocals_path, mdir):
+    """按人声活跃段能量自动锁定 1 条干净棚录参考音频（calm / bright / energetic）。"""
+    env_ref = (os.environ.get("SEEDVC_REF") or "").strip()
+    if env_ref and os.path.exists(env_ref):
+        return env_ref
+
+    tier = "bright"
+    if vocals_path and os.path.exists(vocals_path):
+        try:
+            import numpy as np
+            arr, sr = _read_wav_np(vocals_path)
+            mono = arr.mean(axis=1).astype(np.float32)
+            if mono.size >= sr:
+                act_rms = _active_rms(mono, sr)
+                # 用活跃段 1-4kHz 亮度占比辅助区分抒情/流行/激昂
+                n_fft = min(mono.size, int(sr * 30))
+                mid = mono.size // 2
+                seg = mono[max(0, mid - n_fft // 2):min(mono.size, mid + n_fft // 2)]
+                spec = np.abs(np.fft.rfft(seg)) ** 2
+                freqs = np.fft.rfftfreq(seg.size, 1.0 / float(sr))
+                tot = float(np.sum(spec[freqs >= 80.0])) + 1e-12
+                bright_ratio = float(np.sum(spec[(freqs >= 1000.0) & (freqs <= 4500.0)])) / tot
+                score = act_rms * 4.5 + bright_ratio
+                if score < 0.55:
+                    tier = "calm"
+                elif score >= 0.95:
+                    tier = "energetic"
+                else:
+                    tier = "bright"
+        except Exception:
+            tier = "bright"
+
+    order = {
+        "calm": ("lisy_ref_calm.wav", "lisy_ref_bright.wav", "lisy_ref_energetic.wav"),
+        "bright": ("lisy_ref_bright.wav", "lisy_ref_calm.wav", "lisy_ref_energetic.wav"),
+        "energetic": ("lisy_ref_energetic.wav", "lisy_ref_bright.wav", "lisy_ref_calm.wav"),
+    }[tier]
+    for fname in order:
+        p = os.path.join(mdir, fname)
+        if os.path.exists(p):
+            return p
+    return os.path.join(mdir, "lisy_ref_calm.wav")
+
+
+def _seedvc_ready(vocals_path=None):
     """若本地 Seed-VC 微调模型与源码齐备（且未强制 COVER_ENGINE=rvc），返回 (ckpt, cfg, ref)。"""
     if os.environ.get("COVER_ENGINE", "").strip().lower() == "rvc":
         return None
@@ -435,7 +505,7 @@ def _seedvc_ready():
     cfg = os.environ.get("SEEDVC_CONFIG") or os.path.join(
         mdir, "config_dit_mel_seed_uvit_whisper_base_f0_44k.yml"
     )
-    ref = os.environ.get("SEEDVC_REF") or os.path.join(mdir, "lisy_ref_calm.wav")
+    ref = _select_seedvc_ref(vocals_path, mdir)
     if all(os.path.exists(p) for p in (src, ckpt, cfg, ref)):
         return ckpt, cfg, ref
     return None
@@ -452,7 +522,7 @@ def _convert(vocals, out_path, pitch_override=None, med_f0=None):
         pitch = int(pitch_override)
         med_f0 = float(med_f0 or 0.0)
 
-    seedvc = _seedvc_ready()
+    seedvc = _seedvc_ready(vocals)
     if seedvc:
         script = _tools("seedvc_convert_cli.py")
         if os.path.exists(script):
@@ -462,13 +532,14 @@ def _convert(vocals, out_path, pitch_override=None, med_f0=None):
                 env["SEEDVC_MODEL"] = ckpt
                 env["SEEDVC_CONFIG"] = cfg
                 env["SEEDVC_REF"] = ref
-                log("[翻唱] Seed-VC 换音色: %s (pitch=%+d, f0=%.1fHz, ref=%s)"
-                    % (os.path.basename(ckpt), pitch, med_f0, os.path.basename(ref)))
+                log("[翻唱] Seed-VC 换音色: %s (pitch=%+d, f0=%.1fHz, ref=%s, cfg=%s)"
+                    % (os.path.basename(ckpt), pitch, med_f0,
+                       os.path.basename(ref), SEEDVC_CFG_RATE))
                 r = subprocess.run(
                     [_python(), "-u", script, vocals, out_path,
-                     "--pitch", str(pitch), "--cfg", "0.85"],
+                     "--pitch", str(pitch), "--cfg", SEEDVC_CFG_RATE],
                     capture_output=True, text=True, encoding="utf-8",
-                    errors="replace", timeout=max(COVER_MIX, 900), env=env,
+                    errors="replace", timeout=max(COVER_MIX, 1200), env=env,
                     creationflags=subprocess.CREATE_NO_WINDOW)
             except Exception as ex:
                 log("[翻唱] Seed-VC 子进程异常，自动回退 RVC: %s: %s"
@@ -511,242 +582,6 @@ def _convert(vocals, out_path, pitch_override=None, med_f0=None):
         return (r.stderr or r.stdout or "")[-300:]
     if not os.path.exists(out_path):
         return "转换没产出文件"
-    return ""
-
-
-def _read_wav(path):
-    """读 WAV -> (samples(float list), sr, channels)。纯标准库。"""
-    import array
-    import wave
-    with wave.open(path, "rb") as w:
-        sr = w.getframerate()
-        ch = w.getnchannels()
-        sw = w.getsampwidth()
-        n = w.getnframes()
-        raw = w.readframes(n)
-    if sw == 2:
-        a = array.array("h")
-        a.frombytes(raw)
-        scale = 32768.0
-    elif sw == 4:
-        a = array.array("i")
-        a.frombytes(raw)
-        scale = 2147483648.0
-    else:
-        raise RuntimeError("不支持的位深: %d" % sw)
-    samples = [x / scale for x in a]
-    return samples, sr, ch
-
-
-def _resample(samples, src_sr, dst_sr, ch=1):
-    """线性插值重采样（够用，避免依赖 librosa）。"""
-    if src_sr == dst_sr or not samples:
-        return samples
-    ratio = float(dst_sr) / float(src_sr)
-    n_out = int(len(samples) / ch * ratio) * ch
-    out = [0.0] * n_out
-    src_n = len(samples) // ch
-    for i in range(n_out // ch):
-        pos = i / ratio
-        i0 = int(pos)
-        i1 = min(i0 + 1, src_n - 1)
-        frac = pos - i0
-        for c in range(ch):
-            out[i * ch + c] = (samples[i0 * ch + c] * (1 - frac)
-                               + samples[i1 * ch + c] * frac)
-    return out
-
-
-def _biquad_peaking(sr, freq, q, gain_db):
-    """通用参量均衡二阶滤波器系数（Audio EQ Cookbook）。"""
-    import math
-    a_amp = 10.0 ** (gain_db / 40.0)
-    w0 = 2.0 * math.pi * freq / float(sr)
-    alpha = math.sin(w0) / (2.0 * q)
-    cos_w0 = math.cos(w0)
-    b0 = 1.0 + alpha * a_amp
-    b1 = -2.0 * cos_w0
-    b2 = 1.0 - alpha * a_amp
-    a0 = 1.0 + alpha / a_amp
-    a1 = -2.0 * cos_w0
-    a2 = 1.0 - alpha / a_amp
-    return [b0 / a0, b1 / a0, b2 / a0], [1.0, a1 / a0, a2 / a0]
-
-
-def _make_studio_plate_ir(sr, rt60=0.65, predelay_ms=15.0, damp_hz=4000.0):
-    """生成通用轻度立体声板式混响脉冲响应（纯 numpy+scipy，固定种子可复现）。"""
-    import numpy as np
-    from scipy import signal
-    rng = np.random.default_rng(42)
-    n_pre = int(sr * predelay_ms / 1000.0)
-    n_tail = max(1, int(sr * rt60 * 1.15))
-    t = np.arange(n_tail, dtype=np.float32) / float(sr)
-    decay = np.exp(-6.9078 * t / rt60).astype(np.float32)
-    atk = np.minimum(1.0, t / 0.015).astype(np.float32)
-    env_ir = decay * atk
-    sos_lp = signal.butter(2, min(damp_hz, sr * 0.45), btype="low",
-                           fs=sr, output="sos")
-    sos_hp = signal.butter(2, 180.0, btype="high", fs=sr, output="sos")
-    ir = np.zeros((n_pre + n_tail, 2), dtype=np.float32)
-    for ch in range(2):
-        noise = rng.standard_normal(n_tail).astype(np.float32) * env_ir
-        noise = signal.sosfilt(sos_lp, noise)
-        noise = signal.sosfilt(sos_hp, noise)
-        rms = float(np.sqrt(np.mean(noise ** 2))) + 1e-8
-        ir[n_pre:, ch] = (noise / rms) * 0.035
-    return ir
-
-
-def _read_wav_np(path):
-    """读 WAV -> (float32 ndarray [N, ch], sr)。"""
-    import wave
-    import numpy as np
-    with wave.open(path, "rb") as w:
-        sr = w.getframerate()
-        ch = w.getnchannels()
-        sw = w.getsampwidth()
-        raw = w.readframes(w.getnframes())
-    if sw == 2:
-        a = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-    elif sw == 4:
-        a = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
-    else:
-        raise RuntimeError("不支持的位深: %d" % sw)
-    if ch > 1:
-        a = a.reshape(-1, ch)
-    else:
-        a = a.reshape(-1, 1)
-    return a, sr
-
-
-def _soft_limit(x, knee=0.80, ceil=0.92):
-    """透明软拐点限幅：knee 以下完全线性不染色，超出部分平滑压向 ceil，杜绝高音瞬态破音。"""
-    import numpy as np
-    a = np.asarray(x, dtype=np.float32)
-    mag = np.abs(a)
-    over = mag > knee
-    if not np.any(over):
-        return a
-    head = max(1e-4, float(ceil - knee))
-    out = a.copy()
-    excess = (mag[over] - knee) / head
-    out[over] = np.sign(a[over]) * (knee + head * np.tanh(excess))
-    return out
-
-
-def _polish_vocal_stereo(v, sr1):
-    """通用人声轻润色：85Hz 高通 + 轻去毛刺 + 柔和压缩 + 克制立体声混响。"""
-    import numpy as np
-    from scipy import signal
-
-    if sr1 > 400 and v.size > 16:
-        sos_hp = signal.butter(2, 85.0, btype="high", fs=sr1, output="sos")
-        v = signal.sosfilt(sos_hp, v).astype(np.float32)
-        if sr1 >= 16000:
-            b, a = _biquad_peaking(sr1, 6200.0, 1.4, -2.0)
-            v = signal.lfilter(b, a, v).astype(np.float32)
-            b, a = _biquad_peaking(sr1, 2800.0, 1.6, -1.2)
-            v = signal.lfilter(b, a, v).astype(np.float32)
-
-    rms_v = float(np.sqrt(np.mean(v ** 2))) if v.size else 0.0
-    if rms_v > 1e-6:
-        v = v * (0.14 / rms_v)
-        win = max(1, int(sr1 * 0.025))
-        env_v = np.sqrt(
-            np.convolve(v ** 2, np.ones(win, dtype=np.float32) / win,
-                        mode="same") + 1e-8)
-        over = np.maximum(env_v / 0.25, 1.0)
-        gain = np.power(over, (1.0 / 2.0) - 1.0).astype(np.float32)
-        v = _soft_limit(v * gain, knee=0.78, ceil=0.90)
-
-    if sr1 >= 8000 and v.size > 64:
-        ir = _make_studio_plate_ir(sr1, rt60=0.45, predelay_ms=12.0,
-                                   damp_hz=3800.0)
-        wet_l = signal.fftconvolve(v, ir[:, 0], mode="full")[:v.size]
-        wet_r = signal.fftconvolve(v, ir[:, 1], mode="full")[:v.size]
-        return np.stack([v + 0.04 * 3.0 * wet_l,
-                         v + 0.04 * 3.0 * wet_r], axis=-1).astype(np.float32)
-    return np.stack([v, v], axis=-1).astype(np.float32)
-
-
-def _prepare_inst_stereo(inst, sr1):
-    """读取并重采样立体声伴奏，并在 2.6kHz 人声清晰度区做 -1.5dB 极轻避让。"""
-    import math
-    import numpy as np
-    from scipy import signal
-
-    b_raw, sr2 = _read_wav_np(inst)
-    b_st = np.repeat(b_raw, 2, axis=1) if b_raw.shape[1] == 1 else b_raw[:, :2]
-    if sr2 != sr1 and b_st.shape[0] > 0:
-        g = math.gcd(int(sr1), int(sr2))
-        b_st = signal.resample_poly(
-            b_st, int(sr1) // g, int(sr2) // g, axis=0).astype(np.float32)
-    if sr1 >= 16000 and b_st.shape[0] > 16:
-        b_eq, a_eq = _biquad_peaking(sr1, 2600.0, 1.2, -1.5)
-        b_st = signal.lfilter(b_eq, a_eq, b_st, axis=0).astype(np.float32)
-    return b_st
-
-
-def _mix_studio(converted, inst, out_path):
-    """通用立体声混音（numpy + scipy）：保立体声伴奏 + 人声清晰度避让 + 轻润色。"""
-    import wave
-    import numpy as np
-
-    v_raw, sr1 = _read_wav_np(converted)
-    v_st = _polish_vocal_stereo(v_raw.mean(axis=1).astype(np.float32), sr1)
-
-    if inst and os.path.exists(inst):
-        b_st = _prepare_inst_stereo(inst, sr1)
-        n = min(v_st.shape[0], b_st.shape[0])
-        v_st, b_st = v_st[:n], b_st[:n]
-        rms_b = float(np.sqrt(np.mean(b_st ** 2))) if b_st.size else 0.0
-        if rms_b > 1e-6:
-            b_st = b_st * (0.12 / rms_b)
-        mix = v_st * 0.90 + b_st * 0.82
-    else:
-        mix = v_st
-
-    mix = _soft_limit(mix, knee=0.82, ceil=0.93)
-    peak = float(np.max(np.abs(mix))) if mix.size else 0.0
-    if peak > 0.93:
-        mix = mix * (0.93 / peak)
-    pcm = np.clip(mix * 32767.0, -32768, 32767).astype(np.int16)
-    with wave.open(out_path, "wb") as w:
-        w.setnchannels(2)
-        w.setsampwidth(2)
-        w.setframerate(int(sr1))
-        w.writeframes(pcm.tobytes())
-    return ""
-
-
-def _mix_stdlib(converted, inst, out_path):
-    """纯标准库兜底混音（无 numpy/scipy 时使用）。"""
-    import array
-    import wave
-    v, sr1, ch1 = _read_wav(converted)
-    if ch1 > 1:
-        v = v[::ch1]
-    if inst and os.path.exists(inst):
-        b, sr2, ch2 = _read_wav(inst)
-        if ch2 > 1:
-            b = b[::ch2]
-        if sr2 != sr1:
-            b = _resample(b, sr2, sr1, 1)
-        n = min(len(v), len(b))
-        out = [v[i] * 0.8 + b[i] * 0.6 for i in range(n)]
-    else:
-        out = v
-    peak = max(abs(x) for x in out) if out else 0.0
-    if peak > 0:
-        k = 0.95 / peak
-        out = [x * k for x in out]
-    pcm = array.array("h", [max(-32768, min(32767, int(x * 32767)))
-                            for x in out])
-    with wave.open(out_path, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(sr1)
-        w.writeframes(pcm.tobytes())
     return ""
 
 
