@@ -210,6 +210,6 @@ def test_minimax_tts_pcm_to_wav_and_config_validate(monkeypatch):
     assert captured["url"] == "https://api.minimaxi.com/v1/t2a_v2?GroupId=123456"
     assert captured["json"]["model"] == "speech-2.8-hd"
     assert captured["json"]["voice_setting"]["voice_id"] == "lisy_pet_v1"
-    assert captured["json"]["voice_setting"]["emotion"] == "sad"
-    assert captured["json"]["voice_setting"]["speed"] == 0.90
+    assert "emotion" not in captured["json"]["voice_setting"]
+    assert captured["json"]["voice_setting"]["speed"] == 0.95
     assert captured["headers"]["Authorization"] == "Bearer sk-mm-test"

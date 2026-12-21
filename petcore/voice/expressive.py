@@ -30,7 +30,7 @@ EXPRESSIVE_VOICE_DEFAULTS = {
     "minimax_api_key": "",
     "minimax_group_id": "",
     "minimax_model": "speech-2.8-hd",
-    "minimax_voice_id": "lisy_pet_v1",
+    "minimax_voice_id": "lisy_pet_v2",
 }
 
 # 按情绪推导默认中文语气指令与语速倍率（当模型未显式给出 instruct/speed 时兜底）
@@ -524,10 +524,12 @@ def minimax_tts(
     _inst, eff_speed, eff_emo = resolve_prosody(
         text, emotion=emotion, instruct=instruct, speed=speed, base_speed=base_speed,
     )
-    mm_speed = round(max(0.5, min(2.0, float(eff_speed))), 2)
+    # 避免把克隆音色拖慢成 0.84x 戏剧哭腔：限制在自然口语区间 0.95~1.08，
+    # 且仅对明显开心/生气/惊讶显式传 emotion，伤感/温柔交由 speech-2.8-hd 按文本语境自然演绎，保住原音色。
+    mm_speed = round(max(0.95, min(1.08, float(eff_speed))), 2)
     voice_setting = {"voice_id": voice_id, "speed": mm_speed, "vol": 1.0, "pitch": 0}
     mm_emo = _MINIMAX_EMO_MAP.get(eff_emo, "")
-    if mm_emo and mm_emo != "neutral":
+    if mm_emo in ("happy", "angry", "surprised"):
         voice_setting["emotion"] = mm_emo
 
     url = base if "/t2a_v2" in base else f"{base}/v1/t2a_v2"
