@@ -306,26 +306,26 @@ _state = {"tts": None, "loaded": False, "loading": False}
 _load_lock = threading.Lock()      # 只保护加载
 _run_lock = threading.Lock()       # 推理串行：prompt_cache 是共享状态
 
-# 自然口语黄金采样基线（收紧句首高熵边界，压制偶发抢气/多字，保住自然柔落）
+# 自然口语黄金采样基线（1.12 柔和重复惩罚保元音顺滑过渡，top_k=10~12 兼顾稳态与松弛）
 TUNED_PARAMS = {
-    "top_k": int(os.environ.get("GPT_TOP_K", "10")),
+    "top_k": int(os.environ.get("GPT_TOP_K", "12")),
     "top_p": float(os.environ.get("GPT_TOP_P", "0.80")),
     "temperature": float(os.environ.get("GPT_TEMP", "0.74")),
-    "repetition_penalty": float(os.environ.get("GPT_REP_PENALTY", "1.24")),
+    "repetition_penalty": float(os.environ.get("GPT_REP_PENALTY", "1.12")),
     "fragment_interval": float(os.environ.get("GPT_FRAG_INTERVAL", "0.34")),
     "speed_factor": float(os.environ.get("GPT_SPEED", "0.97")),
 }
 
-# 全自动按情绪自适应采样（独白/舒缓档收紧句首采样熵防“啊好吧”抢气，活泼档保持张力）
+# 全自动按情绪自适应采样（独白/舒缓档放宽到 top_k=10, temp=0.72, rep=1.12，避免压僵元音过渡）
 _EMOTION_SAMPLING = {
-    "gentle":   {"top_k": 8,  "top_p": 0.78, "temperature": 0.68, "repetition_penalty": 1.24, "fragment_interval": 0.36},
-    "sad":      {"top_k": 8,  "top_p": 0.78, "temperature": 0.68, "repetition_penalty": 1.24, "fragment_interval": 0.38},
-    "fearful":  {"top_k": 8,  "top_p": 0.78, "temperature": 0.68, "repetition_penalty": 1.24, "fragment_interval": 0.36},
-    "calm":     {"top_k": 9,  "top_p": 0.79, "temperature": 0.70, "repetition_penalty": 1.24, "fragment_interval": 0.36},
-    "happy":    {"top_k": 12, "top_p": 0.82, "temperature": 0.78, "repetition_penalty": 1.24, "fragment_interval": 0.30},
-    "excited":  {"top_k": 12, "top_p": 0.82, "temperature": 0.80, "repetition_penalty": 1.24, "fragment_interval": 0.28},
-    "angry":    {"top_k": 12, "top_p": 0.82, "temperature": 0.78, "repetition_penalty": 1.24, "fragment_interval": 0.28},
-    "surprise": {"top_k": 12, "top_p": 0.82, "temperature": 0.78, "repetition_penalty": 1.24, "fragment_interval": 0.30},
+    "gentle":   {"top_k": 10, "top_p": 0.78, "temperature": 0.72, "repetition_penalty": 1.12, "fragment_interval": 0.36},
+    "sad":      {"top_k": 10, "top_p": 0.78, "temperature": 0.72, "repetition_penalty": 1.12, "fragment_interval": 0.38},
+    "fearful":  {"top_k": 10, "top_p": 0.78, "temperature": 0.72, "repetition_penalty": 1.12, "fragment_interval": 0.36},
+    "calm":     {"top_k": 10, "top_p": 0.79, "temperature": 0.72, "repetition_penalty": 1.12, "fragment_interval": 0.36},
+    "happy":    {"top_k": 12, "top_p": 0.82, "temperature": 0.78, "repetition_penalty": 1.14, "fragment_interval": 0.30},
+    "excited":  {"top_k": 12, "top_p": 0.82, "temperature": 0.80, "repetition_penalty": 1.15, "fragment_interval": 0.28},
+    "angry":    {"top_k": 12, "top_p": 0.82, "temperature": 0.78, "repetition_penalty": 1.15, "fragment_interval": 0.28},
+    "surprise": {"top_k": 12, "top_p": 0.82, "temperature": 0.78, "repetition_penalty": 1.14, "fragment_interval": 0.30},
 }
 
 
@@ -413,7 +413,7 @@ os.makedirs(_CACHE_DIR, exist_ok=True)
 
 def _cache_key(text, emo, ref_wav, ref_txt, speed=None):
     sig = "|".join([
-        "v2_prosody_dsp",
+        "v3_clean_body",
         VOICE_NAME,
         os.path.basename(GPT_WEIGHTS),
         os.path.basename(EMOTION_DIR),
@@ -628,10 +628,9 @@ def _polish_pcm(pcm, sr=32000, trim_silence=True):
     if rms > 0.015:
         gain = min(0.14 / rms, 2.2)
         y = y * gain
-    # 软压缩 + 4% 近讲微空间早反射 + -64 dBFS 连续粉红房间底噪桥
+    # 软压缩 + -68 dBFS 极微连续底噪桥（关闭早反射消除小盒子梳状滤波，还原纯干声本体饱满度）
     y = _soft_compress(y, sr, threshold_db=-18.0, ratio=1.6, max_gr_db=2.5)
-    y = _micro_room_ir(y, sr, wet=0.04)
-    y = y + _pink_room_tone(y.size, sr=sr, level_db=-64.0, seed=int(y.size) % 997 + 7)
+    y = y + _pink_room_tone(y.size, sr=sr, level_db=-68.0, seed=int(y.size) % 997 + 7)
     # 透明峰值保护：不用 tanh 软削波，保住原声通透高频
     pk = float(np.max(np.abs(y))) if y.size else 0.0
     if pk > 0.92:
@@ -1025,7 +1024,7 @@ def _silence_pcm(ms, sr=32000):
     n = int(max(0, min(1500, int(ms or 0))) * int(sr or 32000) / 1000)
     if n <= 0:
         return np.zeros(0, dtype=np.int16)
-    noise = _pink_room_tone(n, sr=sr, level_db=-64.0, seed=(n % 997) + 13)
+    noise = _pink_room_tone(n, sr=sr, level_db=-68.0, seed=(n % 997) + 13)
     return np.clip(noise * 32767.0, -32768, 32767).astype(np.int16)
 
 
