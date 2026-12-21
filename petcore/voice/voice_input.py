@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from dataclasses import dataclass
 
 __all__ = [
@@ -28,6 +29,8 @@ __all__ = [
     "LocalSpeechRecognizer",
     "truncate_spoken_history",
     "pcm16_rms",
+    "parse_sensevoice_tags",
+    "ChineseEndOfTurnPolicy",
     "DEFAULT_MARKER",
     "PUNCTUATION_BOUNDARY",
 ]
@@ -54,6 +57,10 @@ class VoiceInputConfig:
     barge_in_rms_boost: float = 2.2
     vad_model_path: str = ""
     asr_model_dir: str = ""
+    #: VAD 内部环形缓冲秒数（sherpa-onnx 2.0.4 VoiceActivityDetector(buffer_size_in_seconds=...)）
+    vad_buffer_sec: float = 30.0
+    #: 是否用 SenseVoice 富文本标签解析情绪/事件（关闭时按纯文本输出）
+    parse_tags: bool = True
 
 
 def _clamp01(value) -> float:
@@ -201,6 +208,81 @@ def truncate_spoken_history(full_text, played_ratio, marker: str = DEFAULT_MARKE
     return head + " " + marker
 
 
+from petcore.voice.voice_input_rules import (  # noqa: F401
+    ChineseEndOfTurnPolicy,
+    _TAG_RE,
+    parse_sensevoice_tags,
+)
+
+
+def _repo_root() -> str:
+    """仓库根（petcore/voice/voice_input.py 上溯两级）。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.dirname(os.path.dirname(here))
+
+
+def _default_asr_dir() -> str:
+    """默认 SenseVoice int8 模型目录：<repo>/voice-server/models/asr/sense-voice-int8。"""
+    return os.path.join(_repo_root(), "voice-server", "models", "asr", "sense-voice-int8")
+
+
+def _default_vad_path() -> str:
+    """默认 Silero VAD 模型：<repo>/voice-server/models/asr/silero_vad.onnx。"""
+    return os.path.join(_repo_root(), "voice-server", "models", "asr", "silero_vad.onnx")
+
+
+class _SherpaVadAdapter:
+    """把 sherpa-onnx 2.0.4 的 VoiceActivityDetector 适配成 ``is_speech(samples, sample_rate)``。
+
+    2.0.4 的 ``VoiceActivityDetector`` 是流式接口，没有旧版 ``is_speech``：
+    每 512 采样喂一次，段内帧 ``is_speech_detected()`` 为 True；静音够
+    ``min_silence_duration`` 后语音段入队（``empty()`` 变 False）。本适配器
+    不直接把 VAD 的帧级结果当成语音：VAD 段内帧只算「候选」，连续
+    ``_BRIDGE_FRAMES`` 帧候选才确认为语音（容忍段内 ~0.16s 的低能量停顿，
+    同时挡住 VAD 段起点那 0.3~0.5s 的低电平过渡），其余返回 0.0，由外层按
+    ``min_speech_sec`` / ``min_silence_sec`` 自己起句、收句。段尾同样先按
+    静音返回，外层收句后再在下一语音段开始时 ``pop`` + ``reset``。
+    """
+
+    _BRIDGE_FRAMES = 5   # 连续 5 帧候选（160ms）才确认语音
+
+    def __init__(self, vad, sample_rate: int = 16000) -> None:
+        self._vad = vad
+        self._sr = int(sample_rate or 16000)
+        self._buf: list[float] = []
+        self._run = 0        # 当前连续候选帧数
+        self._active = False  # 已确认在语音中（直到静音够外层收句）
+        self._drained = False
+
+    def is_speech(self, samples, sample_rate: int | None = None) -> float:
+        for v in samples:
+            self._buf.append(float(v))
+            if len(self._buf) < _FRAME_SAMPLES:
+                continue
+            frame, self._buf = self._buf, []
+            if self._drained:
+                while not self._vad.empty():
+                    self._vad.pop()
+                self._vad.reset()
+                self._drained = False
+                self._run = 0
+            self._vad.accept_waveform(frame)
+            if not self._vad.empty():
+                # 段结束：不清空候选，外侧静音计数自行收句
+                self._drained = True
+                continue
+            if self._vad.is_speech_detected():
+                self._run += 1
+                if self._run >= self._BRIDGE_FRAMES:
+                    self._active = True
+            else:
+                self._run = 0
+                self._active = False
+            if self._active:
+                return 1.0
+        return 0.0
+
+
 class LocalSpeechRecognizer:
     """本地语音输入闭环：VAD 切句 -> ASR 识别 -> 事件流。
 
@@ -266,7 +348,8 @@ class LocalSpeechRecognizer:
         return sherpa_onnx
 
     def _load_vad(self):
-        path = self.config.vad_model_path
+        # 未显式指定时自动探测仓库内 voice-server 模型
+        path = self.config.vad_model_path or _default_vad_path()
         if not path:
             self._load_error = "未配置 VAD 模型路径（VoiceInputConfig.vad_model_path 为空）"
             return None
@@ -277,25 +360,30 @@ class LocalSpeechRecognizer:
         if sherpa is None:
             return None
         try:
-            vad = sherpa.VoiceActivityDetector(
-                model_config=sherpa.SileroVadModelConfig(
-                    model=path,
-                    threshold=float(self.config.vad_threshold),
-                    min_silence_duration=float(self.config.min_silence_sec),
-                    min_speech_duration=float(self.config.min_speech_sec),
-                ),
-                sample_rate=int(self.config.sample_rate),
+            silero = sherpa.SileroVadModelConfig(
+                model=path,
+                threshold=float(self.config.vad_threshold),
+                min_silence_duration=float(self.config.min_silence_sec),
+                min_speech_duration=float(self.config.min_speech_sec),
             )
-            if not hasattr(vad, "is_speech"):
-                self._load_error = "sherpa_onnx 版本不支持 VoiceActivityDetector"
-                return None
-            return vad
+            try:
+                # sherpa-onnx >= 2.0.4：VadModelConfig 包装 SileroVadModelConfig
+                cfg = sherpa.VadModelConfig(silero_vad=silero, sample_rate=int(self.config.sample_rate))
+                vad = sherpa.VoiceActivityDetector(cfg, buffer_size_in_seconds=float(self.config.vad_buffer_sec))
+                return _SherpaVadAdapter(vad, int(self.config.sample_rate))
+            except (AttributeError, TypeError):
+                # 旧版 API 兜底：VoiceActivityDetector(model_config=..., sample_rate=...)
+                vad = sherpa.VoiceActivityDetector(model_config=silero, sample_rate=int(self.config.sample_rate))
+                if not hasattr(vad, "is_speech"):
+                    self._load_error = "sherpa_onnx 版本不支持 VoiceActivityDetector"
+                    return None
+                return vad
         except Exception as ex:
             self._load_error = "VAD 模型加载失败: %s" % ex
             return None
 
     def _load_asr(self):
-        d = self.config.asr_model_dir
+        d = self.config.asr_model_dir or _default_asr_dir()
         if not d:
             self._load_error = "未配置 ASR 模型目录（VoiceInputConfig.asr_model_dir 为空）"
             return None
@@ -306,7 +394,7 @@ class LocalSpeechRecognizer:
         if sherpa is None:
             return None
         try:
-            return sherpa.OfflineRecognizer.from_sense_voice(
+            rec = sherpa.OfflineRecognizer.from_sense_voice(
                 model=os.path.join(d, "model.int8.onnx"),
                 tokens=os.path.join(d, "tokens.txt"),
                 num_threads=1,
@@ -315,11 +403,13 @@ class LocalSpeechRecognizer:
         except Exception as ex:
             self._load_error = "ASR 模型加载失败: %s" % ex
             return None
+        return _SenseVoiceEngine(rec)
 
     def feed_pcm16(self, pcm_bytes) -> list[dict]:
         """喂入 s16le PCM（任意长度），返回本轮 VAD 切出的识别事件。
 
-        事件格式：{"text": 识别文本, "barge_in": 是否用户插话}；
+        事件格式：{"text", "barge_in", "emotion", "events", "prompt_hint"}；
+        情绪/事件由 SenseVoice 标签解析得到（neutral 无提示时 prompt_hint=""）。
         引擎不可用时返回 []（不抛异常，不阻塞调用方）。
         """
         if not self.availability()[0]:
@@ -367,10 +457,22 @@ class LocalSpeechRecognizer:
         self._in_speech = False
         if not speech_bytes:
             return None
-        text = self._recognize(speech_bytes)
-        if not text:
+        raw_text = self._recognize(speech_bytes)
+        if not raw_text:
             return None
-        return {"text": text, "barge_in": False}
+        if self.config.parse_tags:
+            parsed = parse_sensevoice_tags(raw_text)
+            if not parsed["text"]:
+                return None
+            return {"text": parsed["text"], "barge_in": False,
+                    "emotion": parsed["emotion"], "events": parsed["events"],
+                    "prompt_hint": parsed["prompt_hint"]}
+        plain = _TAG_RE.sub(" ", raw_text)
+        plain = re.sub(r"\s+", " ", plain).strip()
+        if not plain:
+            return None
+        return {"text": plain, "barge_in": False,
+                "emotion": "neutral", "events": [], "prompt_hint": ""}
 
     def _min_frames(self, seconds) -> int:
         sec = max(0.0, float(seconds or 0.0))
@@ -421,6 +523,37 @@ class LocalSpeechRecognizer:
         self._silence_frames = 0
 
 
+class _SenseVoiceEngine:
+    """sherpa-onnx >= 2.0.4 离线识别适配：create_stream -> accept_waveform -> decode_stream -> stream.result。"""
+
+    _MAX_LEAD_SEC = 0.0625   # 最多裁掉 2 帧前置静音（约 62 ms）
+    _NOISE_FLOOR = 0.003
+    _BLOCK = 512
+
+    def __init__(self, recognizer) -> None:
+        self._rec = recognizer
+
+    def recognize(self, samples, sample_rate: int = 16000) -> str:
+        stream = self._rec.create_stream()
+        stream.accept_waveform(int(sample_rate), _trim_lead_silence(list(samples), self._MAX_LEAD_SEC))
+        self._rec.decode_stream(stream)
+        return _extract_text(stream.result)
+
+
+def _trim_lead_silence(samples: list, max_sec: float, noise_floor: float = 0.003) -> list:
+    """裁掉语音段开头的静音帧（按 512 采样块判 RMS），避免识别起点偏移。"""
+    n = len(samples)
+    max_cut = min(n, int(max_sec * 16000))
+    cut = 0
+    while cut + _FRAME_SAMPLES <= max_cut:
+        blk = samples[cut:cut + _FRAME_SAMPLES]
+        rms = math.sqrt(sum(float(v) * float(v) for v in blk) / _FRAME_SAMPLES)
+        if rms > noise_floor:
+            break
+        cut += _FRAME_SAMPLES
+    return samples[cut:]
+
+
 def _frame_sec(sample_rate) -> float:
     try:
         sr = int(sample_rate or 16000)
@@ -430,7 +563,12 @@ def _frame_sec(sample_rate) -> float:
 
 
 def _extract_text(res) -> str:
-    """从 ASR 返回值取文本（str / 带 text 属性对象 / dict / 列表）。"""
+    """从 ASR 返回值取文本（str / 带 text 属性对象 / dict / 列表）。
+
+    sherpa-onnx 2.0.4 的 ``stream.result`` 带 ``emotion`` / ``event`` 字段
+    （如 ``<|NEUTRAL|>`` / ``<|Speech|>``），这里把情绪/事件前缀拼回文本，
+    交给 ``parse_sensevoice_tags`` 统一解析。
+    """
     if res is None:
         return ""
     if isinstance(res, str):
@@ -440,4 +578,12 @@ def _extract_text(res) -> str:
     if isinstance(res, (list, tuple)):
         return " ".join(t for t in (_extract_text(x) for x in res) if t).strip()
     text = getattr(res, "text", None)
-    return "" if text is None else str(text).strip()
+    body = "" if text is None else str(text).strip()
+    tags = []
+    for attr in ("emotion", "event"):
+        tag = getattr(res, attr, None)
+        if isinstance(tag, str) and tag.strip():
+            tags.append(tag.strip())
+    if not tags:
+        return body
+    return "".join(tags) + body

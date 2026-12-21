@@ -12,6 +12,7 @@
   4. 缺依赖 / 缺模型时优雅降级：availability() 明确提示、feed_pcm16() 返回 []
      且不抛异常；全程不得导入 PySide6/Qt。
 """
+import importlib.util
 import os
 import struct
 import sys
@@ -24,9 +25,11 @@ if BASE not in sys.path:
 
 from petcore.voice.voice_input import (  # noqa: E402
     DEFAULT_MARKER,
+    ChineseEndOfTurnPolicy,
     EchoSuppressor,
     LocalSpeechRecognizer,
     VoiceInputConfig,
+    parse_sensevoice_tags,
     pcm16_rms,
     truncate_spoken_history,
 )
@@ -234,7 +237,8 @@ class TestLocalSpeechRecognizerStub:
         for frame in _frames(_tone(FRAME * 10) + _silence(FRAME * 25)):
             events.extend(rec.feed_pcm16(frame))
 
-        assert events == [{"text": "你好大肥鱼", "barge_in": False}]
+        assert events == [{"text": "你好大肥鱼", "barge_in": False,
+                           "emotion": "neutral", "events": [], "prompt_hint": ""}]
         assert vad.calls > 0 and vad.last_rate == 16000
         assert len(asr.segments) == 1
         # 送进 ASR 的采样数 = 10 帧语音 + 11 帧收句静音（0.35s / 0.032s 向上取整）
@@ -369,6 +373,326 @@ def test_模块不导入Qt():
 
 
 def test_模块可被独立加载且体积受限():
-    """文件体积 <= 18 KB（LF 归一化后按字节计）。"""
+    """文件体积 <= 24 KB（LF 归一化后按字节计；架构红线为 25 KB）。"""
     raw = open(_MODULE_PATH, "rb").read().replace(b"\r\n", b"\n")
-    assert len(raw) <= 18 * 1024, "voice_input.py 体积 %.1f KB 超过 18 KB" % (len(raw) / 1024.0)
+    assert len(raw) <= 24 * 1024, "voice_input.py 体积 %.1f KB 超过 24 KB" % (len(raw) / 1024.0)
+
+
+# ====================================================================
+# parse_sensevoice_tags（SenseVoice 2.0.4 富文本标签）
+# ====================================================================
+
+class TestParseSensevoiceTags:
+    def test_开心情绪与事件标签(self):
+        out = parse_sensevoice_tags("<|HAPPY|><|Laughter|><|zh|><|NEUTRAL|><|Speech|>今天真开心！")
+        assert out["text"] == "今天真开心！"
+        assert out["emotion"] == "happy"
+        assert out["events"] == ["laughter"]
+        assert out["prompt_hint"] == "[用户当前语气: 开心]"
+
+    @pytest.mark.parametrize("raw,emo,hint", [
+        ("<|SAD|>唉", "sad", "[用户当前语气: 低落]"),
+        ("<|ANGRY|>气死了", "angry", "[用户当前语气: 生气]"),
+        ("<|NEUTRAL|>好的", "neutral", ""),
+        ("<|FEARFUL|>别过来", "fearful", "[用户当前语气: 害怕]"),
+        ("<|DISGUSTED|>好恶心", "disgusted", "[用户当前语气: 厌恶]"),
+        ("<|SURPRISED|>真的吗", "surprised", "[用户当前语气: 惊讶]"),
+    ])
+    def test_各情绪标签归一化(self, raw, emo, hint):
+        out = parse_sensevoice_tags(raw)
+        assert out["emotion"] == emo
+        assert out["prompt_hint"] == hint
+        assert "<|" not in out["text"]
+
+    def test_事件标签收集并去重(self):
+        out = parse_sensevoice_tags("<|Crying|><|Sigh|><|BGM|>声音<|Applause|><|Laughter|><|Crying|>")
+        assert out["events"] == ["crying", "sigh", "bgm", "applause", "laughter"]
+        assert out["text"] == "声音"
+        assert out["emotion"] == "neutral"
+
+    def test_语言与ITN标记被剥离(self):
+        out = parse_sensevoice_tags("<|zh|><|NEUTRAL|><|Speech|><|withitn|>2024年<|woitn|>五月")
+        assert out["text"] == "2024年 五月"
+        assert out["emotion"] == "neutral"
+        assert out["prompt_hint"] == ""
+
+    def test_多个情绪标签优先非neutral(self):
+        out = parse_sensevoice_tags("<|NEUTRAL|><|HAPPY|>还是开心的")
+        assert out["emotion"] == "happy"
+
+    def test_无标签纯文本(self):
+        out = parse_sensevoice_tags("  今天天气不错  ")
+        assert out == {"text": "今天天气不错", "emotion": "neutral",
+                       "events": [], "prompt_hint": ""}
+
+    def test_脏输入不抛异常(self):
+        assert parse_sensevoice_tags(None)["text"] == ""
+        assert parse_sensevoice_tags(123)["text"] == "123"
+        assert parse_sensevoice_tags("<|HAPPY|>")["text"] == ""
+
+
+# ====================================================================
+# ChineseEndOfTurnPolicy（中文自然停顿防抢答）
+# ====================================================================
+
+class TestChineseEndOfTurnPolicy:
+    def test_默认参数(self):
+        p = ChineseEndOfTurnPolicy()
+        assert p.base_silence_sec == 0.45
+        assert p.thinking_silence_sec == 1.20
+        assert p.peek_silence_sec == 0.30
+
+    @pytest.mark.parametrize("text", [
+        "我们公司那边的", "我昨天见了", "但是", "然后", "不过那个", "我觉得", "其实", "还有",
+        "呃", "嗯", "那个", "就是", "好", "你", "我来了",
+    ])
+    def test_未完结与极短文本思考放宽(self, text):
+        p = ChineseEndOfTurnPolicy()
+        # 注意「我来了」含「了」→ 思考放宽；极短（<=2 字）也放宽
+        assert p.recommended_silence_sec(text) == 1.20
+
+    @pytest.mark.parametrize("text", [
+        "你吃过了吗？", "走吧。", "真的吗", "好的呢", "快来啊", "是的呀", "走哦", "来了啦",
+        "好吧哈", "你吃了没", "这样好不好", "这个是不是", "今天天气真好。",
+    ])
+    def test_明确完结快接(self, text):
+        p = ChineseEndOfTurnPolicy()
+        assert p.recommended_silence_sec(text) == 0.45
+
+    @pytest.mark.parametrize("text", ["今天天气不错", "我想去超市买东西"])
+    def test_其他情况折中值(self, text):
+        p = ChineseEndOfTurnPolicy()
+        assert p.recommended_silence_sec(text) == 0.75
+
+    def test_标签残留与空白被忽略(self):
+        p = ChineseEndOfTurnPolicy()
+        assert p.recommended_silence_sec("<|NEUTRAL|>你吃了没 <|Speech|> ") == 0.45
+        assert p.recommended_silence_sec("") == 1.20
+        assert p.recommended_silence_sec(None) == 1.20
+
+    def test_自定义门限(self):
+        p = ChineseEndOfTurnPolicy(base_silence_sec=0.3, thinking_silence_sec=0.9, peek_silence_sec=0.2)
+        assert p.recommended_silence_sec("你好吗") == 0.3
+        assert p.recommended_silence_sec("这个东西的") == 0.9
+        assert p.recommended_silence_sec("今天天气不错") == 0.75
+
+
+# ====================================================================
+# sherpa-onnx 2.0.4 适配（mock API + 真实模型端到端）
+# ====================================================================
+
+def test_feed事件自动附带情绪字段():
+    """吸入 SenseVoice 富文本 → 事件带 emotion/events/prompt_hint。"""
+    rec = LocalSpeechRecognizer(
+        _cfg(),
+        vad_engine=StubVad(),
+        asr_engine=StubAsr("<|HAPPY|><|Laughter|>太好了"),
+    )
+    evs = rec.feed_pcm16(_speech_plus_silence())
+    assert evs == [{"text": "太好了", "barge_in": False, "emotion": "happy",
+                    "events": ["laughter"], "prompt_hint": "[用户当前语气: 开心]"}]
+
+
+class _FakeRes:
+    text = "好累啊"
+    emotion = "<|SAD|>"
+    event = "<|Sigh|>"
+
+
+class _FakeAsr:
+    def recognize(self, samples, sample_rate=16000):
+        return _FakeRes()
+
+
+def test_result对象emotion与event字段并入解析():
+    rec = LocalSpeechRecognizer(_cfg(), vad_engine=StubVad(), asr_engine=_FakeAsr())
+    evs = rec.feed_pcm16(_speech_plus_silence())
+    assert evs[0]["text"] == "好累啊"
+    assert evs[0]["emotion"] == "sad" and evs[0]["events"] == ["sigh"]
+    assert evs[0]["prompt_hint"] == "[用户当前语气: 低落]"
+
+
+def test_feed默认解析标签_stub直接给带标签文本():
+    rec = LocalSpeechRecognizer(_cfg(), vad_engine=StubVad(),
+                                asr_engine=StubAsr("<|ANGRY|><|zh|>别抢我的<|Applause|>"))
+    ev = rec.feed_pcm16(_speech_plus_silence())[0]
+    assert ev["text"] == "别抢我的" and ev["emotion"] == "angry" and ev["events"] == ["applause"]
+
+
+def test_关闭parse_tags时只剥离标签():
+    rec = LocalSpeechRecognizer(_cfg(parse_tags=False), vad_engine=StubVad(),
+                                asr_engine=StubAsr("<|HAPPY|>纯文本"))
+    ev = rec.feed_pcm16(_speech_plus_silence())[0]
+    assert ev == {"text": "纯文本", "barge_in": False, "emotion": "neutral",
+                  "events": [], "prompt_hint": ""}
+
+
+def test_加载使用204新API_VadModelConfig与VoiceActivityDetector(monkeypatch):
+    """验证加载调用签名：VadModelConfig(silero_vad=..., sample_rate=...) + VAD(cfg, buffer_size_in_seconds=...)。"""
+    calls = {}
+
+    class _VadModelConfig:
+        def __init__(self, **kw):
+            calls["cfg"] = kw
+
+    class _Vad:
+        def __init__(self, cfg, buffer_size_in_seconds=60):
+            calls["vad"] = (cfg, buffer_size_in_seconds)
+
+        def accept_waveform(self, samples):
+            calls["accept"] = len(samples)
+
+        def empty(self):
+            return True
+
+        def pop(self):
+            pass
+
+        def is_speech_detected(self):
+            return True
+
+    class _Rec:
+        @staticmethod
+        def from_sense_voice(**kw):
+            calls["asr"] = kw
+            return object()
+
+    import types as _t
+    mod = _t.ModuleType("sherpa_onnx")
+    mod.VadModelConfig = _VadModelConfig
+    mod.SileroVadModelConfig = lambda **kw: ("silero", kw)
+    mod.VoiceActivityDetector = _Vad
+    mod.OfflineRecognizer = _Rec
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", mod)
+
+    rec = LocalSpeechRecognizer(_cfg())
+    ok, msg = rec.availability()
+    assert ok is True, msg
+    cfg_kw = calls["cfg"]
+    assert cfg_kw["sample_rate"] == 16000
+    assert cfg_kw["silero_vad"][1]["model"].endswith("silero_vad.onnx")
+    assert calls["vad"][1] == 30.0
+    assert calls["asr"]["use_itn"] is True
+
+
+def test_默认模型路径自动探测到仓库voice_server(monkeypatch):
+    """未显式指定时默认指向 <repo>/voice-server/models/asr 下的 silero_vad.onnx 与 sense-voice-int8。"""
+    calls = {}
+
+    class _VadModelConfig:
+        def __init__(self, **kw):
+            calls["cfg"] = kw
+
+    class _Vad:
+        def __init__(self, cfg, buffer_size_in_seconds=60):
+            pass
+
+        def empty(self):
+            return True
+
+        def is_speech_detected(self):
+            return False
+
+    class _Rec:
+        @staticmethod
+        def from_sense_voice(**kw):
+            calls["asr"] = kw
+            return object()
+
+    import types as _t
+    mod = _t.ModuleType("sherpa_onnx")
+    mod.VadModelConfig = _VadModelConfig
+    mod.SileroVadModelConfig = lambda **kw: ("silero", kw)
+    mod.VoiceActivityDetector = _Vad
+    mod.OfflineRecognizer = _Rec
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", mod)
+
+    # 未显式指定时默认指向 <repo>/voice-server/models/asr
+    rec = LocalSpeechRecognizer(VoiceInputConfig())
+    ok, msg = rec.availability()
+    if not (os.path.exists(_VAD_PATH) and os.path.isdir(_SV_DIR)):
+        assert ok is False and "不存在" in msg
+        return
+    assert ok is True, msg
+    model_path = calls["cfg"]["silero_vad"][1]["model"].replace("\\", "/")
+    assert model_path.endswith("voice-server/models/asr/silero_vad.onnx")
+    asr = calls["asr"]
+    assert asr["model"].replace("\\", "/").endswith("sense-voice-int8/model.int8.onnx")
+    assert asr["tokens"].replace("\\", "/").endswith("sense-voice-int8/tokens.txt")
+
+
+def test_SenseVoiceEngine走流式decode接口():
+    from petcore.voice.voice_input import _SenseVoiceEngine
+
+    class _Result:
+        text = "走流式"
+
+    class _Stream:
+        def __init__(self):
+            self.result = _Result()
+            self.accepted = None
+
+        def accept_waveform(self, sr, samples):
+            self.accepted = (sr, len(samples))
+
+    class _Rec:
+        def create_stream(self):
+            self.stream = _Stream()
+            return self.stream
+
+        def decode_stream(self, stream):
+            assert stream is self.stream
+            self.decoded = True
+
+    rec = _Rec()
+    eng = _SenseVoiceEngine(rec)
+    assert eng.recognize([0.0] * 100, sample_rate=16000) == "走流式"
+    assert rec.stream.accepted == (16000, 100)
+    assert rec.decoded is True
+
+
+_LISY = os.path.join(BASE, "voice-server", "models", "seedvc", "lisy_ref_bright.wav")
+_SV_DIR = os.path.join(BASE, "voice-server", "models", "asr", "sense-voice-int8")
+_VAD_PATH = os.path.join(BASE, "voice-server", "models", "asr", "silero_vad.onnx")
+_HAS_REAL = (os.path.exists(_LISY) and os.path.exists(_VAD_PATH)
+             and os.path.exists(os.path.join(_SV_DIR, "model.int8.onnx"))
+             and os.path.exists(os.path.join(_SV_DIR, "tokens.txt"))
+             and importlib.util.find_spec("sherpa_onnx") is not None
+             and importlib.util.find_spec("numpy") is not None)
+
+
+def _wav_to_pcm16_16k(path):
+    import wave
+    import numpy as np
+    w = wave.open(path)
+    sr, ch = w.getframerate(), w.getnchannels()
+    d = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    if ch > 1:
+        d = d.reshape(-1, ch).mean(1).astype(np.int16)
+    if sr != 16000:
+        x = d.astype(np.float32) / 32768.0
+        n = int(len(x) * 16000 / sr)
+        x = np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x)
+        d = (np.clip(x, -1, 1) * 32767).astype(np.int16)
+    return d.tobytes()
+
+
+@pytest.mark.skipif(not _HAS_REAL, reason="本机缺 voice-server 模型或 sherpa_onnx/numpy")
+def test_真实模型端到端识别_lisy_ref_bright():
+    """sherpa-onnx 2.0.4 真实闭环：Silero VAD 切句 → SenseVoice 识别（默认路径自动探测）。"""
+    pcm = _wav_to_pcm16_16k(_LISY)
+    assert len(pcm) > 32000
+    rec = LocalSpeechRecognizer(VoiceInputConfig())
+    ok, msg = rec.availability()
+    assert ok is True and msg == "ok", msg
+    # 前置 0.5s 静音 + 两秒尾部静音收句
+    blob = b"\x00\x00" * 8000 + pcm + b"\x00\x00" * 32000
+    events = rec.feed_pcm16(blob)
+    assert len(events) >= 1, "真实模型未切出任何语音事件"
+    text = "".join(e["text"] for e in events)
+    assert "信用分" in text and "进不了群" in text
+    for e in events:
+        assert set(e) == {"text", "barge_in", "emotion", "events", "prompt_hint"}
+        assert e["emotion"] in ("happy", "sad", "angry", "neutral", "fearful", "disgusted", "surprised")
+        assert isinstance(e["events"], list)
+
