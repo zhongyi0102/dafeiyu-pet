@@ -169,3 +169,47 @@ def test_gptsovits_tts_forwards_segments_payload(monkeypatch):
     assert wav and wav.startswith(b"RIFF")
     assert captured["url"] == "http://127.0.0.1:9882/tts"
     assert captured["json"]["segments"] == segs
+
+
+def test_minimax_tts_pcm_to_wav_and_config_validate(monkeypatch):
+    from petcore.config.validate import migrate_and_validate
+
+    captured = {}
+    pcm_hex = (b"\x00\x00" * 160).hex()
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: {"base_resp": {"status_code": 0, "status_msg": "success"}, "data": {"audio": pcm_hex}},
+        )
+
+    monkeypatch.setattr(expressive.requests, "post", fake_post)
+    cfg_raw = {
+        "voice": {
+            "enabled": True,
+            "engine": "minimax",
+            "minimax_url": "https://api.minimaxi.com/",
+            "minimax_api_key": "sk-mm-test",
+            "minimax_group_id": "123456",
+            "minimax_model": "speech-2.8-hd",
+            "minimax_voice_id": "lisy_pet_v1",
+        },
+    }
+    migrated, *_ = migrate_and_validate(cfg_raw)
+    v = migrated["voice"]
+    assert v["engine"] == "minimax"
+    assert v["minimax_url"] == "https://api.minimaxi.com"
+    assert v["minimax_voice_id"] == "lisy_pet_v1"
+
+    wav, err = pet_voice.synthesize(v, "祝你平安，也祝你幸福。", emotion="sad", speed=0.90)
+    assert err == ""
+    assert wav and wav.startswith(b"RIFF")
+    assert captured["url"] == "https://api.minimaxi.com/v1/t2a_v2?GroupId=123456"
+    assert captured["json"]["model"] == "speech-2.8-hd"
+    assert captured["json"]["voice_setting"]["voice_id"] == "lisy_pet_v1"
+    assert captured["json"]["voice_setting"]["emotion"] == "sad"
+    assert captured["json"]["voice_setting"]["speed"] == 0.90
+    assert captured["headers"]["Authorization"] == "Bearer sk-mm-test"

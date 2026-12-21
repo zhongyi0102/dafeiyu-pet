@@ -272,9 +272,9 @@ def _migrate_voice_cfg(_vc, _vd):
     if isinstance(_vc.get("enabled"), bool):
         _vd["enabled"] = _vc["enabled"]
     _eng = _vc.get("engine")
-    if _eng in ("edge", "voxcpm", "yin1", "cosyvoice", "indextts"):
+    if _eng in ("edge", "voxcpm", "yin1", "cosyvoice", "indextts", "minimax"):
         _vd["engine"] = _eng
-    for _k in ("url", "vox_url", "gpt_url", "cosy_url", "indextts_url"):
+    for _k in ("url", "vox_url", "gpt_url", "cosy_url", "indextts_url", "minimax_url"):
         _v = _vc.get(_k)
         if isinstance(_v, str) and _v.strip():
             _vd[_k] = _v.strip().rstrip("/")
@@ -284,7 +284,8 @@ def _migrate_voice_cfg(_vc, _vd):
         _vd["sovits_path"] = _vc["sovits_path"].strip()
     for _k in ("gpt_path", "emotion_dir", "ref_text",
                "cosy_api_key", "cosy_model", "cosy_voice", "cosy_instruct",
-               "indextts_api_key", "indextts_ref_audio"):
+               "indextts_api_key", "indextts_ref_audio",
+               "minimax_api_key", "minimax_group_id", "minimax_model", "minimax_voice_id"):
         if isinstance(_vc.get(_k), str):
             _vd[_k] = _vc[_k].strip()
     try:

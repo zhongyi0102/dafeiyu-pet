@@ -25,6 +25,12 @@ EXPRESSIVE_VOICE_DEFAULTS = {
     "indextts_api_key": "",
     "indextts_ref_audio": "",
     "indextts_emo_alpha": 0.85,
+    # MiniMax Speech 2.8 / 02（电影级云端大音频模型 + 克隆李诗雅）
+    "minimax_url": "https://api.minimaxi.com",
+    "minimax_api_key": "",
+    "minimax_group_id": "",
+    "minimax_model": "speech-2.8-hd",
+    "minimax_voice_id": "lisy_pet_v1",
 }
 
 # 按情绪推导默认中文语气指令与语速倍率（当模型未显式给出 instruct/speed 时兜底）
@@ -47,12 +53,13 @@ def normalize_expressive_cfg(raw: dict, out: dict) -> dict:
             out[k] = default
     if not isinstance(raw, dict):
         return out
-    for k in ("cosy_url", "indextts_url"):
+    for k in ("cosy_url", "indextts_url", "minimax_url"):
         val = raw.get(k)
         if isinstance(val, str) and val.strip():
             out[k] = val.strip().rstrip("/")
     for k in ("cosy_api_key", "cosy_model", "cosy_voice", "cosy_instruct",
-              "indextts_api_key", "indextts_ref_audio"):
+              "indextts_api_key", "indextts_ref_audio",
+              "minimax_api_key", "minimax_group_id", "minimax_model", "minimax_voice_id"):
         val = raw.get(k)
         if isinstance(val, str):
             out[k] = val.strip()
@@ -472,3 +479,104 @@ def indextts_tts(
     _logger.info("[语音/IndexTTS2] 合成成功 %d bytes speed=%.2f emo_text=%r",
                  len(raw), eff_speed, eff_inst[:24])
     return raw, ""
+
+
+_MINIMAX_EMO_MAP = {
+    "happy": "happy",
+    "excited": "happy",
+    "sad": "sad",
+    "angry": "angry",
+    "fearful": "fearful",
+    "surprise": "surprised",
+    "surprised": "surprised",
+    "gentle": "calm",
+    "calm": "calm",
+    "shy": "calm",
+    "sleepy": "calm",
+    "neutral": "neutral",
+}
+
+
+def minimax_tts(
+    cfg: dict,
+    text: str,
+    *,
+    emotion: str = "",
+    instruct: str = "",
+    speed=None,
+    timeout: int = 45,
+) -> tuple[bytes | None, str]:
+    """调用 MiniMax Speech (t2a_v2) 合成 WAV（32kHz mono，支持克隆音色与情感/语速控制）。"""
+    import io
+    import wave
+
+    base = ((cfg or {}).get("minimax_url") or EXPRESSIVE_VOICE_DEFAULTS["minimax_url"]).strip().rstrip("/")
+    api_key = ((cfg or {}).get("minimax_api_key") or "").strip()
+    gid = ((cfg or {}).get("minimax_group_id") or "").strip()
+    model = ((cfg or {}).get("minimax_model") or EXPRESSIVE_VOICE_DEFAULTS["minimax_model"]).strip()
+    voice_id = ((cfg or {}).get("minimax_voice_id") or EXPRESSIVE_VOICE_DEFAULTS["minimax_voice_id"]).strip()
+    base_speed = float((cfg or {}).get("speed") or 1.0)
+    if not api_key:
+        return None, "未配置 MiniMax API Key（去 设置 →「语音」填写）"
+    if not voice_id:
+        return None, "未配置 MiniMax 音色 ID（voice_id）"
+
+    _inst, eff_speed, eff_emo = resolve_prosody(
+        text, emotion=emotion, instruct=instruct, speed=speed, base_speed=base_speed,
+    )
+    mm_speed = round(max(0.5, min(2.0, float(eff_speed))), 2)
+    voice_setting = {"voice_id": voice_id, "speed": mm_speed, "vol": 1.0, "pitch": 0}
+    mm_emo = _MINIMAX_EMO_MAP.get(eff_emo, "")
+    if mm_emo and mm_emo != "neutral":
+        voice_setting["emotion"] = mm_emo
+
+    url = base if "/t2a_v2" in base else f"{base}/v1/t2a_v2"
+    if gid and "GroupId=" not in url:
+        url = f"{url}?GroupId={gid}"
+
+    payload = {
+        "model": model,
+        "text": text,
+        "stream": False,
+        "voice_setting": voice_setting,
+        "audio_setting": {"sample_rate": 32000, "format": "pcm", "channel": 1},
+    }
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+
+    try:
+        r = requests.post(url, headers=headers, json=payload, timeout=max(15, int(timeout or 45)))
+    except requests.exceptions.RequestException as ex:
+        return None, f"MiniMax 连接失败：{type(ex).__name__}: {ex}"
+
+    if r.status_code != 200:
+        return None, f"MiniMax 合成失败（{_parse_http_err(r)}）"
+    try:
+        data = r.json()
+    except Exception:
+        return None, "MiniMax 返回非 JSON 响应"
+    br = data.get("base_resp") or {}
+    if int(br.get("status_code") or 0) != 0:
+        return None, f"MiniMax 错误 {br.get('status_code')}: {str(br.get('status_msg') or '')[:120]}"
+    aud_hex = ((data.get("data") or {}).get("audio") or "").strip()
+    if not aud_hex:
+        return None, "MiniMax 返回音频为空"
+    try:
+        pcm = bytes.fromhex(aud_hex)
+    except Exception as ex:
+        return None, f"MiniMax 音频解码失败: {ex}"
+    if len(pcm) < 100:
+        return None, "MiniMax 音频过短"
+
+    if pcm[:4] == b"RIFF":
+        wav_bytes = pcm
+    else:
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(32000)
+            wf.writeframes(pcm)
+        wav_bytes = buf.getvalue()
+    _logger.info("[语音/MiniMax] 合成成功 %d bytes model=%s voice=%s speed=%.2f emo=%s",
+                 len(wav_bytes), model, voice_id, mm_speed, mm_emo or "auto")
+    return wav_bytes, ""

@@ -96,6 +96,40 @@ def build_expressive_voice_boxes(owner, lay, cfg):
         "IndexTTS 2/2.5：音色与情绪完全解耦 + 精确时长控速。在云端或独显机运行 tools\\indextts2_server.py 后填入地址即可直连。"))
     lay.addWidget(idx_box)
     owner._voice_indextts_box = idx_box
+    _build_minimax_box(owner, lay, cfg)
+
+
+def _build_minimax_box(owner, lay, cfg):
+    """构建 MiniMax Speech 2.8 配置面板。"""
+    rt = owner._settings_runtime
+    mm_box = rt['QWidget']()
+    mlay = rt['QVBoxLayout'](mm_box)
+    mlay.setContentsMargins(0, 0, 0, 0)
+    mlay.setSpacing(6)
+    owner._voice_minimax_url = _add_line_row(
+        owner, mlay, "接口地址", "minimax_url", cfg.get("minimax_url"),
+        placeholder="https://api.minimaxi.com",
+    )
+    owner._voice_minimax_key = _add_line_row(
+        owner, mlay, "API Key", "minimax_api_key", cfg.get("minimax_api_key"),
+        placeholder="填写 MiniMax 开放平台 API Key", secret=True,
+    )
+    owner._voice_minimax_gid = _add_line_row(
+        owner, mlay, "GroupId", "minimax_group_id", cfg.get("minimax_group_id"),
+        placeholder="填写 MiniMax 账户 GroupId",
+    )
+    owner._voice_minimax_model = _add_line_row(
+        owner, mlay, "模型名", "minimax_model", cfg.get("minimax_model"),
+        placeholder="speech-2.8-hd 或 speech-2.8-turbo",
+    )
+    owner._voice_minimax_voice = _add_line_row(
+        owner, mlay, "音色 ID", "minimax_voice_id", cfg.get("minimax_voice_id"),
+        placeholder="克隆的李诗雅音色 ID（如 lisy_pet_v1）",
+    )
+    mlay.addWidget(owner._sub_hint(
+        "MiniMax Speech 2.8：电影级连续情绪与气声，延迟 <1 秒；断网或不可用时自动无缝回退本地 GPT-SoVITS。"))
+    lay.addWidget(mm_box)
+    owner._voice_minimax_box = mm_box
 
 
 def sync_expressive_voice_boxes(owner, eng: str):
@@ -110,3 +144,5 @@ def sync_expressive_voice_boxes(owner, eng: str):
         owner._voice_cosy_box.setVisible(eng == "cosyvoice")
     if getattr(owner, "_voice_indextts_box", None) is not None:
         owner._voice_indextts_box.setVisible(eng == "indextts")
+    if getattr(owner, "_voice_minimax_box", None) is not None:
+        owner._voice_minimax_box.setVisible(eng == "minimax")

@@ -51,6 +51,8 @@ class VoiceSettingsPage:
         erow.addWidget(elab)
         self._voice_engine = self._settings_runtime['QComboBox']()
         self._voice_engine.addItem(
+            "MiniMax Speech 2.8（电影级云端大模型·克隆李诗雅）", "minimax")
+        self._voice_engine.addItem(
             "GPT-SoVITS（本地离线·支持情绪与自定义音色）", "yin1")
         self._voice_engine.addItem(
             "CosyVoice 2/3（云端指令控声·无独显推荐）", "cosyvoice")

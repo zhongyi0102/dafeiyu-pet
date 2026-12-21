@@ -136,6 +136,11 @@ def _default_voice_cfg():
         "indextts_api_key": "",
         "indextts_ref_audio": "",
         "indextts_emo_alpha": 0.85,
+        "minimax_url": "https://api.minimaxi.com",
+        "minimax_api_key": "",
+        "minimax_group_id": "",
+        "minimax_model": "speech-2.8-hd",
+        "minimax_voice_id": "lisy_pet_v1",
     }
 
 

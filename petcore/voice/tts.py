@@ -93,7 +93,7 @@ def normalize_voice_cfg(raw):
     if isinstance(raw.get("gpt_url"), str) and raw["gpt_url"].strip():
         d["gpt_url"] = raw["gpt_url"].strip().rstrip("/")
     eng = raw.get("engine")
-    if eng in ("edge", "voxcpm", "yin1", "cosyvoice", "indextts"):
+    if eng in ("edge", "voxcpm", "yin1", "cosyvoice", "indextts", "minimax"):
         d["engine"] = eng
     if isinstance(raw.get("vox_control"), str):
         d["vox_control"] = raw["vox_control"]
@@ -875,6 +875,25 @@ def synthesize(cfg, text, emotion="", instruct="", speed=None, segments=None):
     emotion：情绪名（happy/sad/...）；instruct：中文语气/节奏指令；speed：单轮覆盖语速。
     """
     eng = (cfg or {}).get("engine") or "edge"
+    if eng == "minimax":
+        from petcore.voice.expressive import minimax_tts
+        wav, err = minimax_tts(
+            cfg, text, emotion=emotion, instruct=instruct, speed=speed,
+            timeout=max(30, int(cfg.get("timeout", 45) or 45)))
+        if wav and not err:
+            return wav, ""
+        # 断网/欠费/超时时自动无感回退本地 GPT-SoVITS (lisy_v4)
+        if (cfg or {}).get("gpt_url"):
+            log("[语音] MiniMax 不可用（%s），自动回退本地 GPT-SoVITS" % err, logging.WARNING)
+            base = max(180, int(cfg.get("timeout", 120) or 120) * 4)
+            eff_sp = speed if (speed is not None and float(speed or 0) > 0) else cfg.get("speed")
+            fwav, ferr = gptsovits_tts(
+                cfg.get("gpt_url"), text,
+                timeout=max(base, 60 + len(text) * 4),
+                emotion=emotion, speed=eff_sp, segments=segments)
+            if fwav and not ferr:
+                return fwav, ""
+        return None, err
     if eng == "cosyvoice":
         from petcore.voice.expressive import cosyvoice_tts
         return cosyvoice_tts(
