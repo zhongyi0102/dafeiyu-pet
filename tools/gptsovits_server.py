@@ -418,7 +418,7 @@ def _cache_key(text, emo, ref_wav, ref_txt, speed=None):
     except Exception:
         ref_sig = os.path.basename(ref_wav)
     sig = "|".join([
-        "v4_e60_muse_cal",
+        "v5_dualband_debreath",
         VOICE_NAME,
         os.path.basename(GPT_WEIGHTS),
         os.path.basename(EMOTION_DIR),
@@ -520,22 +520,6 @@ def _biquad_peaking(fc, gain_db, q, sr):
     return [b0 / a0, b1 / a0, b2 / a0, 1.0, a1 / a0, a2 / a0]
 
 
-def _warm_vocal_eq(y, sr):
-    """轻度近讲录音棚润色（<1ms）：220Hz +1.5dB 温暖感、3.6kHz -1.2dB 去干尖、11.5kHz 平滑低通去毛刺。"""
-    try:
-        from scipy.signal import butter, sosfilt
-        import numpy as np
-        sos_warm = np.array([
-            _biquad_peaking(220.0, 1.5, 0.85, sr),
-            _biquad_peaking(3600.0, -1.2, 1.4, sr),
-        ], dtype=np.float64)
-        sos_lpf = butter(2, min(11500.0, sr * 0.45) / (sr * 0.5), btype="low", output="sos")
-        sos = np.vstack([sos_warm, sos_lpf])
-        return sosfilt(sos, y.astype(np.float64)).astype(np.float32)
-    except Exception:
-        return y
-
-
 def _pink_room_tone(n_samples, sr=32000, level_db=-64.0, seed=42):
     """生成柔和滤波的极微粉红底噪（-64 dBFS），消除段间数学绝对静音(-inf dB)割裂感。"""
     import numpy as np
@@ -572,151 +556,114 @@ def _soft_compress(y, sr=32000, threshold_db=-18.0, ratio=1.6, max_gr_db=2.5):
     return y * gain
 
 
-def _micro_room_ir(y, sr=32000, wet=0.04):
-    """极轻近讲早反射房间感（RT60≈0.14s, 预延迟10ms, 5.2kHz低通, 湿声4%）。"""
+_INTERJECTION_HEADS = frozenset("嗯哦啊唉诶哎呀哈哟唔嘿喂嗨")
+_HANZI_RE = re.compile(r"[\u4e00-\u9fff]")
+_CLAUSE_SPLIT_RE = re.compile(r"[，,。！？!?；;：:…\n]")
+
+
+def _extract_breath_features(y, sr):
+    """32ms 窗 / 10ms 步长提取 120-10000Hz 三频段占比、RMS、ZCR 与 90 分位活跃电平。"""
     import numpy as np
-    if y.size < 512 or wet <= 0.0:
-        return y
-    try:
-        from scipy.signal import butter, fftconvolve, sosfilt
-        ir_len = int(sr * 0.13)
-        ir = np.zeros(ir_len, dtype=np.float32)
-        # 6 条稀疏近讲桌面早反射（ms, 相对幅度），无长尾拖泥带水
-        taps = (
-            (10.0, 0.55),
-            (19.5, -0.38),
-            (31.0, 0.27),
-            (47.0, -0.18),
-            (72.0, 0.11),
-            (104.0, -0.06),
-        )
-        for ms, amp in taps:
-            idx = int(sr * ms / 1000.0)
-            if 0 <= idx < ir_len:
-                ir[idx] += amp
-        sos = butter(2, min(5200.0, sr * 0.45) / (sr * 0.5), btype="low", output="sos")
-        ir = sosfilt(sos, ir.astype(np.float64)).astype(np.float32)
-        ir_norm = float(np.sqrt(np.sum(ir ** 2))) + 1e-9
-        ir = ir / ir_norm
-        wet_sig = fftconvolve(y, ir, mode="full")[: y.size].astype(np.float32)
-        return (1.0 - wet) * y + wet * wet_sig
-    except Exception:
-        return y
-
-
-_UNVOICED_RISK_INITIALS = frozenset({
-    "s", "sh", "c", "ch", "x", "q", "z", "zh", "j", "h", "f", "p", "t", "k",
-})
-
-
-def _first_pinyin_initial(text):
-    """提取文本首个汉字的拼音声母（供块首吸气抑制保护清擦/塞擦声母，防误伤 是的/从此/只是/好吧）。"""
-    m = re.search(r"[\u4e00-\u9fff]", text or "")
-    if not m:
-        return ""
-    ch = m.group(0)
-    try:
-        from pypinyin import Style, lazy_pinyin
-        res = lazy_pinyin(ch, style=Style.INITIALS, strict=False)
-        return (res[0] or "").lower() if res else ""
-    except Exception:
-        # pypinyin 不可用时按保守清音风险处理，避免误伤
-        return "s"
-
-
-def _classify_breath_frames(y, sr, hop):
-    """逐 10ms 帧分类：返回 (is_low, is_voiced, is_hiss) 布尔数组。"""
-    import numpy as np
-    n_fr = y.size // hop
-    active = y[np.abs(y) > 0.015]
-    ref_rms = float(np.sqrt(np.mean(active ** 2))) if active.size >= 128 else 0.08
-    valley_thr = max(0.004, ref_rms * 0.08)
-
-    win_hann = np.hanning(hop).astype(np.float32)
-    freqs = np.fft.rfftfreq(hop, d=1.0 / float(sr))
-    m_hi = (freqs >= 3000) & (freqs <= 10000)
+    hop = max(1, int(sr * 0.010))
+    win = max(hop, int(sr * 0.032))
+    if y.size < win + hop * 4:
+        return None
+    n_fr = (y.size - win) // hop + 1
+    w_hann = np.hanning(win).astype(np.float32)
+    freqs = np.fft.rfftfreq(win, d=1.0 / float(sr))
     m_lo = (freqs >= 120) & (freqs <= 1200)
+    m_mid = (freqs > 1200) & (freqs < 3000)
+    m_hi = (freqs >= 3000) & (freqs <= 10000)
+    m_band = (freqs >= 120) & (freqs <= 10000)
 
-    is_low = np.zeros(n_fr, dtype=bool)
-    is_voiced = np.zeros(n_fr, dtype=bool)
-    is_hiss = np.zeros(n_fr, dtype=bool)
+    rms = np.zeros(n_fr, dtype=np.float32)
+    zcr = np.zeros(n_fr, dtype=np.float32)
+    lo_r = np.zeros(n_fr, dtype=np.float32)
+    mid_r = np.zeros(n_fr, dtype=np.float32)
+    hi_r = np.zeros(n_fr, dtype=np.float32)
+
     for i in range(n_fr):
-        fr = y[i * hop: (i + 1) * hop]
-        if float(np.sqrt(np.mean(fr ** 2))) < valley_thr:
-            is_low[i] = True
-            continue
-        zcr = float(np.mean(fr[:-1] * fr[1:] < 0))
-        spec = np.abs(np.fft.rfft(fr * win_hann)) ** 2
-        tot = float(np.sum(spec)) + 1e-12
-        hi_r = float(np.sum(spec[m_hi])) / tot
-        lo_r = float(np.sum(spec[m_lo])) / tot
-        if lo_r >= 0.44 and zcr < 0.14:
-            is_voiced[i] = True
-        elif (hi_r >= 0.34 or zcr >= 0.15) and lo_r < 0.46:
-            is_hiss[i] = True
-    return is_low, is_voiced, is_hiss
+        fr = y[i * hop: i * hop + win]
+        rms[i] = float(np.sqrt(np.mean(fr ** 2)))
+        zcr[i] = float(np.mean(fr[:-1] * fr[1:] < 0))
+        sp = np.abs(np.fft.rfft(fr * w_hann)) ** 2
+        tot = float(np.sum(sp[m_band])) + 1e-12
+        lo_r[i] = float(np.sum(sp[m_lo])) / tot
+        mid_r[i] = float(np.sum(sp[m_mid])) / tot
+        hi_r[i] = float(np.sum(sp[m_hi])) / tot
+
+    voiced_rms = rms[(lo_r >= 0.65) & (rms > 0.012)]
+    ref_rms = float(np.percentile(voiced_rms, 90)) if voiced_rms.size >= 8 else float(
+        np.percentile(rms, 90)) if rms.size else 0.08
+    ref_rms = max(ref_rms, 0.02)
+    return hop, rms, zcr, lo_r, mid_r, hi_r, ref_rms
 
 
-def _suppress_internal_breaths(y, sr=32000, text="", gain_db=-16.0):
-    """全轨句间+块首吸气抑制（<1.5ms）：
-    全轨扫描无基频高频吸气岛（含合并长块内部 00:11 / 00:24 类句间吸气）：
-    - 情况 A（前后带 >=30ms 静默谷的独立吸气岛）：整段余弦平滑衰减 -16dB；
-    - 情况 B（与后继声母粘连且长度 >=200ms）：严格保留紧贴元音的 120ms 声母保护带，绝不误伤清音起首字。
+def _suppress_internal_breaths(y, sr=32000, text="", gain_db=-18.0):
+    """双频段全轨吸气抑制（<2ms）：
+    - 中频气流带（1.2-3.0kHz, mid>=0.45, lo<=0.38, hi<=0.35, zcr<=0.26）精准命中 00:09/00:14 类轻吸气；
+    - 高频嘶气带（3-10kHz, hi>=0.42, lo<=0.38）兜底金属吸气；
+    - 严格双门控（100~650ms、gap_after>=35ms、后方 600ms 内仍有主语音防削尾），绝不误伤 h/f/p/t/k/s/sh。
     """
     import numpy as np
-    if y.size < int(sr * 0.25):
+    feats = _extract_breath_features(y, sr)
+    if feats is None:
         return y
-    hop = max(1, int(sr * 0.010))
-    n_fr = y.size // hop
-    if n_fr < 12:
-        return y
+    hop, rms, zcr, lo_r, mid_r, hi_r, ref_rms = feats
+    n_fr = rms.size
+    sil_th = min(0.0055, max(0.0035, ref_rms * 0.04))
+    br_hi = min(0.035, ref_rms * 0.25)
+
+    is_sil = rms < sil_th
+    is_voiced = (lo_r >= 0.65) & (rms > ref_rms * 0.20)
+    in_amp = (rms >= sil_th * 0.85) & (rms <= br_hi)
+    is_mid = in_amp & (mid_r >= 0.44) & (lo_r <= 0.40) & (hi_r <= 0.35) & (zcr <= 0.26)
+    is_hf = in_amp & (hi_r >= 0.42) & (lo_r <= 0.38)
+    is_br = is_mid | is_hf
 
     out = y.copy()
-    is_low, is_voiced, is_hiss = _classify_breath_frames(y, sr, hop)
-    scale = 10.0 ** (gain_db / 20.0)
-    fade_samp = int(sr * 0.018)
-    guard_frames = 12  # 120ms 声母保护带
+    scale = float(10.0 ** (gain_db / 20.0))
+    fade_samp = int(sr * 0.015)
 
     i = 0
     while i < n_fr:
-        if not is_hiss[i]:
+        if not is_br[i]:
             i += 1
             continue
         s = i
-        while i < n_fr and (not is_voiced[i]) and (is_hiss[i] or (i + 1 < n_fr and is_hiss[i + 1])):
+        while i < n_fr and (not is_voiced[i]) and (is_br[i] or (i + 1 < n_fr and is_br[i + 1])):
             i += 1
         e = i
         dur_ms = (e - s) * 10.0
-        if dur_ms < 50.0 or dur_ms > 650.0 or int(np.sum(is_hiss[s:e])) < 3:
+        if dur_ms < 100.0 or dur_ms > 650.0 or int(np.sum(is_br[s:e])) < 5:
             continue
 
-        gb, k = 0, s - 1
-        while k >= 0 and is_low[k]:
+        # 跳过吸气边缘 <=3 帧低能量衰减过渡，再统计前后静默谷
+        k = s - 1
+        while k >= 0 and (not is_sil[k]) and (not is_voiced[k]) and rms[k] < sil_th * 1.8 and (s - 1 - k) < 3:
+            k -= 1
+        gb = 0
+        while k >= 0 and is_sil[k]:
             gb += 1
             k -= 1
-        ga, k = 0, e
-        while k < n_fr and is_low[k]:
+        k = e
+        while k < n_fr and (not is_sil[k]) and (not is_voiced[k]) and rms[k] < sil_th * 1.8 and (k - e) < 3:
+            k += 1
+        ga = 0
+        while k < n_fr and is_sil[k]:
             ga += 1
             k += 1
         gb_ms, ga_ms = gb * 10.0, ga * 10.0
-        next_v = e + ga
-        has_next_v = (next_v < n_fr and is_voiced[next_v])
-
-        cut_s, cut_e, case = None, None, ""
-        if ga_ms >= 30.0 and (gb_ms >= 30.0 or s <= 2):
-            cut_s, cut_e, case = s * hop, e * hop, "isolated"
-        elif (gb_ms >= 30.0 or s <= 2) and has_next_v and dur_ms >= 200.0:
-            safe_e = next_v - guard_frames
-            if (safe_e - s) * 10.0 >= 60.0:
-                cut_s, cut_e, case = s * hop, safe_e * hop, "fused"
-
-        if cut_s is None or cut_e <= cut_s:
+        if ga_ms < 35.0 or (gb_ms < 25.0 and s > 8 and not (ga_ms >= 50.0 and dur_ms >= 150.0)):
             continue
-        cut_e = min(cut_e, out.size)
+        tail_end = min(n_fr, k + 60)
+        if not bool(np.any(is_voiced[k: tail_end])):
+            continue
+
+        cut_s, cut_e = s * hop, min(e * hop, out.size)
         seg_len = cut_e - cut_s
-        if seg_len < int(sr * 0.040):
+        if seg_len < int(sr * 0.050):
             continue
-
         env = np.full(seg_len, scale, dtype=np.float32)
         f = min(fade_samp, seg_len // 2)
         if f > 0:
@@ -724,9 +671,76 @@ def _suppress_internal_breaths(y, sr=32000, text="", gain_db=-16.0):
             env[:f] = scale + (1.0 - scale) * ramp
             env[-f:] = scale + (1.0 - scale) * ramp[::-1]
         out[cut_s:cut_e] *= env
-        _log("[breath-%s] %.0f-%.0fms (dur=%.0fms gb=%.0fms ga=%.0fms)" % (
-            case, cut_s * 1000.0 / sr, cut_e * 1000.0 / sr, dur_ms, gb_ms, ga_ms))
+        kind = "mid" if float(np.mean(is_mid[s:e])) >= float(np.mean(is_hf[s:e])) else "hf"
+        _log("[breath-%s] %.0f-%.0fms dur=%.0fms gb=%.0fms ga=%.0fms" % (
+            kind, cut_s * 1000.0 / sr, cut_e * 1000.0 / sr, dur_ms, gb_ms, ga_ms))
     return out
+
+
+def _trim_head_sigh(y, sr=32000, text=""):
+    """裁掉块首偶发孤立短叹气（如 00:00 '哎' + >=150ms 静默谷 -> '是的'），
+    对短句(<8字)与真实语气词开头('嗯，好的'/'哦，对')100% 放行，并向左回溯保留首字清声母。
+    """
+    import numpy as np
+    cleaned = (text or "").strip()
+    if len(_HANZI_RE.findall(cleaned)) < 8:
+        return y
+    fc = _CLAUSE_SPLIT_RE.split(cleaned, maxsplit=1)[0].strip()
+    fc_hz = _HANZI_RE.findall(fc)
+    if len(fc_hz) <= 1 or fc_hz[0] in _INTERJECTION_HEADS:
+        return y
+
+    feats = _extract_breath_features(y, sr)
+    if feats is None:
+        return y
+    hop, rms, _zcr, lo_r, _mid_r, _hi_r, ref_rms = feats
+    n_fr = rms.size
+    sil_th = min(0.004, ref_rms * 0.04)
+    is_sil = rms < sil_th
+    is_voiced = (lo_r >= 0.65) & (rms > ref_rms * 0.20)
+    scan_f = min(n_fr, 70)  # 前 700ms
+
+    s = 0
+    while s < scan_f and is_sil[s]:
+        s += 1
+    if s >= scan_f:
+        return y
+    e = s
+    while e < n_fr and not is_sil[e]:
+        e += 1
+    burst_ms = (e - s) * 10.0
+    if burst_ms < 40.0 or burst_ms > 280.0:
+        return y
+
+    g_end = e
+    while g_end < n_fr and is_sil[g_end]:
+        g_end += 1
+    gap_ms = (g_end - e) * 10.0
+    if gap_ms < 150.0 or g_end >= n_fr:
+        return y
+    if float(np.mean(rms[s:e])) > ref_rms * 0.55:
+        return y
+
+    v_idx = g_end
+    while v_idx < n_fr and not is_voiced[v_idx]:
+        v_idx += 1
+    if v_idx >= n_fr:
+        return y
+
+    sp_start = v_idx
+    while sp_start > g_end and (v_idx - sp_start) < 16 and not is_sil[sp_start - 1]:
+        sp_start -= 1
+    cut_to = max(0, sp_start * hop - int(sr * 0.045))
+    if cut_to <= e * hop or cut_to >= y.size - int(sr * 0.20):
+        return y
+
+    _log("[head-sigh-trim] burst=%.0f-%.0fms gap=%.0fms cut_to=%.0fms fc=%s" % (
+        s * 10.0, e * 10.0, gap_ms, cut_to * 1000.0 / sr, fc[:8]))
+    trimmed = y[cut_to:].copy()
+    fi = min(int(sr * 0.012), trimmed.size)
+    if fi > 0:
+        trimmed[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)
+    return trimmed
 
 
 def _deess_eq(y, sr=32000):
@@ -762,7 +776,8 @@ def _polish_pcm(pcm, sr=32000, trim_silence=True, text=""):
     except Exception:
         y = x
     if trim_silence:
-        y = _suppress_internal_breaths(y, sr=sr, text=text, gain_db=-16.0)
+        y = _suppress_internal_breaths(y, sr=sr, text=text, gain_db=-18.0)
+        y = _trim_head_sigh(y, sr=sr, text=text)
         y = _trim_edges_pcm(y, sr, pad_head_ms=45, pad_tail_ms=75)
     # 按活跃语音帧算 RMS（目标 ~-19 LUFS，防跨情绪/跨块音量跳变）
     active = y[np.abs(y) > 0.015]
