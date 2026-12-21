@@ -306,26 +306,26 @@ _state = {"tts": None, "loaded": False, "loading": False}
 _load_lock = threading.Lock()      # 只保护加载
 _run_lock = threading.Lock()       # 推理串行：prompt_cache 是共享状态
 
-# 自然口语黄金采样基线（1.12 柔和重复惩罚保元音顺滑过渡，top_k=10~12 兼顾稳态与松弛）
+# 自然口语黄金采样基线（rep=1.30 稳住离散语义帧防碎停顿，speed=1.00 对齐 4.2~4.4 字/秒倾诉节奏）
 TUNED_PARAMS = {
-    "top_k": int(os.environ.get("GPT_TOP_K", "12")),
+    "top_k": int(os.environ.get("GPT_TOP_K", "10")),
     "top_p": float(os.environ.get("GPT_TOP_P", "0.80")),
     "temperature": float(os.environ.get("GPT_TEMP", "0.74")),
-    "repetition_penalty": float(os.environ.get("GPT_REP_PENALTY", "1.12")),
-    "fragment_interval": float(os.environ.get("GPT_FRAG_INTERVAL", "0.34")),
-    "speed_factor": float(os.environ.get("GPT_SPEED", "0.97")),
+    "repetition_penalty": float(os.environ.get("GPT_REP_PENALTY", "1.30")),
+    "fragment_interval": float(os.environ.get("GPT_FRAG_INTERVAL", "0.08")),
+    "speed_factor": float(os.environ.get("GPT_SPEED", "1.00")),
 }
 
-# 全自动按情绪自适应采样（独白/舒缓档放宽到 top_k=10, temp=0.72, rep=1.12，避免压僵元音过渡）
+# 全自动按情绪自适应采样（外层已切 <=60 字 cut0 块，内部 fragment_interval=0.08 防止二次叠加停顿）
 _EMOTION_SAMPLING = {
-    "gentle":   {"top_k": 10, "top_p": 0.78, "temperature": 0.72, "repetition_penalty": 1.12, "fragment_interval": 0.36},
-    "sad":      {"top_k": 10, "top_p": 0.78, "temperature": 0.72, "repetition_penalty": 1.12, "fragment_interval": 0.38},
-    "fearful":  {"top_k": 10, "top_p": 0.78, "temperature": 0.72, "repetition_penalty": 1.12, "fragment_interval": 0.36},
-    "calm":     {"top_k": 10, "top_p": 0.79, "temperature": 0.72, "repetition_penalty": 1.12, "fragment_interval": 0.36},
-    "happy":    {"top_k": 12, "top_p": 0.82, "temperature": 0.78, "repetition_penalty": 1.14, "fragment_interval": 0.30},
-    "excited":  {"top_k": 12, "top_p": 0.82, "temperature": 0.80, "repetition_penalty": 1.15, "fragment_interval": 0.28},
-    "angry":    {"top_k": 12, "top_p": 0.82, "temperature": 0.78, "repetition_penalty": 1.15, "fragment_interval": 0.28},
-    "surprise": {"top_k": 12, "top_p": 0.82, "temperature": 0.78, "repetition_penalty": 1.14, "fragment_interval": 0.30},
+    "gentle":   {"top_k": 10, "top_p": 0.80, "temperature": 0.72, "repetition_penalty": 1.30, "fragment_interval": 0.08},
+    "sad":      {"top_k": 10, "top_p": 0.80, "temperature": 0.72, "repetition_penalty": 1.30, "fragment_interval": 0.08},
+    "fearful":  {"top_k": 10, "top_p": 0.80, "temperature": 0.72, "repetition_penalty": 1.30, "fragment_interval": 0.08},
+    "calm":     {"top_k": 10, "top_p": 0.80, "temperature": 0.72, "repetition_penalty": 1.30, "fragment_interval": 0.08},
+    "happy":    {"top_k": 12, "top_p": 0.82, "temperature": 0.78, "repetition_penalty": 1.28, "fragment_interval": 0.08},
+    "excited":  {"top_k": 12, "top_p": 0.82, "temperature": 0.80, "repetition_penalty": 1.28, "fragment_interval": 0.08},
+    "angry":    {"top_k": 12, "top_p": 0.82, "temperature": 0.78, "repetition_penalty": 1.28, "fragment_interval": 0.08},
+    "surprise": {"top_k": 12, "top_p": 0.82, "temperature": 0.78, "repetition_penalty": 1.28, "fragment_interval": 0.08},
 }
 
 
@@ -336,31 +336,31 @@ def _tuned_params_for(emotion):
         p.update(ov)
     return p
 
-# 各情绪围绕 0.96 做自然语速微调（>1 偏快，<1 偏慢；全部落在 0.88~1.05，杜绝拖音失真）
+# 仅在未显式传入 base_speed 时使用（补偿各参考音频自身语速，避免客户端+服务端双重减速）
 _EMOTION_SPEED_MULT = {
     "neutral":  1.00,
-    "calm":     0.98,
+    "calm":     1.00,
     "happy":    1.03,
     "excited":  1.05,
-    "gentle":   0.97,
-    "surprise": 1.01,
-    "sad":      0.95,
-    "fearful":  0.96,
+    "gentle":   1.02,
+    "surprise": 1.00,
+    "sad":      1.02,
+    "fearful":  1.01,
     "angry":    1.02,
-    "serious":  0.99,
+    "serious":  1.00,
 }
 
 
 def _effective_speed(emotion, base_speed=None):
+    """单点控速：客户端显式传 speed 时直接钳制生效，不再二次乘情绪倍率。"""
     if base_speed is not None:
         try:
-            base = max(0.94, min(1.06, float(base_speed)))
+            return round(max(0.94, min(1.08, float(base_speed))), 3)
         except Exception:
-            base = float(TUNED_PARAMS.get("speed_factor", 0.96))
-    else:
-        base = float(TUNED_PARAMS.get("speed_factor", 0.96))
+            pass
+    base = float(TUNED_PARAMS.get("speed_factor", 1.00))
     mult = _EMOTION_SPEED_MULT.get((emotion or "neutral").lower(), 1.0)
-    return round(max(0.93, min(1.08, base * mult)), 3)
+    return round(max(0.94, min(1.08, base * mult)), 3)
 
 
 def _speech_rate_cps(speech_text, n_samples, sr):
@@ -412,13 +412,18 @@ os.makedirs(_CACHE_DIR, exist_ok=True)
 
 
 def _cache_key(text, emo, ref_wav, ref_txt, speed=None):
+    try:
+        st = os.stat(ref_wav)
+        ref_sig = "%s:%d:%d" % (os.path.basename(ref_wav), st.st_size, int(st.st_mtime))
+    except Exception:
+        ref_sig = os.path.basename(ref_wav)
     sig = "|".join([
-        "v3_clean_body",
+        "v4_e60_muse_cal",
         VOICE_NAME,
         os.path.basename(GPT_WEIGHTS),
         os.path.basename(EMOTION_DIR),
         str(emo),
-        os.path.basename(ref_wav),
+        ref_sig,
         str(ref_txt),
         str(TUNED_PARAMS["temperature"]),
         str(TUNED_PARAMS["top_p"]),
@@ -599,9 +604,115 @@ def _micro_room_ir(y, sr=32000, wet=0.04):
         return y
 
 
-def _polish_pcm(pcm, sr=32000, trim_silence=True):
-    """纯 CPU 轻量录音棚+微空间后处理（<2.5ms）：
-    去直流 + 70Hz 高通 + 首尾精修 + 软压缩(1.6:1) + 4% 近讲早反射 + -64dBFS 连续底噪桥 + 响度统一 + 20ms 余弦防咔哒。
+_UNVOICED_RISK_INITIALS = frozenset({
+    "s", "sh", "c", "ch", "x", "q", "z", "zh", "j", "h", "f", "p", "t", "k",
+})
+
+
+def _first_pinyin_initial(text):
+    """提取文本首个汉字的拼音声母（供块首吸气抑制保护清擦/塞擦声母，防误伤 是的/从此/只是/好吧）。"""
+    m = re.search(r"[\u4e00-\u9fff]", text or "")
+    if not m:
+        return ""
+    ch = m.group(0)
+    try:
+        from pypinyin import Style, lazy_pinyin
+        res = lazy_pinyin(ch, style=Style.INITIALS, strict=False)
+        return (res[0] or "").lower() if res else ""
+    except Exception:
+        # pypinyin 不可用时按保守清音风险处理，避免误伤
+        return "s"
+
+
+def _suppress_head_inhale(y, sr=32000, text="", gain_db=-12.0):
+    """四道门控块首吸气抑制（<0.5ms）：
+    仅削减 0~450ms 内独立于首字浊音（>=35ms 静默谷）或超长 >200ms 的高频清音吸气，
+    对 s/sh/c/ch/x/q/z/zh/j/h/f/p/t/k 保留 120ms 声母保护带，绝不切伤首字起音。
+    """
+    import numpy as np
+    if y.size < int(sr * 0.25):
+        return y
+    hop = max(1, int(sr * 0.010))  # 10ms 帧
+    scan_n = min(y.size, int(sr * 0.450))
+    n_fr = scan_n // hop
+    if n_fr < 8:
+        return y
+
+    out = y.copy()
+    v_idx = -1
+    is_hiss = []
+    is_low = []
+    # 估算整体活跃语音电平，用于判定低能量静默谷
+    active = y[np.abs(y) > 0.015]
+    ref_rms = float(np.sqrt(np.mean(active ** 2))) if active.size >= 128 else 0.08
+    valley_thr = max(0.004, ref_rms * 0.08)
+
+    for i in range(n_fr):
+        fr = y[i * hop: (i + 1) * hop]
+        rms = float(np.sqrt(np.mean(fr ** 2)))
+        zcr = float(np.mean(fr[:-1] * fr[1:] < 0))
+        # 频谱高频占比（3~10kHz）判定清音嘶声
+        spec = np.abs(np.fft.rfft(fr * np.hanning(fr.size))) ** 2
+        freqs = np.fft.rfftfreq(fr.size, d=1.0 / float(sr))
+        tot = float(np.sum(spec)) + 1e-12
+        hi_ratio = float(np.sum(spec[(freqs >= 3000) & (freqs <= 10000)])) / tot
+        lo_ratio = float(np.sum(spec[(freqs >= 120) & (freqs <= 1200)])) / tot
+
+        low_flag = rms < valley_thr
+        hiss_flag = (not low_flag) and (hi_ratio > 0.36 or zcr > 0.16) and (lo_ratio < 0.45)
+        is_low.append(low_flag)
+        is_hiss.append(hiss_flag)
+        if v_idx < 0 and (not low_flag) and lo_ratio >= 0.45 and zcr < 0.14:
+            v_idx = i
+
+    if v_idx <= 2:
+        return out
+
+    # 检查 v_idx 之前是否存在 >=35ms（>=4 帧）的低能量静默谷
+    gap_end = v_idx
+    gap_start = v_idx
+    while gap_start > 0 and is_low[gap_start - 1]:
+        gap_start -= 1
+    gap_ms = (gap_end - gap_start) * 10.0
+
+    init = _first_pinyin_initial(text)
+    end_cut = 0
+    if gap_start > 0 and gap_ms >= 35.0 and any(is_hiss[:gap_start]):
+        end_cut = gap_start * hop
+    elif init in _UNVOICED_RISK_INITIALS:
+        if v_idx * 10.0 > 200.0 and any(is_hiss[: max(1, v_idx - 12)]):
+            end_cut = max(0, v_idx * hop - int(sr * 0.120))
+    else:
+        if any(is_hiss[: max(1, v_idx - 2)]):
+            end_cut = max(0, v_idx * hop - int(sr * 0.020))
+
+    if end_cut <= int(sr * 0.020):
+        return out
+
+    scale = 10.0 ** (gain_db / 20.0)
+    fade = min(int(sr * 0.020), end_cut)
+    out[: end_cut - fade] *= scale
+    out[end_cut - fade: end_cut] *= np.linspace(scale, 1.0, fade, dtype=np.float32)
+    _log("[debreath] init=%s gap=%.0fms cut=0-%.0fms gain=%.0fdB" % (
+        init or "-", gap_ms, end_cut * 1000.0 / sr, gain_db))
+    return out
+
+
+def _deess_eq(y, sr=32000):
+    """轻度去齿音（<0.5ms）：7.0kHz -2.0dB 宽 Q 驯服高频嘶气，不闷人声。"""
+    try:
+        from scipy.signal import sosfilt
+        import numpy as np
+        sos = np.array([_biquad_peaking(7000.0, -2.0, 1.1, sr)], dtype=np.float64)
+        return sosfilt(sos, y.astype(np.float64)).astype(np.float32)
+    except Exception:
+        return y
+
+
+def _polish_pcm(pcm, sr=32000, trim_silence=True, text=""):
+    """纯 CPU 严格顺序声学后处理（<2.5ms）：
+    去直流 -> 85Hz 高通 -> 块首吸气抑制 -> 头尾精修(45/75ms) -> 活跃响度统一(0.14)
+    -> 轻去齿音(7kHz -2dB) -> 1.6:1 软压缩 -> 最后铺 -68dBFS 粉红底噪桥 + 20ms 余弦防咔哒。
     """
     import numpy as np
     x = np.asarray(pcm, dtype=np.float32)
@@ -610,8 +721,8 @@ def _polish_pcm(pcm, sr=32000, trim_silence=True):
     if float(np.abs(x).max()) > 1.5:
         x = x / 32768.0
     x = x - float(np.mean(x))
-    # 1 阶高通 (~70 Hz)
-    rc = 1.0 / (2.0 * np.pi * 70.0)
+    # 1 阶高通 (~85 Hz) 切亚低频轰鸣
+    rc = 1.0 / (2.0 * np.pi * 85.0)
     dt = 1.0 / float(sr)
     alpha = rc / (rc + dt)
     try:
@@ -620,18 +731,20 @@ def _polish_pcm(pcm, sr=32000, trim_silence=True):
     except Exception:
         y = x
     if trim_silence:
-        y = _trim_edges_pcm(y, sr, pad_head_ms=35, pad_tail_ms=75)
-    # 按活跃语音帧算 RMS（目标 ~-19 LUFS，保留轻重音动态）
+        y = _suppress_head_inhale(y, sr=sr, text=text, gain_db=-12.0)
+        y = _trim_edges_pcm(y, sr, pad_head_ms=45, pad_tail_ms=75)
+    # 按活跃语音帧算 RMS（目标 ~-19 LUFS，防跨情绪/跨块音量跳变）
     active = y[np.abs(y) > 0.015]
     rms = float(np.sqrt(np.mean(active ** 2))) if active.size >= 128 else float(
         np.sqrt(np.mean(y ** 2)))
     if rms > 0.015:
         gain = min(0.14 / rms, 2.2)
         y = y * gain
-    # 软压缩 + -68 dBFS 极微连续底噪桥（关闭早反射消除小盒子梳状滤波，还原纯干声本体饱满度）
+    # 轻去齿音 + 软压缩，最后才铺 -68 dBFS 连续粉红底噪（防压缩器泵大底噪）
+    y = _deess_eq(y, sr)
     y = _soft_compress(y, sr, threshold_db=-18.0, ratio=1.6, max_gr_db=2.5)
     y = y + _pink_room_tone(y.size, sr=sr, level_db=-68.0, seed=int(y.size) % 997 + 7)
-    # 透明峰值保护：不用 tanh 软削波，保住原声通透高频
+    # 透明峰值保护
     pk = float(np.max(np.abs(y))) if y.size else 0.0
     if pk > 0.92:
         y = y * (0.92 / pk)
@@ -801,7 +914,11 @@ def _run_tts_once(tts, req_inputs):
                 out_chunks.append(audio)
         if not out_chunks:
             raise RuntimeError("推理没有产出音频")
-        out_pcm = _polish_pcm(np.concatenate([np.asarray(c) for c in out_chunks]), out_sr)
+        out_pcm = _polish_pcm(
+            np.concatenate([np.asarray(c) for c in out_chunks]),
+            out_sr,
+            text=str(req_inputs.get("text") or ""),
+        )
         del out_chunks
         gc.collect()
         return out_pcm, out_sr
@@ -827,32 +944,30 @@ _CALM_FAMILY = frozenset({"sad", "gentle", "calm", "fearful"})
 
 
 def _punctuation_pause_ms(text, base_ms=None):
-    """标点感知非等长停顿 + ±12% 确定性微扰动，避免死板等长停顿。"""
+    """紧凑标点感知停顿 + ±10% 确定性微扰动（收紧至 180~340ms，杜绝 1.4s 断层）。"""
     s = (text or "").strip()
     if not s:
         return 0
     if s.endswith(("……", "...", "…")):
-        ms = 820
+        ms = 520
     elif s.endswith(("？", "?", "！", "!")):
-        ms = 490
+        ms = 330
     elif s.endswith("。"):
-        ms = 460
+        ms = 300
     elif s.endswith(("，", ",", "；", ";", "、")):
-        ms = 220
+        ms = 180
     else:
-        ms = int(base_ms) if base_ms else 420
-    if base_ms and base_ms > 0:
-        ms = int(0.6 * ms + 0.4 * int(base_ms))
-    # ±12% 伪随机自然波动（同文本稳定可复现）
+        ms = 280
+    # ±10% 确定性微扰动
     h = int(hashlib.md5(s.encode("utf-8")).hexdigest()[:4], 16)
-    jitter = 0.88 + (h % 25) * 0.01  # [0.88, 1.12]
-    return max(160, min(1050, int(ms * jitter)))
+    jitter = 0.90 + (h % 21) * 0.01  # [0.90, 1.10]
+    return max(140, min(620, int(ms * jitter)))
 
 
-def _split_prosody_chunks(text, first_max=28, chunk_max=56):
-    """渐进长块切分（替代硬 cut3）：
-    - <=58 字直接整段 cut0 一次推理（零句间重置）；
-    - 更长文本首块 <=28 字保低延迟，后续块按句号合并到 35~56 字（硬上限 60 字），让 s1 一次看到 2~3 句完整情绪弧线。
+def _split_prosody_chunks(text, first_max=46, chunk_max=60):
+    """均衡 2 块切分（替代硬 cut3）：
+    - <=58 字直接整段 cut0 一次推理；
+    - 59~115 字均衡切 2 块（如 104 字独白：前 2 句 45 字 + 后 4 句 59 字），减少上下文清零与吸气风险。
     """
     s = (text or "").strip()
     if not s:
@@ -874,16 +989,15 @@ def _split_prosody_chunks(text, first_max=28, chunk_max=56):
             chunks.append(cur)
             cur = sent
     if cur:
-        # 避免末尾落单极短尾句（<=14字）被孤立重置：若合并进上一块 <=60 字则并入
-        if chunks and len(cur) <= 14 and len(chunks[-1]) + len(cur) <= 60:
+        if chunks and len(cur) <= 18 and len(chunks[-1]) + len(cur) <= 64:
             chunks[-1] = chunks[-1] + cur
         else:
             chunks.append(cur)
     return chunks
 
 
-def _coalesce_segments(segments, default_emotion="", default_speed=None, first_max=28, chunk_max=56):
-    """把客户端发来的逐句 segments 自动合并为同情绪/兼容情绪的 35~56 字连贯块，打破逐句冷启动重置。"""
+def _coalesce_segments(segments, default_emotion="", default_speed=None, first_max=46, chunk_max=60):
+    """把客户端发来的逐句 segments 自动合并为同情绪/兼容情绪的均衡长块（<=60字），打破逐句冷启动重置。"""
     cleaned = []
     for seg in segments:
         if not isinstance(seg, dict):
@@ -907,11 +1021,13 @@ def _coalesce_segments(segments, default_emotion="", default_speed=None, first_m
         same_emo = (prev["emotion"] == seg["emotion"])
         compat_calm = (prev["emotion"] in _CALM_FAMILY and seg["emotion"] in _CALM_FAMILY)
         limit = first_max if len(merged) == 1 else chunk_max
-        # 末尾孤立短句（<=18字）允许放宽到 60 字吸收进上一块，避免尾句单独冷启动抢气
-        eff_limit = 60 if (seg is cleaned[-1] and len(seg["text"]) <= 18) else limit
+        eff_limit = 64 if (seg is cleaned[-1] and len(seg["text"]) <= 18) else limit
         if (same_emo or compat_calm) and (len(prev["text"]) + len(seg["text"]) <= eff_limit):
             prev["text"] = prev["text"] + seg["text"]
             prev["pause_ms"] = seg["pause_ms"]
+            # 若兼容平静家族合并，优先保留主抒情情绪（sad 优于 gentle）
+            if prev["emotion"] != seg["emotion"] and "sad" in (prev["emotion"], seg["emotion"]):
+                prev["emotion"] = "sad"
             if prev["speed"] is not None and seg["speed"] is not None:
                 prev["speed"] = round((float(prev["speed"]) + float(seg["speed"])) * 0.5, 3)
         else:

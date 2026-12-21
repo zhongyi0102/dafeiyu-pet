@@ -120,29 +120,29 @@ _GPT_EMO_ALIAS = {
 }
 
 _SEG_EMO_SPEED = {
-    "sad": 0.91,
-    "fearful": 0.92,
-    "gentle": 0.94,
-    "calm": 0.95,
-    "neutral": 0.96,
-    "serious": 0.97,
-    "surprise": 1.00,
-    "angry": 1.01,
-    "happy": 1.02,
+    "sad": 1.00,
+    "fearful": 1.00,
+    "gentle": 1.01,
+    "calm": 1.00,
+    "neutral": 1.00,
+    "serious": 1.00,
+    "surprise": 1.02,
+    "angry": 1.03,
+    "happy": 1.03,
     "excited": 1.05,
 }
 
 _SEG_EMO_PAUSE_MS = {
-    "sad": 480,
-    "fearful": 440,
-    "gentle": 380,
-    "calm": 340,
-    "neutral": 300,
-    "serious": 340,
-    "surprise": 260,
-    "angry": 240,
-    "happy": 250,
-    "excited": 220,
+    "sad": 310,
+    "fearful": 300,
+    "gentle": 290,
+    "calm": 280,
+    "neutral": 260,
+    "serious": 280,
+    "surprise": 240,
+    "angry": 220,
+    "happy": 230,
+    "excited": 210,
 }
 
 _SEG_CUE_RULES = (
