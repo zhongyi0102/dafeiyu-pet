@@ -643,3 +643,107 @@ class TestSingingUpgradeSixFixes:
         mid_quiet = float(np.sqrt(np.mean((0.5 * (ducked[:half, 0] + ducked[:half, 1])) ** 2)))
         mid_active = float(np.sqrt(np.mean((0.5 * (ducked[half:, 0] + ducked[half:, 1])) ** 2)))
         assert mid_active < mid_quiet * 0.90, f"M/S 侧链避让未生效: quiet={mid_quiet:.4f}, active={mid_active:.4f}"
+
+
+class TestChorusDynamics:
+    """主/副歌能量分段动态混音 + 副歌微距双轨加厚（ADT）回归。"""
+
+    @staticmethod
+    def _inst_verse_chorus(sr, verse_sec=4.0, chorus_sec=4.0):
+        import numpy as np
+
+        t_v = np.arange(int(sr * verse_sec), dtype=np.float32) / sr
+        t_c = np.arange(int(sr * chorus_sec), dtype=np.float32) / sr
+        verse = 0.05 * np.sin(2 * np.pi * 220.0 * t_v) + 0.03 * np.sin(2 * np.pi * 330.0 * t_v)
+        chorus = (0.42 * np.sin(2 * np.pi * 440.0 * t_c)
+                  + 0.28 * np.sin(2 * np.pi * 660.0 * t_c)
+                  + 0.18 * np.sin(2 * np.pi * 880.0 * t_c))
+        mono = np.concatenate([verse, chorus]).astype(np.float32)
+        return np.stack([mono, mono * 0.92], axis=1).astype(np.float32), t_v.size
+
+    def test_副歌掩膜能区分低能量主歌与高能量副歌(self):
+        import numpy as np
+        from petcore.voice import cover_dsp
+
+        sr = 16000
+        inst, verse_n = self._inst_verse_chorus(sr)
+        mask = cover_dsp._detect_chorus_mask(inst, sr)
+
+        assert mask.dtype == np.float32, "掩膜必须是 float32"
+        assert mask.shape[0] == inst.shape[0], "掩膜长度应与伴奏对齐"
+        assert float(mask.min()) >= 0.0 and float(mask.max()) <= 1.0, "掩膜取值必须在 0.0~1.0"
+
+        verse_mean = float(np.mean(mask[:verse_n - sr // 2]))
+        chorus_mean = float(np.mean(mask[-sr * 2:]))
+        assert verse_mean < 0.05, f"主歌段掩膜应接近 0，实得 {verse_mean:.4f}"
+        assert chorus_mean > 0.75, f"副歌段掩膜应接近 1，实得 {chorus_mean:.4f}"
+        # 平滑过渡：相邻样本无硬跳变
+        assert float(np.max(np.abs(np.diff(mask)))) < 0.05, "掩膜存在硬切跳变"
+
+        # 短片段 <5s 必须全 0，防破坏 1 秒单测
+        short = cover_dsp._detect_chorus_mask(inst[: sr * 3], sr)
+        assert float(np.max(short)) == 0.0, "短片段应返回全 0"
+
+    def test_副歌ADT立体声加厚且主歌为0(self):
+        import numpy as np
+        from petcore.voice import cover_dsp
+
+        sr = 16000
+        n = sr * 8
+        t = np.arange(n, dtype=np.float32) / sr
+        dry = (0.30 * np.sin(2 * np.pi * 440.0 * t) + 0.12 * np.sin(2 * np.pi * 1320.0 * t)).astype(np.float32)
+
+        mask = np.zeros(n, dtype=np.float32)
+        mask[sr * 4:] = 1.0
+        left, right = cover_dsp._apply_chorus_adt(dry, mask, sr)
+
+        assert left.shape == dry.shape and right.shape == dry.shape
+        verse_l, verse_r = left[: sr * 3], right[: sr * 3]
+        assert float(np.max(np.abs(verse_l))) == 0.0, "主歌段不应有 ADT 混入"
+        assert float(np.max(np.abs(verse_r))) == 0.0, "主歌段不应有 ADT 混入"
+
+        chorus_l, chorus_r = left[sr * 5:], right[sr * 5:]
+        rms_l = float(np.sqrt(np.mean(chorus_l ** 2)))
+        rms_r = float(np.sqrt(np.mean(chorus_r ** 2)))
+        rms_d = float(np.sqrt(np.mean(dry[sr * 5:] ** 2)))
+        assert rms_l > 0.1 * rms_d and rms_r > 0.1 * rms_d, "副歌段 ADT 未产生可闻双轨"
+        assert rms_l <= 0.35 * rms_d and rms_r <= 0.35 * rms_d, "ADT 电平过高，应约 -15dB"
+        # 左右轨微延迟不同 -> 双侧不再完全相同
+        assert float(np.max(np.abs(chorus_l - chorus_r))) > 1e-4, "左右 ADT 轨缺少音色/相位差"
+
+        # 空掩膜时整体为 0
+        z_l, z_r = cover_dsp._apply_chorus_adt(dry, np.zeros(n, dtype=np.float32), sr)
+        assert float(np.max(np.abs(z_l))) == 0.0 and float(np.max(np.abs(z_r))) == 0.0
+
+    def test_长片段分段混音真峰值仍不超限(self, tmp_path):
+        pytest.importorskip("scipy")
+        import wave
+        import numpy as np
+        from petcore.voice import cover
+
+        sr = 16000
+        inst, verse_n = self._inst_verse_chorus(sr)
+        n = inst.shape[0]
+        t = np.arange(n, dtype=np.float32) / sr
+        voc = (0.30 * np.sin(2 * np.pi * 440.0 * t) + 0.10 * np.sin(2 * np.pi * 6600.0 * t)).astype(np.float32)
+
+        voc_p, inst_p, out_p = tmp_path / "v_dyn.wav", tmp_path / "i_dyn.wav", tmp_path / "out_dyn.wav"
+        with wave.open(str(voc_p), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(np.clip(voc * 32767, -32768, 32767).astype(np.int16).tobytes())
+        with wave.open(str(inst_p), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(np.clip(inst * 32767, -32768, 32767).astype(np.int16).tobytes())
+
+        err = cover._mix_studio(str(voc_p), str(inst_p), str(out_p))
+        assert err == ""
+        out_arr, out_sr = cover._read_wav_np(str(out_p))
+        assert out_sr == sr and out_arr.shape[1] == 2
+        assert out_arr.shape[0] == n + int(sr * cover.REVERB_TAIL_SEC)
+        peak = float(np.max(np.abs(out_arr)))
+        assert peak <= 0.90, f"分段混音后真峰值超限: {peak:.4f}"
+        assert verse_n > 0

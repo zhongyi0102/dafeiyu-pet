@@ -482,6 +482,106 @@ def _ms_sidechain_duck_inst(b_st, vocal_dry, sr, ref_vocal_rms=TARGET_VOCAL_RMS)
     return out
 
 
+def _detect_chorus_mask(inst_st, sr, win_sec=2.0):
+    """伴奏滑窗 RMS 能量曲线 -> 副歌平滑掩膜(float32 0~1)；<5s 全 0 防破坏单测。
+
+    能量高出 中位+P25(0.5*IQR) 判为核心副歌，边缘逐帧映射，主歌为 0 且过渡无硬切。
+    """
+    import numpy as np
+
+    a = np.asarray(inst_st, dtype=np.float32)
+    a = a[:, None] if a.ndim == 1 else a
+    n = int(a.shape[0])
+    if n <= 0 or sr <= 0 or n < int(sr * 5.0):
+        return np.zeros(n, dtype=np.float32)
+    mono = a[:, 0] if a.shape[1] == 1 else a.mean(axis=1)
+    win, hop = max(1, int(sr * float(win_sec))), max(1, int(sr * 0.25))
+    env = np.sqrt(np.convolve(
+        mono ** 2, np.ones(win, dtype=np.float32) / float(win), mode="same") + 1e-12)
+    p25, p50, p75 = np.percentile(env, [25.0, 50.0, 75.0])
+    iqr = float(p75 - p25)
+    if float(p50) <= 1e-9 or iqr <= 1e-9:
+        return np.zeros(n, dtype=np.float32)
+    lo, hi = float(p50) + 0.10 * iqr, float(p50) + 0.25 * iqr
+    idx = np.arange(0, n, hop)
+    f = np.clip((env[idx] - lo) / max(1e-6, hi - lo), 0.0, 1.0).astype(np.float32)
+    f = _median_filter_1d(np.clip(f / max(float(f.max()), 1e-6), 0.0, 1.0), size=5)
+    s = np.clip((f - 0.15) / 0.70, 0.0, 1.0)
+    s = (s * s * (3.0 - 2.0 * s)).astype(np.float32)
+    return np.interp(np.arange(n, dtype=np.float32), np.minimum(idx + hop // 2, n - 1), s).astype(np.float32)
+
+
+def _apply_chorus_adt(vocal_dry, chorus_mask, sr):
+    """副歌微距双轨加厚（ADT）：左轨 +14ms、右轨 +19ms 微延迟 + 轻微音色差。
+
+    仅 chorus_mask > 0.05 生效，按 0.18 系数（约 -15dB）随掩膜平滑混入极扩声场；
+    主歌段恒为 0。返回与 vocal_dry 等长的 (adt_l, adt_r)。
+    """
+    import numpy as np
+    from scipy import signal
+
+    v = np.asarray(vocal_dry, dtype=np.float32).reshape(-1)
+    n = int(v.size)
+    z = np.zeros(n, dtype=np.float32)
+    if n < 128 or sr < 1000 or not np.any(chorus_mask > 0.05):
+        return z, z.copy()
+    m = np.clip(np.asarray(chorus_mask, dtype=np.float32), 0.0, 1.0)
+    m = np.pad(m, (0, n - m.size), mode="edge")[:n] if m.size < n else m[:n]
+    g = (0.18 * m).astype(np.float32)
+
+    def _shift(sig, ms):
+        d = max(1, int(round(sr * ms / 1000.0)))
+        out = np.zeros(n, dtype=np.float32)
+        if d < n:
+            out[d:] = sig[:n - d]
+        return out
+
+    left = _shift(v, 14.0)
+    left = np.concatenate([np.zeros(3, dtype=np.float32), left[:-3]]) if n > 4 else left
+    right = _shift(v, 19.0)
+    sos = signal.butter(1, min(4200.0, sr * 0.45), btype="low", fs=sr, output="sos")
+    right = (signal.sosfiltfilt(sos, right).astype(np.float32) * 0.97).astype(np.float32)
+    return (left * g).astype(np.float32), (right * g).astype(np.float32)
+
+
+def _air_shelf_gain(x, sr, mask, max_db=1.2, lo=4000.0, hi=8000.0):
+    """副歌 4-8kHz 零相位空气感微提：按 mask 平滑加权，最多 +max_db。"""
+    import numpy as np
+    from scipy import signal
+
+    n, hi_b, lo_b = int(x.size), min(float(hi), sr * 0.45), min(float(lo), sr * 0.45)
+    if n < 64 or sr < 12000 or hi_b <= lo_b + 200.0:
+        return x.astype(np.float32)
+    sos = signal.butter(2, [lo_b, hi_b], btype="bandpass", fs=sr, output="sos")
+    band = signal.sosfiltfilt(sos, x).astype(np.float32)
+    m = np.clip(np.asarray(mask, dtype=np.float32), 0.0, 1.0)
+    m = np.pad(m, (0, n - m.size), mode="edge")[:n] if m.size < n else m[:n]
+    g = np.power(10.0, (float(max_db) * m) / 20.0).astype(np.float32)
+    return (x + band * (g - 1.0)).astype(np.float32)
+
+
+def _apply_chorus_dynamics(mix, v_dry, b_st, orig_n, sr):
+    """主/副歌分段动态混音：副歌 ADT 双轨加厚 + 4-6kHz 空气感微提 + 混响发送微抬。"""
+    import numpy as np
+
+    cm = _detect_chorus_mask(b_st, sr) if b_st is not None else None
+    if cm is None or cm.size < orig_n or float(np.max(cm[:orig_n])) <= 0.05:
+        return mix
+    m_full = np.zeros(mix.shape[0], dtype=np.float32)
+    m_full[:orig_n] = cm[:orig_n]
+    v_full = np.zeros(mix.shape[0], dtype=np.float32)
+    nv = min(mix.shape[0], v_dry.size)
+    v_full[:nv] = v_dry[:nv]
+    adt_l, adt_r = _apply_chorus_adt(v_full, m_full, sr)
+
+    out = (mix * (1.0 + 0.35 * m_full).astype(np.float32)[:, None]).astype(np.float32)
+    out[:, 0] += adt_l
+    out[:, 1] += adt_r
+    out[:, 0] = _air_shelf_gain(out[:, 0], sr, m_full, hi=6000.0)
+    out[:, 1] = _air_shelf_gain(out[:, 1], sr, m_full, hi=6000.0)
+    return out.astype(np.float32)
+
+
 def _mix_studio(converted, inst, out_path):
     """防 OOM 唱片级立体声混音：活跃帧归一 + M/S 中置侧链避让 + 双层混响 + 4x 真峰值限幅 (-1.0 dBTP)。"""
     import wave
@@ -511,6 +611,8 @@ def _mix_studio(converted, inst, out_path):
                 ramp = np.linspace(1.0, 0.0, fade, dtype=np.float32)[:, None]
                 b_use[copy_n - fade:copy_n] *= ramp
         mix = v_use * 0.92 + b_use * 0.82
+        if orig_n >= int(sr1 * 5.0):
+            mix = _apply_chorus_dynamics(mix, v_dry, b_st, orig_n, sr1)
     else:
         mix = v_st
 
