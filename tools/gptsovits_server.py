@@ -77,8 +77,8 @@ EMOTION_REFS_QINGQIU = {
     "serious":  ("ref_serious.wav",  "这件事我需要认真跟你说一下。"),
 }
 EMOTION_REFS_LISY = {
-    "neutral":  ("ref_neutral.wav",  "不过我每次去泡温泉，主要还是过去躺平，还有吃自助水果什么的。"),
-    "calm":     ("ref_neutral.wav",  "不过我每次去泡温泉，主要还是过去躺平，还有吃自助水果什么的。"),
+    "neutral":  ("ref_neutral.wav",  "就是玩游戏的同时跟大家聊聊天嘛。"),
+    "calm":     ("ref_neutral.wav",  "就是玩游戏的同时跟大家聊聊天嘛。"),
     "happy":    ("ref_happy.wav",    "好啦，所有的问题都已经读完也回复完了。"),
     "excited":  ("ref_happy.wav",    "好啦，所有的问题都已经读完也回复完了。"),
     "gentle":   ("ref_gentle.wav",   "来把手机放下，越玩手机越不容易睡着哦。"),
@@ -118,7 +118,7 @@ def detect_emotion(text):
 
 _STAGE_DIR_RE = re.compile(r"[（(\[【\*][^）)\]】\*]{1,16}[）)\]】\*]")
 _LEAD_LAUGH_RE = re.compile(
-    r"(^|[。！？!?\n]\s*)(?:嘿嘿+|嘻嘻+|呵呵+|哈哈+|噗嗤?|哼+|呜+|唔+|唉+|哎+|嘤嘤+|额+)[…\.。，,！!~～\s]*"
+    r"(^|[。！？!?\n]\s*)(?:嘿嘿+|嘻嘻+|呵呵+|哈哈+|噗嗤?|嘤嘤+|额+)[…\.。，,！!~～\s]*"
 )
 
 
@@ -445,8 +445,40 @@ def _trim_edges_pcm(y, sr, pad_head_ms=40, pad_tail_ms=50, thresh=0.008):
     return y[i0:i1]
 
 
+def _biquad_peaking(fc, gain_db, q, sr):
+    """标准 RBJ 参量均衡器二阶节系数（零额外依赖）。"""
+    import math
+    a = 10.0 ** (gain_db / 40.0)
+    w0 = 2.0 * math.pi * fc / float(sr)
+    sn, cs = math.sin(w0), math.cos(w0)
+    alpha = sn / (2.0 * q)
+    b0 = 1.0 + alpha * a
+    b1 = -2.0 * cs
+    b2 = 1.0 - alpha * a
+    a0 = 1.0 + alpha / a
+    a1 = -2.0 * cs
+    a2 = 1.0 - alpha / a
+    return [b0 / a0, b1 / a0, b2 / a0, 1.0, a1 / a0, a2 / a0]
+
+
+def _warm_vocal_eq(y, sr):
+    """轻度近讲录音棚润色（<1ms）：220Hz +1.5dB 温暖感、3.6kHz -1.2dB 去干尖、11.5kHz 平滑低通去毛刺。"""
+    try:
+        from scipy.signal import butter, sosfilt
+        import numpy as np
+        sos_warm = np.array([
+            _biquad_peaking(220.0, 1.5, 0.85, sr),
+            _biquad_peaking(3600.0, -1.2, 1.4, sr),
+        ], dtype=np.float64)
+        sos_lpf = butter(2, min(11500.0, sr * 0.45) / (sr * 0.5), btype="low", output="sos")
+        sos = np.vstack([sos_warm, sos_lpf])
+        return sosfilt(sos, y.astype(np.float64)).astype(np.float32)
+    except Exception:
+        return y
+
+
 def _polish_pcm(pcm, sr=32000, trim_silence=True):
-    """轻量录音棚后处理（<1ms）：去直流 + 70Hz 高通 + 首尾静音精修 + 活跃响度统一(0.14) + 柔和限幅。"""
+    """轻量录音棚后处理（<1.5ms）：去直流 + 70Hz 高通 + 近讲温暖 EQ + 首尾呼吸精修 + 活跃响度统一(0.14) + 柔和限幅。"""
     import numpy as np
     x = np.asarray(pcm, dtype=np.float32)
     if x.size == 0:
@@ -463,8 +495,9 @@ def _polish_pcm(pcm, sr=32000, trim_silence=True):
         y = lfilter([alpha, -alpha], [1.0, -alpha], x).astype(np.float32)
     except Exception:
         y = x
+    y = _warm_vocal_eq(y, sr)
     if trim_silence:
-        y = _trim_edges_pcm(y, sr)
+        y = _trim_edges_pcm(y, sr, pad_head_ms=45, pad_tail_ms=85)
     # 按活跃语音帧算 RMS（对齐翻唱人声 0.14 目标响度，停顿长时不虚抬）
     active = y[np.abs(y) > 0.015]
     rms = float(np.sqrt(np.mean(active ** 2))) if active.size >= 128 else float(
@@ -476,7 +509,7 @@ def _polish_pcm(pcm, sr=32000, trim_silence=True):
     pk = float(np.max(np.abs(y))) if y.size else 0.0
     if pk > 0.92:
         y = y * (0.92 / pk)
-    fn = min(int(0.012 * sr), y.size // 4)
+    fn = min(int(0.018 * sr), y.size // 4)
     if fn > 0:
         t = np.linspace(0.0, np.pi, fn, dtype=np.float32)
         fi = 0.5 * (1.0 - np.cos(t))
@@ -695,12 +728,8 @@ def _synthesize_pcm(text, emotion=None, ref_path="", ref_text=None, speed=None):
 
     has_sent_sep = bool(re.search(r"[。！？!?]", speech_text[:-1]))
     split_method = "cut0" if (len(speech_text) <= 16 and not has_sent_sep) else "cut3"
-    # 仅 neutral/calm 用多参考锚定音色；表达性情绪保留 100% 单一情绪参考韵律
-    aux_refs = (
-        _aux_refs_for(_ref_wav)
-        if (_emo in ("neutral", "calm") and not (ref_path and os.path.exists(ref_path)))
-        else []
-    )
+    # 保留 100% 纯净单一情绪参考韵律，不再用多参考混音冲淡日常聊天亲密感
+    aux_refs = []
     eff_speed = _effective_speed(_emo, speed)
     inputs = {
         "text": speech_text,
@@ -748,9 +777,14 @@ def _synthesize_pcm(text, emotion=None, ref_path="", ref_text=None, speed=None):
 
 
 def _silence_pcm(ms, sr=32000):
+    """生成极低电平自然房间空气底噪（而非硬数字 0 真空），消除句间拼接断层感。"""
     import numpy as np
     n = int(max(0, min(1500, int(ms or 0))) * int(sr or 32000) / 1000)
-    return np.zeros(n, dtype=np.int16)
+    if n <= 0:
+        return np.zeros(0, dtype=np.int16)
+    rng = np.random.default_rng(42)
+    noise = rng.normal(0.0, 0.00028, size=n).astype(np.float32)
+    return np.clip(noise * 32767.0, -32768, 32767).astype(np.int16)
 
 
 def _iter_segment_pcm(segments, default_emotion="", ref_path="", ref_text=None, default_speed=None):

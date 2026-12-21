@@ -319,6 +319,9 @@ def plan_prosody_segments(
             elif sent.endswith(("？", "?")):
                 pms = max(pms, 380)
         planned.append({"text": sent, "emotion": emo, "speed": sp, "pause_ms": pms})
+    # 日常短回复（<=55 字且全部句子同情绪）整段连贯合成，避免拆段重置语调
+    if len(clean) <= 55 and len({s["emotion"] for s in planned}) <= 1:
+        return []
     return planned
 
 
