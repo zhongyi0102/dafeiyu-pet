@@ -286,3 +286,23 @@ def test_stream_handler_dispatches_reminder_memory_sing_vision():
     stream_handler._on_agent_action(c, "", {"kind": "vision_tool", "text": "ground", "target": "提交按钮"}, {})
     assert visions == [("ground", "提交按钮")]
 
+
+def test_direct_read_aloud_short_circuits_without_network_or_token_limit():
+    """回归：明确「正文。读这段话」必须 0ms 确定性直通 read_aloud，永不因思考模型 max_tokens=500 或 503 回退闲聊。"""
+    msg = "是的，亲爱的先生，我知天高任鸟飞。好吧，我祝你平安，也祝你幸福。读这段话"
+    res = agent_brain.run_agent_turn(
+        [{"role": "user", "content": msg}],
+        api_key="invalid", base_url="http://127.0.0.1:1/v1", model_name="thinking-model",
+        max_tokens=500,
+    )
+    assert res.used_agent is True
+    assert len(res.actions) == 1
+    assert res.actions[0].kind == "read_aloud"
+    assert res.actions[0].text == "是的，亲爱的先生，我知天高任鸟飞。好吧，我祝你平安，也祝你幸福"
+    assert res.reply_text == ""
+
+    # 普通聊天绝不能误触发直通朗读
+    assert agent_brain.try_direct_read_aloud("我今天在读一本很有意思的书") is None
+    assert agent_brain.try_direct_read_aloud("读啊") is None
+
+

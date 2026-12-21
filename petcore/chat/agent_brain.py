@@ -98,6 +98,25 @@ def strip_read_instruction(user_text: str) -> str:
     return ""
 
 
+def try_direct_read_aloud(user_text: str) -> AgentAction | None:
+    """对明确无歧义的「正文+读这段话 / 帮我念一下：正文」做零延迟确定性拦截。
+
+    彻底杜绝上游思考模型 OutputTokenLimitExceeded / HTTP 503 或模型抽风忽略工具时，
+    误把原样朗读当成普通聊天回复。普通闲聊（如“我在读一本书”）不会命中。
+    """
+    body = strip_read_instruction(user_text)
+    if len(body) < 4:
+        return None
+    emo = ""
+    try:
+        from petcore.voice.expressive import _infer_sentence_emotion
+        inferred = _infer_sentence_emotion(body, default_emo="neutral")
+        emo = normalize_emotion(inferred)
+    except Exception:
+        emo = ""
+    return AgentAction(kind="read_aloud", text=body, emotion=emo)
+
+
 def _pick_previous_text(history_texts: list[tuple[str, str]]) -> str:
     for _role, content in reversed(history_texts):
         s = (content or "").strip()
@@ -193,7 +212,6 @@ def _register_media_tools(agent):
         emotion: str = "",
         instruct: str = "",
         speed: float = 0.0,
-        segments: list[dict] | None = None,
         reply_prefix: str = "",
     ) -> str:
         """当用户明确要求朗读、念出来、复述或用语音读出某段文字时调用（如「读这段话」「帮我念一下：xxx」「把刚才那句再读一遍」）。
@@ -203,9 +221,8 @@ def _register_media_tools(agent):
             source: "current_user_message"（当前消息正文）/"previous_message"（上一条对话）/"custom"。
             text: 待朗读文本；source="current_user_message" 朗读整段时可留空，程序会自动保真截取。
             emotion: 可选情绪标签，仅限 happy/sad/angry/gentle/shy/sleepy/excited/neutral 或空。
-            instruct: 中文自然语言语气与节奏指令，按文本语境自动生成（如「语速放慢，温柔略带哽咽与停顿」「轻快活泼一点」）。
-            speed: 推荐语速倍率（0.70~1.40，如伤感 0.86、轻快 1.08；0 表示按情绪自动）。
-            segments: 可选逐句韵律脚本（多句长文推荐提供，原文不可增删改字），每项 {"text": 单句, "emotion": 情绪, "speed": 0.88~1.08, "pause_ms": 200~650}；留空则程序自动编排。
+            instruct: 中文自然语言语气与节奏指令，按文本语境自动生成（如「语速放慢，温柔略带哽咽」「轻快活泼一点」）。
+            speed: 推荐语速倍率（0.70~1.40，如伤感 0.94、轻快 1.04；0 表示按情绪自动）。
             reply_prefix: 仅当用户同时要求先给一句简短回应再朗读时填写，否则留空。
         """
         final_text = resolve_read_aloud_text(
@@ -222,15 +239,6 @@ def _register_media_tools(agent):
             sp = 0.0
         emo = normalize_emotion(emotion)
         inst = (instruct or "").strip()
-        planned_segs: list[dict] = []
-        try:
-            from petcore.voice.expressive import plan_prosody_segments
-            planned_segs = plan_prosody_segments(
-                final_text, emotion=emo, instruct=inst,
-                speed=sp or None, segments=segments,
-            )
-        except Exception:
-            planned_segs = []
         ctx.deps.actions.append(AgentAction(
             kind="read_aloud",
             text=final_text,
@@ -238,7 +246,6 @@ def _register_media_tools(agent):
             reply_prefix=(reply_prefix or "").strip(),
             instruct=inst,
             speed=sp,
-            segments=planned_segs,
         ))
         return "已安排原样朗读。"
 
@@ -444,6 +451,20 @@ def run_agent_turn(
         return AgentTurnResult(used_agent=False, fallback_reason="non_text_or_empty")
     system_prompt, prior, user_text = extracted
 
+    # 明确无歧义的原样朗读指令（如「<正文>。读这段话」）直接确定性命中，
+    # 彻底免疫思考模型 OutputTokenLimitExceeded、上游 503 与模型忽略工具。
+    if model_override is None:
+        direct_act = try_direct_read_aloud(user_text)
+        if direct_act is not None:
+            log("[Agent] 确定性直通原样朗读: len=%d emotion=%r"
+                % (len(direct_act.text), direct_act.emotion))
+            return AgentTurnResult(
+                reply_text="",
+                actions=[direct_act],
+                usage={},
+                used_agent=True,
+            )
+
     emitted_any = False
 
     def _wrapped_chunk(delta: str):
@@ -471,7 +492,8 @@ def run_agent_turn(
         agent = build_chat_agent(model, system_prompt)
         settings = {}
         if max_tokens:
-            settings["max_tokens"] = int(max_tokens)
+            # 思考模型在规划工具调用时会消耗内部推理 token，保底 >=2048 防止 OutputTokenLimitExceeded
+            settings["max_tokens"] = max(int(max_tokens), 2048)
         if temperature is not None:
             settings["temperature"] = float(temperature)
         if top_p is not None:
