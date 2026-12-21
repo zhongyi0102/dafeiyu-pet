@@ -81,9 +81,9 @@ EMOTION_REFS_LISY = {
     "calm":     ("ref_neutral.wav",  "就是玩游戏的同时跟大家聊聊天嘛。"),
     "happy":    ("ref_happy.wav",    "好啦，所有的问题都已经读完也回复完了。"),
     "excited":  ("ref_happy.wav",    "好啦，所有的问题都已经读完也回复完了。"),
-    "gentle":   ("ref_gentle.wav",   "来把手机放下，越玩手机越不容易睡着哦。"),
-    "sad":      ("ref_sad.wav",      "行不行？你就当心疼心疼我了。"),
-    "fearful":  ("ref_sad.wav",      "行不行？你就当心疼心疼我了。"),
+    "gentle":   ("ref_gentle.wav",   "寻求一个温暖的抱抱，抚慰一下自己的心灵。"),
+    "sad":      ("ref_sad.wav",      "里面的伤存书，唉，那个角色真的是太苦了。"),
+    "fearful":  ("ref_sad.wav",      "里面的伤存书，唉，那个角色真的是太苦了。"),
     "angry":    ("ref_angry.wav",    "能用诗雅跟我说喜欢你吗？不可能！"),
     "serious":  ("ref_angry.wav",    "能用诗雅跟我说喜欢你吗？不可能！"),
     "surprise": ("ref_surprise.wav", "我的天哪，真是不看不知道，一看吓一跳！"),
@@ -301,13 +301,13 @@ _EMOTION_SPEED_MULT = {
 def _effective_speed(emotion, base_speed=None):
     if base_speed is not None:
         try:
-            base = max(0.85, min(1.10, float(base_speed)))
+            base = max(0.94, min(1.06, float(base_speed)))
         except Exception:
             base = float(TUNED_PARAMS.get("speed_factor", 0.96))
     else:
         base = float(TUNED_PARAMS.get("speed_factor", 0.96))
     mult = _EMOTION_SPEED_MULT.get((emotion or "neutral").lower(), 1.0)
-    return round(max(0.85, min(1.12, base * mult)), 3)
+    return round(max(0.93, min(1.08, base * mult)), 3)
 
 
 def _speech_rate_cps(speech_text, n_samples, sr):
@@ -495,7 +495,6 @@ def _polish_pcm(pcm, sr=32000, trim_silence=True):
         y = lfilter([alpha, -alpha], [1.0, -alpha], x).astype(np.float32)
     except Exception:
         y = x
-    y = _warm_vocal_eq(y, sr)
     if trim_silence:
         y = _trim_edges_pcm(y, sr, pad_head_ms=45, pad_tail_ms=85)
     # 按活跃语音帧算 RMS（对齐翻唱人声 0.14 目标响度，停顿长时不虚抬）
