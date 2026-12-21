@@ -624,77 +624,108 @@ def _first_pinyin_initial(text):
         return "s"
 
 
-def _suppress_head_inhale(y, sr=32000, text="", gain_db=-12.0):
-    """四道门控块首吸气抑制（<0.5ms）：
-    仅削减 0~450ms 内独立于首字浊音（>=35ms 静默谷）或超长 >200ms 的高频清音吸气，
-    对 s/sh/c/ch/x/q/z/zh/j/h/f/p/t/k 保留 120ms 声母保护带，绝不切伤首字起音。
-    """
+def _classify_breath_frames(y, sr, hop):
+    """逐 10ms 帧分类：返回 (is_low, is_voiced, is_hiss) 布尔数组。"""
     import numpy as np
-    if y.size < int(sr * 0.25):
-        return y
-    hop = max(1, int(sr * 0.010))  # 10ms 帧
-    scan_n = min(y.size, int(sr * 0.450))
-    n_fr = scan_n // hop
-    if n_fr < 8:
-        return y
-
-    out = y.copy()
-    v_idx = -1
-    is_hiss = []
-    is_low = []
-    # 估算整体活跃语音电平，用于判定低能量静默谷
+    n_fr = y.size // hop
     active = y[np.abs(y) > 0.015]
     ref_rms = float(np.sqrt(np.mean(active ** 2))) if active.size >= 128 else 0.08
     valley_thr = max(0.004, ref_rms * 0.08)
 
+    win_hann = np.hanning(hop).astype(np.float32)
+    freqs = np.fft.rfftfreq(hop, d=1.0 / float(sr))
+    m_hi = (freqs >= 3000) & (freqs <= 10000)
+    m_lo = (freqs >= 120) & (freqs <= 1200)
+
+    is_low = np.zeros(n_fr, dtype=bool)
+    is_voiced = np.zeros(n_fr, dtype=bool)
+    is_hiss = np.zeros(n_fr, dtype=bool)
     for i in range(n_fr):
         fr = y[i * hop: (i + 1) * hop]
-        rms = float(np.sqrt(np.mean(fr ** 2)))
+        if float(np.sqrt(np.mean(fr ** 2))) < valley_thr:
+            is_low[i] = True
+            continue
         zcr = float(np.mean(fr[:-1] * fr[1:] < 0))
-        # 频谱高频占比（3~10kHz）判定清音嘶声
-        spec = np.abs(np.fft.rfft(fr * np.hanning(fr.size))) ** 2
-        freqs = np.fft.rfftfreq(fr.size, d=1.0 / float(sr))
+        spec = np.abs(np.fft.rfft(fr * win_hann)) ** 2
         tot = float(np.sum(spec)) + 1e-12
-        hi_ratio = float(np.sum(spec[(freqs >= 3000) & (freqs <= 10000)])) / tot
-        lo_ratio = float(np.sum(spec[(freqs >= 120) & (freqs <= 1200)])) / tot
+        hi_r = float(np.sum(spec[m_hi])) / tot
+        lo_r = float(np.sum(spec[m_lo])) / tot
+        if lo_r >= 0.44 and zcr < 0.14:
+            is_voiced[i] = True
+        elif (hi_r >= 0.34 or zcr >= 0.15) and lo_r < 0.46:
+            is_hiss[i] = True
+    return is_low, is_voiced, is_hiss
 
-        low_flag = rms < valley_thr
-        hiss_flag = (not low_flag) and (hi_ratio > 0.36 or zcr > 0.16) and (lo_ratio < 0.45)
-        is_low.append(low_flag)
-        is_hiss.append(hiss_flag)
-        if v_idx < 0 and (not low_flag) and lo_ratio >= 0.45 and zcr < 0.14:
-            v_idx = i
 
-    if v_idx <= 2:
-        return out
+def _suppress_internal_breaths(y, sr=32000, text="", gain_db=-16.0):
+    """全轨句间+块首吸气抑制（<1.5ms）：
+    全轨扫描无基频高频吸气岛（含合并长块内部 00:11 / 00:24 类句间吸气）：
+    - 情况 A（前后带 >=30ms 静默谷的独立吸气岛）：整段余弦平滑衰减 -16dB；
+    - 情况 B（与后继声母粘连且长度 >=200ms）：严格保留紧贴元音的 120ms 声母保护带，绝不误伤清音起首字。
+    """
+    import numpy as np
+    if y.size < int(sr * 0.25):
+        return y
+    hop = max(1, int(sr * 0.010))
+    n_fr = y.size // hop
+    if n_fr < 12:
+        return y
 
-    # 检查 v_idx 之前是否存在 >=35ms（>=4 帧）的低能量静默谷
-    gap_end = v_idx
-    gap_start = v_idx
-    while gap_start > 0 and is_low[gap_start - 1]:
-        gap_start -= 1
-    gap_ms = (gap_end - gap_start) * 10.0
-
-    init = _first_pinyin_initial(text)
-    end_cut = 0
-    if gap_start > 0 and gap_ms >= 35.0 and any(is_hiss[:gap_start]):
-        end_cut = gap_start * hop
-    elif init in _UNVOICED_RISK_INITIALS:
-        if v_idx * 10.0 > 200.0 and any(is_hiss[: max(1, v_idx - 12)]):
-            end_cut = max(0, v_idx * hop - int(sr * 0.120))
-    else:
-        if any(is_hiss[: max(1, v_idx - 2)]):
-            end_cut = max(0, v_idx * hop - int(sr * 0.020))
-
-    if end_cut <= int(sr * 0.020):
-        return out
-
+    out = y.copy()
+    is_low, is_voiced, is_hiss = _classify_breath_frames(y, sr, hop)
     scale = 10.0 ** (gain_db / 20.0)
-    fade = min(int(sr * 0.020), end_cut)
-    out[: end_cut - fade] *= scale
-    out[end_cut - fade: end_cut] *= np.linspace(scale, 1.0, fade, dtype=np.float32)
-    _log("[debreath] init=%s gap=%.0fms cut=0-%.0fms gain=%.0fdB" % (
-        init or "-", gap_ms, end_cut * 1000.0 / sr, gain_db))
+    fade_samp = int(sr * 0.018)
+    guard_frames = 12  # 120ms 声母保护带
+
+    i = 0
+    while i < n_fr:
+        if not is_hiss[i]:
+            i += 1
+            continue
+        s = i
+        while i < n_fr and (not is_voiced[i]) and (is_hiss[i] or (i + 1 < n_fr and is_hiss[i + 1])):
+            i += 1
+        e = i
+        dur_ms = (e - s) * 10.0
+        if dur_ms < 50.0 or dur_ms > 650.0 or int(np.sum(is_hiss[s:e])) < 3:
+            continue
+
+        gb, k = 0, s - 1
+        while k >= 0 and is_low[k]:
+            gb += 1
+            k -= 1
+        ga, k = 0, e
+        while k < n_fr and is_low[k]:
+            ga += 1
+            k += 1
+        gb_ms, ga_ms = gb * 10.0, ga * 10.0
+        next_v = e + ga
+        has_next_v = (next_v < n_fr and is_voiced[next_v])
+
+        cut_s, cut_e, case = None, None, ""
+        if ga_ms >= 30.0 and (gb_ms >= 30.0 or s <= 2):
+            cut_s, cut_e, case = s * hop, e * hop, "isolated"
+        elif (gb_ms >= 30.0 or s <= 2) and has_next_v and dur_ms >= 200.0:
+            safe_e = next_v - guard_frames
+            if (safe_e - s) * 10.0 >= 60.0:
+                cut_s, cut_e, case = s * hop, safe_e * hop, "fused"
+
+        if cut_s is None or cut_e <= cut_s:
+            continue
+        cut_e = min(cut_e, out.size)
+        seg_len = cut_e - cut_s
+        if seg_len < int(sr * 0.040):
+            continue
+
+        env = np.full(seg_len, scale, dtype=np.float32)
+        f = min(fade_samp, seg_len // 2)
+        if f > 0:
+            ramp = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, f, dtype=np.float32)))
+            env[:f] = scale + (1.0 - scale) * ramp
+            env[-f:] = scale + (1.0 - scale) * ramp[::-1]
+        out[cut_s:cut_e] *= env
+        _log("[breath-%s] %.0f-%.0fms (dur=%.0fms gb=%.0fms ga=%.0fms)" % (
+            case, cut_s * 1000.0 / sr, cut_e * 1000.0 / sr, dur_ms, gb_ms, ga_ms))
     return out
 
 
@@ -731,7 +762,7 @@ def _polish_pcm(pcm, sr=32000, trim_silence=True, text=""):
     except Exception:
         y = x
     if trim_silence:
-        y = _suppress_head_inhale(y, sr=sr, text=text, gain_db=-12.0)
+        y = _suppress_internal_breaths(y, sr=sr, text=text, gain_db=-16.0)
         y = _trim_edges_pcm(y, sr, pad_head_ms=45, pad_tail_ms=75)
     # 按活跃语音帧算 RMS（目标 ~-19 LUFS，防跨情绪/跨块音量跳变）
     active = y[np.abs(y) > 0.015]
@@ -997,7 +1028,10 @@ def _split_prosody_chunks(text, first_max=46, chunk_max=60):
 
 
 def _coalesce_segments(segments, default_emotion="", default_speed=None, first_max=46, chunk_max=60):
-    """把客户端发来的逐句 segments 自动合并为同情绪/兼容情绪的均衡长块（<=60字），打破逐句冷启动重置。"""
+    """整段单情绪锁 + 均衡长块合并：
+    硬不变量：单次连贯回复/独白强制锁定唯一主情绪（按字数加权，悲伤/抒情优先于 gentle），
+    彻底根绝段内切换 ref_audio 导致的“前一句带笑、后一句变脸”精神分裂听感。
+    """
     cleaned = []
     for seg in segments:
         if not isinstance(seg, dict):
@@ -1009,6 +1043,21 @@ def _coalesce_segments(segments, default_emotion="", default_speed=None, first_m
         sp = seg.get("speed") if seg.get("speed") is not None else default_speed
         pms = seg.get("pause_ms")
         cleaned.append({"text": t, "emotion": emo, "speed": sp, "pause_ms": pms})
+    if not cleaned:
+        return []
+
+    # 计算整段主情绪（字数最多；若含 sad 且总长 <=180 字，锁定 sad 防 gentle 误切带笑）
+    emo_chars = {}
+    for s in cleaned:
+        emo_chars[s["emotion"]] = emo_chars.get(s["emotion"], 0) + len(s["text"])
+    total_chars = sum(emo_chars.values())
+    if "sad" in emo_chars and emo_chars["sad"] >= total_chars * 0.30:
+        locked_emo = "sad"
+    else:
+        locked_emo = max(emo_chars.items(), key=lambda kv: kv[1])[0]
+    for s in cleaned:
+        s["emotion"] = locked_emo
+
     if len(cleaned) <= 1:
         return cleaned
 
@@ -1018,16 +1067,11 @@ def _coalesce_segments(segments, default_emotion="", default_speed=None, first_m
             merged.append(dict(seg))
             continue
         prev = merged[-1]
-        same_emo = (prev["emotion"] == seg["emotion"])
-        compat_calm = (prev["emotion"] in _CALM_FAMILY and seg["emotion"] in _CALM_FAMILY)
         limit = first_max if len(merged) == 1 else chunk_max
         eff_limit = 64 if (seg is cleaned[-1] and len(seg["text"]) <= 18) else limit
-        if (same_emo or compat_calm) and (len(prev["text"]) + len(seg["text"]) <= eff_limit):
+        if len(prev["text"]) + len(seg["text"]) <= eff_limit:
             prev["text"] = prev["text"] + seg["text"]
             prev["pause_ms"] = seg["pause_ms"]
-            # 若兼容平静家族合并，优先保留主抒情情绪（sad 优于 gentle）
-            if prev["emotion"] != seg["emotion"] and "sad" in (prev["emotion"], seg["emotion"]):
-                prev["emotion"] = "sad"
             if prev["speed"] is not None and seg["speed"] is not None:
                 prev["speed"] = round((float(prev["speed"]) + float(seg["speed"])) * 0.5, 3)
         else:
