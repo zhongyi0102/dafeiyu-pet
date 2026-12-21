@@ -201,14 +201,47 @@ def _resolve_emotion_dir():
         r"E:\dafeiyu-pet\voice-server\refs\emotion-refs-lisy")
 
 
+def _load_external_emotion_refs(emo_dir, fallback_map):
+    """优先从情绪目录的 refs.json 自动加载配对表，并跳过缺失或时长不在 2.5~10s 的异常参考。"""
+    cfg_p = os.path.join(emo_dir, "refs.json")
+    raw = None
+    if os.path.exists(cfg_p):
+        try:
+            with open(cfg_p, "r", encoding="utf-8") as fp:
+                data = json.load(fp)
+            if isinstance(data, dict) and data:
+                raw = data
+        except Exception:
+            raw = None
+    src = raw if raw is not None else fallback_map
+    out = {}
+    for k, v in src.items():
+        if not (isinstance(v, (list, tuple)) and len(v) >= 2):
+            continue
+        fn, txt = str(v[0]).strip(), str(v[1]).strip()
+        p = os.path.join(emo_dir, fn)
+        if not os.path.exists(p):
+            continue
+        try:
+            with wave.open(p, "rb") as wf:
+                dur = wf.getnframes() / float(wf.getframerate() or 1)
+            if dur < 2.5 or dur > 10.0:
+                continue
+        except Exception:
+            pass
+        out[str(k).strip().lower()] = (fn, txt)
+    return out or dict(fallback_map)
+
+
 GPT_WEIGHTS = _resolve_gpt()
 SOVITS_WEIGHTS = _resolve_sovits()
 EMOTION_DIR = _resolve_emotion_dir()
-EMOTION_REFS = (
+_DEFAULT_EMOTION_REFS = (
     EMOTION_REFS_LISY
     if "lisy" in os.path.basename(EMOTION_DIR).lower()
     else EMOTION_REFS_QINGQIU
 )
+EMOTION_REFS = _load_external_emotion_refs(EMOTION_DIR, _DEFAULT_EMOTION_REFS)
 # 若默认 ref9s.wav 不存在，自动回退到当前情绪目录的 ref_neutral.wav
 if not os.path.exists(REF_AUDIO):
     _fallback_ref = os.path.join(EMOTION_DIR, "ref_neutral.wav")
@@ -273,15 +306,35 @@ _state = {"tts": None, "loaded": False, "loading": False}
 _load_lock = threading.Lock()      # 只保护加载
 _run_lock = threading.Lock()       # 推理串行：prompt_cache 是共享状态
 
-# 自然采样参数：speed_factor 保持在 0.96（靠近 1.0 不触发插值拖音失真），靠 0.28s 句间换气控节奏
+# 自然口语黄金采样基线（按网页版与实测调优：放宽 temp/interval、降 rep_penalty 避免掐断句尾柔落）
 TUNED_PARAMS = {
-    "top_k": int(os.environ.get("GPT_TOP_K", "12")),
-    "top_p": float(os.environ.get("GPT_TOP_P", "0.85")),
-    "temperature": float(os.environ.get("GPT_TEMP", "0.72")),
-    "repetition_penalty": float(os.environ.get("GPT_REP_PENALTY", "1.35")),
-    "fragment_interval": float(os.environ.get("GPT_FRAG_INTERVAL", "0.28")),
-    "speed_factor": float(os.environ.get("GPT_SPEED", "0.96")),
+    "top_k": int(os.environ.get("GPT_TOP_K", "14")),
+    "top_p": float(os.environ.get("GPT_TOP_P", "0.82")),
+    "temperature": float(os.environ.get("GPT_TEMP", "0.80")),
+    "repetition_penalty": float(os.environ.get("GPT_REP_PENALTY", "1.22")),
+    "fragment_interval": float(os.environ.get("GPT_FRAG_INTERVAL", "0.36")),
+    "speed_factor": float(os.environ.get("GPT_SPEED", "0.97")),
 }
+
+# 全自动按情绪自适应采样（无需用户手动切预设：舒缓情绪留足气口与柔落，活泼情绪更利落）
+_EMOTION_SAMPLING = {
+    "gentle":   {"temperature": 0.78, "repetition_penalty": 1.20, "fragment_interval": 0.40},
+    "sad":      {"temperature": 0.78, "repetition_penalty": 1.20, "fragment_interval": 0.42},
+    "fearful":  {"temperature": 0.78, "repetition_penalty": 1.20, "fragment_interval": 0.40},
+    "calm":     {"temperature": 0.79, "repetition_penalty": 1.21, "fragment_interval": 0.38},
+    "happy":    {"temperature": 0.83, "repetition_penalty": 1.23, "fragment_interval": 0.32},
+    "excited":  {"temperature": 0.85, "repetition_penalty": 1.24, "fragment_interval": 0.30},
+    "angry":    {"temperature": 0.84, "repetition_penalty": 1.24, "fragment_interval": 0.30},
+    "surprise": {"temperature": 0.84, "repetition_penalty": 1.23, "fragment_interval": 0.32},
+}
+
+
+def _tuned_params_for(emotion):
+    p = dict(TUNED_PARAMS)
+    ov = _EMOTION_SAMPLING.get((emotion or "neutral").lower())
+    if ov:
+        p.update(ov)
+    return p
 
 # 各情绪围绕 0.96 做自然语速微调（>1 偏快，<1 偏慢；全部落在 0.88~1.05，杜绝拖音失真）
 _EMOTION_SPEED_MULT = {
@@ -741,7 +794,7 @@ def _synthesize_pcm(text, emotion=None, ref_path="", ref_text=None, speed=None):
         "batch_size": 1,
         "seed": -1,
         "parallel_infer": False,
-        **TUNED_PARAMS,
+        **_tuned_params_for(_emo),
         "speed_factor": eff_speed,
     }
 
@@ -975,7 +1028,7 @@ async def tts_stream(request: Request):
             "parallel_infer": False,
             # 关键：逐片段返回，而不是等整句
             "return_fragment": True,
-            **TUNED_PARAMS,
+            **_tuned_params_for(_emo),
             "speed_factor": _effective_speed(_emo, speed),
         }
         t0 = time.time()
