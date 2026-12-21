@@ -230,8 +230,8 @@ def _check_python():
     return False, "找不到 RVC 环境（%s）" % py
 
 
-def make_cover(query, progress=None, timeout=COVER_TOTAL):
-    """完整翻唱流水线。
+def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False):
+    """完整翻唱流水线（quick=True 时自动截取 20s 副歌高潮段，纯 CPU 约 90s 内出片）。
 
     query: 歌名/歌手，如 "勇气 梁静茹"
     progress: 可选回调 fn(stage_text)，用于报告进度
@@ -260,11 +260,23 @@ def make_cover(query, progress=None, timeout=COVER_TOTAL):
         return "", "", "", "下载失败：%s" % err
     report("[1/4] 已下载《%s》- %s" % (name, artist))
 
-    # ---- 2. UVR5 分离 ----
-    report("[2/4] 正在分离人声和伴奏…")
+    # ---- 2. UVR5 分离（快唱模式先自动定位并截取 20s 副歌高潮段） ----
     out_dir = os.path.join(work, "%s_%s" % (safe, stamp))
     os.makedirs(out_dir, exist_ok=True)
-    vocals, inst, err = _separate(mp3, out_dir)
+    sep_input = mp3
+    if quick:
+        from petcore.voice.quick_sing import extract_highlight_wav
+        report("[2/4] 正在定位 20 秒高潮副歌片段…")
+        clip_wav = os.path.join(out_dir, "highlight_20s.wav")
+        s_sec, e_sec, clip_err = extract_highlight_wav(mp3, clip_wav)
+        if not clip_err and os.path.exists(clip_wav):
+            sep_input = clip_wav
+            report("[2/4] 已截取副歌高潮（%.1fs–%.1fs），正在分离人声…" % (s_sec, e_sec))
+        else:
+            report("[2/4] 高潮截取跳过，回退整首分离…")
+    else:
+        report("[2/4] 正在分离人声和伴奏…")
+    vocals, inst, err = _separate(sep_input, out_dir)
     if err:
         return "", name, artist, "分离失败：%s" % err
     report("[2/4] 人声分离完成")

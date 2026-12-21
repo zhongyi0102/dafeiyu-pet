@@ -191,6 +191,21 @@ class VoiceCoordinator:
             except TypeError:
                 return self.voice.synthesize(cfg, text, emotion=emotion)
 
+    @staticmethod
+    def _maybe_polish_wav(wav):
+        """日常对话去合成味母带微润色 + 深夜近讲模式（DFY_VOICE_POLISH=0 可关）。"""
+        import os as _os
+        if not wav or str(_os.environ.get("DFY_VOICE_POLISH", "1")).strip() == "0":
+            return wav
+        try:
+            from petcore.voice.voice_polish import (
+                polish_dialogue_wav_bytes,
+                select_voice_preset,
+            )
+            return polish_dialogue_wav_bytes(wav, preset=select_voice_preset())
+        except Exception:
+            return wav
+
     def make_voice_file(self, text, emotion="", stream_play=False, instruct="", speed=None, segments=None):
         """生成语音文件供聊天里的语音条播放。返回 (path, 秒数, err)。
 
@@ -259,6 +274,7 @@ class VoiceCoordinator:
                 if err or not wav:
                     return "", 0.0, err or "空音频"
             import os as _os
+            wav = self._maybe_polish_wav(wav)
             # 语音文件放 data\voice\cache（集中数据目录，便于备份/迁移）
             d = getattr(self, "_voice_cache_dir", "") or ""
             if not d:
