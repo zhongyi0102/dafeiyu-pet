@@ -63,6 +63,10 @@ class ChatRequestDomain:
             self._start_chat_stream()
 
     def send_message(self):
+        try:
+            getattr(self.pet, "_voice_coordinator", None).barge_in_voice()
+        except Exception:
+            pass
         text = self.input.toPlainText().strip()
         atts = list(getattr(self, "_pending_atts", []) or [])
         # 有附件时允许只发附件、不写字
@@ -126,11 +130,6 @@ class ChatRequestDomain:
         self.pet.chat_paused = True
         self.current_text = ""
         self.current_bubble = None
-        # 每轮必须重置：_on_chunk 靠它判断「本轮是不是唱/念」，
-        # 而它原先只在一轮结束时（_done_prepare_text）赋值，
-        # 不重置就沿用上一轮残留值——上轮唱歌、这轮普通聊天时，
-        # 流式阶段会误判成非语音模式去建文字气泡，收尾再删，
-        # 导致「语音条=2 文字气泡=3」这种该互斥却并存的错乱。
         self._turn_is_sing = self._resolve_turn_is_sing(text)
         # 同上：回复形式一轮内固定，中途切开关不影响本轮
         self._turn_voice_mode = self._resolve_turn_voice_mode(self._turn_is_sing)
@@ -152,6 +151,10 @@ class ChatRequestDomain:
         """中断当前流式请求，保留已经收到的内容"""
         if not self.busy:
             return
+        try:
+            getattr(self.pet, "_voice_coordinator", None).barge_in_voice()
+        except Exception:
+            pass
         self._stop_seen = True
         self._prep_seq = getattr(self, "_prep_seq", 0) + 1
         try:
@@ -443,6 +446,11 @@ class ChatRequestDomain:
             return
         self._pace_begin()
         self._set_usage_label("本次　生成中…")
+        try:
+            _lb = getattr(getattr(self.pet, "_voice_coordinator", None), "live_bridge", None)
+            self._live_turn_id = _lb.begin_turn(self._is_voice_reply_mode()) if _lb else None
+        except Exception:
+            self._live_turn_id = None
         _base, _key2, _model = self.pet._chat_cfg()
         self.worker = self._chat_runtime['ChatWorker'](
             messages, key,
@@ -465,6 +473,8 @@ class ChatRequestDomain:
     def _on_chunk(self, text):
         return stream_handler._on_chunk(self, text)
 
+    def _live_synth_async(self, turn_id, sentences):
+        return stream_handler._live_synth_async(self, turn_id, sentences)
     def _on_agent_action(self, reply_text, action, usage):
         return stream_handler._on_agent_action(self, reply_text, action, usage)
 

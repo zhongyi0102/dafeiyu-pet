@@ -48,6 +48,66 @@ class VoiceCoordinator:
         self.app = app
         self.voice_factory = voice_factory
         self.app_dir = app_dir
+        self._live_bridge = None
+        self._live_bridge_failed = False
+
+    @property
+    def live_bridge(self):
+        """懒加载 live 语音桥接（纯逻辑，无 Qt；失败则永久降级为 None）。"""
+        if self._live_bridge is not None:
+            return self._live_bridge
+        if self._live_bridge_failed:
+            return None
+        try:
+            from petcore.voice.live_voice_bridge import LiveVoiceSession
+            from petcore.voice.micro_reactions import MicroReactionPool
+            try:
+                pool = MicroReactionPool()
+            except Exception:
+                pool = None
+            self._live_bridge = LiveVoiceSession(
+                pool=pool, play_fn=self._live_play, stop_fn=self._live_stop)
+        except Exception:
+            self._live_bridge_failed = True
+            self._live_bridge = None
+        return self._live_bridge
+
+    def _live_play(self, item):
+        """live 桥接的播放落点：优先宿主播放器 play_fn，失败静默不抛。"""
+        try:
+            p = getattr(self.app, "_voice_player", None)
+            fn = getattr(p, "play_fn", None)
+            if callable(fn):
+                fn(item)
+        except Exception:
+            pass
+
+    def _live_stop(self, fade_ms=80.0):
+        """live 桥接的打断落点：按 fade_ms 停当前播放（停播后不再续播）。"""
+        try:
+            p = getattr(self.app, "_voice_player", None)
+            fn = getattr(p, "stop", None)
+            if callable(fn):
+                fn()
+        except Exception:
+            pass
+
+    def barge_in_voice(self, fade_ms=80.0):
+        """打断当前语音播放（80ms 淡出清队列）。返回 True 表示已通知打断。
+
+        防打扰/测试模式（DFY_TEST_MODE=1）下绝对安全：不触达声卡，安静返回 False。
+        """
+        try:
+            import os as _os
+            if _os.environ.get("DFY_TEST_MODE") == "1":
+                return False
+            lb = self.live_bridge
+            if lb is None:
+                return False
+            lb.barge_in(fade_ms=fade_ms)
+            return True
+        except Exception:
+            return False
 
     @property
     def voice(self):

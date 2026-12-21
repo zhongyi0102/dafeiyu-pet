@@ -1,6 +1,57 @@
 # -*- coding: utf-8 -*-
 """stream_handler.py — 聊天流式回复、情绪/语气分流、分句播报与连发缓冲（从 chat/requests.py 拆出）。"""
 
+def _live_bridge(self):
+    """取本轮 live 语音桥接（懒解析、失败返回 None，绝不影响文字链路）。"""
+    try:
+        return getattr(getattr(self.pet, "_voice_coordinator", None), "live_bridge", None)
+    except Exception:
+        return None
+
+
+def _live_synth_async(self, turn_id, sentences):
+    """首句抢跑：后台线程合成就绪句子，校验仍属本轮后提交 live 桥接。
+
+    防重入：由 _on_chunk 以 _live_synth_armed 单线程触发一次；
+    任何失败都静默（文字链路不受影响）。
+    """
+    import threading
+
+    def job():
+        lb = _live_bridge(self)
+        if lb is None:
+            return
+        for sent in sentences or []:
+            try:
+                if lb.is_stale(turn_id):
+                    return
+                cfg = self.pet.voice_cfg()
+                if not cfg.get("enabled"):
+                    return
+                wav, err = self.pet._voice_coordinator.voice.synthesize(
+                    cfg, sent, emotion="")
+                if err or not wav:
+                    continue
+                lb.submit_synthesized_wav(turn_id, wav)
+            except Exception:
+                continue
+
+    try:
+        threading.Thread(target=job, name="dfy-live-synth", daemon=True).start()
+    except Exception:
+        pass
+
+
+def _live_finish_async(self, turn_id):
+    """轮次收尾：flush 剩余句（垫词取消失放），失败静默。"""
+    try:
+        lb = _live_bridge(self)
+        if lb is not None and turn_id is not None:
+            lb.finish_turn(turn_id)
+    except Exception:
+        pass
+
+
 def _on_chunk(self, text):
     if self.pet._work_state == "thinking":
         self.pet.set_work_state("working")
@@ -12,6 +63,18 @@ def _on_chunk(self, text):
     if self._is_voice_reply_mode():
         self._n_chunk = getattr(self, "_n_chunk", 0) + 1
         self.current_text += text
+        # live 桥接：喂入分句器（首句到达即取消 1.2s 思考垫词）；
+        # 本轮就绪句子可异步抢跑合成（单线程防重入：仅本轮首个 chunk 触发）
+        try:
+            _lb = _live_bridge(self)
+            _tid = getattr(self, "_live_turn_id", None)
+            if _lb is not None and _tid is not None:
+                _sents = _lb.on_stream_chunk(_tid, text)
+                if _sents and not getattr(self, "_live_synth_armed", False):
+                    self._live_synth_armed = True
+                    getattr(self, "_live_synth_async", lambda *_a: None)(_tid, _sents)
+        except Exception:
+            pass
         if self._n_chunk <= 3 or self._n_chunk % 20 == 0:
             self._chat_runtime['log'](
                 "[语音] chunk#%d len=%d 累计=%d字"
@@ -92,6 +155,15 @@ def _on_done(self, full, usage):
     self.pet.set_work_state("success")
     if not self.busy:
         return
+    # live 桥接：本轮即将收尾 → flush 剩余句 + 取消垫词定时器（防御，绝不影响文字路径）
+    try:
+        _fin = getattr(self, "_live_finish_async", None)
+        if callable(_fin):
+            _fin(getattr(self, "_live_turn_id", None))
+        else:
+            _live_finish_async(self, getattr(self, "_live_turn_id", None))
+    except Exception:
+        pass
     # 打字节奏：还在等待窗口内就把收尾挂起，等 _pace_open_gate 放行后再走。
     # 用 full 覆盖攒下的流式文本（full 是最终权威全文），避免重复累计。
     if not self._pace_open:
