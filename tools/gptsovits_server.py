@@ -903,6 +903,28 @@ def _build_tts():
     return tts
 
 
+# ---- 多情绪参考特征内存预缓存（拆至 _gptsovits_ref_cache.py 守住行数预算） ----
+_TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+from _gptsovits_ref_cache import (  # noqa: E402
+    _REF_CACHE, _REF_CACHE_LOCK, _REF_CACHE_STATS, _apply_ref_cache_with_text,
+    _normalize_prompt_text, _ref_cache_get, _ref_cache_key, _ref_cache_reset,
+    _ref_cache_snapshot, prewarm_one_ref as _prewarm_one_ref_impl,
+    ref_cache_size, warm_emotion_refs as _warm_emotion_refs_impl,
+)
+
+
+def _prewarm_one_ref(tts, ref_wav, ref_txt):
+    return _prewarm_one_ref_impl(tts, ref_wav, ref_txt, _run_lock, _log)
+
+
+def warm_emotion_ref_cache(tts=None, only_missing=True):
+    """可控预热各情绪参考特征；DFY_PREWARM_REFS=0 可关，无模型/不支持时优雅跳过。"""
+    tts_obj = tts if tts is not None else _state.get("tts")
+    return _warm_emotion_refs_impl(tts_obj, EMOTION_DIR, EMOTION_REFS, _run_lock, _log, only_missing=only_missing)
+
+
 def _load_model():
     """加载模型（首次较慢，之后常驻），并预热默认参考音频减少首句延迟。"""
     if _state["loaded"]:
@@ -923,6 +945,11 @@ def _load_model():
                     _log("参考音频预热跳过: %s" % ex)
             _state["tts"] = tts
             _state["loaded"] = True
+            # 模型就绪后异步预热各情绪参考特征（DFY_PREWARM_REFS=0 可关；失败不影响主服务）
+            try:
+                threading.Thread(target=warm_emotion_ref_cache, kwargs={"tts": tts}, daemon=True).start()
+            except Exception as ex:
+                _log("情绪参考后台预热启动失败: %s" % ex)
         finally:
             _state["loading"] = False
 
@@ -954,10 +981,23 @@ def _run_tts_once(tts, req_inputs):
 
     def _exec():
         with _run_lock:
+            # 参考特征预缓存命中：整份 prompt_cache 快照浅拷贝回 tts，底层跳过 set_ref_audio 与 BERT；
+            # 未命中则照常跑一轮（并把刚编码好的 prompt_cache 补拍入池）。
+            ref_wav = str(req_inputs.get("ref_audio_path") or ""); ref_txt = str(req_inputs.get("prompt_text") or "")
+            key = _ref_cache_key(ref_wav, ref_txt, str(req_inputs.get("prompt_lang") or "zh"))
+            with _REF_CACHE_LOCK:
+                snap = _REF_CACHE.get(key) if key is not None else None
+                if key is not None: _REF_CACHE_STATS["hits" if snap is not None else "misses"] += 1
+            if snap is not None:
+                _apply_ref_cache_with_text(tts, snap, ref_txt)
             out_chunks = []
             out_sr = 32000
             for out_sr, audio in tts.run(req_inputs):
                 out_chunks.append(audio)
+            if snap is None and key is not None:
+                fresh = _ref_cache_snapshot(tts)
+                if fresh:
+                    with _REF_CACHE_LOCK: _REF_CACHE[key] = fresh; _REF_CACHE_STATS["encodes"] += 1
         if not out_chunks:
             raise RuntimeError("推理没有产出音频")
         out_pcm = _polish_pcm(
@@ -1264,6 +1304,8 @@ def health():
         "emotion_dir": EMOTION_DIR,
         "tuned_params": TUNED_PARAMS,
         "cache": {"mem": len(_MEM_CACHE), **_CACHE_STATS},
+        "ref_cache_size": ref_cache_size(),
+        "ref_cache": dict(_REF_CACHE_STATS),
     }
 
 
