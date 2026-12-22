@@ -2,7 +2,6 @@
 """stream_handler.py — 聊天流式回复、情绪/语气分流、分句播报与连发缓冲（从 chat/requests.py 拆出）。"""
 
 def _live_bridge(self):
-    """取本轮 live 语音桥接（懒解析、失败返回 None，绝不影响文字链路）。"""
     try:
         return getattr(getattr(self.pet, "_voice_coordinator", None), "live_bridge", None)
     except Exception:
@@ -10,35 +9,50 @@ def _live_bridge(self):
 
 
 def _ensure_live_synth_worker(self, turn_id):
-    """按 turn_id 获取或创建本轮串行后台合成队列（跨句有序、过期即停）。"""
+    """按 turn_id 获取或创建本轮串行后台合成队列。"""
     worker = getattr(self, "_live_synth_worker", None)
     if worker is not None and getattr(worker, "turn_id", None) == turn_id:
         return worker
     lb = _live_bridge(self)
     if lb is None or turn_id is None:
         return None
-    from petcore.voice.live_playback import LiveTurnSynthWorker
+    import os
+    from petcore.voice.live_playback import LiveTurnSynthWorker, stream_fish_to_player
 
-    def _synth(sent):
-        cfg = self.pet.voice_cfg()
-        if not cfg.get("enabled"):
-            return None, "disabled"
+    def _clean(sent):
         try:
             from petcore.vision.screen_hud import extract_hud_regions
             sent, _ = extract_hud_regions(sent)
         except Exception:
             pass
-        if not (sent or "").strip():
-            return None, "empty"
-        return self.pet._voice_coordinator.voice.synthesize(cfg, sent, emotion="")
+        return (sent or "").strip()
 
-    worker = LiveTurnSynthWorker(turn_id, lb, _synth)
+    def _synth(sent):
+        cfg = self.pet.voice_cfg()
+        if not cfg.get("enabled"):
+            return None, "disabled"
+        sent = _clean(sent)
+        return (self.pet._voice_coordinator.voice.synthesize(cfg, sent, emotion="")
+                if sent else (None, "empty"))
+
+    def _stream(sent, stop):
+        cfg = self.pet.voice_cfg()
+        if (os.environ.get("DFY_TEST_MODE") == "1" or not cfg.get("enabled")
+                or cfg.get("engine") != "fish" or not cfg.get("chat_voice_autoplay", True)):
+            return None, "", False
+        sent = _clean(sent)
+        if not sent:
+            return None, "empty", False
+        getter = getattr(getattr(self.pet, "_voice_coordinator", None), "_get_live_player", None)
+        player = getter() if callable(getter) else None
+        return stream_fish_to_player(cfg, sent, player, stop) if player is not None else (None, "", False)
+
+    worker = LiveTurnSynthWorker(turn_id, lb, _synth, stream_synth_fn=_stream)
     self._live_synth_worker = worker
     return worker
 
 
 def _live_synth_async(self, turn_id, sentences):
-    """连续多句抢跑合成：将所有就绪句子按序投入本轮串行后台队列，过期轮次自动取消。"""
     try:
         worker = _ensure_live_synth_worker(self, turn_id)
         if worker is not None:
@@ -48,7 +62,6 @@ def _live_synth_async(self, turn_id, sentences):
 
 
 def _live_finish_async(self, turn_id):
-    """轮次收尾：flush 剩余句投入队列并标记结束（同时取消垫词），失败静默。"""
     try:
         lb = _live_bridge(self)
         if lb is None or turn_id is None:

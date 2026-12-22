@@ -24,6 +24,7 @@ __all__ = [
     "LiveTurnSynthWorker",
     "concat_wav_chunks",
     "has_spoken_content",
+    "stream_fish_to_player",
     "truncate_last_assistant_message",
 ]
 
@@ -477,13 +478,80 @@ class LiveAudioPlayer:
         return True
 
 
+def stream_fish_to_player(
+    cfg: dict, text: str, player: Optional[LiveAudioPlayer],
+    should_stop: Optional[Callable[[], bool]] = None, *,
+    sample_rate: int = 44100, prebuffer_ms: float = 150.0, fish_stream_fn=None,
+) -> tuple[Optional[bytes], str, bool]:
+    """Fish PCM 直通 LiveAudioPlayer：首包即播并返回完整 WAV。"""
+    if os.environ.get("DFY_TEST_MODE") == "1" or player is None:
+        return None, "", False
+    stop_cb = should_stop if callable(should_stop) else (lambda: False)
+    if stop_cb():
+        return None, "stale", False
+    if fish_stream_fn is None:
+        from petcore.voice.fish_tts import fish_tts_stream
+        fish_stream_fn = fish_tts_stream
+    sr = max(8000, int(sample_rate or 44100))
+    pcm_q: queue.Queue[Optional[bytes]] = queue.Queue()
+    play_done, played = threading.Event(), [False]
+
+    def _iter():
+        while not stop_cb():
+            try:
+                c = pcm_q.get(timeout=PORT_CHECK * 0.05)
+            except queue.Empty:
+                continue
+            if c is None:
+                return
+            yield c
+
+    def _play():
+        try:
+            if player.is_playing():
+                player.stop(fade_ms=25.0)
+            played[0] = bool(player.play_pcm_stream(
+                _iter(), sample_rate=sr, volume=cfg.get("volume", 80), prebuffer_ms=prebuffer_ms))
+        except Exception:
+            played[0] = False
+        finally:
+            play_done.set()
+
+    threading.Thread(target=_play, name="dfy-fish-pcm-play", daemon=True).start()
+    try:
+        wav, err = fish_stream_fn(
+            cfg, text, sample_rate=sr, on_pcm_chunk=pcm_q.put,
+            should_stop=lambda: bool(stop_cb() or play_done.is_set()),
+        )
+    except Exception as ex:
+        wav, err = None, "Fish Audio 流式异常: %s" % ex
+    finally:
+        pcm_q.put(None)
+    while not play_done.wait(timeout=PORT_CHECK * 0.05):
+        if stop_cb():
+            try:
+                player.stop(fade_ms=DEFAULT_FADE_MS)
+            except Exception:
+                pass
+            play_done.wait(timeout=PORT_CHECK)
+            break
+    if stop_cb():
+        return None, "stale", False
+    return (bytes(wav), "", bool(played[0])) if (wav and not err) else (None, str(err or "empty"), False)
+
+
 class LiveTurnSynthWorker:
     """单轮串行流式分句合成队列：按序合成全部句子、自动过滤过期轮次并缓存整轮 WAV。"""
 
-    def __init__(self, turn_id: int, live_bridge, synth_fn: Callable[[str], tuple[Optional[bytes], str]]) -> None:
+    def __init__(
+        self, turn_id: int, live_bridge,
+        synth_fn: Callable[[str], tuple[Optional[bytes], str]],
+        stream_synth_fn: Optional[Callable[[str, Callable[[], bool]], tuple[Optional[bytes], str, bool]]] = None,
+    ) -> None:
         self.turn_id = int(turn_id)
         self._lb = live_bridge
         self._synth_fn = synth_fn
+        self._stream_synth_fn = stream_synth_fn
         self._q: queue.Queue = queue.Queue()
         self._lock = threading.Lock()
         self._wavs: list[bytes] = []
@@ -533,6 +601,10 @@ class LiveTurnSynthWorker:
             self._ensure_started_locked()
             self._q.put(None)
 
+    def _mark_failed(self) -> None:
+        with self._lock:
+            self._failed = True
+
     def _run(self) -> None:
         try:
             while True:
@@ -540,28 +612,36 @@ class LiveTurnSynthWorker:
                 if item is None:
                     return
                 if self._lb.is_stale(self.turn_id):
-                    with self._lock:
-                        self._failed = True
-                    return
-                try:
-                    wav, err = self._synth_fn(item)
-                except Exception:
-                    wav, err = None, "synth_error"
+                    return self._mark_failed()
+                wav, err, already_played = None, "", False
+                if callable(self._stream_synth_fn):
+                    try:
+                        res = self._stream_synth_fn(item, lambda: bool(self._lb.is_stale(self.turn_id)))
+                        if isinstance(res, tuple) and len(res) >= 3:
+                            wav, err = res[0], str(res[1] or "")
+                            already_played = bool(res[2]) and not err and bool(wav)
+                    except Exception:
+                        wav, err, already_played = None, "stream_synth_error", False
+                    if self._lb.is_stale(self.turn_id):
+                        return self._mark_failed()
+                if not already_played and (err or not wav):
+                    try:
+                        wav, err = self._synth_fn(item)
+                    except Exception:
+                        wav, err = None, "synth_error"
                 if self._lb.is_stale(self.turn_id):
-                    with self._lock:
-                        self._failed = True
-                    return
+                    return self._mark_failed()
                 if err or not wav:
-                    with self._lock:
-                        self._failed = True
+                    self._mark_failed()
                     continue
                 wav_bytes = bytes(wav)
                 with self._lock:
                     self._wavs.append(wav_bytes)
-                try:
-                    self._lb.submit_synthesized_wav(self.turn_id, wav_bytes)
-                except Exception:
-                    pass
+                if not already_played:
+                    try:
+                        self._lb.submit_synthesized_wav(self.turn_id, wav_bytes)
+                    except Exception:
+                        pass
         finally:
             self._done_ev.set()
 

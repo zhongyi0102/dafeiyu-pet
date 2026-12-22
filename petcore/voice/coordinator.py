@@ -9,6 +9,7 @@ import time
 
 from petcore.consts import log
 from petcore.timeouts import PROBE_TCP
+from petcore.voice.night_mode import effective_voice_volume, select_polish_preset
 
 
 def _wav_duration_sec(wav_bytes):
@@ -55,6 +56,10 @@ class VoiceCoordinator:
         self.last_fallback_engine = ""
         self.last_fallback_ts = 0.0
 
+    def _effective_volume(self, cfg=None) -> int:
+        c = self.voice_cfg() if cfg is None else cfg
+        return effective_voice_volume(c.get("volume", 80), c)
+
     def _get_live_player(self):
         vp = getattr(self.app, "_voice_player", None)
         getter = getattr(vp, "_get_live_player", None)
@@ -70,7 +75,7 @@ class VoiceCoordinator:
             try:
                 from petcore.voice.live_playback import LiveAudioPlayer
                 self._live_player = LiveAudioPlayer(
-                    volume_getter=lambda: self.voice_cfg().get("volume", 80))
+                    volume_getter=self._effective_volume)
             except Exception:
                 self._live_player = False
         return self._live_player or None
@@ -210,7 +215,7 @@ class VoiceCoordinator:
             return None, ""
         player = getattr(self.app, "_voice_player", None)
         start_feeder = getattr(self.voice, "_start_feeder_on_gui", None)
-        volume = cfg.get("volume", 80)
+        volume = self._effective_volume(cfg)
         feeder_box = [None]
         tried_sink = [False]
 
@@ -266,18 +271,20 @@ class VoiceCoordinator:
         self.last_fallback_ts = float(getattr(self.voice, "last_fallback_ts", 0.0) or 0.0)
         return res
 
-    @staticmethod
-    def _maybe_polish_wav(wav):
+    def _maybe_polish_wav(self, wav):
         """日常对话去合成味母带微润色 + 深夜近讲模式（DFY_VOICE_POLISH=0 可关）。"""
         import os as _os
         if not wav or str(_os.environ.get("DFY_VOICE_POLISH", "1")).strip() == "0":
             return wav
         try:
             from petcore.voice.voice_polish import (
+                DAY_PRESET,
+                NIGHT_WHISPER_PRESET,
                 polish_dialogue_wav_bytes,
-                select_voice_preset,
             )
-            return polish_dialogue_wav_bytes(wav, preset=select_voice_preset())
+            preset_name = select_polish_preset(self.voice_cfg())
+            preset = NIGHT_WHISPER_PRESET if preset_name == "night_whisper" else DAY_PRESET
+            return polish_dialogue_wav_bytes(wav, preset=preset)
         except Exception:
             return wav
 
@@ -399,7 +406,7 @@ class VoiceCoordinator:
                 try:
                     p = getattr(self.app, "_voice_player", None)
                     if p is not None and hasattr(p, "play_file"):
-                        ok_play = p.play_file(path, volume=cfg.get("volume", 80))
+                        ok_play = p.play_file(path, volume=self._effective_volume(cfg))
                         log("[语音] 落盘后自动播放: ok=%s path=%s" % (ok_play, path))
                 except Exception as ex:
                     log("[语音] 落盘后自动播放异常: %s" % ex, logging.WARNING)
