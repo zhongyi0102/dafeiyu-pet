@@ -784,8 +784,9 @@ class TestCoverRobustness:
         import time
         cv = self._cv()
         killed = []
-        orig = cv._kill_tree
-        monkeypatch.setattr(cv, "_kill_tree", lambda p: (killed.append(p.pid), orig(p)))
+        from petcore.voice import cover_proc as cp
+        orig = cp._kill_tree
+        monkeypatch.setattr(cp, "_kill_tree", lambda p: (killed.append(p.pid), orig(p)))
         ev = threading.Event()
         threading.Timer(0.5, ev.set).start()
         t0 = time.monotonic()
@@ -809,8 +810,9 @@ class TestCoverRobustness:
         import subprocess
         cv = self._cv()
         killed = []
-        orig = cv._kill_tree
-        monkeypatch.setattr(cv, "_kill_tree", lambda p: (killed.append(1), orig(p)))
+        from petcore.voice import cover_proc as cp
+        orig = cp._kill_tree
+        monkeypatch.setattr(cp, "_kill_tree", lambda p: (killed.append(1), orig(p)))
         sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
         with pytest.raises(subprocess.TimeoutExpired):
             cv._run_cancellable(sleeper, 1)
@@ -966,3 +968,14 @@ class TestCoverRobustness:
         monkeypatch.setattr(cv, "_separate", lambda *a, **k: called.append(1))
         r = cv.make_cover("q", timeout=-1)
         assert "总时限" in r[3] and not called
+
+    def test_make_cover_logs_stage_durations(self, monkeypatch, tmp_path):
+        from petcore.island import lyrics as L
+        cv = self._cv()
+        logs = []
+        monkeypatch.setattr(cv, "log", lambda m, lv=20: logs.append(m))
+        monkeypatch.setattr(cv, "_cover_dir", lambda: str(tmp_path))
+        monkeypatch.setattr(L, "download_song", lambda q, p, br=320: ("歌", "手", ""))
+        monkeypatch.setattr(cv, "_separate", lambda *a, **k: ("", "", "boom"))
+        cv.make_cover("q")
+        assert any("[耗时]" in m and "[1/4]" in m and "s" in m for m in logs)
