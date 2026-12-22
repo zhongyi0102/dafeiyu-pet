@@ -1,0 +1,427 @@
+# -*- coding: utf-8 -*-
+"""live_playback.py — LiveVoiceSession 真实声卡播放、80ms 余弦淡出、连续分句合成与听觉截断。
+
+纯 Python + numpy/标准库 + 可选 sounddevice，严禁导入 PySide6/Qt 或上层 UI 模块。
+"""
+from __future__ import annotations
+
+import io
+import math
+import os
+import queue
+import re
+import threading
+import wave
+from typing import Callable, Optional
+
+import numpy as np
+
+from petcore.timeouts import PORT_CHECK, PROC_SHORT
+from petcore.voice.barge_in import DEFAULT_FADE_MS
+
+__all__ = [
+    "LiveAudioPlayer",
+    "LiveTurnSynthWorker",
+    "concat_wav_chunks",
+    "has_spoken_content",
+    "truncate_last_assistant_message",
+]
+
+_BLOCK_FRAMES = 512
+_NOISE_STRIP_RE = re.compile(r"[\s\W_]+")
+
+
+def has_spoken_content(text: str) -> bool:
+    """过滤仅含空白/标点的噪声识别结果（如 '.' / '。'），至少含一个汉字/字母/数字才返回 True。"""
+    return bool(_NOISE_STRIP_RE.sub("", text or ""))
+
+
+def _extract_wav_bytes(item) -> bytes:
+    """从 bytes / dict(wav_bytes/path) / 文件路径提取 WAV 字节。"""
+    if isinstance(item, (bytes, bytearray, memoryview)):
+        return bytes(item)
+    if isinstance(item, dict):
+        raw = item.get("wav_bytes")
+        if raw:
+            return bytes(raw)
+        path = item.get("path") or ""
+        if path and os.path.isfile(path):
+            with open(path, "rb") as f:
+                return f.read()
+        return b""
+    if isinstance(item, str) and os.path.isfile(item):
+        with open(item, "rb") as f:
+            return f.read()
+    return b""
+
+
+def _decode_wav_f32(wav_bytes: bytes) -> tuple[np.ndarray, int, int]:
+    """将 16-bit PCM WAV 解码为 float32 (n_frames, channels)、sample_rate、channels。"""
+    with wave.open(io.BytesIO(wav_bytes), "rb") as w:
+        ch = max(1, int(w.getnchannels() or 1))
+        sw = int(w.getsampwidth() or 2)
+        sr = max(1, int(w.getframerate() or 32000))
+        raw = w.readframes(w.getnframes())
+    if sw != 2 or not raw:
+        return np.zeros((0, ch), dtype=np.float32), sr, ch
+    usable = len(raw) - (len(raw) % (2 * ch))
+    if usable <= 0:
+        return np.zeros((0, ch), dtype=np.float32), sr, ch
+    arr = np.frombuffer(raw[:usable], dtype="<i2").astype(np.float32) / 32768.0
+    return arr.reshape(-1, ch), sr, ch
+
+
+def concat_wav_chunks(chunks: list[bytes]) -> bytes:
+    """将多段同格式 16-bit PCM WAV 拼接为单段完整 WAV（单段直接原样返回）。"""
+    valid = [bytes(c) for c in (chunks or []) if c]
+    if not valid:
+        return b""
+    if len(valid) == 1:
+        return valid[0]
+    params = None
+    pcm_parts = []
+    for data in valid:
+        try:
+            with wave.open(io.BytesIO(data), "rb") as w:
+                p = (w.getnchannels(), w.getsampwidth(), w.getframerate())
+                frames = w.readframes(w.getnframes())
+            if params is None:
+                params = p
+                pcm_parts.append(frames)
+            elif p == params:
+                pcm_parts.append(frames)
+        except Exception:
+            continue
+    if params is None or not pcm_parts:
+        return valid[0]
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as out:
+        out.setnchannels(params[0])
+        out.setsampwidth(params[1])
+        out.setframerate(params[2])
+        out.writeframes(b"".join(pcm_parts))
+    return buf.getvalue()
+
+
+class LiveAudioPlayer:
+    """基于 sounddevice 的阻塞式分句播放器，支持跨线程 80ms 余弦淡出打断与进度追踪。"""
+
+    def __init__(
+        self,
+        volume_getter: Optional[Callable[[], float]] = None,
+        sd_module=None,
+    ) -> None:
+        self._volume_getter = volume_getter or (lambda: 80.0)
+        self._sd = sd_module
+        self._lock = threading.Lock()
+        self._playing = False
+        self._played_frames = 0
+        self._total_frames = 0
+        self._last_ratio = 0.0
+        self._fade_requested = False
+        self._fade_ms = float(DEFAULT_FADE_MS)
+        self._done_ev: Optional[threading.Event] = None
+
+    def _get_sd(self):
+        if self._sd is not None:
+            return self._sd
+        try:
+            import sounddevice as sd
+            self._sd = sd
+            return sd
+        except Exception:
+            return None
+
+    def _volume_scale(self, override=None) -> float:
+        try:
+            v = float(self._volume_getter() if override is None else override)
+        except Exception:
+            v = 80.0
+        return max(0.0, min(1.0, v / 100.0))
+
+    def is_playing(self) -> bool:
+        with self._lock:
+            return bool(self._playing)
+
+    def played_ratio(self) -> float:
+        """返回当前（或刚结束/刚被打断）话语的已播放比例 [0.0, 1.0]。"""
+        with self._lock:
+            if self._total_frames > 0:
+                return max(0.0, min(1.0, self._played_frames / float(self._total_frames)))
+            return max(0.0, min(1.0, self._last_ratio))
+
+    def _make_callback(self, samples, sr, n_frames, done_ev, cb_stop):
+        state = {"pos": 0, "fading": False, "fade_pos": 0, "fade_len": 1}
+
+        def callback(outdata, frames, _time_info, _status):
+            outdata.fill(0.0)
+            pos = state["pos"]
+            if pos >= n_frames:
+                done_ev.set()
+                raise cb_stop()
+            with self._lock:
+                req_fade = self._fade_requested
+                req_ms = self._fade_ms
+            if req_fade and not state["fading"]:
+                state["fading"] = True
+                state["fade_pos"] = 0
+                state["fade_len"] = max(1, int(round(sr * max(0.0, req_ms) / 1000.0)))
+
+            take = min(frames, n_frames - pos)
+            chunk = samples[pos:pos + take]
+            finished = False
+            if state["fading"]:
+                flen, fpos = state["fade_len"], state["fade_pos"]
+                use = min(take, max(0, flen - fpos))
+                if use > 0:
+                    idx = np.arange(fpos, fpos + use, dtype=np.float32)
+                    gain = 0.5 * (1.0 + np.cos(math.pi * (idx / float(max(1, flen - 1)))))
+                    if fpos + use >= flen:
+                        gain[-1] = 0.0
+                    outdata[:use] = chunk[:use] * gain[:, None]
+                    state["fade_pos"] = fpos + use
+                    pos += use
+                if state["fade_pos"] >= flen or pos >= n_frames:
+                    finished = True
+            else:
+                outdata[:take] = chunk
+                pos += take
+                if pos >= n_frames:
+                    finished = True
+
+            state["pos"] = pos
+            with self._lock:
+                self._played_frames = pos
+                self._last_ratio = min(1.0, pos / float(n_frames))
+            if finished:
+                done_ev.set()
+                raise cb_stop()
+
+        return callback
+
+    def play(self, item) -> bool:
+        """播放一段 WAV（在 dfy-voice-queue 线程内同步等待至播完或淡出停止）。"""
+        if os.environ.get("DFY_TEST_MODE") == "1":
+            return False
+        wav_bytes = _extract_wav_bytes(item)
+        if not wav_bytes:
+            return False
+        sd = self._get_sd()
+        if sd is None:
+            return False
+        try:
+            samples, sr, ch = _decode_wav_f32(wav_bytes)
+        except Exception:
+            return False
+        n_frames = int(samples.shape[0])
+        if n_frames <= 0:
+            return False
+
+        vol_override = item.get("volume") if isinstance(item, dict) else None
+        vol = self._volume_scale(override=vol_override)
+        if vol != 1.0:
+            samples = samples * np.float32(vol)
+
+        done_ev = threading.Event()
+        with self._lock:
+            self._playing = True
+            self._played_frames = 0
+            self._total_frames = n_frames
+            self._last_ratio = 0.0
+            self._fade_requested = False
+            self._fade_ms = float(DEFAULT_FADE_MS)
+            self._done_ev = done_ev
+
+        cb_stop = getattr(sd, "CallbackStop", StopIteration)
+        callback = self._make_callback(samples, sr, n_frames, done_ev, cb_stop)
+        try:
+            with sd.OutputStream(
+                samplerate=sr,
+                channels=ch,
+                dtype="float32",
+                blocksize=_BLOCK_FRAMES,
+                callback=callback,
+                finished_callback=done_ev.set,
+            ):
+                done_ev.wait()
+            return True
+        except Exception:
+            return False
+        finally:
+            with self._lock:
+                if self._total_frames > 0:
+                    self._last_ratio = min(
+                        1.0, self._played_frames / float(self._total_frames))
+                self._playing = False
+                if self._done_ev is done_ev:
+                    self._done_ev = None
+
+    def play_file_async(self, path: str, volume: float = 80.0) -> bool:
+        """在后台线程播放本地 WAV 文件（线程安全，可从任意工作线程调用）。"""
+        if os.environ.get("DFY_TEST_MODE") == "1":
+            return False
+        if not path or not os.path.isfile(path):
+            return False
+        if self._get_sd() is None:
+            return False
+        self.stop(fade_ms=25.0)
+        threading.Thread(
+            target=self.play,
+            args=({"path": path, "volume": volume},),
+            name="dfy-voice-file",
+            daemon=True,
+        ).start()
+        return True
+
+    def stop(self, fade_ms: float = DEFAULT_FADE_MS) -> bool:
+        """触发余弦淡出停止，并短暂等待淡出完成（绝不长时间阻塞调用线程）。"""
+        ms = float(fade_ms if fade_ms is not None else DEFAULT_FADE_MS)
+        with self._lock:
+            if not self._playing:
+                return False
+            self._fade_ms = max(0.0, ms)
+            self._fade_requested = True
+            ev = self._done_ev
+        if ev is not None:
+            wait_sec = min(PROC_SHORT, max(PORT_CHECK * 0.2, ms / 1000.0 + 0.12))
+            ev.wait(timeout=wait_sec)
+        with self._lock:
+            self._playing = False
+        return True
+
+
+class LiveTurnSynthWorker:
+    """单轮串行流式分句合成队列：按序合成全部句子、自动过滤过期轮次并缓存整轮 WAV。"""
+
+    def __init__(self, turn_id: int, live_bridge, synth_fn: Callable[[str], tuple[Optional[bytes], str]]) -> None:
+        self.turn_id = int(turn_id)
+        self._lb = live_bridge
+        self._synth_fn = synth_fn
+        self._q: queue.Queue = queue.Queue()
+        self._lock = threading.Lock()
+        self._wavs: list[bytes] = []
+        self._enqueued = 0
+        self._failed = False
+        self._started = False
+        self._finished = False
+        self._done_ev = threading.Event()
+
+    def _ensure_started_locked(self) -> None:
+        if self._started:
+            return
+        self._started = True
+        threading.Thread(
+            target=self._run, name="dfy-live-synth", daemon=True).start()
+
+    def enqueue(self, sentences: list[str]) -> int:
+        added = 0
+        with self._lock:
+            if self._finished:
+                return 0
+            for s in sentences or []:
+                txt = (s or "").strip()
+                if not txt:
+                    continue
+                self._enqueued += 1
+                self._q.put(txt)
+                added += 1
+            if added > 0:
+                self._ensure_started_locked()
+        return added
+
+    def finish(self, tail_sentences: Optional[list[str]] = None) -> None:
+        with self._lock:
+            if self._finished:
+                return
+            for s in tail_sentences or []:
+                txt = (s or "").strip()
+                if not txt:
+                    continue
+                self._enqueued += 1
+                self._q.put(txt)
+            self._finished = True
+            if self._enqueued == 0 and not self._started:
+                self._done_ev.set()
+                return
+            self._ensure_started_locked()
+            self._q.put(None)
+
+    def _run(self) -> None:
+        try:
+            while True:
+                item = self._q.get()
+                if item is None:
+                    return
+                if self._lb.is_stale(self.turn_id):
+                    with self._lock:
+                        self._failed = True
+                    return
+                try:
+                    wav, err = self._synth_fn(item)
+                except Exception:
+                    wav, err = None, "synth_error"
+                if self._lb.is_stale(self.turn_id):
+                    with self._lock:
+                        self._failed = True
+                    return
+                if err or not wav:
+                    with self._lock:
+                        self._failed = True
+                    continue
+                wav_bytes = bytes(wav)
+                with self._lock:
+                    self._wavs.append(wav_bytes)
+                try:
+                    self._lb.submit_synthesized_wav(self.turn_id, wav_bytes)
+                except Exception:
+                    pass
+        finally:
+            self._done_ev.set()
+
+    def wait_and_collect(self, timeout: float = PROC_SHORT) -> tuple[bytes, bool]:
+        """等待本轮全部分句合成完毕，返回 (拼接后完整 WAV, 是否完整无错且未过期)。"""
+        if not self._done_ev.wait(timeout=timeout):
+            return b"", False
+        with self._lock:
+            ok = (
+                not self._failed
+                and self._enqueued > 0
+                and len(self._wavs) == self._enqueued
+                and not self._lb.is_stale(self.turn_id)
+            )
+            chunks = list(self._wavs) if ok else []
+        if not ok:
+            return b"", False
+        return concat_wav_chunks(chunks), True
+
+
+def truncate_last_assistant_message(messages, played_ratio: float) -> bool:
+    """打断时按已播放比例截断当前会话中最后一条 assistant 回复。返回是否修改了消息。"""
+    if not messages:
+        return False
+    try:
+        ratio = float(played_ratio)
+    except (TypeError, ValueError):
+        return False
+    if not (0.0 < ratio < 0.95):
+        return False
+    from petcore.voice.voice_input import DEFAULT_MARKER, truncate_spoken_history
+    for msg in reversed(messages):
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role == "user":
+            return False
+        if role != "assistant":
+            continue
+        content = (msg.get("content") or "").strip()
+        if not content:
+            continue
+        if content.endswith(DEFAULT_MARKER):
+            return False
+        new_content = truncate_spoken_history(content, ratio)
+        if new_content != content:
+            msg["content"] = new_content
+            return True
+        return False
+    return False

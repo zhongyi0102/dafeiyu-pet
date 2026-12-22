@@ -50,7 +50,43 @@ class VoiceCoordinator:
         self.app_dir = app_dir
         self._live_bridge = None
         self._live_bridge_failed = False
+        self._live_player = None
         self._touch_reactions = None
+
+    def _get_live_player(self):
+        if self._live_player is None:
+            try:
+                from petcore.voice.live_playback import LiveAudioPlayer
+                self._live_player = LiveAudioPlayer(
+                    volume_getter=lambda: self.voice_cfg().get("volume", 80))
+            except Exception:
+                self._live_player = False
+        return self._live_player or None
+
+    def is_live_playing(self) -> bool:
+        lp = self._live_player if self._live_player else None
+        if lp is not None and lp.is_playing():
+            return True
+        lb = self._live_bridge
+        if lb is not None and hasattr(lb, "is_playing"):
+            try:
+                return bool(lb.is_playing())
+            except Exception:
+                return False
+        return False
+
+    def played_ratio(self) -> float:
+        """读取当前播放进度比例（优先 live_player，次选 _voice_player）。"""
+        lp = self._live_player if self._live_player else None
+        if lp is not None and (lp.is_playing() or lp.played_ratio() > 0.0):
+            return float(lp.played_ratio())
+        p = getattr(self.app, "_voice_player", None)
+        if p is not None and callable(getattr(p, "played_ratio", None)):
+            try:
+                return float(p.played_ratio())
+            except Exception:
+                pass
+        return 0.0
 
     def play_touch_reaction(self, kind: str = "click") -> str:
         """桌宠触摸互动瞬响微反应（<10ms 0-UVR 真人短应声/轻笑，受冷却/免打扰保护）。"""
@@ -84,22 +120,35 @@ class VoiceCoordinator:
         return self._live_bridge
 
     def _live_play(self, item):
-        """live 桥接的播放落点：优先宿主播放器 play_fn，失败静默不抛。"""
+        """live 桥接的播放落点：优先自定义 play_fn，否则走 sounddevice 真实播放。"""
         try:
             p = getattr(self.app, "_voice_player", None)
             fn = getattr(p, "play_fn", None)
             if callable(fn):
                 fn(item)
+                return
+            lp = self._get_live_player()
+            if lp is not None:
+                lp.play(item)
         except Exception:
             pass
 
     def _live_stop(self, fade_ms=80.0):
-        """live 桥接的打断落点：按 fade_ms 停当前播放（停播后不再续播）。"""
+        """live 桥接的打断落点：按 fade_ms 80ms 余弦淡出停播。"""
+        try:
+            lp = self._live_player if self._live_player else None
+            if lp is not None:
+                lp.stop(fade_ms=fade_ms)
+        except Exception:
+            pass
         try:
             p = getattr(self.app, "_voice_player", None)
             fn = getattr(p, "stop", None)
             if callable(fn):
-                fn()
+                try:
+                    fn(fade_ms=fade_ms)
+                except TypeError:
+                    fn()
         except Exception:
             pass
 
@@ -216,6 +265,34 @@ class VoiceCoordinator:
             return polish_dialogue_wav_bytes(wav, preset=select_voice_preset())
         except Exception:
             return wav
+
+    def save_wav_bytes(self, wav):
+        """将已合成的 WAV 字节润色落盘，返回 (path, sec, err)（不重复合成与播放）。"""
+        if not wav:
+            return "", 0.0, "空音频"
+        try:
+            import os as _os
+            wav = self._maybe_polish_wav(bytes(wav))
+            d = getattr(self, "_voice_cache_dir", "") or ""
+            if not d:
+                try:
+                    from petcore import consts as _C
+                    if _os.path.abspath(self.app_dir) == _os.path.abspath(_C.APP_DIR):
+                        d = _C.VOICE_CACHE_DIR
+                except Exception:
+                    d = ""
+            if not d:
+                d = _os.path.join(self.app_dir, "data", "voice", "cache")
+            _os.makedirs(d, exist_ok=True)
+            path = _unique_voice_path(d)
+            with open(path, "wb") as f:
+                f.write(wav)
+            sec = _wav_duration_sec(wav)
+            self._prune_voice_cache(d)
+            return path, sec, ""
+        except Exception as ex:
+            log("[语音] 保存音频失败: %s: %s" % (type(ex).__name__, ex), logging.WARNING)
+            return "", 0.0, str(ex)
 
     def make_voice_file(self, text, emotion="", stream_play=False, instruct="", speed=None, segments=None):
         """生成语音文件供聊天里的语音条播放。返回 (path, 秒数, err)。

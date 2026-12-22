@@ -1126,8 +1126,23 @@ class VoicePlayer:
         self._cfg_getter = cfg_getter   # 返回 normalize 后的 voice 配置
         self._player = None
         self._stream_feeder = None
+        self._live_player = None
         self._last_ok_ts = 0.0
         self._cooldown = 3.0            # 两次语音至少隔 3 秒，防止刷屏轰炸
+
+    def _get_live_player(self):
+        if self._live_player is None:
+            try:
+                from petcore.voice.live_playback import LiveAudioPlayer
+                self._live_player = LiveAudioPlayer(
+                    volume_getter=lambda: self._cfg_getter().get("volume", 80))
+            except Exception:
+                self._live_player = False
+        return self._live_player or None
+
+    def play_file(self, path, volume=80):
+        lp = self._get_live_player()
+        return bool(lp.play_file_async(path, volume=volume)) if lp else False
 
     def _stop_stream_feeder(self):
         f = getattr(self, "_stream_feeder", None)
@@ -1282,7 +1297,20 @@ class VoicePlayer:
             return "unavailable"
 
     def is_playing(self):
-        return self.state() == "playing"
+        lp = self._live_player or None
+        return True if (lp and lp.is_playing()) else (self.state() == "playing")
+
+    def played_ratio(self):
+        lp = self._live_player or None
+        if lp and (lp.is_playing() or lp.played_ratio() > 0.0):
+            return float(lp.played_ratio())
+        try:
+            p = self._player
+            if p and p.duration() > 0 and p.position() >= 0:
+                return max(0.0, min(1.0, p.position() / float(p.duration())))
+        except Exception:
+            pass
+        return 0.0
 
     def is_paused(self):
         return self.state() == "paused"
@@ -1317,17 +1345,23 @@ class VoicePlayer:
                 logging.WARNING)
         return False
 
-    def stop(self):
-        """停止播放并复位（同时停止流式声卡推送）。"""
+    def stop(self, fade_ms=80.0):
         self._stop_stream_feeder()
+        lp = self._live_player or None
+        ok = False
+        if lp:
+            try:
+                ok = bool(lp.stop(fade_ms=fade_ms))
+            except Exception:
+                pass
         try:
-            player = self._ensure_player()
-            if not player:
-                return False
-            player.stop()
-            return True
+            p = self._ensure_player()
+            if p:
+                p.stop()
+                return True
         except Exception:
-            return False
+            pass
+        return ok
 
     def position_ms(self):
         """当前播放位置（毫秒），拿不到返回 -1。"""
