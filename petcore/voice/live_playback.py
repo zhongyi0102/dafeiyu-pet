@@ -155,6 +155,21 @@ class LiveAudioPlayer:
         self._fade_requested = False
         self._fade_ms = float(DEFAULT_FADE_MS)
         self._done_ev: Optional[threading.Event] = None
+        self._pcm_observer: Optional[Callable[[bytes, int], None]] = None
+
+    def set_pcm_observer(self, fn: Optional[Callable[[bytes, int], None]]) -> None:
+        """注册/注销扬声器参考 PCM 回调 fn(pcm16_bytes, sample_rate)。"""
+        with self._lock:
+            self._pcm_observer = fn if callable(fn) else None
+
+    def _notify_pcm_observer(self, pcm16: bytes, sample_rate: int) -> None:
+        obs = self._pcm_observer
+        if obs is None or not pcm16:
+            return
+        try:
+            obs(pcm16, sample_rate)
+        except Exception:
+            pass
 
     def _get_sd(self):
         if self._sd is not None:
@@ -204,6 +219,7 @@ class LiveAudioPlayer:
             take = min(frames, n_frames - pos)
             chunk = samples[pos:pos + take]
             finished = False
+            written_n = 0
             if state["fading"]:
                 flen, fpos = state["fade_len"], state["fade_pos"]
                 use = min(take, max(0, flen - fpos))
@@ -215,13 +231,21 @@ class LiveAudioPlayer:
                     outdata[:use] = chunk[:use] * gain[:, None]
                     state["fade_pos"] = fpos + use
                     pos += use
+                    written_n = use
                 if state["fade_pos"] >= flen or pos >= n_frames:
                     finished = True
             else:
                 outdata[:take] = chunk
                 pos += take
+                written_n = take
                 if pos >= n_frames:
                     finished = True
+
+            if written_n > 0 and self._pcm_observer is not None:
+                blk = outdata[:written_n]
+                mono = blk[:, 0] if blk.shape[1] == 1 else np.mean(blk, axis=1)
+                pcm16 = np.round(np.clip(mono, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+                self._notify_pcm_observer(pcm16, sr)
 
             state["pos"] = pos
             with self._lock:
@@ -317,6 +341,12 @@ class LiveAudioPlayer:
             out_bytes, n_written, done = _apply_pcm16_gain(raw_block, ch, vol, fade)
             if out_bytes:
                 stream.write(out_bytes)
+                if self._pcm_observer is not None:
+                    ref_bytes = out_bytes
+                    if ch > 1:
+                        arr = np.frombuffer(out_bytes, dtype="<i2").reshape(-1, ch)
+                        ref_bytes = np.mean(arr, axis=1).astype("<i2").tobytes()
+                    self._notify_pcm_observer(ref_bytes, sr)
                 with self._lock:
                     self._played_frames += n_written
             if done:

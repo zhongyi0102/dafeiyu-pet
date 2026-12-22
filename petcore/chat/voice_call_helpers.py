@@ -96,6 +96,30 @@ def ensure_call_voice_cfg(win) -> None:
         pass
 
 
+def make_speaker_aec(sample_rate: int = 16000):
+    """安全构造扬声器参考回声消除器（失败返回 None，零副作用）。"""
+    try:
+        from petcore.voice.speaker_aec import SpeakerReferenceAEC
+        return SpeakerReferenceAEC(sample_rate=sample_rate)
+    except Exception:
+        return None
+
+
+def bind_call_aec_observer(win, observer) -> None:
+    """将通话 AEC 参考回调注册/注销到统一 LiveAudioPlayer 输出总线。"""
+    pet = getattr(win, "pet", None)
+    for owner in (getattr(pet, "_voice_player", None), getattr(pet, "_voice_coordinator", None)):
+        getter = getattr(owner, "_get_live_player", None)
+        if callable(getter):
+            try:
+                lp = getter()
+                if lp is not None and hasattr(lp, "set_pcm_observer"):
+                    lp.set_pcm_observer(observer)
+                    return
+            except Exception:
+                pass
+
+
 def detect_offline_fallback(win) -> bool:
     """检测最近一轮 TTS 是否已由 Fish 自动回退到本地 yin1（李诗雅）。"""
     pet = getattr(win, "pet", None)

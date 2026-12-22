@@ -56,6 +56,16 @@ class VoiceCoordinator:
         self.last_fallback_ts = 0.0
 
     def _get_live_player(self):
+        vp = getattr(self.app, "_voice_player", None)
+        getter = getattr(vp, "_get_live_player", None)
+        if callable(getter):
+            try:
+                shared = getter()
+                if shared is not None:
+                    self._live_player = shared
+                    return shared
+            except Exception:
+                pass
         if self._live_player is None:
             try:
                 from petcore.voice.live_playback import LiveAudioPlayer

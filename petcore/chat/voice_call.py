@@ -1,12 +1,5 @@
 # -*- coding: utf-8 -*-
-"""voice_call.py — 桌面豆包级「📞 语音通话」全双工引擎与通话面板。
-
-核心能力：
-  1. 免按键全双工：16kHz 连续采麦 -> Silero VAD + ChineseEndOfTurnPolicy 防抢答 -> SenseVoice 离线识别。
-  2. <100ms 插嘴打断：播放中靠 EchoSuppressor + 3 帧(~96ms)防抖判真人插嘴，瞬时 80ms 淡出停播 + 掐断 LLM。
-  3. 情绪直通：SenseVoice 识别出的笑声/叹气/开心/低落标签可随消息注入本轮对话。
-  4. 极简通话栏：支持展开声波态 / 收起成紧凑条，通话中仍可看屏、记待办、聊天翻看记录。
-"""
+"""voice_call.py — 桌面「📞 语音通话」全双工引擎与通话面板。"""
 from __future__ import annotations
 
 import logging
@@ -28,9 +21,11 @@ from PySide6.QtWidgets import (
 
 from petcore.chat.call_companion import CallMoodTracker
 from petcore.chat.voice_call_helpers import (
+    bind_call_aec_observer as _bind_call_aec_observer,
     build_call_turn_hint as _build_call_turn_hint,
     capture_call_screen_jpeg as _capture_call_screen_jpeg,
     ensure_call_voice_cfg as _ensure_call_voice_cfg,
+    make_speaker_aec as _make_speaker_aec,
     poll_call_state as _poll_call_state,
     resolve_asr_backend as _resolve_asr_backend,
 )
@@ -80,11 +75,13 @@ class VoiceCallEngine(QObject):
         barge_in_frames: int = 8,
         barge_in_vad_threshold: float | None = None,
         asr_backend_getter=None,
+        aec_binder=None,
     ) -> None:
         super().__init__(parent)
         self._stream_factory = stream_factory
         self._recognizer_factory = recognizer_factory
         self._asr_backend_getter = asr_backend_getter
+        self._aec_binder = aec_binder
         self._recognizer_backend: str | None = None
         self._barge_in_fn = barge_in_fn
         self._stop_llm_fn = stop_llm_fn
@@ -108,6 +105,7 @@ class VoiceCallEngine(QObject):
             vad_threshold=0.03,
         ))
         self._echo.barge_in_rms_floor = 1150.0
+        self._aec = _make_speaker_aec(SAMPLE_RATE)
         self._barge_streak = 0
         self._last_level_ts = 0.0
         self._pcm_queue: list[bytes] = []
@@ -171,11 +169,19 @@ class VoiceCallEngine(QObject):
             target=self._process_loop, name="dfy-voice-call", daemon=True,
         )
         self._worker.start()
+        if self._aec is not None:
+            self._aec.reset()
+        if callable(self._aec_binder):
+            self._aec_binder(self.feed_aec_reference)
         self._emit_state("listening")
         return True
 
     def stop(self) -> None:
         """挂断通话并释放麦克风流。"""
+        if callable(self._aec_binder):
+            self._aec_binder(None)
+        if self._aec is not None:
+            self._aec.reset()
         with self._lock:
             was = self._active
             self._active = False
@@ -386,11 +392,17 @@ class VoiceCallEngine(QObject):
         except Exception:
             return False
 
+    def feed_aec_reference(self, pcm16_bytes: bytes, sample_rate: int = SAMPLE_RATE) -> None:
+        if self._aec is not None:
+            self._aec.feed_reference_pcm16(pcm16_bytes, sample_rate=sample_rate)
+
     def _handle_frame(self, pcm: bytes) -> None:
         with self._lock:
             if not self._active or self._muted or self._singing_paused:
                 return
             st = self._state
+        if self._aec is not None:
+            pcm, _ = self._aec.cancel_echo_pcm16(pcm)
 
         # 播放或思考态：用回声抑制 + 连续帧防抖检测真人插嘴；播放态叠加 Silero VAD 高阈值
         if st in ("speaking", "thinking"):
@@ -614,6 +626,7 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
         win,
         barge_in_fn=lambda: handle_chat_barge_in(win, fade_ms=80.0),
         stop_llm_fn=_stop_llm,
+        aec_binder=lambda fn: _bind_call_aec_observer(win, fn),
     )
     win.call_engine = eng
     panel = getattr(win, "call_panel", None)
