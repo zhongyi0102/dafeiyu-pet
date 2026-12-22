@@ -267,7 +267,16 @@ def _register_library(work, out_dir, final, mp3, name, artist):
         log("[翻唱] 清理中间产物/登记曲库失败（不影响播放）: %s" % _ex, logging.WARNING)
 
 
-def _acquire_stems(query, work, out_dir, mp3, quick, report, deadline, cancel_event):
+def _log_timing_summary(timings, t0):
+    """输出分阶段耗时汇总日志（精确到 0.1s）。"""
+    keys = ("下载", "分离", "F0定调", "转换", "移调", "混音")
+    parts = ["%s=%.1fs" % (k, timings[k]) for k in keys if k in timings]
+    parts.append("总耗时=%.1fs" % (time.monotonic() - t0))
+    log("[翻唱][耗时汇总] %s" % " | ".join(parts))
+
+
+def _acquire_stems(query, work, out_dir, mp3, quick, report, deadline,
+                   cancel_event, timings=None):
     """阶段 1-2：下载原曲 + UVR5 分离。返回 (name, artist, vocals, inst, err)，err 已带中文前缀。"""
     from petcore.island import lyrics as L
 
@@ -275,7 +284,10 @@ def _acquire_stems(query, work, out_dir, mp3, quick, report, deadline, cancel_ev
         return cancel_event is not None and cancel_event.is_set()
 
     report("[1/4] 正在搜索并下载《%s》…" % query)
+    t_dl = time.monotonic()
     name, artist, err = L.download_song(query, mp3, br=320)
+    if timings is not None:
+        timings["下载"] = time.monotonic() - t_dl
     if stop():
         return "", "", "", "", CANCEL_MSG
     if err:
@@ -284,9 +296,12 @@ def _acquire_stems(query, work, out_dir, mp3, quick, report, deadline, cancel_ev
     sep_input = _prepare_sep_input(mp3, out_dir, quick, report)
     if deadline is not None and deadline - time.monotonic() <= 0:
         return name, artist, "", "", "翻唱总时限已到"
+    t_sep = time.monotonic()
     vocals, inst, err = _separate(
         sep_input, out_dir, timeout=_stage_timeout(COVER_STAGE, deadline),
         cancel_event=cancel_event)
+    if timings is not None:
+        timings["分离"] = time.monotonic() - t_sep
     if stop() or err == CANCEL_MSG:
         return name, artist, "", "", CANCEL_MSG
     if err:
@@ -327,6 +342,8 @@ def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False,
             except Exception:
                 pass
 
+    t_total = time.monotonic()
+    timings = {}
     work = _cover_dir()
     os.makedirs(work, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
@@ -334,53 +351,64 @@ def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False,
     mp3 = os.path.join(work, "%s_%s.mp3" % (safe, stamp))
     out_dir = os.path.join(work, "%s_%s" % (safe, stamp))
     os.makedirs(out_dir, exist_ok=True)
-    name, artist, vocals, inst, err = _acquire_stems(
-        query, work, out_dir, mp3, quick, report, deadline, cancel_event)
-    if err:
-        return "", name, artist, err
+    try:
+        name, artist, vocals, inst, err = _acquire_stems(
+            query, work, out_dir, mp3, quick, report, deadline, cancel_event,
+            timings=timings)
+        if err:
+            return "", name, artist, err
 
-    # ---- 3. RVC 换音色（含自适应人声/伴奏双移调） ----
-    report("[3/4] 正在换成大肥鱼的声音…")
-    converted = os.path.join(out_dir, "converted.wav")
-    vocal_pitch, inst_shift, med_f0 = _estimate_auto_pitch_plan(vocals)
-    if timed_out():
-        return "", name, artist, "翻唱总时限已到"
-    err = _convert(vocals, converted, pitch_override=vocal_pitch, med_f0=med_f0,
-                   deadline=deadline, cancel_event=cancel_event)
-    if cancelled() or err == CANCEL_MSG:
-        return "", name, artist, CANCEL_MSG
-    if err:
-        return "", name, artist, "换音色失败：%s" % err
-    report("[3/4] 音色转换完成")
-
-    # ---- 4. 伴奏同步移调（高音男声场景，避免 +12 顶爆音域且保持合调） + 混音 ----
-    mix_inst = inst
-    if inst_shift != 0 and inst and os.path.exists(inst):
-        report("[4/4] 正在同步移调伴奏（%+d 半音）…" % inst_shift)
-        shifted_inst = os.path.join(out_dir, "inst_shifted_%+d.wav" % inst_shift)
-        shift_err = _pitch_shift_inst(
-            inst, inst_shift, shifted_inst,
-            timeout=_stage_timeout(COVER_STAGE, deadline),
-            cancel_event=cancel_event)
-        if cancelled() or shift_err == CANCEL_MSG:
+        # ---- 3. 换音色（含自适应人声/伴奏双移调） ----
+        report("[3/4] 正在换成大肥鱼的声音…")
+        converted = os.path.join(out_dir, "converted.wav")
+        t_f0 = time.monotonic()
+        vocal_pitch, inst_shift, med_f0 = _estimate_auto_pitch_plan(vocals)
+        timings["F0定调"] = time.monotonic() - t_f0
+        if timed_out():
+            return "", name, artist, "翻唱总时限已到"
+        t_conv = time.monotonic()
+        err = _convert(vocals, converted, pitch_override=vocal_pitch, med_f0=med_f0,
+                       deadline=deadline, cancel_event=cancel_event)
+        timings["转换"] = time.monotonic() - t_conv
+        if cancelled() or err == CANCEL_MSG:
             return "", name, artist, CANCEL_MSG
-        if shift_err:
-            log("[翻唱] 伴奏移调失败，回退原伴奏: %s" % shift_err, logging.WARNING)
-        else:
-            mix_inst = shifted_inst
-    if cancelled():
-        return "", name, artist, CANCEL_MSG
-    report("[4/4] 正在混音收尾…")
-    final = os.path.join(out_dir, "%s_翻唱.wav" % safe)
-    err = _mix(converted, mix_inst, final)
-    if err:
-        return "", name, artist, "混音失败：%s" % err
-    if cancelled():
-        return "", name, artist, CANCEL_MSG
-    _register_library(work, out_dir, final, mp3, name, artist)
-    report("完成！")
+        if err:
+            return "", name, artist, "换音色失败：%s" % err
+        report("[3/4] 音色转换完成")
 
-    return final, name, artist, ""
+        # ---- 4. 伴奏同步移调 + 混音 ----
+        mix_inst = inst
+        if inst_shift != 0 and inst and os.path.exists(inst):
+            report("[4/4] 正在同步移调伴奏（%+d 半音）…" % inst_shift)
+            shifted_inst = os.path.join(out_dir, "inst_shifted_%+d.wav" % inst_shift)
+            t_sh = time.monotonic()
+            shift_err = _pitch_shift_inst(
+                inst, inst_shift, shifted_inst,
+                timeout=_stage_timeout(COVER_STAGE, deadline),
+                cancel_event=cancel_event)
+            timings["移调"] = time.monotonic() - t_sh
+            if cancelled() or shift_err == CANCEL_MSG:
+                return "", name, artist, CANCEL_MSG
+            if shift_err:
+                log("[翻唱] 伴奏移调失败，回退原伴奏: %s" % shift_err, logging.WARNING)
+            else:
+                mix_inst = shifted_inst
+        if cancelled():
+            return "", name, artist, CANCEL_MSG
+        report("[4/4] 正在混音收尾…")
+        final = os.path.join(out_dir, "%s_翻唱.wav" % safe)
+        t_mix = time.monotonic()
+        err = _mix(converted, mix_inst, final)
+        timings["混音"] = time.monotonic() - t_mix
+        if err:
+            return "", name, artist, "混音失败：%s" % err
+        if cancelled():
+            return "", name, artist, CANCEL_MSG
+        _register_library(work, out_dir, final, mp3, name, artist)
+        report("完成！")
+        return final, name, artist, ""
+    finally:
+        _log_timing_summary(timings, t_total)
 
 
 def _pick_stems(names, out_dir):
@@ -589,15 +617,27 @@ def _select_seedvc_ref(vocals_path, mdir):
             tier = "bright"
 
     order = {
-        "calm": ("lisy_ref_calm.wav", "lisy_ref_bright.wav", "lisy_ref_energetic.wav"),
-        "bright": ("lisy_ref_bright.wav", "lisy_ref_calm.wav", "lisy_ref_energetic.wav"),
-        "energetic": ("lisy_ref_energetic.wav", "lisy_ref_bright.wav", "lisy_ref_calm.wav"),
+        "calm": (
+            "lisy_sing_calm_8s.wav", "lisy_ref_calm.wav",
+            "lisy_sing_bright_8s.wav", "lisy_ref_bright.wav",
+            "lisy_sing_energetic_8s.wav", "lisy_ref_energetic.wav",
+        ),
+        "bright": (
+            "lisy_sing_bright_8s.wav", "lisy_ref_bright.wav",
+            "lisy_sing_calm_8s.wav", "lisy_ref_calm.wav",
+            "lisy_sing_energetic_8s.wav", "lisy_ref_energetic.wav",
+        ),
+        "energetic": (
+            "lisy_sing_energetic_8s.wav", "lisy_ref_energetic.wav",
+            "lisy_sing_bright_8s.wav", "lisy_ref_bright.wav",
+            "lisy_sing_calm_8s.wav", "lisy_ref_calm.wav",
+        ),
     }[tier]
     for fname in order:
         p = os.path.join(mdir, fname)
         if os.path.exists(p):
             return p
-    return os.path.join(mdir, "lisy_ref_calm.wav")
+    return os.path.join(mdir, "lisy_sing_calm_8s.wav")
 
 
 def _seedvc_ready(vocals_path=None):

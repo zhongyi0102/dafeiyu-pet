@@ -18,8 +18,18 @@ HQ 模型默认 `segment_size=256`。处理 5 分钟以上的整首歌时，
 import os
 import sys
 
-# 在任何 torch / onnxruntime 导入之前限制线程数，防止 16 核 Windows 原生内存池崩溃 (0xC0000005)
-_UVR_THREADS = os.environ.get("DFY_UVR_THREADS") or "4"
+def _default_uvr_threads():
+    """默认按物理核数自适应（上限 8），保留 DFY_UVR_THREADS 环境变量覆盖。"""
+    env = (os.environ.get("DFY_UVR_THREADS") or "").strip()
+    if env:
+        return env
+    logical = os.cpu_count() or 4
+    phys = max(1, logical // 2) if logical >= 4 else logical
+    return str(min(8, phys))
+
+
+# 在任何 torch / onnxruntime 导入之前限制线程数，防止高核数 Windows 原生内存池崩溃 (0xC0000005)
+_UVR_THREADS = _default_uvr_threads()
 for _k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
            "NUMEXPR_NUM_THREADS"):
     os.environ.setdefault(_k, _UVR_THREADS)
@@ -28,10 +38,25 @@ for _k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
 DEFAULT_SEGMENT = 128
 DEFAULT_OVERLAP = 0.35
 DEFAULT_MODEL = "UVR-MDX-NET-Voc_FT.onnx"
+_ORT_DISABLE_MEM_PATTERN = False
 
 
-def _disable_ort_mem_arena():
-    """关闭 ONNX Runtime CPU memory arena，降低长歌分离的内存峰值。"""
+def _can_use_directml():
+    """DFY_UVR_DEVICE 非 cpu 且 ORT 支持 DmlExecutionProvider 时返回 True。"""
+    dev = (os.environ.get("DFY_UVR_DEVICE") or "").strip().lower()
+    if dev == "cpu":
+        return False
+    try:
+        import onnxruntime as ort
+        return "DmlExecutionProvider" in (ort.get_available_providers() or [])
+    except Exception:
+        return False
+
+
+def _disable_ort_mem_arena(disable_mem_pattern=False):
+    """关闭 ONNX Runtime CPU memory arena（DirectML 模式下同时关闭 mem_pattern）。"""
+    global _ORT_DISABLE_MEM_PATTERN
+    _ORT_DISABLE_MEM_PATTERN = bool(disable_mem_pattern)
     try:
         import onnxruntime as ort
     except Exception:
@@ -43,6 +68,8 @@ def _disable_ort_mem_arena():
     def _patched_session_options(*args, **kwargs):
         opts = orig_cls(*args, **kwargs)
         opts.enable_cpu_mem_arena = False
+        if _ORT_DISABLE_MEM_PATTERN:
+            opts.enable_mem_pattern = False
         return opts
 
     ort.SessionOptions = _patched_session_options
@@ -109,6 +136,26 @@ def _model_dir():
     return os.path.join(base, "voice-server", "models", "uvr")
 
 
+def _run_separate(sep_cls, model_dir, out_dir, model, segment, src,
+                  use_directml=False):
+    """实例化 Separator 并执行分离。"""
+    sep = sep_cls(
+        model_file_dir=model_dir,
+        output_dir=out_dir,
+        output_format="wav",
+        use_directml=use_directml,
+        # segment_size 必须放在 mdx_params 里；顶层传会被拒
+        mdx_params={
+            "segment_size": segment,
+            "batch_size": 1,
+            "overlap": DEFAULT_OVERLAP,
+            "hop_length": 1024,
+        },
+    )
+    sep.load_model(model_filename=model)
+    return sep.separate(src)
+
+
 def main():
     if len(sys.argv) < 3:
         print("用法: _separate.py <音频> <输出目录>", file=sys.stderr)
@@ -138,25 +185,26 @@ def main():
         print("audio-separator 未安装: %s" % ex, file=sys.stderr)
         return 1
 
-    _disable_ort_mem_arena()
-    try:
-        sep = Separator(
-            model_file_dir=model_dir,
-            output_dir=out_dir,
-            output_format="wav",
-            # segment_size 必须放在 mdx_params 里；顶层传会被拒
-            mdx_params={
-                "segment_size": segment,
-                "batch_size": 1,
-                "overlap": DEFAULT_OVERLAP,
-                "hop_length": 1024,
-            },
-        )
-        sep.load_model(model_filename=model)
-        outs = sep.separate(src)
-    except Exception as ex:
-        print("分离失败: %s: %s" % (type(ex).__name__, ex), file=sys.stderr)
-        return 1
+    use_dml = _can_use_directml()
+    _disable_ort_mem_arena(disable_mem_pattern=use_dml)
+    outs = None
+    if use_dml:
+        try:
+            outs = _run_separate(
+                Separator, model_dir, out_dir, model, segment, src,
+                use_directml=True)
+        except Exception as dml_ex:
+            print("DirectML 分离异常，静默回退 CPU: %s: %s"
+                  % (type(dml_ex).__name__, dml_ex), file=sys.stderr)
+            _disable_ort_mem_arena(disable_mem_pattern=False)
+    if outs is None:
+        try:
+            outs = _run_separate(
+                Separator, model_dir, out_dir, model, segment, src,
+                use_directml=False)
+        except Exception as ex:
+            print("分离失败: %s: %s" % (type(ex).__name__, ex), file=sys.stderr)
+            return 1
 
     for o in outs:
         base_name = os.path.basename(o)

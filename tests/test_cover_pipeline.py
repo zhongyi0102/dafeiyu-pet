@@ -538,14 +538,26 @@ class TestSingingUpgradeSixFixes:
                 w.setsampwidth(2)
                 w.setframerate(sr)
                 w.writeframes(arr.tobytes())
-        assert os.path.basename(cover._select_seedvc_ref(str(p_q), mdir)) == "lisy_ref_calm.wav"
-        assert os.path.basename(cover._select_seedvc_ref(str(p_l), mdir)) == "lisy_ref_energetic.wav"
+        assert os.path.basename(cover._select_seedvc_ref(str(p_q), mdir)) == "lisy_sing_calm_8s.wav"
+        assert os.path.basename(cover._select_seedvc_ref(str(p_l), mdir)) == "lisy_sing_energetic_8s.wav"
+
+        # 仅存在旧版 lisy_ref_*.wav 时自动兼容回退
+        legacy_dir = tmp_path / "legacy_refs"
+        legacy_dir.mkdir()
+        for fn in ("lisy_ref_calm.wav", "lisy_ref_bright.wav", "lisy_ref_energetic.wav"):
+            (legacy_dir / fn).write_bytes(b"")
+        assert os.path.basename(cover._select_seedvc_ref(str(p_q), str(legacy_dir))) == "lisy_ref_calm.wav"
+        assert os.path.basename(cover._select_seedvc_ref(str(p_l), str(legacy_dir))) == "lisy_ref_energetic.wav"
 
     def test_分离层切换VocFT与内存护栏(self):
         src = _src(SEPARATE)
         assert "UVR-MDX-NET-Voc_FT.onnx" in src
         assert "DEFAULT_OVERLAP = 0.35" in src
         assert "enable_cpu_mem_arena" in src
+        assert "enable_mem_pattern" in src
+        assert "DmlExecutionProvider" in src
+        assert "DFY_UVR_DEVICE" in src
+        assert "DFY_UVR_THREADS" in src
         assert "sosfiltfilt" in src
 
     def test_MIDI_P92安全定调防男低音副歌炸高音与rubberband提质(self):
@@ -979,3 +991,4 @@ class TestCoverRobustness:
         monkeypatch.setattr(cv, "_separate", lambda *a, **k: ("", "", "boom"))
         cv.make_cover("q")
         assert any("[耗时]" in m and "[1/4]" in m and "s" in m for m in logs)
+        assert any("[耗时汇总]" in m and "下载=" in m and "总耗时=" in m for m in logs)
