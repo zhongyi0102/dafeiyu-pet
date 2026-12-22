@@ -125,13 +125,24 @@ def _pick_previous_text(history_texts: list[tuple[str, str]]) -> str:
     return ""
 
 
+_PREV_REF_HINTS = (
+    "刚才", "刚刚", "上面", "上一段", "上一句", "上一条", "前一句", "前面",
+    "那段", "那句", "再读", "重读", "再念", "重念", "再来一遍", "读一遍", "念一遍",
+)
+
+
+def _refers_to_previous(user_text: str) -> bool:
+    s = (user_text or "").strip()
+    return any(k in s for k in _PREV_REF_HINTS)
+
+
 def resolve_read_aloud_text(
     source: str,
     model_text: str,
     user_text: str,
     history_texts: list[tuple[str, str]],
 ) -> str:
-    """解析最终要送进 TTS 的朗读原文，防止模型改字或漏字。"""
+    """解析最终要送进 TTS 的朗读原文，防止模型改字、漏字或误复读上一条。"""
     src = (source or "current_user_message").strip().lower()
     mt = (model_text or "").strip()
     if src == "current_user_message":
@@ -142,7 +153,11 @@ def resolve_read_aloud_text(
                 return stripped
         return mt or stripped or (user_text or "").strip()
     if src == "previous_message":
-        return mt or _pick_previous_text(history_texts)
+        if mt:
+            return mt
+        if not _refers_to_previous(user_text):
+            return ""
+        return _pick_previous_text(history_texts)
     return mt or strip_read_instruction(user_text) or (user_text or "").strip()
 
 
@@ -214,12 +229,13 @@ def _register_media_tools(agent):
         speed: float = 0.0,
         reply_prefix: str = "",
     ) -> str:
-        """当用户明确要求朗读、念出来、复述或用语音读出某段文字时调用（如「读这段话」「帮我念一下：xxx」「把刚才那句再读一遍」）。
+        """当用户明确要求朗读、念出来、复述或用语音读出某段文字时调用（如「读这段话」「帮我念一下：xxx」「把刚才那句再读一遍」「读一篇散文」）。
         普通闲聊提到“我在读一本书”绝不要调用。
+        注意：若用户要求你新挑选/创作内容来读（如「读一篇散文」「念首诗」「讲段情话」），必须设 source="custom" 并把你新写的正文完整填进 text，严禁用 previous_message 复读上一条消息！
 
         Args:
-            source: "current_user_message"（当前消息正文）/"previous_message"（上一条对话）/"custom"。
-            text: 待朗读文本；source="current_user_message" 朗读整段时可留空，程序会自动保真截取。
+            source: "current_user_message"（朗读用户当前消息里自带的正文）/"previous_message"（仅当用户明确说“刚才/上面/再读一遍”时）/"custom"（由你新创作或挑选的正文）。
+            text: 待朗读文本；source="custom" 时必填完整正文；source="current_user_message" 朗读整段时可留空。
             emotion: 可选情绪标签，仅限 happy/sad/angry/gentle/shy/sleepy/excited/neutral 或空。
             instruct: 中文自然语言语气与节奏指令，按文本语境自动生成（如「语速放慢，温柔略带哽咽」「轻快活泼一点」）。
             speed: 推荐语速倍率（0.70~1.40，如伤感 0.94、轻快 1.04；0 表示按情绪自动）。
@@ -229,7 +245,7 @@ def _register_media_tools(agent):
             source, text, ctx.deps.user_text, ctx.deps.history_texts,
         )
         if not final_text:
-            return "未找到可朗读的文本，请直接回复用户。"
+            return "未找到可朗读的文本：若用户要求你新写或挑选一段内容（如读一篇散文/诗），请设 source='custom' 并把新正文填进 text 再调用，不要复读上一条。"
         sp = 0.0
         try:
             v = float(speed or 0.0)

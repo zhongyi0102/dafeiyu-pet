@@ -306,3 +306,20 @@ def test_direct_read_aloud_short_circuits_without_network_or_token_limit():
     assert agent_brain.try_direct_read_aloud("读啊") is None
 
 
+def test_read_aloud_does_not_repeat_previous_on_creative_request():
+    """回归：用户说「读一篇散文」时，不得因 source=previous_message 复读上一条历史消息。"""
+    history = [("user", "是的，亲爱的先生，我知天高任鸟飞。读这段话")]
+    assert agent_brain.resolve_read_aloud_text(
+        "previous_message", "", "读一篇散文", history
+    ) == ""
+    # 明确指代上一条时仍正常复读
+    assert "亲爱的先生" in agent_brain.resolve_read_aloud_text(
+        "previous_message", "", "把刚才那段再读一遍", history
+    )
+    # 明确 custom 新创作时直接采用新正文
+    assert agent_brain.resolve_read_aloud_text(
+        "custom", "春风吹过江南岸。", "读一篇散文", history
+    ) == "春风吹过江南岸。"
+
+
+
