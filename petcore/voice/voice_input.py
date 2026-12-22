@@ -65,6 +65,10 @@ class VoiceInputConfig:
     parse_tags: bool = True
     #: ASR 后端：sensevoice / paraformer / auto
     asr_backend: str = "sensevoice"
+    #: SmartTurn 判定未说完时的最大静音等待秒数
+    turn_hold_max_sec: float = 1.35
+    #: SmartTurn 判定说完的概率门限
+    turn_complete_threshold: float = 0.50
 
 
 def _clamp01(value) -> float:
@@ -243,16 +247,9 @@ def _default_vad_path() -> str:
 
 
 class _SherpaVadAdapter:
-    """把 sherpa-onnx 2.0.4 的 VoiceActivityDetector 适配成 ``is_speech(samples, sample_rate)``。
+    """把 sherpa-onnx 2.0.4 流式 VoiceActivityDetector 适配为 ``is_speech(samples, sample_rate)``。
 
-    2.0.4 的 ``VoiceActivityDetector`` 是流式接口，没有旧版 ``is_speech``：
-    每 512 采样喂一次，段内帧 ``is_speech_detected()`` 为 True；静音够
-    ``min_silence_duration`` 后语音段入队（``empty()`` 变 False）。本适配器
-    不直接把 VAD 的帧级结果当成语音：VAD 段内帧只算「候选」，连续
-    ``_BRIDGE_FRAMES`` 帧候选才确认为语音（容忍段内 ~0.16s 的低能量停顿，
-    同时挡住 VAD 段起点那 0.3~0.5s 的低电平过渡），其余返回 0.0，由外层按
-    ``min_speech_sec`` / ``min_silence_sec`` 自己起句、收句。段尾同样先按
-    静音返回，外层收句后再在下一语音段开始时 ``pop`` + ``reset``。
+    连续 ``_BRIDGE_FRAMES``（160ms）候选帧才确认语音，段尾入队后清活跃态交由外层收句。
     """
 
     _BRIDGE_FRAMES = 5   # 连续 5 帧候选（160ms）才确认语音
@@ -306,10 +303,11 @@ class LocalSpeechRecognizer:
     """
 
     def __init__(self, config: VoiceInputConfig | None = None,
-                 vad_engine=None, asr_engine=None) -> None:
+                 vad_engine=None, asr_engine=None, turn_detector=None) -> None:
         self.config = config or VoiceInputConfig()
         self._vad_engine = vad_engine
         self._asr_engine = asr_engine
+        self._turn_detector = turn_detector
         self._vad_external = vad_engine is not None
         self._asr_external = asr_engine is not None
         self._load_error = ""
@@ -320,6 +318,7 @@ class LocalSpeechRecognizer:
         self._in_speech = False
         self._speech_frames = 0       # 连续语音帧
         self._silence_frames = 0      # 连续静音帧
+        self._turn_checked = False    # 本轮静音是否已做 SmartTurn 判定
 
     def availability(self) -> tuple[bool, str]:
         """返回 (是否可用, 说明)；未就绪时先尝试懒加载。"""
@@ -347,6 +346,10 @@ class LocalSpeechRecognizer:
             self._asr_engine = self._load_asr()
             if self._asr_engine is None:
                 errors.append(self._load_error or "ASR 引擎不可用")
+        if self._turn_detector is None and not self._vad_external and not self._asr_external:
+            from petcore.voice.smart_turn import SmartTurnDetector
+
+            self._turn_detector = SmartTurnDetector(threshold=self.config.turn_complete_threshold)
         if errors:
             # 两条都记下来：调用方一眼看清缺的是依赖还是模型
             self._load_error = "；".join(dict.fromkeys(errors))
@@ -445,6 +448,7 @@ class LocalSpeechRecognizer:
                 self._preroll.clear()
             self._speech_frames += 1
             self._silence_frames = 0
+            self._turn_checked = False
             if self._speech_frames >= self._min_frames(self.config.min_speech_sec):
                 self._in_speech = True
             self._speech.extend(frame)
@@ -458,8 +462,26 @@ class LocalSpeechRecognizer:
             return None
         self._speech.extend(frame)
         if self._silence_frames >= self._min_frames(self.config.min_silence_sec):
+            if self._should_hold_turn():
+                return None
             return self._finalize()
         return None
+
+    def _should_hold_turn(self) -> bool:
+        if not self._turn_detector:
+            return False
+        max_sec = max(float(self.config.min_silence_sec), float(self.config.turn_hold_max_sec))
+        if self._silence_frames >= self._min_frames(max_sec):
+            return False
+        if self._turn_checked:
+            return True
+        self._turn_checked = True
+        from petcore.voice.smart_turn import should_hold_turn
+
+        samples = [v / 32768.0 for v in _s16le_samples(self._speech)]
+        return should_hold_turn(
+            self._turn_detector, samples, int(self.config.sample_rate), self.config.turn_complete_threshold
+        )
 
     def _finalize(self) -> dict | None:
         speech_bytes = bytes(self._speech)
@@ -468,6 +490,7 @@ class LocalSpeechRecognizer:
         self._speech_frames = 0
         self._silence_frames = 0
         self._in_speech = False
+        self._turn_checked = False
         if not speech_bytes:
             return None
         raw_text = self._recognize(speech_bytes)
@@ -545,6 +568,7 @@ class LocalSpeechRecognizer:
         self._in_speech = False
         self._speech_frames = 0
         self._silence_frames = 0
+        self._turn_checked = False
 
 
 class _SenseVoiceEngine:
@@ -554,9 +578,11 @@ class _SenseVoiceEngine:
         self._rec = recognizer
 
     def recognize(self, samples, sample_rate: int = 16000) -> str:
+        from petcore.voice.audio_enhance import denoise_asr_samples
+
         sr = int(sample_rate)
         stream = self._rec.create_stream()
-        stream.accept_waveform(sr, preprocess_asr_samples(samples, sr))
+        stream.accept_waveform(sr, denoise_asr_samples(samples, sr))
         self._rec.decode_stream(stream)
         return _extract_text(stream.result)
 
