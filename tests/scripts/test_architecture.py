@@ -410,6 +410,8 @@ _LAYERED_QT_EXEMPT = frozenset({
     "petcore/vision/ocr_service.py",
     "petcore/vision/region_select.py",
     "petcore/vision/tools_mixin.py",
+    "petcore/vision/call_screen.py",
+    "petcore/vision/screen_hud.py",
     # voice 子包中仅 tts.py 延迟导入 QtMultimedia 播音频（仍禁反向依赖上层 UI）
     "petcore/voice/tts.py",
 })
