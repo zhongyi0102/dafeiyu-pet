@@ -409,6 +409,35 @@ def compute_frame_diff(a: Any, b: Any) -> float:
     return sum(abs(la[i] - lb[i]) for i in range(n)) / float(n)
 
 
+def _is_call_temp_file(path: str) -> bool:
+    """仅识别由看屏通话生成且位于系统临时目录内的截图文件，绝不删用户或测试夹具文件。"""
+    if not path:
+        return False
+    try:
+        abs_p = os.path.normcase(os.path.abspath(path))
+        tmp_root = os.path.normcase(os.path.abspath(tempfile.gettempdir()))
+        if os.path.commonpath([abs_p, tmp_root]) != tmp_root:
+            return False
+    except ValueError:
+        return False
+    base = os.path.basename(abs_p)
+    if base.startswith("dfy_call_"):
+        return True
+    call_dir = os.path.normcase(os.path.join(tmp_root, "dfy_call_screen"))
+    return os.path.dirname(abs_p) == call_dir and base.startswith(
+        ("call_hb_", "call_fg_", "call_cursor_")
+    )
+
+
+def _safe_remove_temp(path: str) -> None:
+    if not _is_call_temp_file(path):
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 class RollingScreenMemory:
     """30 秒滚动视觉记忆环缓冲区（最多保留 max_frames 帧，按亮度 MAE 去重）。"""
 
@@ -425,7 +454,18 @@ class RollingScreenMemory:
 
     def _prune(self, now: float) -> None:
         cutoff = now - self.max_age_sec
-        self._frames = [item for item in self._frames if item[0] >= cutoff]
+        kept: list[tuple[float, str, Any]] = []
+        evicted: list[str] = []
+        for item in self._frames:
+            if item[0] >= cutoff:
+                kept.append(item)
+            else:
+                evicted.append(item[1])
+        self._frames = kept
+        active = {f[1] for f in kept}
+        for p in evicted:
+            if p not in active:
+                _safe_remove_temp(p)
 
     def has_changed(self, thumbnail_bytes_or_array: Any, ts: float | None = None) -> bool:
         """检查当前帧相对最近一帧亮度变化是否达到阈值（不修改缓冲）。"""
@@ -452,7 +492,12 @@ class RollingScreenMemory:
                 return False
         self._frames.append((now, str(path), vec))
         if len(self._frames) > self.max_frames:
+            evicted = self._frames[: -self.max_frames]
             self._frames = self._frames[-self.max_frames :]
+            active = {f[1] for f in self._frames}
+            for item in evicted:
+                if item[1] not in active:
+                    _safe_remove_temp(item[1])
         return True
 
     def recent_paths(self, limit: int = 3, now: float | None = None) -> list[str]:
@@ -465,6 +510,13 @@ class RollingScreenMemory:
 
     def clear(self) -> None:
         self._frames.clear()
+
+    def cleanup(self) -> None:
+        """通话结束时清空缓冲并安全删除本次看屏生成的临时截图文件。"""
+        frames = self._frames[:]
+        self._frames.clear()
+        for item in frames:
+            _safe_remove_temp(item[1])
 
     def __len__(self) -> int:
         return len(self._frames)
@@ -516,7 +568,7 @@ def capture_heartbeat_frame(
         return badge, None
     target_dir = out_dir or os.path.join(tempfile.gettempdir(), "dfy_call_screen")
     os.makedirs(target_dir, exist_ok=True)
-    path = os.path.join(target_dir, f"call_hb_{int(time.time() * 1000)}.jpg")
+    path = os.path.join(target_dir, f"dfy_call_hb_{int(time.time() * 1000)}.jpg")
     fg_resized.save(path, format="JPEG", quality=82)
     if mem is not None:
         mem.push_frame(path, fg_resized)

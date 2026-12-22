@@ -259,3 +259,46 @@ def test_screen_highlight_hud_respects_test_mode(monkeypatch):
         assert hud.active_regions == []
     finally:
         hud.close()
+
+
+def test_rolling_screen_memory_eviction_and_cleanup_temp_safety(monkeypatch, tmp_path):
+    sys_tmp = tmp_path / "sys_tmp"
+    outside = tmp_path / "outside"
+    sys_tmp.mkdir()
+    outside.mkdir()
+    monkeypatch.setattr("petcore.vision.call_screen.tempfile.gettempdir", lambda: str(sys_tmp))
+
+    f_evict_cap = sys_tmp / "dfy_call_1.jpg"
+    f_evict_age = sys_tmp / "dfy_call_2.jpg"
+    f_keep_in_tmp = sys_tmp / "user_fixture.jpg"
+    f_keep_outside = outside / "dfy_call_user.jpg"
+    f_cleanup = sys_tmp / "dfy_call_3.jpg"
+    for p in (f_evict_cap, f_evict_age, f_keep_in_tmp, f_keep_outside, f_cleanup):
+        p.write_bytes(b"img")
+
+    mem = RollingScreenMemory(max_frames=2, max_age_sec=10.0, diff_threshold=0.04)
+    # 1) 超过 max_frames 淘汰：dfy_call_1.jpg 被安全删除，非 dfy_call_ 与临时目录外文件保留
+    assert mem.push_frame(str(f_evict_cap), [0.0] * 16, ts=100.0) is True
+    assert mem.push_frame(str(f_keep_in_tmp), [0.3] * 16, ts=101.0) is True
+    assert mem.push_frame(str(f_keep_outside), [0.6] * 16, ts=102.0) is True
+    assert not f_evict_cap.exists()
+    assert f_keep_in_tmp.exists()
+    assert f_keep_outside.exists()
+
+    # 再推入一帧把 f_keep_in_tmp 挤出 max_frames -> 仍不能删除非 dfy_call_ 文件
+    assert mem.push_frame(str(f_evict_age), [0.9] * 16, ts=103.0) is True
+    assert f_keep_in_tmp.exists()
+    assert f_keep_outside.exists()
+
+    # 2) 超过 max_age_sec 淘汰：f_evict_age 被删除，f_keep_outside 依然保留
+    assert mem.push_frame(str(f_cleanup), [0.1] * 16, ts=120.0) is True
+    assert not f_evict_age.exists()
+    assert f_keep_outside.exists()
+    assert f_cleanup.exists()
+
+    # 3) cleanup() 清空缓冲并删除剩余 dfy_call_ 临时文件
+    mem.cleanup()
+    assert len(mem) == 0
+    assert not f_cleanup.exists()
+    assert f_keep_in_tmp.exists()
+    assert f_keep_outside.exists()

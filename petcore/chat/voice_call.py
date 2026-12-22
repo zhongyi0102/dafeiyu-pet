@@ -10,14 +10,12 @@
 from __future__ import annotations
 
 import logging
-import os
 import struct
-import tempfile
 import threading
 import time
 
 from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -28,6 +26,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from petcore.chat.voice_call_helpers import (
+    capture_call_screen_jpeg as _capture_call_screen_jpeg,
+    ensure_call_voice_cfg as _ensure_call_voice_cfg,
+    poll_call_state as _poll_call_state,
+)
 from petcore.chat.voice_ptt import (
     BLOCK_SAMPLES,
     CHANNELS,
@@ -49,6 +52,7 @@ _STATE_META = {
     "hearing": ("#e85d5d", "听到你在说…"),
     "thinking": ("#8b5cf6", "大肥鱼思考中…"),
     "speaking": ("#14b8a6", "大肥鱼正在说 · 随时可插嘴"),
+    "singing": ("#f59e0b", "翻唱中 · 已自动暂停收麦"),
     "muted": ("#94a3b8", "麦克风已静音"),
 }
 
@@ -89,6 +93,7 @@ class VoiceCallEngine(QObject):
         self._lock = threading.Lock()
         self._active = False
         self._muted = False
+        self._singing_paused = False
         self._state = "idle"
         self._stream = None
         self._recognizer = None
@@ -114,6 +119,11 @@ class VoiceCallEngine(QObject):
             return self._muted
 
     @property
+    def singing_paused(self) -> bool:
+        with self._lock:
+            return self._singing_paused
+
+    @property
     def state(self) -> str:
         with self._lock:
             return self._state
@@ -125,6 +135,7 @@ class VoiceCallEngine(QObject):
                 return True
             self._active = True
             self._muted = False
+            self._singing_paused = False
             self._state = "listening"
             self._barge_streak = 0
             self._pcm_queue.clear()
@@ -162,6 +173,7 @@ class VoiceCallEngine(QObject):
         with self._lock:
             was = self._active
             self._active = False
+            self._singing_paused = False
             self._state = "idle"
             stream = self._stream
             self._stream = None
@@ -179,7 +191,7 @@ class VoiceCallEngine(QObject):
                 return
             self._muted = bool(muted)
             self._barge_streak = 0
-            st = "muted" if self._muted else "listening"
+            st = "muted" if self._muted else ("singing" if self._singing_paused else "listening")
             self._state = st
         self._emit_state(st)
 
@@ -189,13 +201,23 @@ class VoiceCallEngine(QObject):
             return
         self._fire_barge_in()
 
-    def sync_playback_state(self, *, busy: bool, playing: bool) -> None:
-        """主线程周期同步聊天生成与语音播放状态。"""
+    def sync_playback_state(self, *, busy: bool, playing: bool, singing: bool = False) -> None:
+        """主线程周期同步聊天生成、语音播放与翻唱状态（翻唱时软暂停收麦不改手动静音）。"""
         emit = None
         with self._lock:
-            if not self._active or self._muted:
+            if not self._active:
                 return
-            if playing:
+            self._singing_paused = bool(singing)
+            if self._muted:
+                return
+            if self._singing_paused:
+                self._echo.set_tts_playing(False)
+                self._pcm_queue.clear()
+                self._barge_streak = 0
+                if self._state != "singing":
+                    self._state = "singing"
+                    emit = "singing"
+            elif playing:
                 self._echo.set_tts_playing(True, tts_rms=700.0)
                 if self._state != "speaking":
                     self._state = "speaking"
@@ -208,7 +230,7 @@ class VoiceCallEngine(QObject):
                     emit = "thinking"
             else:
                 self._echo.set_tts_playing(False)
-                if self._state in ("speaking", "thinking"):
+                if self._state in ("speaking", "thinking", "singing"):
                     self._state = "listening"
                     self._barge_streak = 0
                     emit = "listening"
@@ -269,7 +291,7 @@ class VoiceCallEngine(QObject):
         emit_lvl = None
         now = time.monotonic()
         with self._lock:
-            if not self._active or self._muted:
+            if not self._active or self._muted or self._singing_paused:
                 return
             # 队列上限防积压（最多保留约 2 秒未处理帧）
             if len(self._pcm_queue) < 64:
@@ -295,7 +317,7 @@ class VoiceCallEngine(QObject):
         self._echo.set_tts_playing(False)
         with self._lock:
             self._barge_streak = 0
-            if self._active and not self._muted:
+            if self._active and not self._muted and not self._singing_paused:
                 self._state = "hearing"
         if self._recognizer is not None:
             try:
@@ -345,7 +367,7 @@ class VoiceCallEngine(QObject):
 
     def _handle_frame(self, pcm: bytes) -> None:
         with self._lock:
-            if not self._active or self._muted:
+            if not self._active or self._muted or self._singing_paused:
                 return
             st = self._state
 
@@ -444,6 +466,8 @@ class VoiceCallPanel(QFrame):
         self.setObjectName("VoiceCallPanel")
         self._muted = False
         self._screen_on = False
+        self._offline_fallback = False
+        self._base_status = "聆听中 · 直接说话即可"
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 10, 14, 10)
@@ -519,10 +543,23 @@ class VoiceCallPanel(QFrame):
         self._mute_btn.setText("🔇 已静音" if self._muted else "🎙 静音")
         self.mute_toggled.emit(self._muted)
 
+    def _render_status(self) -> None:
+        base = self._base_status or "聆听中 · 直接说话即可"
+        txt = f"{base} · 离线本地李诗雅" if self._offline_fallback else base
+        self._status.setText(txt)
+
+    def set_offline_fallback(self, active: bool) -> None:
+        flag = bool(active)
+        if flag == self._offline_fallback:
+            return
+        self._offline_fallback = flag
+        self._render_status()
+
     def set_call_state(self, state: str, label: str) -> None:
         color, default_label = _STATE_META.get(state, ("#3b82f6", label))
         self._spec.set_color(color)
-        self._status.setText(label or default_label)
+        self._base_status = label or default_label
+        self._render_status()
         self._cut_btn.setVisible(state in ("speaking", "thinking"))
 
     def set_subtitle(self, text: str) -> None:
@@ -536,51 +573,11 @@ class VoiceCallPanel(QFrame):
     def reset_ui(self) -> None:
         self._muted = False
         self._screen_on = False
+        self._offline_fallback = False
         self._mute_btn.setText("🎙 静音")
         self._refresh_screen_btn()
         self.set_call_state("listening", "聆听中 · 直接说话即可")
         self._sub.setText("支持随时插嘴打断 · 看屏 / 记待办 / 聊天全互通")
-
-
-def _capture_call_screen_jpeg(max_side: int = 1024) -> str:
-    """看屏通话静默截屏并缩放到 <=max_side 的 JPEG（DFY_TEST_MODE=1 时安全空返回）。"""
-    if os.environ.get("DFY_TEST_MODE") == "1":
-        return ""
-    try:
-        scr = QGuiApplication.primaryScreen()
-        if scr is None:
-            return ""
-        pix = scr.grabWindow(0)
-        if pix.isNull():
-            return ""
-        if max(pix.width(), pix.height()) > max_side:
-            pix = pix.scaled(
-                max_side, max_side,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        path = os.path.join(
-            tempfile.gettempdir(),
-            "dfy_call_screen_%d.jpg" % int(time.time() * 1000),
-        )
-        return path if pix.save(path, "JPEG", 82) else ""
-    except Exception as ex:
-        log("[语音通话] 静默截屏失败: %s" % ex, logging.WARNING)
-        return ""
-
-
-def _ensure_call_voice_cfg(win) -> None:
-    """进入通话模式前确保语音总开关、语音回复与自动播报均已开启。"""
-    try:
-        vcfg = win.pet.voice_cfg()
-        patch = {k: True for k in ("enabled", "chat_voice_reply", "chat_voice_autoplay")
-                 if not vcfg.get(k)}
-        if patch and hasattr(win.pet, "save_voice_cfg"):
-            win.pet.save_voice_cfg(patch)
-            if hasattr(win, "sync_voice_ui"):
-                win.sync_voice_ui()
-    except Exception:
-        pass
 
 
 def attach_voice_call_to_chat(win) -> VoiceCallEngine:
@@ -614,22 +611,20 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
         if not eng.active:
             poll.stop()
             return
-        pet = getattr(win, "pet", None)
-        p = getattr(pet, "_voice_player", None)
-        vc = getattr(pet, "_voice_coordinator", None)
-        playing = bool(
-            (p is not None and callable(getattr(p, "is_playing", None)) and p.is_playing())
-            or (vc is not None and callable(getattr(vc, "is_live_playing", None)) and vc.is_live_playing())
-        )
-        eng.sync_playback_state(busy=bool(getattr(win, "busy", False)), playing=playing)
+        _poll_call_state(win, eng, panel, overlay)
 
     poll.timeout.connect(_poll_playback)
     win._call_poll_timer = poll
+
+    def _cleanup_screen_mem():
+        if screen_mem is not None and hasattr(screen_mem, "cleanup"):
+            screen_mem.cleanup()
 
     def _toggle_call():
         if eng.active:
             eng.stop()
             poll.stop()
+            _cleanup_screen_mem()
             if panel is not None:
                 panel.hide()
             if overlay is not None:
@@ -651,6 +646,7 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
 
     if top_bar is not None and hasattr(top_bar, "call_toggled"):
         top_bar.call_toggled.connect(_toggle_call)
+    eng.state_changed.connect(lambda st, _l="": _cleanup_screen_mem() if st == "idle" else None)
     if panel is not None:
         panel.mute_toggled.connect(eng.set_muted)
         panel.barge_in_clicked.connect(eng.trigger_manual_barge_in)

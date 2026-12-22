@@ -870,11 +870,16 @@ def pcm_to_wav(pcm_bytes, sample_rate=32000):
     return buf.getvalue()
 
 
+last_fallback_engine = ""
+last_fallback_ts = 0.0
+
+
 def synthesize(cfg, text, emotion="", instruct="", speed=None, segments=None):
     """按配置的引擎合成语音。返回 (wav_bytes, err)。
 
     emotion：情绪名（happy/sad/...）；instruct：中文语气/节奏指令；speed：单轮覆盖语速。
     """
+    global last_fallback_engine, last_fallback_ts
     eng = (cfg or {}).get("engine") or "edge"
     if eng == "fish":
         from petcore.voice.fish_tts import fish_tts, strip_fish_tags
@@ -882,6 +887,7 @@ def synthesize(cfg, text, emotion="", instruct="", speed=None, segments=None):
             cfg, text, emotion=emotion, instruct=instruct, speed=speed,
             timeout=max(30, int(cfg.get("timeout", 45) or 45)))
         if wav and not err:
+            last_fallback_engine, last_fallback_ts = "", 0.0
             return wav, ""
         if (cfg or {}).get("gpt_url"):
             log("[语音] Fish Audio 不可用（%s），自动回退本地 GPT-SoVITS" % err, logging.WARNING)
@@ -893,6 +899,7 @@ def synthesize(cfg, text, emotion="", instruct="", speed=None, segments=None):
                 timeout=max(base, 60 + len(clean_t) * 4),
                 emotion=emotion, speed=eff_sp, segments=segments)
             if fwav and not ferr:
+                last_fallback_engine, last_fallback_ts = "yin1", time.time()
                 return fwav, ""
         return None, err
     if eng == "minimax":
@@ -1129,6 +1136,8 @@ class VoicePlayer:
         self._live_player = None
         self._last_ok_ts = 0.0
         self._cooldown = 3.0            # 两次语音至少隔 3 秒，防止刷屏轰炸
+        self.last_fallback_engine = ""
+        self.last_fallback_ts = 0.0
 
     def _get_live_player(self):
         if self._live_player is None:
@@ -1248,6 +1257,8 @@ class VoicePlayer:
                 _stream_and_play(self, cfg, text, emotion=emotion)
                 return
             wav, err = synthesize(cfg, text, emotion=emotion)
+            self.last_fallback_engine = last_fallback_engine
+            self.last_fallback_ts = last_fallback_ts
             if err or not wav:
                 log("[语音] 生成失败（静默）：%s" % err)
                 return
