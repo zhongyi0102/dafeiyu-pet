@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import struct
 import tempfile
 import threading
 import time
@@ -69,7 +70,8 @@ class VoiceCallEngine(QObject):
         recognizer_factory=None,
         barge_in_fn=None,
         stop_llm_fn=None,
-        barge_in_frames: int = 3,
+        barge_in_frames: int = 8,
+        barge_in_vad_threshold: float | None = None,
     ) -> None:
         super().__init__(parent)
         self._stream_factory = stream_factory
@@ -77,6 +79,12 @@ class VoiceCallEngine(QObject):
         self._barge_in_fn = barge_in_fn
         self._stop_llm_fn = stop_llm_fn
         self._barge_in_need = max(1, int(barge_in_frames))
+        self._barge_in_vad_threshold = float(
+            0.75 if barge_in_vad_threshold is None else barge_in_vad_threshold
+        )
+        self._enforce_callable_vad = (
+            barge_in_vad_threshold is not None or self._barge_in_need >= 8
+        )
 
         self._lock = threading.Lock()
         self._active = False
@@ -309,15 +317,43 @@ class VoiceCallEngine(QObject):
             for pcm in batch:
                 self._handle_frame(pcm)
 
+    def _eval_barge_in_vad(self, pcm: bytes) -> bool:
+        """播放态叠加 Silero VAD 高阈值（默认 >= 0.75），过滤大响动与回声误触。"""
+        rec = self._recognizer
+        vad_eng = getattr(rec, "_vad_engine", None) if rec is not None else None
+        if vad_eng is None:
+            return True
+        fn = getattr(vad_eng, "is_speech", None)
+        if not callable(fn):
+            if not self._enforce_callable_vad:
+                return True
+            fn = vad_eng
+        n = len(pcm) // 2
+        if n <= 0:
+            return False
+        samples = [v / 32768.0 for v in struct.unpack("<%dh" % n, pcm[: n * 2])]
+        try:
+            try:
+                prob = fn(samples, sample_rate=SAMPLE_RATE)
+            except TypeError:
+                prob = fn(samples)
+            if isinstance(prob, (list, tuple)) and prob:
+                prob = prob[0]
+            return float(prob) >= self._barge_in_vad_threshold
+        except Exception:
+            return False
+
     def _handle_frame(self, pcm: bytes) -> None:
         with self._lock:
             if not self._active or self._muted:
                 return
             st = self._state
 
-        # 播放或思考态：用回声抑制 + 连续帧防抖检测真人插嘴
+        # 播放或思考态：用回声抑制 + 连续帧防抖检测真人插嘴；播放态叠加 Silero VAD 高阈值
         if st in ("speaking", "thinking"):
             triggered, _rms = self._echo.measure(pcm)
+            if triggered and st == "speaking":
+                triggered = self._eval_barge_in_vad(pcm)
             if triggered:
                 self._barge_streak += 1
                 if self._barge_streak >= self._barge_in_need:
@@ -564,6 +600,12 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
     win.call_engine = eng
     panel = getattr(win, "call_panel", None)
     top_bar = getattr(win, "top_bar", None)
+    from petcore.chat.voice_call_overlay import (
+        CALL_STYLE_HINT,
+        attach_call_screen_views,
+        wire_call_companions,
+    )
+    overlay, screen_mem = wire_call_companions(win, eng, panel)
 
     poll = QTimer(win)
     poll.setInterval(180)
@@ -590,6 +632,8 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
             poll.stop()
             if panel is not None:
                 panel.hide()
+            if overlay is not None:
+                overlay.hide()
             if top_bar is not None and hasattr(top_bar, "set_call_active"):
                 top_bar.set_call_active(False)
             return
@@ -599,6 +643,8 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
         if eng.start():
             if panel is not None:
                 panel.show()
+            if overlay is not None:
+                overlay.show()
             if top_bar is not None and hasattr(top_bar, "set_call_active"):
                 top_bar.set_call_active(True)
             poll.start()
@@ -617,14 +663,11 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
         if panel is not None:
             panel.set_subtitle("你说：" + text)
         try:
-            if panel is not None and getattr(panel, "screen_enabled", False):
-                shot = _capture_call_screen_jpeg()
-                if shot and hasattr(win, "_add_attachment_path"):
-                    win._add_attachment_path(shot)
+            attach_call_screen_views(win, panel, text, screen_mem, _capture_call_screen_jpeg)
             if hasattr(win, "input"):
                 win.input.setPlainText(text)
-            if hint:
-                win._pending_voice_emotion_hint = hint
+            full_hint = (hint + " " + CALL_STYLE_HINT).strip() if hint else CALL_STYLE_HINT
+            win._pending_voice_emotion_hint = full_hint
             if not getattr(win, "busy", False) and hasattr(win, "send_message"):
                 win.send_message()
         except Exception as ex:

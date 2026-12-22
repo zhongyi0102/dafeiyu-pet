@@ -357,7 +357,7 @@ def test_voice_call_screen_toggle_attaches_screenshot(monkeypatch, tmp_path):
         eng.utterance_ready.emit("帮我看下这个报错", "[用户当前语气: 疑惑]")
         assert attached == [str(fake_jpg)]
         assert sent == ["你好", "帮我看下这个报错"]
-        assert win._pending_voice_emotion_hint == "[用户当前语气: 疑惑]"
+        assert "[用户当前语气: 疑惑]" in win._pending_voice_emotion_hint
 
         # 重置 UI 恢复关闭
         panel.reset_ui()
