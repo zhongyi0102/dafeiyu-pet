@@ -97,6 +97,32 @@ def build_expressive_voice_boxes(owner, lay, cfg):
     lay.addWidget(idx_box)
     owner._voice_indextts_box = idx_box
     _build_minimax_box(owner, lay, cfg)
+    _build_fish_box(owner, lay, cfg)
+
+
+def _build_fish_box(owner, lay, cfg):
+    """构建 Fish Audio 云端李诗雅配置面板。"""
+    rt = owner._settings_runtime
+    fbox = rt['QWidget']()
+    flay = rt['QVBoxLayout'](fbox)
+    flay.setContentsMargins(0, 0, 0, 0)
+    flay.setSpacing(6)
+    owner._voice_fish_key = _add_line_row(
+        owner, flay, "API Key", "fish_api_key", cfg.get("fish_api_key"),
+        placeholder="填写 Fish Audio API Key", secret=True,
+    )
+    owner._voice_fish_model = _add_line_row(
+        owner, flay, "模型名", "fish_model", cfg.get("fish_model"),
+        placeholder="s2.1-pro-free 或 s3-pro",
+    )
+    owner._voice_fish_ref = _add_line_row(
+        owner, flay, "音色 ID", "fish_reference_id", cfg.get("fish_reference_id"),
+        placeholder="克隆的李诗雅音色 ID",
+    )
+    flay.addWidget(owner._sub_hint(
+        "Fish Audio：云端仿真人李诗雅，断网或不可用时自动无缝回退本地 GPT-SoVITS。"))
+    lay.addWidget(fbox)
+    owner._voice_fish_box = fbox
 
 
 def _build_minimax_box(owner, lay, cfg):
@@ -146,3 +172,5 @@ def sync_expressive_voice_boxes(owner, eng: str):
         owner._voice_indextts_box.setVisible(eng == "indextts")
     if getattr(owner, "_voice_minimax_box", None) is not None:
         owner._voice_minimax_box.setVisible(eng == "minimax")
+    if getattr(owner, "_voice_fish_box", None) is not None:
+        owner._voice_fish_box.setVisible(eng == "fish")

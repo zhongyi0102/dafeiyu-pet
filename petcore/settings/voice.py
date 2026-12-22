@@ -51,16 +51,10 @@ class VoiceSettingsPage:
         erow.addWidget(elab)
         self._voice_engine = self._settings_runtime['QComboBox']()
         self._voice_engine.addItem(
-            "MiniMax Speech 2.8（电影级云端大模型·克隆李诗雅）", "minimax")
+            "Fish Audio（云端仿真人·克隆李诗雅）", "fish")
         self._voice_engine.addItem(
-            "GPT-SoVITS（本地离线·支持情绪与自定义音色）", "yin1")
-        self._voice_engine.addItem(
-            "CosyVoice 2/3（云端指令控声·无独显推荐）", "cosyvoice")
-        self._voice_engine.addItem(
-            "IndexTTS 2/2.5（远程 GPU·情感与语速解耦）", "indextts")
-        self._voice_engine.addItem(
-            "Edge-TTS + RVC（备用·联网快速）", "edge")
-        _eng = cfg.get("engine") or "yin1"
+            "GPT-SoVITS（本地离线·李诗雅 S3 精修）", "yin1")
+        _eng = cfg.get("engine") or "fish"
         for i in range(self._voice_engine.count()):
             if self._voice_engine.itemData(i) == _eng:
                 self._voice_engine.setCurrentIndex(i)
@@ -73,8 +67,8 @@ class VoiceSettingsPage:
         erow.addWidget(self._voice_engine, 1)
         lay.addLayout(erow)
         lay.addWidget(self._sub_hint(
-            "GPT-SoVITS（默认推荐）：本机离线直出，支持李诗雅音色与 6 种情绪，不依赖联网。\n"
-            "Edge-TTS + RVC：联网快速备用引擎。"))
+            "Fish Audio（推荐）：云端高拟真李诗雅，断网或异常时自动无缝回退本地 GPT-SoVITS。\n"
+            "GPT-SoVITS：本机离线直出，26 分钟微调李诗雅 + S3 母带精修，完全不依赖联网。"))
 
     def _build_voice_voice(self, lay, cfg):
         """③ 音色（.pth）选择：下拉扫描 + 浏览任意路径 + s1 配对显示。
@@ -610,8 +604,10 @@ class VoiceSettingsPage:
             if not cfg.get("enabled"):
                 self._voice_status.setText("未启用")
                 return
-            _eng = cfg.get("engine") or "edge"
-            if _eng == "yin1":
+            _eng = cfg.get("engine") or "fish"
+            if _eng == "fish":
+                _addr = cfg.get("fish_model") or "s2.1-pro-free"
+            elif _eng == "yin1":
                 _addr = cfg.get("gpt_url")
             elif _eng == "voxcpm":
                 _addr = cfg.get("vox_url")
