@@ -777,6 +777,7 @@ class TestCoverRobustness:
         voc = tmp_path / "voc.wav"
         voc.write_bytes(b"")
         calls = {"rvc": 0}
+        monkeypatch.setenv("DFY_COLAB_ENABLE", "0")
         monkeypatch.setattr(cv, "_check_python", lambda: (True, ""))
         monkeypatch.setattr(cv, "_python", lambda: sys.executable)
         monkeypatch.setattr(cv, "_tools", lambda n: str(script))

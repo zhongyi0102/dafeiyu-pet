@@ -97,12 +97,7 @@ def log(msg, level=logging.INFO):
 
 
 def _cover_dir():
-    r"""翻唱工作目录：data\voice\cover\。
-
-    原先是项目根的 cover_cache。翻唱中间产物每首约 120 MB
-    （原曲 + 人声 + 伴奏 + 转换 + 成品），属于运行数据，
-    应和其他数据一起放在 data\ 下便于统一查看与备份。
-    """
+    r"""翻唱工作目录：data\voice\cover\。"""
     from petcore import consts as C
     d = C.DATA_VOICE_COVER_DIR
     try:
@@ -114,40 +109,28 @@ def _cover_dir():
 
 
 def _migrate_legacy_cover_dir(new_dir):
-    """把旧版项目根的 cover_cache 里的文件搬到新目录。
-
-    只复制不删除：旧目录原件留着，确认没问题后用户可自行清理。
-    新目录已有同名文件就跳过（新数据优先）。
-    """
+    """把旧版项目根的 cover_cache 复制到新目录（不删原件，新数据优先）。"""
     base = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     legacy = os.path.join(base, "cover_cache")
-    if os.path.abspath(legacy) == os.path.abspath(new_dir):
-        return
-    if not os.path.isdir(legacy):
+    if os.path.abspath(legacy) == os.path.abspath(new_dir) or not os.path.isdir(legacy):
         return
     try:
         names = os.listdir(legacy)
     except OSError:
         return
+    import shutil
     moved = 0
     for name in names:
-        src = os.path.join(legacy, name)
-        dst = os.path.join(new_dir, name)
-        if not os.path.exists(dst):
-            try:
-                if os.path.isfile(src):
-                    import shutil
-                    shutil.copy2(src, dst)
-                    moved += 1
-                elif os.path.isdir(src):
-                    import shutil
-                    shutil.copytree(src, dst)
-                    moved += 1
-            except OSError:
-                continue
+        src, dst = os.path.join(legacy, name), os.path.join(new_dir, name)
+        if os.path.exists(dst):
+            continue
+        try:
+            (shutil.copy2 if os.path.isfile(src) else shutil.copytree)(src, dst)
+            moved += 1
+        except OSError:
+            continue
     if moved:
-        log("[翻唱] 已把旧目录 cover_cache 的 %d 项迁到 data/voice/cover（原件保留）"
-            % moved)
+        log("[翻唱] 已把旧目录 cover_cache 的 %d 项迁到 data/voice/cover（原件保留）" % moved)
 
 
 def _python():
@@ -164,17 +147,9 @@ def _python():
 
 
 def _tools(name):
-    """定位 tools/ 下的脚本，按优先级查找并记录来源。
-
-    打包后（frozen）：
-      1. exe 同级 tools/     —— 用户可自行更新脚本，优先
-      2. _MEIPASS/tools/     —— exe 内置
-      3. 源码路径            —— 兜底
-    源码运行：直接用本文件旁的 tools/。
-    """
+    """定位 tools/ 下脚本（打包后按 exe同级 -> _MEIPASS -> 源码 优先级查找）。"""
     cands = []
-    frozen = bool(getattr(sys, "frozen", False))
-    if frozen:
+    if getattr(sys, "frozen", False):
         exe_dir = os.path.dirname(os.path.abspath(sys.executable))
         cands.append(("exe同级", os.path.join(exe_dir, "tools", name)))
         meipass = getattr(sys, "_MEIPASS", None)
@@ -182,25 +157,17 @@ def _tools(name):
             cands.append(("_MEIPASS", os.path.join(meipass, "tools", name)))
     src_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     cands.append(("源码", os.path.join(src_dir, "tools", name)))
-
     for src, p in cands:
         if os.path.exists(p):
             log("[翻唱] tools 脚本命中(%s): %s" % (src, p))
             return p
-    # 全都没找到：返回首选路径，调用方据此报错并显示期望路径
     tried = "; ".join("%s=%s" % (s, p) for s, p in cands)
-    log("[翻唱] tools 脚本未找到: %s（已尝试: %s）" % (name, tried),
-        logging.WARNING)
+    log("[翻唱] tools 脚本未找到: %s（已尝试: %s）" % (name, tried), logging.WARNING)
     return cands[0][1]
 
 
 def _child_env():
-    """给外部 venv 的子进程准备干净环境。
-
-    exe 运行时 os.environ 里混入了 PyInstaller 注入的变量
-    （_MEIPASS、_PYI_*、PYTHONHOME/PYTHONPATH 等），会让外部 venv
-    加载到错误的 DLL / 标准库。这里剔除它们，源码运行时原样返回。
-    """
+    """给外部 venv 的子进程准备干净环境（frozen 时剔除 PyInstaller 注入变量）。"""
     env = dict(os.environ)
     if not getattr(sys, "frozen", False):
         return env
@@ -310,6 +277,56 @@ def _acquire_stems(query, work, out_dir, mp3, quick, report, deadline,
     return name, artist, vocals, inst, ""
 
 
+def _run_convert_and_shift(vocals, converted, inst, out_dir, vocal_pitch,
+                           inst_shift, med_f0, deadline, cancel_event,
+                           timings):
+    """并行执行音色转换与伴奏移调（inst_shift != 0 时），混音前 join。"""
+    import threading
+
+    mix_inst = inst
+    shift_res = {"err": "", "path": ""}
+    shift_th = None
+    if inst_shift != 0 and inst and os.path.exists(inst):
+        shifted_inst = os.path.join(out_dir, "inst_shifted_%+d.wav" % inst_shift)
+        shift_res["path"] = shifted_inst
+
+        def _shift_worker():
+            t_sh = time.monotonic()
+            shift_res["err"] = _pitch_shift_inst(
+                inst, inst_shift, shifted_inst,
+                timeout=_stage_timeout(COVER_STAGE, deadline),
+                cancel_event=cancel_event,
+            )
+            timings["移调"] = time.monotonic() - t_sh
+
+        shift_th = threading.Thread(target=_shift_worker, daemon=True)
+        shift_th.start()
+
+    t_conv = time.monotonic()
+    err = _convert(vocals, converted, pitch_override=vocal_pitch, med_f0=med_f0,
+                   deadline=deadline, cancel_event=cancel_event)
+    timings["转换"] = time.monotonic() - t_conv
+
+    if shift_th is not None:
+        if err or (cancel_event is not None and cancel_event.is_set()):
+            shift_th.join(timeout=5.0)
+        else:
+            shift_th.join()
+
+    if (cancel_event is not None and cancel_event.is_set()) or err == CANCEL_MSG:
+        return mix_inst, CANCEL_MSG
+    if err:
+        return mix_inst, "换音色失败：%s" % err
+    if shift_th is not None:
+        if shift_res["err"] == CANCEL_MSG:
+            return mix_inst, CANCEL_MSG
+        if shift_res["err"]:
+            log("[翻唱] 伴奏移调失败，回退原伴奏: %s" % shift_res["err"], logging.WARNING)
+        elif os.path.exists(shift_res["path"]):
+            mix_inst = shift_res["path"]
+    return mix_inst, ""
+
+
 def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False,
                cancel_event=None):
     """完整翻唱流水线（quick=True 时自动截取 20s 副歌高潮段，纯 CPU 约 90s 内出片）。
@@ -358,7 +375,7 @@ def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False,
         if err:
             return "", name, artist, err
 
-        # ---- 3. 换音色（含自适应人声/伴奏双移调） ----
+        # ---- 3. 换音色 + 伴奏并行移调 ----
         report("[3/4] 正在换成大肥鱼的声音…")
         converted = os.path.join(out_dir, "converted.wav")
         t_f0 = time.monotonic()
@@ -366,33 +383,15 @@ def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False,
         timings["F0定调"] = time.monotonic() - t_f0
         if timed_out():
             return "", name, artist, "翻唱总时限已到"
-        t_conv = time.monotonic()
-        err = _convert(vocals, converted, pitch_override=vocal_pitch, med_f0=med_f0,
-                       deadline=deadline, cancel_event=cancel_event)
-        timings["转换"] = time.monotonic() - t_conv
-        if cancelled() or err == CANCEL_MSG:
-            return "", name, artist, CANCEL_MSG
+        mix_inst, err = _run_convert_and_shift(
+            vocals, converted, inst, out_dir, vocal_pitch, inst_shift, med_f0,
+            deadline, cancel_event, timings,
+        )
         if err:
-            return "", name, artist, "换音色失败：%s" % err
+            return "", name, artist, err
         report("[3/4] 音色转换完成")
 
-        # ---- 4. 伴奏同步移调 + 混音 ----
-        mix_inst = inst
-        if inst_shift != 0 and inst and os.path.exists(inst):
-            report("[4/4] 正在同步移调伴奏（%+d 半音）…" % inst_shift)
-            shifted_inst = os.path.join(out_dir, "inst_shifted_%+d.wav" % inst_shift)
-            t_sh = time.monotonic()
-            shift_err = _pitch_shift_inst(
-                inst, inst_shift, shifted_inst,
-                timeout=_stage_timeout(COVER_STAGE, deadline),
-                cancel_event=cancel_event)
-            timings["移调"] = time.monotonic() - t_sh
-            if cancelled() or shift_err == CANCEL_MSG:
-                return "", name, artist, CANCEL_MSG
-            if shift_err:
-                log("[翻唱] 伴奏移调失败，回退原伴奏: %s" % shift_err, logging.WARNING)
-            else:
-                mix_inst = shifted_inst
+        # ---- 4. 混音收尾 ----
         if cancelled():
             return "", name, artist, CANCEL_MSG
         report("[4/4] 正在混音收尾…")
@@ -671,61 +670,76 @@ def _tail(r, n=2000):
     return (r.stderr or r.stdout or "")[-n:]
 
 
+def _convert_seedvc(vocals, out_path, pitch, med_f0, deadline, cancel_event):
+    """尝试本地 Seed-VC，返回 ('ok'|'cancel'|'err'|'fallback', msg)。"""
+    seedvc = _seedvc_ready(vocals)
+    if not seedvc:
+        return "fallback", ""
+    script = _tools("seedvc_convert_cli.py")
+    if not os.path.exists(script):
+        return "fallback", ""
+    ckpt, cfg, ref = seedvc
+    r, t0 = None, time.monotonic()
+    try:
+        env = _child_env()
+        env["SEEDVC_MODEL"], env["SEEDVC_CONFIG"], env["SEEDVC_REF"] = ckpt, cfg, ref
+        log("[翻唱] Seed-VC 换音色: %s (pitch=%+d, f0=%.1fHz, ref=%s, cfg=%s)"
+            % (os.path.basename(ckpt), pitch, med_f0, os.path.basename(ref), SEEDVC_CFG_RATE))
+        r = _run_cancellable(
+            [_python(), "-u", script, vocals, out_path,
+             "--pitch", str(pitch), "--cfg", SEEDVC_CFG_RATE],
+            _stage_timeout(seedvc_timeout(_wav_dur(vocals)), deadline), env=env,
+            cancel_event=cancel_event, idle_timeout=COVER_SEEDVC_IDLE)
+        log("[翻唱] Seed-VC 耗时 %.1fs (rc=%s)" % (time.monotonic() - t0, r.returncode))
+    except CoverCancelled:
+        return "cancel", CANCEL_MSG
+    except subprocess.TimeoutExpired:
+        log("[翻唱] Seed-VC 超时（已耗时 %.1fs），质量优先不回退 RVC"
+            % (time.monotonic() - t0), logging.ERROR)
+        return "err", "换音色超时"
+    except CoverStalled as ex:
+        log("[翻唱] Seed-VC 卡死（%s，已耗时 %.1fs），自动回退 RVC"
+            % (ex, time.monotonic() - t0), logging.WARNING)
+    except Exception as ex:
+        log("[翻唱] Seed-VC 子进程异常，自动回退 RVC: %s: %s"
+            % (type(ex).__name__, ex), logging.WARNING)
+    if r is not None and r.returncode == 0 and os.path.exists(out_path):
+        return "ok", ""
+    if r is not None:
+        log("[翻唱] Seed-VC 失败（rc=%s），自动回退 RVC: %s"
+            % (r.returncode, _tail(r)), logging.WARNING)
+    if cancel_event is not None and cancel_event.is_set():
+        return "cancel", CANCEL_MSG
+    return "fallback", ""
+
+
 def _convert(vocals, out_path, pitch_override=None, med_f0=None,
              deadline=None, cancel_event=None):
-    """换音色：优先使用本地微调 Seed-VC（李诗雅 1500 step），缺失或设 COVER_ENGINE=rvc 时回退 RVC。"""
-    okpy, pyerr = _check_python()
-    if not okpy:
-        return pyerr
+    """换音色：优先 Colab T4 YingMusic-SVC，不可用或失败时回退本地 Seed-VC / RVC。"""
     if pitch_override is None:
         pitch, med_f0 = _estimate_auto_pitch(vocals)
     else:
-        pitch = int(pitch_override)
-        med_f0 = float(med_f0 or 0.0)
+        pitch, med_f0 = int(pitch_override), float(med_f0 or 0.0)
 
-    seedvc = _seedvc_ready(vocals)
-    if seedvc:
-        script = _tools("seedvc_convert_cli.py")
-        if os.path.exists(script):
-            ckpt, cfg, ref = seedvc
-            r = None
-            t0 = time.monotonic()
-            try:
-                env = _child_env()
-                env["SEEDVC_MODEL"] = ckpt
-                env["SEEDVC_CONFIG"] = cfg
-                env["SEEDVC_REF"] = ref
-                log("[翻唱] Seed-VC 换音色: %s (pitch=%+d, f0=%.1fHz, ref=%s, cfg=%s)"
-                    % (os.path.basename(ckpt), pitch, med_f0,
-                       os.path.basename(ref), SEEDVC_CFG_RATE))
-                r = _run_cancellable(
-                    [_python(), "-u", script, vocals, out_path,
-                     "--pitch", str(pitch), "--cfg", SEEDVC_CFG_RATE],
-                    _stage_timeout(seedvc_timeout(_wav_dur(vocals)), deadline), env=env,
-                    cancel_event=cancel_event, idle_timeout=COVER_SEEDVC_IDLE)
-                log("[翻唱] Seed-VC 耗时 %.1fs (rc=%s)"
-                    % (time.monotonic() - t0, r.returncode))
-            except CoverCancelled:
-                return CANCEL_MSG
-            except subprocess.TimeoutExpired:
-                log("[翻唱] Seed-VC 超时（已耗时 %.1fs），质量优先不回退 RVC"
-                    % (time.monotonic() - t0), logging.ERROR)
-                return "换音色超时"
-            except CoverStalled as ex:
-                log("[翻唱] Seed-VC 卡死（%s，已耗时 %.1fs），自动回退 RVC"
-                    % (ex, time.monotonic() - t0), logging.WARNING)
-                r = None
-            except Exception as ex:
-                log("[翻唱] Seed-VC 子进程异常，自动回退 RVC: %s: %s"
-                    % (type(ex).__name__, ex), logging.WARNING)
-                r = None
-            if r is not None and r.returncode == 0 and os.path.exists(out_path):
-                return ""
-            if r is not None:
-                log("[翻唱] Seed-VC 失败（rc=%s），自动回退 RVC: %s"
-                    % (r.returncode, _tail(r)), logging.WARNING)
-            if cancel_event is not None and cancel_event.is_set():
-                return CANCEL_MSG
+    from petcore.voice import cover_colab
+    c_state, c_err = cover_colab.try_convert(
+        vocals, out_path, pitch, med_f0, _select_seedvc_ref, deadline, cancel_event)
+    if c_state == "ok":
+        return ""
+    if c_state == "cancel":
+        return c_err
+    if c_err:
+        log("[翻唱] Colab YingMusic-SVC 失败，自动回退本地引擎: %s" % c_err, logging.WARNING)
+
+    okpy, pyerr = _check_python()
+    if not okpy:
+        return pyerr
+    s_state, s_err = _convert_seedvc(
+        vocals, out_path, pitch, med_f0, deadline, cancel_event)
+    if s_state == "ok":
+        return ""
+    if s_state in ("cancel", "err"):
+        return s_err
 
     if deadline is not None and deadline - time.monotonic() <= 0:
         return "翻唱总时限已到"
@@ -744,27 +758,21 @@ def _convert(vocals, out_path, pitch_override=None, med_f0=None,
             % (os.path.basename(model), pitch, med_f0, RVC_INDEX_RATE, RVC_PROTECT))
         r = _run_cancellable(
             [_python(), "-u", script, vocals, out_path,
-             "--pitch", str(pitch),
-             "--protect", RVC_PROTECT,
-             "--index-rate", RVC_INDEX_RATE,
-             "--chunk", "12"],
-            _stage_timeout(COVER_MIX, deadline), env=env,
-            cancel_event=cancel_event)
+             "--pitch", str(pitch), "--protect", RVC_PROTECT,
+             "--index-rate", RVC_INDEX_RATE, "--chunk", "12"],
+            _stage_timeout(COVER_MIX, deadline), env=env, cancel_event=cancel_event)
     except CoverCancelled:
         return CANCEL_MSG
     except subprocess.TimeoutExpired:
         log("[翻唱] RVC 换音色超时", logging.ERROR)
         return "换音色超时"
     except Exception as ex:
-        log("[翻唱] 换音色子进程异常: %s: %s"
-            % (type(ex).__name__, ex), logging.ERROR)
+        log("[翻唱] 换音色子进程异常: %s: %s" % (type(ex).__name__, ex), logging.ERROR)
         return "%s: %s" % (type(ex).__name__, ex)
     if r.returncode != 0:
         log("[翻唱] RVC 失败（rc=%s）: %s" % (r.returncode, _tail(r)), logging.ERROR)
         return (r.stderr or r.stdout or "")[-300:]
-    if not os.path.exists(out_path):
-        return "转换没产出文件"
-    return ""
+    return "" if os.path.exists(out_path) else "转换没产出文件"
 
 
 def _mix(converted, inst, out_path):
