@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from petcore.chat.call_companion import CallMoodTracker
 from petcore.chat.voice_call_helpers import (
     build_call_turn_hint as _build_call_turn_hint,
     capture_call_screen_jpeg as _capture_call_screen_jpeg,
@@ -623,6 +624,8 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
         wire_call_companions,
     )
     overlay, screen_mem = wire_call_companions(win, eng, panel)
+    mood_tracker = CallMoodTracker()
+    win._call_mood_tracker = mood_tracker
 
     poll = QTimer(win)
     poll.setInterval(180)
@@ -645,6 +648,7 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
             eng.stop()
             poll.stop()
             _cleanup_screen_mem()
+            mood_tracker.on_call_ended(win)
             if panel is not None:
                 panel.hide()
             if overlay is not None:
@@ -676,6 +680,7 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
         eng.level_changed.connect(panel.set_level)
 
     def _on_utterance(text: str, hint: str):
+        mood_tracker.record_utterance(text, hint)
         if panel is not None:
             panel.set_subtitle("你说：" + text)
         try:

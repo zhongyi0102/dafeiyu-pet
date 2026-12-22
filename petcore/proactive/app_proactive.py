@@ -516,21 +516,50 @@ class ProactiveDomain:
 
         返回文本列表；拿不到就返回空列表（不影响搭话）。
         """
+        out = []
         try:
             mem = getattr(self, "memory", None)
-            if mem is None:
-                return []
-            items = mem.core_items()
-            out = []
-            for m in (items or []):
-                t = str((m or {}).get("text") or "").strip()
-                if t:
-                    out.append(t)
-            return out
+            if mem is not None:
+                for m in (mem.core_items() or []):
+                    t = str((m or {}).get("text") or "").strip()
+                    if t:
+                        out.append(t)
         except Exception as ex:
             self._app_runtime['log']("[主动] 读取核心记忆失败（忽略）: %s: %s"
                 % (type(ex).__name__, ex), self._app_runtime['logging'].DEBUG)
-            return []
+        call_ctx = self._pro_recent_call_mood()
+        if call_ctx:
+            out.append(call_ctx)
+        return out
+
+    def _pro_recent_call_mood(self, max_age_sec=24 * 3600):
+        """读取最近 24h 语音通话情绪上下文（不反向依赖 petcore.chat）。"""
+        mood = None
+        st = getattr(self, "state", None)
+        if isinstance(st, dict) and isinstance(st.get("last_call_mood"), dict):
+            mood = st.get("last_call_mood")
+        elif isinstance(getattr(self, "_last_call_mood", None), dict):
+            mood = getattr(self, "_last_call_mood", None)
+        if not mood:
+            return ""
+        try:
+            ts = float(mood.get("ts") or 0.0)
+            rt = getattr(self, "_app_runtime", None) or {}
+            tm = rt.get("time")
+            now_ts = tm.time() if tm is not None else __import__("time").time()
+            if ts <= 0.0 or (now_ts - ts) > float(max_age_sec) or (now_ts - ts) < 0.0:
+                return ""
+        except Exception:
+            return ""
+        emo = str(mood.get("emotion") or "").strip()
+        snip = str(mood.get("snippet") or "").strip()
+        if emo and snip:
+            return "最近一次语音通话中，用户语气偏%s，提到：「%s」" % (emo, snip)
+        if emo:
+            return "最近一次语音通话中，用户语气偏%s" % emo
+        if snip:
+            return "最近一次语音通话中，用户提到：「%s」" % snip
+        return ""
 
     def _pro_can_welcome(self, cfg):
         """回来打招呼是否允许。
