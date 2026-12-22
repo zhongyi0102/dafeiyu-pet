@@ -160,5 +160,32 @@ COVER_STAGE = 900.0
 # 混音阶段（要读多个 wav 再写）
 COVER_MIX = 1200.0
 
-# 整个翻唱流程的总上限
-COVER_TOTAL = 1800.0
+def _env_float(name, default):
+    import os
+    try:
+        return float(os.environ.get(name) or default)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+# 整个翻唱流程的总上限（质量优先：放宽到可容纳 CPU 上 Seed-VC 整首歌；可用 DFY_COVER_TOTAL 覆盖）
+COVER_TOTAL = _env_float("DFY_COVER_TOTAL", 7200.0)
+
+# Seed-VC 慢但正常：超时按人声时长动态估算 max(COVER_STAGE, dur * 系数)，
+# 超时不回退 RVC（质量优先）。可用环境变量 DFY_COVER_SEEDVC_PER_SEC 覆盖系数。
+COVER_SEEDVC_PER_SEC = _env_float("DFY_COVER_SEEDVC_PER_SEC", 8.0)
+
+# Seed-VC 子进程连续无任何输出视为真死锁的秒数（宽松，只抓死锁不抓慢）。
+COVER_SEEDVC_IDLE = _env_float("DFY_COVER_SEEDVC_IDLE", 600.0)
+
+
+def seedvc_timeout(dur_sec):
+    """按人声时长估算 Seed-VC 超时秒数。"""
+    try:
+        d = max(0.0, float(dur_sec or 0.0))
+    except (TypeError, ValueError):
+        d = 0.0
+    return max(COVER_STAGE, d * COVER_SEEDVC_PER_SEC)
+
+# 终止子进程树/收尾读线程时的等待上限（秒）
+COVER_KILL_WAIT = 10.0
