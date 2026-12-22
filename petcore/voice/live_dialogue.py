@@ -6,7 +6,9 @@ import time
 
 # 句末标点
 _END = "。！？!?…\n"
-# 逗号级断点
+# 首句抢跑子句断点（含顿号/冒号）
+_FIRST_CLAUSE = "，,、；;：:"
+# 后续句逗号级断点
 _CLAUSE = "，,；;"
 # 可丢弃空白
 _TRIM = " \t\r\n\u3000"
@@ -47,15 +49,34 @@ class StreamingSentenceSplitter:
 
     def __init__(
         self,
-        first_min_chars: int = 4,
+        first_min_chars: int | None = None,
         normal_min_chars: int = 8,
         max_chars: int = 45,
+        *,
+        first_max_chars: int | None = None,
+        normal_clause_min_chars: int | None = None,
     ) -> None:
-        if first_min_chars < 1 or normal_min_chars < 1 or max_chars < 1:
+        explicit_first_min = first_min_chars is not None
+        f_min = 6 if first_min_chars is None else int(first_min_chars)
+        n_min = int(normal_min_chars)
+        m_max = int(max_chars)
+        if f_min < 1 or n_min < 1 or m_max < 1:
             raise ValueError("阈值必须为正整数")
-        self.first_min_chars = int(first_min_chars)
-        self.normal_min_chars = int(normal_min_chars)
-        self.max_chars = int(max_chars)
+        self.first_min_chars = f_min
+        self.normal_min_chars = n_min
+        self.max_chars = m_max
+        self._first_end_min = min(4, self.first_min_chars)
+        if first_max_chars is not None:
+            if int(first_max_chars) < 1:
+                raise ValueError("阈值必须为正整数")
+            self.first_max_chars = int(first_max_chars)
+        else:
+            # 生产默认（未显式传 first_min_chars）启用首句 14 字无标点抢跑
+            self.first_max_chars = self.max_chars if explicit_first_min else 14
+        if normal_clause_min_chars is not None:
+            self.normal_clause_min_chars = max(1, int(normal_clause_min_chars))
+        else:
+            self.normal_clause_min_chars = max(self.normal_min_chars, 16)
         self._buf = ""
         self._emitted = 0
         self._in_code = False
@@ -177,7 +198,11 @@ class StreamingSentenceSplitter:
     def _find_cut(self, *, final: bool) -> int | None:
         """返回从缓冲头部切出第一句的下标；None 表示继续等。"""
         buf = self._buf
-        min_chars = self.first_min_chars if self._emitted == 0 else self.normal_min_chars
+        is_first = self._emitted == 0
+        end_min = self._first_end_min if is_first else self.normal_min_chars
+        clause_min = self.first_min_chars if is_first else self.normal_clause_min_chars
+        clause_chars = _FIRST_CLAUSE if is_first else _CLAUSE
+        hard_limit = self.first_max_chars if is_first else self.max_chars
 
         depth = 0
         clause_cut: int | None = None
@@ -190,23 +215,24 @@ class StreamingSentenceSplitter:
                 continue
             if depth:
                 continue
-            if ch in _END and self._readable(buf[:i]) >= min_chars:
+            if ch in _END and self._readable(buf[:i]) >= end_min:
                 return i + 1
-            if ch in _CLAUSE and self._readable(buf[:i]) >= min_chars and clause_cut is None:
+            if ch in clause_chars and self._readable(buf[:i]) >= clause_min and clause_cut is None:
                 clause_cut = i + 1
 
         if depth > 0:
             return None  # 动作未闭合，等后续 token
         if clause_cut is not None:
             return clause_cut
-        if self._readable(buf) >= self.max_chars:
-            return self._hard_cut(buf)
+        if self._readable(buf) >= hard_limit:
+            return self._hard_cut(buf, limit=hard_limit)
         if final:
             return len(buf)
         return None
 
-    def _hard_cut(self, buf: str) -> int:
+    def _hard_cut(self, buf: str, limit: int | None = None) -> int:
         """超长强制切分：在可读数达到上限且不在括注内处切。"""
+        cap = self.max_chars if limit is None else int(limit)
         depth = 0
         readable = 0
         last_space = None
@@ -220,15 +246,15 @@ class StreamingSentenceSplitter:
                 continue
             if ch in _TRIM:
                 last_space = i + 1
-            elif ch not in _END and ch not in _PUNCT:
+            elif ch.isalnum():
                 readable += 1
-            if readable >= self.max_chars:
+            if readable >= cap:
                 return last_space if last_space else i + 1
         return len(buf)
 
     @staticmethod
     def _readable(text: str) -> int:
-        """统计可读字数（不含空白、标点、括注动作）。"""
+        """统计可读字数（汉字/字母/数字，不含空白、标点、括注动作）。"""
         count = 0
         depth = 0
         for ch in text:
@@ -239,7 +265,7 @@ class StreamingSentenceSplitter:
                 if ch in _ACTION.values():
                     depth -= 1
                 continue
-            if ch.isspace() or ch in _END or ch in _PUNCT:
+            if not ch.isalnum():
                 continue
             count += 1
         return count

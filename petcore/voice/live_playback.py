@@ -71,6 +71,40 @@ def _decode_wav_f32(wav_bytes: bytes) -> tuple[np.ndarray, int, int]:
     return arr.reshape(-1, ch), sr, ch
 
 
+def _apply_pcm16_gain(
+    raw_pcm: bytes, channels: int, vol: float, fade: dict,
+) -> tuple[bytes, int, bool]:
+    """对 16-bit PCM 块施加音量与可选余弦淡出，返回 (处理后字节, 帧数, 是否已淡出结束)。"""
+    arr = np.frombuffer(raw_pcm, dtype="<i2").astype(np.float32).reshape(-1, channels)
+    n_frames = int(arr.shape[0])
+    if n_frames <= 0:
+        return b"", 0, False
+    if vol != 1.0:
+        arr = arr * np.float32(vol)
+    finished = False
+    if fade["active"]:
+        flen = fade["len"]
+        fpos = fade["pos"]
+        use = min(n_frames, max(0, flen - fpos))
+        if use > 0:
+            idx = np.arange(fpos, fpos + use, dtype=np.float32)
+            gain = 0.5 * (1.0 + np.cos(math.pi * (idx / float(max(1, flen - 1)))))
+            if fpos + use >= flen:
+                gain[-1] = 0.0
+            arr = arr[:use] * gain[:, None]
+            fade["pos"] = fpos + use
+            n_frames = use
+        else:
+            arr = arr[:0]
+            n_frames = 0
+        if fade["pos"] >= flen:
+            finished = True
+    if n_frames <= 0:
+        return b"", 0, finished
+    out = np.clip(np.rint(arr), -32768.0, 32767.0).astype("<i2").tobytes()
+    return out, n_frames, finished
+
+
 def concat_wav_chunks(chunks: list[bytes]) -> bytes:
     """将多段同格式 16-bit PCM WAV 拼接为单段完整 WAV（单段直接原样返回）。"""
     valid = [bytes(c) for c in (chunks or []) if c]
@@ -255,6 +289,124 @@ class LiveAudioPlayer:
                 self._playing = False
                 if self._done_ev is done_ev:
                     self._done_ev = None
+
+    def _write_pcm_blocks(
+        self, stream, buf: bytearray, ch: int, sr: int, vol: float, fade: dict, *, flush_all: bool,
+    ) -> bool:
+        """从 buf 按小块写入 RawOutputStream；若触发淡出并完成返回 True。"""
+        frame_bytes = 2 * ch
+        block_bytes = _BLOCK_FRAMES * frame_bytes
+        while len(buf) >= (frame_bytes if flush_all else block_bytes):
+            take_bytes = min(len(buf) - (len(buf) % frame_bytes), block_bytes)
+            if take_bytes <= 0:
+                break
+            raw_block = bytes(buf[:take_bytes])
+            del buf[:take_bytes]
+            with self._lock:
+                req_fade = self._fade_requested
+                req_ms = self._fade_ms
+            if req_fade and not fade["active"]:
+                fade["active"] = True
+                fade["pos"] = 0
+                fade["len"] = max(1, int(round(sr * max(0.0, req_ms) / 1000.0)))
+            out_bytes, n_written, done = _apply_pcm16_gain(raw_block, ch, vol, fade)
+            if out_bytes:
+                stream.write(out_bytes)
+                with self._lock:
+                    self._played_frames += n_written
+            if done:
+                return True
+        return False
+
+    def play_pcm_stream(
+        self,
+        chunk_iter,
+        sample_rate: int = 44100,
+        volume: float | None = 80,
+        *,
+        channels: int = 1,
+        prebuffer_ms: float = 150.0,
+    ) -> bool:
+        """流式播放 s16le PCM 迭代器：攒够首 ~150ms 立即开播，支持 80ms 余弦淡出打断。"""
+        if os.environ.get("DFY_TEST_MODE") == "1":
+            return False
+        sd = self._get_sd()
+        if sd is None or chunk_iter is None:
+            return False
+
+        sr = max(8000, int(sample_rate or 44100))
+        ch = max(1, int(channels or 1))
+        frame_bytes = 2 * ch
+        prebuf_bytes = max(
+            frame_bytes,
+            int(round(sr * max(0.0, float(prebuffer_ms)) / 1000.0)) * frame_bytes,
+        )
+        vol = self._volume_scale(override=volume)
+        it = iter(chunk_iter)
+        buf = bytearray()
+        done_ev = threading.Event()
+        with self._lock:
+            self._playing = True
+            self._played_frames = 0
+            self._total_frames = 0
+            self._last_ratio = 0.0
+            self._fade_requested = False
+            self._fade_ms = float(DEFAULT_FADE_MS)
+            self._done_ev = done_ev
+
+        fade = {"active": False, "pos": 0, "len": 1}
+        played_any = False
+        try:
+            # 预缓冲首 ~150ms，无需等待完整音频下载即可开播
+            exhausted = False
+            while len(buf) < prebuf_bytes:
+                with self._lock:
+                    if self._fade_requested:
+                        return False
+                try:
+                    chunk = next(it)
+                except StopIteration:
+                    exhausted = True
+                    break
+                if chunk:
+                    buf.extend(chunk)
+
+            if len(buf) < frame_bytes:
+                return False
+
+            with sd.RawOutputStream(
+                samplerate=sr,
+                channels=ch,
+                dtype="int16",
+                blocksize=_BLOCK_FRAMES,
+            ) as stream:
+                played_any = True
+                if self._write_pcm_blocks(stream, buf, ch, sr, vol, fade, flush_all=exhausted):
+                    return True
+                if not exhausted:
+                    for chunk in it:
+                        if chunk:
+                            buf.extend(chunk)
+                        if self._write_pcm_blocks(stream, buf, ch, sr, vol, fade, flush_all=False):
+                            return True
+                    self._write_pcm_blocks(stream, buf, ch, sr, vol, fade, flush_all=True)
+            return played_any
+        except Exception:
+            return False
+        finally:
+            close_it = getattr(it, "close", None)
+            if callable(close_it):
+                try:
+                    close_it()
+                except Exception:
+                    pass
+            with self._lock:
+                self._playing = False
+                if played_any and self._last_ratio == 0.0:
+                    self._last_ratio = 1.0
+                if self._done_ev is done_ev:
+                    self._done_ev = None
+            done_ev.set()
 
     def play_file_async(self, path: str, volume: float = 80.0) -> bool:
         """在后台线程播放本地 WAV 文件（线程安全，可从任意工作线程调用）。"""

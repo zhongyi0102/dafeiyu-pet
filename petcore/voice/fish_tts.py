@@ -8,14 +8,17 @@
 """
 from __future__ import annotations
 
+import io
 import os
 import re
 import struct
+import wave
 
 from petcore.timeouts import LOOK_VISION
 
 DEFAULT_FISH_URL = "https://api.fish.audio/v1/tts"
 DEFAULT_FISH_MODEL = "s2.1-pro-free"
+DEFAULT_FISH_SAMPLE_RATE = 44100
 
 _EMO_TO_TAG = {
     "sad": "[sad] [soft tone]",
@@ -89,17 +92,42 @@ def normalize_fish_cfg(raw: dict, dst: dict) -> dict:
     return dst
 
 
-def fish_tts(
+def pcm_to_wav(
+    pcm_bytes: bytes,
+    sample_rate: int = DEFAULT_FISH_SAMPLE_RATE,
+    channels: int = 1,
+    sample_width: int = 2,
+) -> bytes:
+    """将原始 s16le PCM 字节封装为标准 WAV 字节缓冲（默认 44.1kHz 单声道 16-bit）。"""
+    if not pcm_bytes:
+        return b""
+    ch = max(1, int(channels or 1))
+    sw = max(1, int(sample_width or 2))
+    sr = max(1, int(sample_rate or DEFAULT_FISH_SAMPLE_RATE))
+    frame_bytes = ch * sw
+    usable = len(pcm_bytes) - (len(pcm_bytes) % frame_bytes)
+    if usable <= 0:
+        return b""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(ch)
+        w.setsampwidth(sw)
+        w.setframerate(sr)
+        w.writeframes(pcm_bytes[:usable])
+    return buf.getvalue()
+
+
+def _build_fish_request(
     cfg: dict,
     text: str,
+    *,
     emotion: str = "",
     instruct: str = "",
     speed: float | None = None,
-    timeout: float = LOOK_VISION,
-) -> tuple[bytes | None, str]:
-    """调用 Fish Audio /v1/tts 合成 WAV，返回 (wav_bytes, err)。"""
-    import requests
-
+    fmt: str = "wav",
+    sample_rate: int | None = None,
+    latency: str = "normal",
+) -> tuple[dict | None, str]:
     c = cfg or {}
     api_key = (c.get("fish_api_key") or os.environ.get("FISH_AUDIO_API_KEY") or "").strip()
     if not api_key:
@@ -112,12 +140,14 @@ def fish_tts(
     if not tagged:
         return None, "空文本"
 
-    payload = {
+    payload: dict = {
         "text": tagged,
-        "format": "wav",
+        "format": fmt,
         "normalize": True,
-        "latency": "normal",
+        "latency": latency,
     }
+    if sample_rate is not None and fmt == "pcm":
+        payload["sample_rate"] = int(sample_rate)
     if ref_id:
         payload["reference_id"] = ref_id
     if speed is not None:
@@ -132,8 +162,55 @@ def fish_tts(
         "Content-Type": "application/json",
         "model": model,
     }
+    return {"url": url, "headers": headers, "payload": payload}, ""
+
+
+def _strip_wav_header_prefix(buf: bytearray) -> tuple[bytes, bool]:
+    """剥离流式 WAV 响应头，返回 (待输出 PCM 字节, 头是否已判定完成)。"""
+    if len(buf) < 4:
+        return b"", False
+    if buf[:4] != b"RIFF":
+        out = bytes(buf)
+        buf.clear()
+        return out, True
+    idx = buf.find(b"data")
+    if idx == -1 or idx + 8 > len(buf):
+        return b"", False
+    out = bytes(buf[idx + 8:])
+    buf.clear()
+    return out, True
+
+
+def _close_response(resp) -> None:
+    close = getattr(resp, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
+def fish_tts(
+    cfg: dict,
+    text: str,
+    emotion: str = "",
+    instruct: str = "",
+    speed: float | None = None,
+    timeout: float = LOOK_VISION,
+) -> tuple[bytes | None, str]:
+    """调用 Fish Audio /v1/tts 合成 WAV，返回 (wav_bytes, err)。"""
+    import requests
+
+    req, err = _build_fish_request(
+        cfg, text, emotion=emotion, instruct=instruct, speed=speed, fmt="wav",
+    )
+    if err or req is None:
+        return None, err
+
     try:
-        r = requests.post(url, headers=headers, json=payload, timeout=timeout)
+        r = requests.post(
+            req["url"], headers=req["headers"], json=req["payload"], timeout=timeout,
+        )
     except Exception as ex:
         return None, "Fish Audio 请求异常: %s" % ex
 
@@ -145,3 +222,98 @@ def fish_tts(
     if len(wav) < 100:
         return None, "Fish Audio 返回空音频"
     return wav, ""
+
+
+def fish_tts_stream(
+    cfg: dict,
+    text: str,
+    emotion: str = "",
+    instruct: str = "",
+    speed: float | None = None,
+    timeout: float = LOOK_VISION,
+    *,
+    sample_rate: int = DEFAULT_FISH_SAMPLE_RATE,
+    chunk_size: int = 4096,
+    fmt: str = "pcm",
+    on_pcm_chunk=None,
+    should_stop=None,
+) -> tuple[bytes | None, str]:
+    """流式调用 Fish Audio /v1/tts（默认 PCM，400/422 自动回退 WAV），边收边回调 PCM 并在结束时封装 WAV。"""
+    import requests
+
+    sr = max(8000, int(sample_rate or DEFAULT_FISH_SAMPLE_RATE))
+    use_fmt = "wav" if str(fmt or "").strip().lower() == "wav" else "pcm"
+    req, err = _build_fish_request(
+        cfg, text, emotion=emotion, instruct=instruct, speed=speed,
+        fmt=use_fmt, sample_rate=sr if use_fmt == "pcm" else None, latency="balanced",
+    )
+    if err or req is None:
+        return None, err
+
+    try:
+        r = requests.post(
+            req["url"], headers=req["headers"], json=req["payload"],
+            timeout=timeout, stream=True,
+        )
+    except Exception as ex:
+        return None, "Fish Audio 请求异常: %s" % ex
+
+    if r.status_code in (400, 422) and use_fmt == "pcm":
+        _close_response(r)
+        req_wav, err_wav = _build_fish_request(
+            cfg, text, emotion=emotion, instruct=instruct, speed=speed,
+            fmt="wav", latency="balanced",
+        )
+        if err_wav or req_wav is None:
+            return None, err_wav
+        try:
+            r = requests.post(
+                req_wav["url"], headers=req_wav["headers"], json=req_wav["payload"],
+                timeout=timeout, stream=True,
+            )
+        except Exception as ex:
+            return None, "Fish Audio 请求异常: %s" % ex
+
+    try:
+        if r.status_code != 200:
+            detail = (r.text or "")[:180].replace("\n", " ")
+            return None, "Fish Audio HTTP %d: %s" % (r.status_code, detail)
+
+        pcm_parts: list[bytes] = []
+        head_buf = bytearray()
+        header_done = False
+        carry = b""
+        step = max(512, int(chunk_size or 4096))
+        for raw in r.iter_content(chunk_size=step):
+            if callable(should_stop) and should_stop():
+                break
+            if not raw:
+                continue
+            if not header_done:
+                head_buf.extend(raw)
+                data, header_done = _strip_wav_header_prefix(head_buf)
+                if not header_done or not data:
+                    continue
+            else:
+                data = bytes(raw)
+            if carry:
+                data = carry + data
+                carry = b""
+            if len(data) & 1:
+                carry = data[-1:]
+                data = data[:-1]
+            if not data:
+                continue
+            pcm_parts.append(data)
+            if callable(on_pcm_chunk):
+                on_pcm_chunk(data)
+    except Exception as ex:
+        return None, "Fish Audio 流式读取异常: %s" % ex
+    finally:
+        _close_response(r)
+
+    pcm_raw = b"".join(pcm_parts)
+    if len(pcm_raw) < 100:
+        return None, "Fish Audio 返回空音频"
+    wav_bytes = pcm_to_wav(pcm_raw, sample_rate=sr, channels=1, sample_width=2)
+    return wav_bytes, ""
