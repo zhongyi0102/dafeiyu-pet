@@ -567,7 +567,7 @@ class TestSingingUpgradeSixFixes:
 
         assert cover.SEEDVC_CFG_RATE == "0.68"
         src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
-        assert "max(COVER_MIX, 1200)" in src
+        assert "seedvc_timeout(" in src  # 超时按人声时长动态估算（质量优先，≥COVER_STAGE）
 
         cli_path = os.path.join(BASE, "tools", "seedvc_convert_cli.py")
         spec = importlib.util.spec_from_file_location("seedvc_convert_cli", cli_path)
@@ -747,3 +747,222 @@ class TestChorusDynamics:
         peak = float(np.max(np.abs(out_arr)))
         assert peak <= 0.90, f"分段混音后真峰值超限: {peak:.4f}"
         assert verse_n > 0
+
+
+# ============================================================
+# 方案A：翻唱链路稳健性（取消杀进程树 / 总时限 / Seed-VC 回退策略 / 分离匹配）
+# ============================================================
+class TestCoverRobustness:
+    @staticmethod
+    def _cv():
+        from petcore.voice import cover as cv
+        return cv
+
+    def _patch_convert_env(self, monkeypatch, tmp_path, run):
+        cv = self._cv()
+        script = tmp_path / "x.py"
+        script.write_text("", encoding="utf-8")
+        voc = tmp_path / "voc.wav"
+        voc.write_bytes(b"")
+        calls = {"rvc": 0}
+        monkeypatch.setattr(cv, "_check_python", lambda: (True, ""))
+        monkeypatch.setattr(cv, "_python", lambda: sys.executable)
+        monkeypatch.setattr(cv, "_tools", lambda n: str(script))
+        monkeypatch.setattr(cv, "_seedvc_ready", lambda v=None: ("c", "g", "r"))
+        monkeypatch.setattr(cv, "_rvc_model_path", lambda: "m.pth")
+
+        def fake_run(cmd, timeout, env=None, cancel_event=None, idle_timeout=None):
+            if "--cfg" not in cmd:
+                calls["rvc"] += 1
+            return run(cmd, timeout, idle_timeout)
+
+        monkeypatch.setattr(cv, "_run_cancellable", fake_run)
+        return cv, str(voc), str(tmp_path / "out.wav"), calls
+
+    def test_runner_cancel_kills_tree_fast(self, monkeypatch):
+        import threading
+        import time
+        cv = self._cv()
+        killed = []
+        orig = cv._kill_tree
+        monkeypatch.setattr(cv, "_kill_tree", lambda p: (killed.append(p.pid), orig(p)))
+        ev = threading.Event()
+        threading.Timer(0.5, ev.set).start()
+        t0 = time.monotonic()
+        with pytest.raises(cv.CoverCancelled):
+            cv._run_cancellable(
+                [sys.executable, "-c", "import time; time.sleep(60)"], 60,
+                cancel_event=ev)
+        assert time.monotonic() - t0 < 10
+        assert len(killed) == 1
+
+    def test_kill_tree_uses_taskkill_tree_on_windows(self, monkeypatch):
+        cv = self._cv()
+        seen = []
+        monkeypatch.setattr(cv.os, "name", "nt")
+        monkeypatch.setattr(cv.subprocess, "run", lambda cmd, **kw: seen.append(cmd))
+        proc = type("P", (), {"pid": 4321, "kill": lambda self: seen.append("kill")})()
+        cv._kill_tree(proc)
+        assert seen[0] == ["taskkill", "/PID", "4321", "/T", "/F"]
+
+    def test_runner_timeout_and_idle_stall_kill_tree(self, monkeypatch):
+        import subprocess
+        cv = self._cv()
+        killed = []
+        orig = cv._kill_tree
+        monkeypatch.setattr(cv, "_kill_tree", lambda p: (killed.append(1), orig(p)))
+        sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+        with pytest.raises(subprocess.TimeoutExpired):
+            cv._run_cancellable(sleeper, 1)
+        with pytest.raises(cv.CoverStalled):
+            cv._run_cancellable(sleeper, 30, idle_timeout=1)
+        assert len(killed) == 2
+
+    def test_runner_collects_output(self):
+        cv = self._cv()
+        r = cv._run_cancellable(
+            [sys.executable, "-c",
+             "import sys; print('o'); print('e', file=sys.stderr); sys.exit(3)"], 30)
+        assert r.returncode == 3 and "o" in r.stdout and "e" in r.stderr
+
+    def test_stage_timeout_is_min_of_stage_and_remaining(self):
+        import time
+        cv = self._cv()
+        assert cv._stage_timeout(900, None) == 900
+        assert cv._stage_timeout(900, time.monotonic() + 10) <= 10
+        assert cv._stage_timeout(5, time.monotonic() + 100) == 5
+
+    def test_seedvc_timeout_scales_with_duration(self):
+        from petcore import timeouts as T
+        assert T.seedvc_timeout(0) == T.COVER_STAGE
+        assert T.seedvc_timeout(600) == 600 * T.COVER_SEEDVC_PER_SEC
+        assert T.COVER_TOTAL >= T.seedvc_timeout(240)
+
+    def test_convert_seedvc_slow_timeout_does_not_fallback(self, monkeypatch, tmp_path):
+        import subprocess
+
+        def run(cmd, timeout, idle):
+            raise subprocess.TimeoutExpired(cmd, timeout)
+
+        cv, voc, out, calls = self._patch_convert_env(monkeypatch, tmp_path, run)
+        err = cv._convert(voc, out, pitch_override=0, med_f0=0)
+        assert "超时" in err and calls["rvc"] == 0
+
+    def test_convert_seedvc_stall_or_crash_falls_back_to_rvc(self, monkeypatch, tmp_path):
+        import subprocess
+
+        for mode in ("stall", "crash"):
+            def run(cmd, timeout, idle, mode=mode):
+                if "--cfg" in cmd:
+                    assert idle and idle >= 300  # 看门狗宽松，只抓死锁
+                    if mode == "stall":
+                        raise self._cv().CoverStalled("x")
+                    return subprocess.CompletedProcess(cmd, 1, "", "E" * 3000)
+                open(out_path, "wb").write(b"x")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            cv, voc, out_path, calls = self._patch_convert_env(monkeypatch, tmp_path, run)
+            assert cv._convert(voc, out_path, pitch_override=0, med_f0=0) == ""
+            assert calls["rvc"] == 1
+            if os.path.exists(out_path):
+                os.remove(out_path)
+
+    def test_convert_failure_log_keeps_2000_tail_user_short(self, monkeypatch, tmp_path):
+        import subprocess
+        logs = []
+
+        def run(cmd, timeout, idle):
+            if "--cfg" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "", "S" * 5000)
+            return subprocess.CompletedProcess(cmd, 1, "", "R" * 5000)
+
+        cv, voc, out, calls = self._patch_convert_env(monkeypatch, tmp_path, run)
+        monkeypatch.setattr(cv, "log", lambda m, lv=20: logs.append(m))
+        err = cv._convert(voc, out, pitch_override=0, med_f0=0)
+        assert len(err) <= 300
+        assert any("S" * 2000 in m and "S" * 2001 not in m for m in logs)
+        assert any("R" * 2000 in m for m in logs)
+
+    def test_convert_cancel_no_fallback(self, monkeypatch, tmp_path):
+        def run(cmd, timeout, idle):
+            raise self._cv().CoverCancelled("x")
+
+        cv, voc, out, calls = self._patch_convert_env(monkeypatch, tmp_path, run)
+        assert cv._convert(voc, out, pitch_override=0, med_f0=0) == cv.CANCEL_MSG
+        assert calls["rvc"] == 0
+
+    def test_separate_prefers_printed_names_then_fuzzy(self, monkeypatch, tmp_path):
+        import subprocess
+        cv = self._cv()
+        monkeypatch.setattr(cv, "_check_python", lambda: (True, ""))
+        monkeypatch.setattr(cv, "_python", lambda: sys.executable)
+        script = tmp_path / "s.py"
+        script.write_text("", encoding="utf-8")
+        monkeypatch.setattr(cv, "_tools", lambda n: str(script))
+        for n in ("a_(Vocals)_m.wav", "a_(Instrumental)_m.wav", "old_vocals.wav"):
+            (tmp_path / n).write_bytes(b"x")
+        monkeypatch.setattr(
+            cv, "_run_cancellable",
+            lambda *a, **k: subprocess.CompletedProcess(
+                a[0], 0, "a_(Vocals)_m.wav\na_(Instrumental)_m.wav\n", ""))
+        v, i, err = cv._separate("in.mp3", str(tmp_path))
+        assert not err and v.endswith("a_(Vocals)_m.wav") and i.endswith("a_(Instrumental)_m.wav")
+        monkeypatch.setattr(
+            cv, "_run_cancellable",
+            lambda *a, **k: subprocess.CompletedProcess(a[0], 0, "garbage\n", ""))
+        v, i, err = cv._separate("in.mp3", str(tmp_path))
+        assert not err and "vocal" in v.lower() and i.endswith("a_(Instrumental)_m.wav")
+
+    def test_separate_cancel_and_timeout(self, monkeypatch, tmp_path):
+        import subprocess
+        cv = self._cv()
+        monkeypatch.setattr(cv, "_check_python", lambda: (True, ""))
+        monkeypatch.setattr(cv, "_python", lambda: sys.executable)
+        script = tmp_path / "s.py"
+        script.write_text("", encoding="utf-8")
+        monkeypatch.setattr(cv, "_tools", lambda n: str(script))
+
+        def boom_cancel(*a, **k):
+            raise cv.CoverCancelled("x")
+
+        monkeypatch.setattr(cv, "_run_cancellable", boom_cancel)
+        assert cv._separate("in", str(tmp_path))[2] == cv.CANCEL_MSG
+
+        def boom_to(*a, **k):
+            raise subprocess.TimeoutExpired("c", 1)
+
+        monkeypatch.setattr(cv, "_run_cancellable", boom_to)
+        assert "超时" in cv._separate("in", str(tmp_path))[2]
+
+    def test_make_cover_cancel_skips_library_and_mix(self, monkeypatch, tmp_path):
+        import threading
+        from petcore.island import lyrics as L
+        from petcore.voice import cover_library as cl
+        cv = self._cv()
+        ev = threading.Event()
+        monkeypatch.setattr(cv, "_cover_dir", lambda: str(tmp_path))
+        monkeypatch.setattr(L, "download_song", lambda q, p, br=320: ("歌", "手", ""))
+        monkeypatch.setattr(cv, "_separate", lambda *a, **k: ("v.wav", "i.wav", ""))
+        monkeypatch.setattr(cv, "_estimate_auto_pitch_plan", lambda v: (0, 0, 0.0))
+
+        def conv(*a, **k):
+            ev.set()
+            return cv.CANCEL_MSG
+
+        monkeypatch.setattr(cv, "_convert", conv)
+        mixed = []
+        monkeypatch.setattr(cv, "_mix", lambda *a: mixed.append(1) or "")
+        regs = []
+        monkeypatch.setattr(cl, "register_track", lambda *a, **k: regs.append(1))
+        r = cv.make_cover("q", cancel_event=ev)
+        assert r[3] == "已取消" and not mixed and not regs
+
+    def test_make_cover_total_deadline_stops_before_next_stage(self, monkeypatch, tmp_path):
+        from petcore.island import lyrics as L
+        cv = self._cv()
+        monkeypatch.setattr(cv, "_cover_dir", lambda: str(tmp_path))
+        monkeypatch.setattr(L, "download_song", lambda q, p, br=320: ("歌", "手", ""))
+        called = []
+        monkeypatch.setattr(cv, "_separate", lambda *a, **k: called.append(1))
+        r = cv.make_cover("q", timeout=-1)
+        assert "总时限" in r[3] and not called

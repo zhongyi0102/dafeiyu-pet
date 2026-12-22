@@ -62,6 +62,12 @@ def cancel_cover_task(win, *, notify: bool = True) -> bool:
     except Exception:
         pass
     try:
+        ev = getattr(win, "_cover_cancel_event", None)
+        if ev is not None:
+            ev.set()  # 翻唱线程轮询到后会 taskkill /T /F 结束子进程树
+    except Exception:
+        pass
+    try:
         if hasattr(win, "_close_cover_status"):
             win._close_cover_status()
         else:
@@ -120,6 +126,8 @@ def start_cover_task(win, sing_query: str) -> None:
     win._cover_stage = "[1/4] 准备搜索并下载原曲…"
     win._cover_job_gen = int(getattr(win, "_cover_job_gen", 0) or 0) + 1
     my_gen = win._cover_job_gen
+    cancel_ev = threading.Event()
+    win._cover_cancel_event = cancel_ev
     try:
         win._cover_status_bubble = win._add_bubble(
             "note", "🎵 正在翻唱《%s》…\n%s" % (sing_query, win._cover_stage))
@@ -145,7 +153,8 @@ def start_cover_task(win, sing_query: str) -> None:
             except Exception:
                 pass
         try:
-            path, name, artist, err = _CV.make_cover(sing_query, progress=prog)
+            path, name, artist, err = _CV.make_cover(
+                sing_query, progress=prog, cancel_event=cancel_ev)
         except Exception as ex:
             path, name, artist, err = "", "", "", "%s: %s" % (type(ex).__name__, ex)
         if getattr(win, "_cover_job_gen", 0) != my_gen:

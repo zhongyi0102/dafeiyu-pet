@@ -56,3 +56,14 @@ def test_cover_cancel_text_and_state_abort():
     # 无任务时返回 False
     win._cover_session_id = None
     assert cancel_cover_task(win, notify=True) is False
+
+
+def test_cancel_sets_cover_cancel_event():
+    import threading
+    ev = threading.Event()
+    win = types.SimpleNamespace(
+        _cover_session_id="s", _cover_job_gen=0, _cover_cancel_event=ev,
+        _pending_voice_text="", _pending_voice_usage=None,
+    )
+    assert cancel_cover_task(win, notify=False) is True
+    assert ev.is_set()

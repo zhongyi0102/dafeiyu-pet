@@ -14,7 +14,10 @@ import os
 import subprocess
 import sys
 import time
-from petcore.timeouts import COVER_TOTAL, COVER_STAGE, COVER_MIX
+from petcore.timeouts import (
+    COVER_TOTAL, COVER_STAGE, COVER_MIX, COVER_SEEDVC_IDLE, COVER_KILL_WAIT,
+    seedvc_timeout,
+)
 from petcore.voice.cover_dsp import (
     AUTO_PITCH_MAX_BACKING_SHIFT,
     AUTO_PITCH_SAFE_HIGH_MIDI,
@@ -230,13 +233,143 @@ def _check_python():
     return False, "找不到 RVC 环境（%s）" % py
 
 
-def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False):
+CANCEL_MSG = "已取消"
+
+
+def _kill_tree(proc):
+    """结束子进程及其进程树（Windows 用 taskkill /T /F）。"""
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True, timeout=COVER_KILL_WAIT,
+                creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            proc.kill()
+    except Exception:
+        pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
+class CoverCancelled(Exception):
+    """翻唱子进程被用户取消。"""
+
+
+class CoverStalled(Exception):
+    """翻唱子进程长时间无输出，视为卡死。"""
+
+
+def _run_cancellable(cmd, timeout, env=None, cancel_event=None, idle_timeout=None):
+    """可取消的 subprocess.run 替代：轮询 cancel_event，取消/超时/无输出卡死即杀进程树。
+
+    取消 -> 抛 CoverCancelled；总超时 -> subprocess.TimeoutExpired；
+    idle_timeout 秒内 stdout/stderr 无任何输出 -> 抛 CoverStalled。
+    """
+    import threading
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        encoding="utf-8", errors="replace", env=env,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    last = [time.monotonic()]
+    bufs = {"out": [], "err": []}
+
+    def _pump(stream, key):
+        try:
+            for chunk in iter(lambda: stream.readline(), ""):
+                last[0] = time.monotonic()
+                bufs[key].append(chunk)
+        except Exception:
+            pass
+
+    threads = [threading.Thread(target=_pump, args=(proc.stdout, "out"), daemon=True),
+               threading.Thread(target=_pump, args=(proc.stderr, "err"), daemon=True)]
+    for th in threads:
+        th.start()
+
+    def _abort():
+        _kill_tree(proc)
+        try:
+            proc.wait(timeout=COVER_KILL_WAIT)
+        except Exception:
+            pass
+
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            _abort()
+            raise CoverCancelled(CANCEL_MSG)
+        now = time.monotonic()
+        if now >= deadline:
+            _abort()
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        if idle_timeout and now - last[0] >= idle_timeout:
+            _abort()
+            raise CoverStalled("%.0fs 无输出" % idle_timeout)
+        try:
+            proc.wait(timeout=max(0.01, min(0.3, deadline - now)))
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    for th in threads:
+        th.join(timeout=COVER_KILL_WAIT)
+    return subprocess.CompletedProcess(
+        cmd, proc.returncode, "".join(bufs["out"]), "".join(bufs["err"]))
+
+
+def _stage_timeout(stage, deadline):
+    """阶段超时 = min(阶段上限, 总时限剩余)。"""
+    if deadline is None:
+        return float(stage)
+    return min(float(stage), deadline - time.monotonic())
+
+
+def _prepare_sep_input(mp3, out_dir, quick, report):
+    """快唱模式先自动定位并截取 20s 副歌高潮段，否则整首分离。返回分离输入路径。"""
+    if not quick:
+        report("[2/4] 正在分离人声和伴奏…")
+        return mp3
+    from petcore.voice.quick_sing import extract_highlight_wav
+    report("[2/4] 正在定位 20 秒高潮副歌片段…")
+    clip_wav = os.path.join(out_dir, "highlight_20s.wav")
+    s_sec, e_sec, clip_err = extract_highlight_wav(mp3, clip_wav)
+    if not clip_err and os.path.exists(clip_wav):
+        report("[2/4] 已截取副歌高潮（%.1fs–%.1fs），正在分离人声…" % (s_sec, e_sec))
+        return clip_wav
+    report("[2/4] 高潮截取跳过，回退整首分离…")
+    return mp3
+
+
+def _register_library(work, out_dir, final, mp3, name, artist):
+    """翻唱成功后自动清理中间产物 + 同名去重并登记进「她的歌单」。"""
+    try:
+        from petcore.voice import cover_library as _cl
+        _cl.clean_intermediates_in_dir(out_dir, final, mp3_path=mp3)
+        _cl.register_track(work, final, title=name, artist=artist, dedup=True)
+    except Exception as _ex:
+        log("[翻唱] 清理中间产物/登记曲库失败（不影响播放）: %s" % _ex, logging.WARNING)
+
+
+def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False,
+               cancel_event=None):
     """完整翻唱流水线（quick=True 时自动截取 20s 副歌高潮段，纯 CPU 约 90s 内出片）。
 
     query: 歌名/歌手，如 "勇气 梁静茹"
     progress: 可选回调 fn(stage_text)，用于报告进度
+    timeout: 整条流水线总时限（秒），各阶段取 min(阶段上限, 剩余)
+    cancel_event: 可选 threading.Event，set 后立即终止子进程并返回 err="已取消"
     返回 (成品路径, 歌名, 歌手, err)
     """
+    deadline = time.monotonic() + float(timeout) if timeout else None
+
+    def cancelled():
+        return cancel_event is not None and cancel_event.is_set()
+
+    def timed_out():
+        return deadline is not None and deadline - time.monotonic() <= 0
+
     def report(msg):
         log("[翻唱] %s" % msg)
         if progress:
@@ -246,7 +379,6 @@ def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False):
                 pass
 
     from petcore.island import lyrics as L
-
     work = _cover_dir()
     os.makedirs(work, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
@@ -256,6 +388,8 @@ def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False):
     # ---- 1. 下载 ----
     report("[1/4] 正在搜索并下载《%s》…" % query)
     name, artist, err = L.download_song(query, mp3, br=320)
+    if cancelled():
+        return "", "", "", CANCEL_MSG
     if err:
         return "", "", "", "下载失败：%s" % err
     report("[1/4] 已下载《%s》- %s" % (name, artist))
@@ -263,20 +397,14 @@ def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False):
     # ---- 2. UVR5 分离（快唱模式先自动定位并截取 20s 副歌高潮段） ----
     out_dir = os.path.join(work, "%s_%s" % (safe, stamp))
     os.makedirs(out_dir, exist_ok=True)
-    sep_input = mp3
-    if quick:
-        from petcore.voice.quick_sing import extract_highlight_wav
-        report("[2/4] 正在定位 20 秒高潮副歌片段…")
-        clip_wav = os.path.join(out_dir, "highlight_20s.wav")
-        s_sec, e_sec, clip_err = extract_highlight_wav(mp3, clip_wav)
-        if not clip_err and os.path.exists(clip_wav):
-            sep_input = clip_wav
-            report("[2/4] 已截取副歌高潮（%.1fs–%.1fs），正在分离人声…" % (s_sec, e_sec))
-        else:
-            report("[2/4] 高潮截取跳过，回退整首分离…")
-    else:
-        report("[2/4] 正在分离人声和伴奏…")
-    vocals, inst, err = _separate(sep_input, out_dir)
+    sep_input = _prepare_sep_input(mp3, out_dir, quick, report)
+    if timed_out():
+        return "", name, artist, "翻唱总时限已到"
+    vocals, inst, err = _separate(
+        sep_input, out_dir, timeout=_stage_timeout(COVER_STAGE, deadline),
+        cancel_event=cancel_event)
+    if cancelled() or err == CANCEL_MSG:
+        return "", name, artist, CANCEL_MSG
     if err:
         return "", name, artist, "分离失败：%s" % err
     report("[2/4] 人声分离完成")
@@ -285,7 +413,12 @@ def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False):
     report("[3/4] 正在换成大肥鱼的声音…")
     converted = os.path.join(out_dir, "converted.wav")
     vocal_pitch, inst_shift, med_f0 = _estimate_auto_pitch_plan(vocals)
-    err = _convert(vocals, converted, pitch_override=vocal_pitch, med_f0=med_f0)
+    if timed_out():
+        return "", name, artist, "翻唱总时限已到"
+    err = _convert(vocals, converted, pitch_override=vocal_pitch, med_f0=med_f0,
+                   deadline=deadline, cancel_event=cancel_event)
+    if cancelled() or err == CANCEL_MSG:
+        return "", name, artist, CANCEL_MSG
     if err:
         return "", name, artist, "换音色失败：%s" % err
     report("[3/4] 音色转换完成")
@@ -295,30 +428,51 @@ def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False):
     if inst_shift != 0 and inst and os.path.exists(inst):
         report("[4/4] 正在同步移调伴奏（%+d 半音）…" % inst_shift)
         shifted_inst = os.path.join(out_dir, "inst_shifted_%+d.wav" % inst_shift)
-        shift_err = _pitch_shift_inst(inst, inst_shift, shifted_inst)
+        shift_err = _pitch_shift_inst(
+            inst, inst_shift, shifted_inst,
+            timeout=_stage_timeout(COVER_STAGE, deadline),
+            cancel_event=cancel_event)
+        if cancelled() or shift_err == CANCEL_MSG:
+            return "", name, artist, CANCEL_MSG
         if shift_err:
             log("[翻唱] 伴奏移调失败，回退原伴奏: %s" % shift_err, logging.WARNING)
         else:
             mix_inst = shifted_inst
-
+    if cancelled():
+        return "", name, artist, CANCEL_MSG
     report("[4/4] 正在混音收尾…")
     final = os.path.join(out_dir, "%s_翻唱.wav" % safe)
     err = _mix(converted, mix_inst, final)
     if err:
         return "", name, artist, "混音失败：%s" % err
-    # 翻唱成功后自动清理中间产物 + 同名去重并登记进「她的歌单」
-    try:
-        from petcore.voice import cover_library as _cl
-        _cl.clean_intermediates_in_dir(out_dir, final, mp3_path=mp3)
-        _cl.register_track(work, final, title=name, artist=artist, dedup=True)
-    except Exception as _ex:
-        log("[翻唱] 清理中间产物/登记曲库失败（不影响播放）: %s" % _ex, logging.WARNING)
+    if cancelled():
+        return "", name, artist, CANCEL_MSG
+    _register_library(work, out_dir, final, mp3, name, artist)
     report("完成！")
 
     return final, name, artist, ""
 
 
-def _separate(mp3_path, out_dir):
+def _pick_stems(names, out_dir):
+    """在文件名列表里挑人声/伴奏（audio-separator 命名含 (Vocals)/(Instrumental)）。"""
+    vocals = inst = ""
+    for f in names:
+        low = f.lower()
+        if not low.endswith((".wav", ".flac", ".mp3")):
+            continue
+        p = os.path.join(out_dir, f)
+        if not os.path.isfile(p):
+            continue
+        if "(vocals)" in low or ("vocal" in low and "instrument" not in low):
+            if not vocals or "(vocals)" in low:
+                vocals = p
+        elif "(instrumental)" in low or "instrument" in low:
+            if not inst or "(instrumental)" in low:
+                inst = p
+    return vocals, inst
+
+
+def _separate(mp3_path, out_dir, timeout=COVER_STAGE, cancel_event=None):
     """UVR5 分离。返回 (vocals, instrumental, err)。"""
     okpy, pyerr = _check_python()
     if not okpy:
@@ -329,11 +483,14 @@ def _separate(mp3_path, out_dir):
         log("[翻唱] %s" % msg, logging.ERROR)
         return "", "", msg
     try:
-        r = subprocess.run(
+        r = _run_cancellable(
             [_python(), "-u", script, mp3_path, out_dir],
-            capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=COVER_STAGE, env=_child_env(),
-            creationflags=subprocess.CREATE_NO_WINDOW)
+            timeout, env=_child_env(), cancel_event=cancel_event)
+    except CoverCancelled:
+        return "", "", CANCEL_MSG
+    except subprocess.TimeoutExpired:
+        log("[翻唱] 分离超时（%.0fs）" % timeout, logging.ERROR)
+        return "", "", "分离超时"
     except Exception as ex:
         log("[翻唱] 分离子进程异常: %s: %s"
             % (type(ex).__name__, ex), logging.ERROR)
@@ -341,14 +498,18 @@ def _separate(mp3_path, out_dir):
     if r.returncode != 0:
         return "", "", (r.stderr or r.stdout or "")[-300:]
 
-    vocals = inst = ""
-    for f in os.listdir(out_dir):
-        low = f.lower()
-        p = os.path.join(out_dir, f)
-        if "vocal" in low and "instrument" not in low:
-            vocals = p
-        elif "instrument" in low:
-            inst = p
+    # 优先：脚本 stdout 逐行打印的实际输出文件名（_separate.py 的 print(base_name)）
+    printed = [os.path.basename(s.strip()) for s in (r.stdout or "").splitlines()
+               if s.strip()]
+    vocals, inst = _pick_stems(printed, out_dir)
+    # 兜底：目录模糊匹配
+    if not vocals or not inst:
+        try:
+            fv, fi = _pick_stems(sorted(os.listdir(out_dir)), out_dir)
+        except OSError:
+            fv = fi = ""
+        vocals = vocals or fv
+        inst = inst or fi
     if not vocals:
         return "", "", "没找到人声文件"
     return vocals, inst, ""
@@ -421,25 +582,28 @@ def _estimate_auto_pitch(vocals_path):
     return vp, med
 
 
-def _pitch_shift_inst(inst_path, semitones, out_path):
+def _pitch_shift_inst(inst_path, semitones, out_path, timeout=COVER_STAGE,
+                      cancel_event=None):
     """用 ffmpeg rubberband 对伴奏做保速升降调（不改时长），失败时回退 librosa。"""
     if not semitones:
         return ""
     import math
     factor = 2.0 ** (float(semitones) / 12.0)
     try:
-        r = subprocess.run(
+        r = _run_cancellable(
             ["ffmpeg", "-y", "-v", "error", "-i", inst_path,
              "-af", "rubberband=pitch=%.6f:transients=crisp:pitchq=quality" % factor,
              "-c:a", "pcm_s16le", out_path],
-            capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=COVER_STAGE,
-            creationflags=subprocess.CREATE_NO_WINDOW)
+            timeout, cancel_event=cancel_event)
         if r.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 1000:
             log("[翻唱] 伴奏已同步移调 %+d 半音 (rubberband)" % semitones)
             return ""
+    except CoverCancelled:
+        return CANCEL_MSG
     except Exception:
         pass
+    if cancel_event is not None and cancel_event.is_set():
+        return CANCEL_MSG
     try:
         import librosa
         import wave
@@ -523,7 +687,22 @@ def _seedvc_ready(vocals_path=None):
     return None
 
 
-def _convert(vocals, out_path, pitch_override=None, med_f0=None):
+def _wav_dur(path):
+    """wav 时长（秒），读取失败返回 0。"""
+    try:
+        import wave
+        with wave.open(path, "rb") as w:
+            return w.getnframes() / float(w.getframerate() or 1)
+    except Exception:
+        return 0.0
+
+
+def _tail(r, n=2000):
+    return (r.stderr or r.stdout or "")[-n:]
+
+
+def _convert(vocals, out_path, pitch_override=None, med_f0=None,
+             deadline=None, cancel_event=None):
     """换音色：优先使用本地微调 Seed-VC（李诗雅 1500 step），缺失或设 COVER_ENGINE=rvc 时回退 RVC。"""
     okpy, pyerr = _check_python()
     if not okpy:
@@ -539,6 +718,8 @@ def _convert(vocals, out_path, pitch_override=None, med_f0=None):
         script = _tools("seedvc_convert_cli.py")
         if os.path.exists(script):
             ckpt, cfg, ref = seedvc
+            r = None
+            t0 = time.monotonic()
             try:
                 env = _child_env()
                 env["SEEDVC_MODEL"] = ckpt
@@ -547,12 +728,23 @@ def _convert(vocals, out_path, pitch_override=None, med_f0=None):
                 log("[翻唱] Seed-VC 换音色: %s (pitch=%+d, f0=%.1fHz, ref=%s, cfg=%s)"
                     % (os.path.basename(ckpt), pitch, med_f0,
                        os.path.basename(ref), SEEDVC_CFG_RATE))
-                r = subprocess.run(
+                r = _run_cancellable(
                     [_python(), "-u", script, vocals, out_path,
                      "--pitch", str(pitch), "--cfg", SEEDVC_CFG_RATE],
-                    capture_output=True, text=True, encoding="utf-8",
-                    errors="replace", timeout=max(COVER_MIX, 1200), env=env,
-                    creationflags=subprocess.CREATE_NO_WINDOW)
+                    _stage_timeout(seedvc_timeout(_wav_dur(vocals)), deadline), env=env,
+                    cancel_event=cancel_event, idle_timeout=COVER_SEEDVC_IDLE)
+                log("[翻唱] Seed-VC 耗时 %.1fs (rc=%s)"
+                    % (time.monotonic() - t0, r.returncode))
+            except CoverCancelled:
+                return CANCEL_MSG
+            except subprocess.TimeoutExpired:
+                log("[翻唱] Seed-VC 超时（已耗时 %.1fs），质量优先不回退 RVC"
+                    % (time.monotonic() - t0), logging.ERROR)
+                return "换音色超时"
+            except CoverStalled as ex:
+                log("[翻唱] Seed-VC 卡死（%s，已耗时 %.1fs），自动回退 RVC"
+                    % (ex, time.monotonic() - t0), logging.WARNING)
+                r = None
             except Exception as ex:
                 log("[翻唱] Seed-VC 子进程异常，自动回退 RVC: %s: %s"
                     % (type(ex).__name__, ex), logging.WARNING)
@@ -561,9 +753,12 @@ def _convert(vocals, out_path, pitch_override=None, med_f0=None):
                 return ""
             if r is not None:
                 log("[翻唱] Seed-VC 失败（rc=%s），自动回退 RVC: %s"
-                    % (r.returncode, (r.stderr or r.stdout or "")[-200:]),
-                    logging.WARNING)
+                    % (r.returncode, _tail(r)), logging.WARNING)
+            if cancel_event is not None and cancel_event.is_set():
+                return CANCEL_MSG
 
+    if deadline is not None and deadline - time.monotonic() <= 0:
+        return "翻唱总时限已到"
     script = _tools("rvc_convert_cli.py")
     if not os.path.exists(script):
         msg = "找不到 RVC 转换脚本: %s" % script
@@ -577,20 +772,25 @@ def _convert(vocals, out_path, pitch_override=None, med_f0=None):
         env["RVC_MODEL"] = model
         log("[翻唱] 换音色模型: %s (pitch=%+d, f0=%.1fHz, index_rate=%s, protect=%s)"
             % (os.path.basename(model), pitch, med_f0, RVC_INDEX_RATE, RVC_PROTECT))
-        r = subprocess.run(
+        r = _run_cancellable(
             [_python(), "-u", script, vocals, out_path,
              "--pitch", str(pitch),
              "--protect", RVC_PROTECT,
              "--index-rate", RVC_INDEX_RATE,
              "--chunk", "12"],
-            capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=COVER_MIX, env=env,
-            creationflags=subprocess.CREATE_NO_WINDOW)
+            _stage_timeout(COVER_MIX, deadline), env=env,
+            cancel_event=cancel_event)
+    except CoverCancelled:
+        return CANCEL_MSG
+    except subprocess.TimeoutExpired:
+        log("[翻唱] RVC 换音色超时", logging.ERROR)
+        return "换音色超时"
     except Exception as ex:
         log("[翻唱] 换音色子进程异常: %s: %s"
             % (type(ex).__name__, ex), logging.ERROR)
         return "%s: %s" % (type(ex).__name__, ex)
     if r.returncode != 0:
+        log("[翻唱] RVC 失败（rc=%s）: %s" % (r.returncode, _tail(r)), logging.ERROR)
         return (r.stderr or r.stdout or "")[-300:]
     if not os.path.exists(out_path):
         return "转换没产出文件"
