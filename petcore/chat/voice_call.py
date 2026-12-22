@@ -19,13 +19,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from petcore.chat.call_companion import CallMoodTracker
 from petcore.chat.voice_call_helpers import (
     bind_call_aec_observer as _bind_call_aec_observer,
-    build_call_turn_hint as _build_call_turn_hint,
     capture_call_screen_jpeg as _capture_call_screen_jpeg,
     ensure_call_voice_cfg as _ensure_call_voice_cfg,
+    init_call_trackers as _init_call_trackers,
     make_speaker_aec as _make_speaker_aec,
+    on_call_hangup as _on_call_hangup,
+    on_call_started as _on_call_started,
     poll_call_state as _poll_call_state,
     resolve_asr_backend as _resolve_asr_backend,
 )
@@ -637,8 +638,7 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
         wire_call_companions,
     )
     overlay, screen_mem = wire_call_companions(win, eng, panel)
-    mood_tracker = CallMoodTracker()
-    win._call_mood_tracker = mood_tracker
+    mood_tracker, summary_rec = _init_call_trackers(win)
 
     poll = QTimer(win)
     poll.setInterval(180)
@@ -661,7 +661,7 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
             eng.stop()
             poll.stop()
             _cleanup_screen_mem()
-            mood_tracker.on_call_ended(win)
+            _on_call_hangup(win, mood_tracker, summary_rec)
             if panel is not None:
                 panel.hide()
             if overlay is not None:
@@ -673,6 +673,7 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
         if panel is not None:
             panel.reset_ui()
         if eng.start():
+            _on_call_started(win, panel, overlay, summary_rec)
             if panel is not None:
                 panel.show()
             if overlay is not None:
@@ -692,24 +693,11 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
             lambda st, lbl: panel.set_call_state(st, lbl) if st != "idle" else None)
         eng.level_changed.connect(panel.set_level)
 
-    def _on_utterance(text: str, hint: str):
-        mood_tracker.record_utterance(text, hint)
-        if panel is not None:
-            panel.set_subtitle("你说：" + text)
-        try:
-            attach_call_screen_views(win, panel, text, screen_mem, _capture_call_screen_jpeg)
-            if hasattr(win, "input"):
-                win.input.setPlainText(text)
-            base_hint = _build_call_turn_hint(
-                hint, CALL_STYLE_HINT, screen_on=bool(panel and getattr(panel, "screen_enabled", False)))
-            from petcore.chat.call_fast_tools import enrich_call_turn_context
-            win._pending_voice_emotion_hint = enrich_call_turn_context(win, text, base_hint)
-            if not getattr(win, "busy", False) and hasattr(win, "send_message"):
-                win.send_message()
-        except Exception as ex:
-            log("[语音通话] 发送识别句失败: %s" % ex, logging.WARNING)
-
-    eng.utterance_ready.connect(_on_utterance)
+    from petcore.chat.voice_call_helpers import dispatch_call_utterance as _dispatch_utt
+    eng.utterance_ready.connect(
+        lambda t, h: _dispatch_utt(
+            win, panel, screen_mem, mood_tracker, t, h,
+            CALL_STYLE_HINT, attach_call_screen_views, _capture_call_screen_jpeg))
     eng.barge_in_triggered.connect(
         lambda: panel.set_subtitle("已打断，请直接说…") if panel is not None else None)
     eng.error_occurred.connect(

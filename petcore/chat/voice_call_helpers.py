@@ -18,9 +18,15 @@ CALL_SCREEN_HUD_HINT = (
 )
 
 
-def build_call_turn_hint(emotion_hint: str, style_hint: str, *, screen_on: bool = False) -> str:
+def build_call_turn_hint(
+    emotion_hint: str,
+    style_hint: str,
+    *,
+    screen_on: bool = False,
+    partner_hint: str = "",
+) -> str:
     """组装本轮用户侧通话提示（绝不污染 system 前缀缓存）；看屏开启时附加 1 行 HUD 坐标提示。"""
-    parts = [p.strip() for p in (emotion_hint, style_hint) if (p or "").strip()]
+    parts = [p.strip() for p in (emotion_hint, style_hint, partner_hint) if (p or "").strip()]
     if screen_on:
         parts.append(CALL_SCREEN_HUD_HINT)
     return " ".join(parts)
@@ -243,3 +249,115 @@ def tick_live_bound_card(bubble, player) -> None:
                 bubble.wave_bar.set_progress(0.0)
         except Exception:
             pass
+
+
+def init_call_trackers(win):
+    """初始化本次聊天窗口的通话情绪追踪器与本地纪要记录器。"""
+    from petcore.chat.call_companion import CallMoodTracker
+    from petcore.chat.call_summary import CallSummaryRecorder
+    mood_tracker = CallMoodTracker()
+    summary_rec = CallSummaryRecorder()
+    win._call_mood_tracker = mood_tracker
+    win._call_summary_recorder = summary_rec
+    return mood_tracker, summary_rec
+
+
+def on_call_started(win, panel, overlay, summary_rec) -> str:
+    """通话接通时启动纪要记录器，并按当前好感度/时段/情绪设置开场副标题。"""
+    if summary_rec is not None and hasattr(summary_rec, "start_call"):
+        summary_rec.start_call()
+    from petcore.chat.call_partner_sync import (
+        build_partner_call_greeting,
+        get_affection_tier,
+    )
+    tier = get_affection_tier(win)
+    hour = time.localtime().tm_hour
+    is_night = hour >= 22 or hour < 6
+    recent_mood = ""
+    pet = getattr(win, "pet", None)
+    if pet is not None:
+        st = getattr(pet, "state", None)
+        last_m = st.get("last_call_mood") if isinstance(st, dict) else None
+        if not isinstance(last_m, dict):
+            last_m = getattr(pet, "_last_call_mood", None)
+        if isinstance(last_m, dict):
+            recent_mood = str(last_m.get("emotion") or "")
+    greeting = build_partner_call_greeting(tier, is_night=is_night, recent_mood=recent_mood)
+    if overlay is not None and hasattr(overlay, "set_subtitle"):
+        overlay.set_subtitle(greeting)
+    if panel is not None and hasattr(panel, "set_subtitle"):
+        panel.set_subtitle(greeting)
+    return greeting
+
+
+def on_call_hangup(win, mood_tracker, summary_rec) -> dict:
+    """通话挂断时汇总 13C 纪要卡、沉淀情绪并同步回 Partner 体系。"""
+    from petcore.chat.call_partner_sync import sync_call_hangup_to_partner
+    turns = max(
+        int(getattr(mood_tracker, "turns", 0) or 0),
+        int(getattr(summary_rec, "turn_count", 0) or 0),
+    )
+    started_at = getattr(summary_rec, "_started_at", None) if summary_rec is not None else None
+    duration_sec = max(0.0, time.time() - float(started_at)) if started_at is not None else 0.0
+    if mood_tracker is not None and hasattr(mood_tracker, "on_call_ended"):
+        mood_tracker.on_call_ended(win)
+    summary_card = ""
+    if summary_rec is not None:
+        if hasattr(summary_rec, "build_summary_card"):
+            summary_card = summary_rec.build_summary_card(min_turns=4)
+        if hasattr(summary_rec, "reset"):
+            summary_rec.reset()
+    try:
+        from petcore.chat.call_companion_context import record_call_hangup_milestones
+        if turns >= 1:
+            record_call_hangup_milestones(win, duration_sec=duration_sec)
+    except Exception:
+        pass
+    return sync_call_hangup_to_partner(
+        win, turns=turns, duration_sec=duration_sec, summary_card=summary_card,
+    )
+
+
+def dispatch_call_utterance(win, panel, screen_mem, mood_tracker, text: str, hint: str,
+                            style_hint: str, attach_views_fn, fallback_cap_fn) -> None:
+    """通话识别句统一派发：记情绪/纪要、挂静默看屏、拼接通话/关系温度/搜索提示并发送。"""
+    mood_tracker.record_utterance(text, hint)
+    summary_rec = getattr(win, "_call_summary_recorder", None)
+    if summary_rec is not None and hasattr(summary_rec, "record_turn"):
+        from petcore.chat.call_companion import extract_emotion_label
+        screen_win = ""
+        if panel is not None and getattr(panel, "screen_enabled", False):
+            ov = getattr(win, "call_overlay", None)
+            screen_win = str(getattr(ov, "_screen_badge", "") or "")
+        summary_rec.record_turn(
+            text, "", emotion=extract_emotion_label(hint), screen_window=screen_win,
+        )
+    if panel is not None:
+        panel.set_subtitle("你说：" + text)
+    try:
+        attach_views_fn(win, panel, text, screen_mem, fallback_cap_fn)
+        if hasattr(win, "input"):
+            win.input.setPlainText(text)
+        from petcore.chat.call_companion import extract_emotion_label
+        from petcore.chat.call_companion_context import build_real_partner_turn_context
+        from petcore.chat.call_partner_sync import (
+            build_partner_turn_hint,
+            get_affection_tier,
+        )
+        screen_on = bool(panel and getattr(panel, "screen_enabled", False))
+        turn_no = getattr(mood_tracker, "turns", 0)
+        p_hint = build_partner_turn_hint(get_affection_tier(win), turns=turn_no)
+        rp_hint = build_real_partner_turn_context(
+            win, text, emotion_label=extract_emotion_label(hint),
+            screen_on=screen_on, turns=turn_no,
+        )
+        merged_p_hint = " ".join(x for x in (p_hint, rp_hint) if x)
+        base_hint = build_call_turn_hint(
+            hint, style_hint, screen_on=screen_on, partner_hint=merged_p_hint,
+        )
+        from petcore.chat.call_fast_tools import enrich_call_turn_context
+        win._pending_voice_emotion_hint = enrich_call_turn_context(win, text, base_hint)
+        if not getattr(win, "busy", False) and hasattr(win, "send_message"):
+            win.send_message()
+    except Exception as ex:
+        log("[语音通话] 发送识别句失败: %s" % ex, logging.WARNING)
