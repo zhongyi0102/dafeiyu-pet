@@ -71,7 +71,7 @@ class TestColabConvertAndFallback:
 
         def fake_run_wsl(bash_cmd, timeout=120, cancel_event=None):
             seen.append(bash_cmd)
-            if " list" in bash_cmd:
+            if " sessions" in bash_cmd:
                 return subprocess.CompletedProcess(bash_cmd, 0, "", "")
             if " download " in bash_cmd:
                 out.write_bytes(b"R" * 4096)
@@ -84,7 +84,7 @@ class TestColabConvertAndFallback:
         assert err == ""
         assert any(" new -s sing_test --gpu t4" in c for c in seen)
         assert sum(" upload -s sing_test " in c for c in seen) == 3
-        assert any(" exec -s sing_test --timeout 600 " in c and "--pitch 3" in c for c in seen)
+        assert any(" exec -s sing_test --timeout 600" in c and '"--pitch","3"' in c for c in seen)
         assert any(" download -s sing_test " in c for c in seen)
         assert stopped.wait(timeout=2.0), "空闲定时器未触发 colab stop"
 

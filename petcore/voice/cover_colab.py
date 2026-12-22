@@ -160,7 +160,7 @@ def _ensure_session(session, deadline, cancel_event):
     """复用已有 T4 会话；不存在时创建新 T4 会话。返回错误信息或空串。"""
     qs = shlex.quote(session)
     r = _run_wsl(
-        "%s list" % COLAB_BIN,
+        "%s sessions" % COLAB_BIN,
         timeout=_stage_timeout(30, deadline),
         cancel_event=cancel_event,
     )
@@ -228,11 +228,15 @@ def convert_via_colab(vocals, ref_path, out_path, pitch=0, steps=DEFAULT_STEPS,
             return err
 
         qs = shlex.quote(session)
-        exec_cmd = (
-            "%s exec -s %s --timeout %d -- python3 %s "
-            "--source %s --ref %s --output %s --pitch %d --steps %d --cfg %.2f"
-            % (COLAB_BIN, qs, DEFAULT_EXEC_TIMEOUT, r_worker,
-               r_voc, r_ref, r_out, int(pitch), int(steps), float(cfg))
+        py_runner = (
+            "import subprocess,sys;"
+            'r=subprocess.run([sys.executable,"-u","%s","--source","%s","--ref","%s",'
+            '"--output","%s","--pitch","%d","--steps","%d","--cfg","%.2f"]);'
+            'assert r.returncode==0,f"worker rc={r.returncode}"'
+            % (r_worker, r_voc, r_ref, r_out, int(pitch), int(steps), float(cfg))
+        )
+        exec_cmd = "printf '%%s\\n' %s | %s exec -s %s --timeout %d" % (
+            shlex.quote(py_runner), COLAB_BIN, qs, DEFAULT_EXEC_TIMEOUT
         )
         r_exec = _run_wsl(
             exec_cmd,
