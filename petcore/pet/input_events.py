@@ -31,9 +31,15 @@ def _role_touch_line(self, kind: str):
     from petcore.pet import social as _PS
     return _PS.pick_role_touch_line(_OF.outfit_role(self.current_outfit_id()), kind)
 
+def _play_touch_voice(self, kind: str):
+    vc = getattr(getattr(self, "app", None), "_voice_coordinator", None)
+    if vc is not None and hasattr(vc, "play_touch_reaction"):
+        vc.play_touch_reaction(kind)
+
 def _touch_head(self):
     log("[触摸] 摸头")
     self.mark_interact()
+    _play_touch_voice(self, "head_pat")
     act, clines = self._pick_slot_anim("head_pat", ("shy", "happy_jump"))
     self._play_temp(act, total=3.2, squash=True) if act else self._play_temp("pat", total=1.5)
     self.emit_emotion_particles("heart", count=4)
@@ -48,6 +54,7 @@ def _touch_head(self):
 def _touch_poke(self):
     log("[触摸] 戳脸")
     self.mark_interact()
+    _play_touch_voice(self, "poke")
     self.food_panel.hide()
     self._play_temp("poke", total=1.2)
     self.jump_t = 0.0
@@ -62,6 +69,7 @@ def _touch_poke(self):
 def _start_stroke(self):
     log("[触摸] 抚摸")
     self.mark_interact()
+    _play_touch_voice(self, "stroke")
     self._play_temp("stroke", total=1.6)
     self.jump_t = 0.0
     now = time.time()
@@ -345,6 +353,7 @@ def _on_single_click(self):
     self._play_temp(name, total=spec["duration"], squash=True)
     rline = self._role_touch_line("click")
     self.say(rline if rline else random.choice(spec["lines"]))
+    _play_touch_voice(self, "click")
     self.app.chat_paused = False
 
 def on_food(self, food):
@@ -353,6 +362,7 @@ def on_food(self, food):
     self.emit_emotion_particles("heart", count=5)
     lines = FOOD_LINES.get(food, ["好吃！"])
     self.say(random.choice(lines))
+    _play_touch_voice(self, "feed")
     # 播对应的吃饭动画（画师原画）
     act = FOOD_ANIM.get(food)
     if act and self._frame_list(act):

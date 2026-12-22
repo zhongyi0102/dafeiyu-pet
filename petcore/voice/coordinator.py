@@ -50,6 +50,17 @@ class VoiceCoordinator:
         self.app_dir = app_dir
         self._live_bridge = None
         self._live_bridge_failed = False
+        self._touch_reactions = None
+
+    def play_touch_reaction(self, kind: str = "click") -> str:
+        """桌宠触摸互动瞬响微反应（<10ms 0-UVR 真人短应声/轻笑，受冷却/免打扰保护）。"""
+        try:
+            if self._touch_reactions is None:
+                from petcore.voice.touch_reactions import TouchReactionPlayer
+                self._touch_reactions = TouchReactionPlayer()
+            return self._touch_reactions.trigger(self.app, kind)
+        except Exception:
+            return ""
 
     @property
     def live_bridge(self):
