@@ -149,17 +149,42 @@ def _deliver_cached_cover(self, track):
         self._chat_runtime['log']("[歌单] 聊天秒播失败: %s" % ex, self._chat_runtime['logging'].WARNING)
 
 def _apply_voice_emotion_hint(self, msgs):
-    """每轮仅消费一次语音语气提示，只追加到发给模型的末尾用户消息（不污染 system 与气泡）。"""
+    """每轮仅消费一次语音语气提示与静默看屏图像，只注入发给模型的末尾用户消息（不污染 system 与气泡）。"""
     hint = (getattr(self, "_pending_voice_emotion_hint", "") or "").strip()
     if hasattr(self, "_pending_voice_emotion_hint"):
         self._pending_voice_emotion_hint = ""
-    if not hint:
+    screen_paths = list(getattr(self, "_pending_call_screen_images", None) or [])
+    if hasattr(self, "_pending_call_screen_images"):
+        self._pending_call_screen_images = []
+    if not hint and not screen_paths:
         return
     for i in range(len(msgs) - 1, -1, -1):
-        if msgs[i].get("role") == "user":
-            base = msgs[i].get("content") or ""
-            msgs[i]["content"] = (base + "\n" + hint) if base else hint
-            return
+        if msgs[i].get("role") != "user":
+            continue
+        base = msgs[i].get("content") or ""
+        if hint and isinstance(base, str):
+            base = (base + "\n" + hint) if base else hint
+            msgs[i]["content"] = base
+        if screen_paths:
+            parts = (
+                list(msgs[i]["content"])
+                if isinstance(msgs[i].get("content"), list)
+                else [{"type": "text", "text": str(msgs[i].get("content") or "")}]
+            )
+            try:
+                from petcore import image_b64
+                for p in screen_paths:
+                    try:
+                        url, _mime = image_b64.to_data_url(p)
+                        if url:
+                            parts.append({"type": "image_url", "image_url": {"url": url}})
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            if len(parts) > 1:
+                msgs[i]["content"] = parts
+        return
 
 
 def _build_request_messages(self):

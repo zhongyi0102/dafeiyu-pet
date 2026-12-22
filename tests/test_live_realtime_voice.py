@@ -308,6 +308,8 @@ def test_handle_chat_barge_in_truncates_last_assistant_message():
 
 # ------------------------------------------------------------ 5. 看屏通话按钮 & 静默截屏挂载
 def test_voice_call_screen_toggle_attaches_screenshot(monkeypatch, tmp_path):
+    from tests.conftest import get_qapp
+    get_qapp()
     panel = VoiceCallPanel()
     assert panel.screen_enabled is False
     assert panel._screen_btn.objectName() == "CallScreenBtn"
@@ -351,19 +353,81 @@ def test_voice_call_screen_toggle_attaches_screenshot(monkeypatch, tmp_path):
         assert attached == []
         assert sent == ["你好"]
 
-        # 开启看屏：静默截屏并挂载后再发送
+        # 开启看屏：纯后台静默写入 _pending_call_screen_images（不往输入框塞附件、不弹窗）
         panel._on_screen()
         assert panel.screen_enabled is True
         eng.utterance_ready.emit("帮我看下这个报错", "[用户当前语气: 疑惑]")
-        assert attached == [str(fake_jpg)]
+        assert attached == []
+        assert win._pending_call_screen_images == [str(fake_jpg)]
         assert sent == ["你好", "帮我看下这个报错"]
         assert "[用户当前语气: 疑惑]" in win._pending_voice_emotion_hint
+
+        # 验证 prompt_builder 消费 _pending_call_screen_images 转成隐式多模态 image_url 并清空
+        from petcore.chat.prompt_builder import _apply_voice_emotion_hint
+        msgs = [{"role": "user", "content": "帮我看下这个报错"}]
+        _apply_voice_emotion_hint(win, msgs)
+        assert win._pending_call_screen_images == []
+        assert isinstance(msgs[0]["content"], list)
+        assert msgs[0]["content"][0]["type"] == "text"
+        assert any(p.get("type") == "image_url" for p in msgs[0]["content"])
+
+        # 第二轮不会重复注入已清空的图像
+        msgs2 = [{"role": "user", "content": "下一句"}]
+        _apply_voice_emotion_hint(win, msgs2)
+        assert isinstance(msgs2[0]["content"], str)
 
         # 重置 UI 恢复关闭
         panel.reset_ui()
         assert panel.screen_enabled is False
     finally:
         eng.stop()
+        ov = getattr(win, "call_overlay", None)
+        if ov is not None:
+            ov.close()
+        panel.close()
+        win.close()
+
+
+def test_attach_call_screen_views_includes_prior_changed_frame_and_heartbeat(monkeypatch, tmp_path):
+    from PIL import Image
+    from petcore.chat.voice_call_overlay import attach_call_screen_views
+    from petcore.vision import call_screen as cs
+
+    p_old = tmp_path / "old.jpg"
+    p_new = tmp_path / "new.jpg"
+    Image.new("RGB", (64, 36), (10, 10, 10)).save(p_old, format="JPEG")
+    Image.new("RGB", (64, 36), (240, 240, 240)).save(p_new, format="JPEG")
+
+    mem = cs.RollingScreenMemory(max_frames=3, max_age_sec=30.0, diff_threshold=0.04)
+    assert mem.push_frame(str(p_old), str(p_old)) is True
+
+    monkeypatch.setattr(cs, "capture_dual_view", lambda: [str(p_new)])
+    monkeypatch.setattr(cs, "get_foreground_window_info", lambda: ("main.py - VS Code", "Code.exe", (0, 0, 800, 600)))
+
+    attached = []
+    badges = []
+    win = SimpleNamespace(
+        _add_attachment_path=lambda p: attached.append(p),
+        call_overlay=SimpleNamespace(set_screen_presence=lambda s: badges.append(s)),
+    )
+    panel = SimpleNamespace(screen_enabled=True)
+    attach_call_screen_views(win, panel, "看下代码", mem)
+
+    assert attached == []
+    assert win._pending_call_screen_images == [str(p_new), str(p_old)]
+    assert badges == ["👁 正在看：main.py - VS Code"]
+
+    # 后台心跳：DFY_TEST_MODE=1 下安全跳过截屏，但返回窗口徽标
+    monkeypatch.setenv("DFY_TEST_MODE", "1")
+    b, saved = cs.capture_heartbeat_frame(mem, out_dir=str(tmp_path))
+    assert b == "👁 正在看：main.py - VS Code"
+    assert saved is None
+
+    # 隐私窗口避让：即使允许截屏也跳过
+    monkeypatch.setattr(cs, "get_foreground_window_info", lambda: ("1Password Vault", "1Password.exe", (0, 0, 800, 600)))
+    b2, saved2 = cs.capture_heartbeat_frame(mem, out_dir=str(tmp_path), allow_in_test_mode=True)
+    assert b2 == "🔒 隐私窗口已自动避让"
+    assert saved2 is None
 
 
 # ------------------------------------------------------------ 6. 标点噪声过滤（Call + PTT）

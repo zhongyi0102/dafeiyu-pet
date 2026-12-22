@@ -427,6 +427,15 @@ class RollingScreenMemory:
         cutoff = now - self.max_age_sec
         self._frames = [item for item in self._frames if item[0] >= cutoff]
 
+    def has_changed(self, thumbnail_bytes_or_array: Any, ts: float | None = None) -> bool:
+        """检查当前帧相对最近一帧亮度变化是否达到阈值（不修改缓冲）。"""
+        now = time.time() if ts is None else float(ts)
+        self._prune(now)
+        vec = _to_luma_vector(thumbnail_bytes_or_array)
+        if not self._frames:
+            return True
+        return compute_frame_diff(self._frames[-1][2], vec) >= self.diff_threshold
+
     def push_frame(
         self,
         path: str,
@@ -459,3 +468,56 @@ class RollingScreenMemory:
 
     def __len__(self) -> int:
         return len(self._frames)
+
+
+# ---- 5. 后台静默看屏心跳 & 前台窗口状态徽标 ----
+
+def format_screen_presence(title: str | None, process_name: str | None) -> str:
+    """格式化浮窗看屏状态徽标：隐私窗口避让提示或当前前台窗口名（<=22字）。"""
+    if is_private_window(title, process_name):
+        return "🔒 隐私窗口已自动避让"
+    short = " ".join((title or process_name or "桌面").split()).strip()
+    if len(short) > 22:
+        short = short[:21] + "…"
+    return f"👁 正在看：{short}"
+
+
+def get_screen_presence_text() -> str:
+    """查询当前前台窗口并返回浮窗看屏状态徽标文案。"""
+    title, proc, _rect = get_foreground_window_info()
+    return format_screen_presence(title, proc)
+
+
+def capture_heartbeat_frame(
+    mem: RollingScreenMemory | None,
+    out_dir: str | None = None,
+    *,
+    allow_in_test_mode: bool = False,
+) -> tuple[str, str | None]:
+    """4 秒后台静默心跳：仅在非隐私窗口且画面变化时写入滚动视觉记忆。"""
+    title, proc, fg_rect = get_foreground_window_info()
+    badge = format_screen_presence(title, proc)
+    if os.environ.get("DFY_TEST_MODE") == "1" and not allow_in_test_mode:
+        return badge, None
+    if is_private_window(title, proc):
+        return badge, None
+    valid_fg = (
+        fg_rect is not None
+        and (fg_rect[2] - fg_rect[0]) >= 80
+        and (fg_rect[3] - fg_rect[1]) >= 80
+    )
+    fg_img = _grab_region(fg_rect if valid_fg else None)
+    if fg_img is None and valid_fg:
+        fg_img = _grab_region(None)
+    if fg_img is None:
+        return badge, None
+    fg_resized = _resize_max_side(fg_img, FG_MAX_SIDE)
+    if mem is not None and not mem.has_changed(fg_resized):
+        return badge, None
+    target_dir = out_dir or os.path.join(tempfile.gettempdir(), "dfy_call_screen")
+    os.makedirs(target_dir, exist_ok=True)
+    path = os.path.join(target_dir, f"call_hb_{int(time.time() * 1000)}.jpg")
+    fg_resized.save(path, format="JPEG", quality=82)
+    if mem is not None:
+        mem.push_frame(path, fg_resized)
+    return badge, path
