@@ -345,6 +345,12 @@ class VoiceCardMixin:
                 self._show_voice_error("播放组件缺失，暂时无法播放")
                 return
 
+            # 绑定了后台流式/自动播报：点 ⏸ 立即平滑暂停/停播
+            if getattr(self, "_live_bound", False):
+                from petcore.chat.voice_call_helpers import stop_live_bound_card
+                stop_live_bound_card(self, player)
+                return
+
             # 正在播这条 → 暂停
             if getattr(self, "_playing_now", False) and player.is_playing():
                 if player.pause():
@@ -497,6 +503,18 @@ class VoiceCardMixin:
             log("[聊天] 转文字失败: %s: %s" % (type(ex).__name__, ex),
                 logging.WARNING)
 
+    def attach_live_playback(self):
+        """绑定正在自动播报的后台音频：按钮直接显示 ⏸（可点暂停）并同步进度。"""
+        self._reset_other_voice_bubbles()
+        self._live_bound = True
+        self._playing_now = True
+        self._paused_now = False
+        b = getattr(self, "voice_pause_btn", None)
+        if b is not None:
+            b.setText("⏸")
+            b.setToolTip("暂停")
+        self._start_voice_watch()
+
     def _sync_pause_btn(self):
         """播放钮图标跟随状态：待播/播放中=⏸（可暂停），暂停中=▶。"""
         b = getattr(self, "voice_pause_btn", None)
@@ -535,6 +553,10 @@ class VoiceCardMixin:
     def _on_voice_watch(self):
         player = self._voice_player()
         if player is None:
+            return
+        if getattr(self, "_live_bound", False):
+            from petcore.chat.voice_call_helpers import tick_live_bound_card
+            tick_live_bound_card(self, player)
             return
         st = player.state()
         # 实时刷新进度和时间

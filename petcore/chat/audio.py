@@ -162,12 +162,14 @@ class ChatAudioDomain:
     def _emit_reused_live_wav(self, live_worker, text):
         """等待流式分句合成队列收尾并复用拼接后的完整 WAV 落盘（避免二次合成）。"""
         try:
+            self._last_voice_reused_live = False
             from petcore.timeouts import TTS_GPT
             wav, ok = live_worker.wait_and_collect(timeout=TTS_GPT)
             vc = getattr(self.pet, "_voice_coordinator", None)
             if ok and wav and vc is not None and hasattr(vc, "save_wav_bytes"):
                 path, sec, err = vc.save_wav_bytes(wav)
                 if path and not err:
+                    self._last_voice_reused_live = True
                     self._voice_ready.emit(path, float(sec or 0.0), "", text)
                     return True
         except Exception:
@@ -485,14 +487,7 @@ class ChatAudioDomain:
             _write_to_origin()
 
     def _on_voice_ready(self, path, sec, err, text):
-        """语音文件就绪（主线程）：先插可点语音条，再补文字回复。
-
-        唱歌场景的顺序要求：语音条先出现（点了才播，不自动播放），
-        文字回复随后补上——语音没就绪前不显示文字。
-
-        分四段：清理占位与会话归属 → 失败补文字 / 成功插语音条 →
-        按模式补文字 → 切回用户会话。
-        """
+        """语音文件就绪（主线程）：先插语音条，再按模式补文字并同步自动播报态。"""
         pending = getattr(self, "_pending_voice_text", "")
         self._pending_voice_text = ""
         usage = getattr(self, "_pending_voice_usage", None)
@@ -521,6 +516,8 @@ class ChatAudioDomain:
                     self._chat_runtime['logging'].WARNING)
             else:
                 self._chat_runtime['log']("[语音] 语音条已插入：%s（%.1f 秒）" % (path, sec))
+                from petcore.chat.voice_call_helpers import sync_inserted_voice_autoplay
+                sync_inserted_voice_autoplay(self, inserted, sing_req)
             # 2) 文字回复是否补上：
             #    明确要求（唱/念）→ 语音条+文字都要（老行为）
             #    顶栏开关切到语音 → 只出语音条（互斥，文字点语音条上的

@@ -127,3 +127,87 @@ def poll_call_state(win, eng, panel, overlay) -> None:
                 overlay.set_subtitle("离线本地李诗雅")
             elif "离线本地李诗雅" in str(getattr(overlay, "_sub", "")):
                 overlay.set_subtitle("随时说话或插嘴打断")
+
+
+def sync_inserted_voice_autoplay(win, inserted, sing_req) -> None:
+    """语音条插入后同步自动播报态：按钮立刻切 ⏸（供用户点暂停）并走进度条。"""
+    import os as _os
+    if sing_req or inserted is None or _os.environ.get("DFY_TEST_MODE") == "1":
+        return
+    try:
+        vcfg = win.pet.voice_cfg()
+        if not (vcfg.get("enabled") and vcfg.get("chat_voice_autoplay", True)):
+            return
+        in_dnd = getattr(win.pet, "_in_dnd", None)
+        if callable(in_dnd) and in_dnd():
+            return
+        vc = getattr(win.pet, "_voice_coordinator", None)
+        p = getattr(win.pet, "_voice_player", None)
+        live_now = bool(
+            (vc is not None and callable(getattr(vc, "is_live_playing", None)) and vc.is_live_playing())
+            or (p is not None and callable(getattr(p, "is_playing", None)) and p.is_playing())
+        )
+        if live_now and hasattr(inserted, "attach_live_playback"):
+            inserted.attach_live_playback()
+        elif not getattr(win, "_last_voice_reused_live", False) and hasattr(inserted, "_play_voice"):
+            inserted._play_voice()
+    except Exception:
+        pass
+
+
+def bubble_voice_coordinator(bubble):
+    try:
+        owner = bubble
+        while owner is not None and not hasattr(owner, "pet"):
+            owner = owner.parent()
+        pet = getattr(owner, "pet", None) if owner is not None else None
+        return getattr(pet, "_voice_coordinator", None) if pet else None
+    except Exception:
+        return None
+
+
+def stop_live_bound_card(bubble, player) -> None:
+    bubble._live_bound = False
+    bubble._playing_now = False
+    bubble._paused_now = False
+    vc = bubble_voice_coordinator(bubble)
+    if vc is not None and hasattr(vc, "barge_in_voice"):
+        vc.barge_in_voice(fade_ms=80.0)
+    if player is not None:
+        player.stop(fade_ms=80.0)
+    try:
+        if getattr(bubble, "_voice_watch", None):
+            bubble._voice_watch.stop()
+        bubble.voice_pause_btn.setText("▶")
+        bubble.voice_pause_btn.setToolTip("播放")
+    except Exception:
+        pass
+
+
+def tick_live_bound_card(bubble, player) -> None:
+    vc = bubble_voice_coordinator(bubble)
+    active = bool(
+        (vc is not None and callable(getattr(vc, "is_live_playing", None)) and vc.is_live_playing())
+        or (player is not None and player.is_playing())
+    )
+    dur = max(0.2, float(getattr(bubble, "_voice_sec", 1.0)))
+    ratio = (
+        float(vc.played_ratio())
+        if (vc is not None and callable(getattr(vc, "played_ratio", None)))
+        else float(player.played_ratio())
+    )
+    try:
+        if getattr(bubble, "wave_bar", None) is not None:
+            bubble.wave_bar.set_progress(min(1.0, max(0.0, ratio)))
+        if getattr(bubble, "voice_time", None) is not None:
+            bubble.voice_time.setText(bubble._fmt_pos(ratio * dur, dur))
+    except Exception:
+        pass
+    if not active:
+        stop_live_bound_card(bubble, None)
+        try:
+            bubble.voice_time.setText(bubble._fmt_pos(0, dur))
+            if getattr(bubble, "wave_bar", None) is not None:
+                bubble.wave_bar.set_progress(0.0)
+        except Exception:
+            pass
