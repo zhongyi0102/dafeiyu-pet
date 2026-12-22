@@ -1,0 +1,570 @@
+# -*- coding: utf-8 -*-
+"""voice_call.py — 桌面豆包级「📞 语音通话」全双工引擎与通话面板。
+
+核心能力：
+  1. 免按键全双工：16kHz 连续采麦 -> Silero VAD + ChineseEndOfTurnPolicy 防抢答 -> SenseVoice 离线识别。
+  2. <100ms 插嘴打断：播放中靠 EchoSuppressor + 3 帧(~96ms)防抖判真人插嘴，瞬时 80ms 淡出停播 + 掐断 LLM。
+  3. 情绪直通：SenseVoice 识别出的笑声/叹气/开心/低落标签可随消息注入本轮对话。
+  4. 极简通话栏：支持展开声波态 / 收起成紧凑条，通话中仍可看屏、记待办、聊天翻看记录。
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+
+from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from petcore.chat.voice_ptt import BLOCK_SAMPLES, CHANNELS, SAMPLE_RATE, pcm16_rms_norm
+from petcore.consts import log
+from petcore.timeouts import PORT_CHECK
+from petcore.voice.voice_input import (
+    EchoSuppressor,
+    LocalSpeechRecognizer,
+    VoiceInputConfig,
+)
+
+_STATE_META = {
+    "listening": ("#3b82f6", "聆听中 · 直接说话即可"),
+    "hearing": ("#e85d5d", "听到你在说…"),
+    "thinking": ("#8b5cf6", "大肥鱼思考中…"),
+    "speaking": ("#14b8a6", "大肥鱼正在说 · 随时可插嘴"),
+    "muted": ("#94a3b8", "麦克风已静音"),
+}
+
+
+class VoiceCallEngine(QObject):
+    """全双工免按键语音通话引擎（Qt 信号安全回主线程）。"""
+
+    state_changed = Signal(str, str)        # (state, label)
+    level_changed = Signal(float)           # 0.0 ~ 1.0
+    utterance_ready = Signal(str, str)      # (text, prompt_hint)
+    barge_in_triggered = Signal()           # 检测到用户插嘴打断
+    error_occurred = Signal(str)
+
+    def __init__(
+        self,
+        parent=None,
+        *,
+        stream_factory=None,
+        recognizer_factory=None,
+        barge_in_fn=None,
+        stop_llm_fn=None,
+        barge_in_frames: int = 3,
+    ) -> None:
+        super().__init__(parent)
+        self._stream_factory = stream_factory
+        self._recognizer_factory = recognizer_factory
+        self._barge_in_fn = barge_in_fn
+        self._stop_llm_fn = stop_llm_fn
+        self._barge_in_need = max(1, int(barge_in_frames))
+
+        self._lock = threading.Lock()
+        self._active = False
+        self._muted = False
+        self._state = "idle"
+        self._stream = None
+        self._recognizer = None
+        self._echo = EchoSuppressor(VoiceInputConfig(
+            barge_in_rms_boost=2.4,
+            vad_threshold=0.03,
+        ))
+        self._echo.barge_in_rms_floor = 1150.0
+        self._barge_streak = 0
+        self._last_level_ts = 0.0
+        self._pcm_queue: list[bytes] = []
+        self._wake = threading.Event()
+        self._worker: threading.Thread | None = None
+
+    @property
+    def active(self) -> bool:
+        with self._lock:
+            return self._active
+
+    @property
+    def muted(self) -> bool:
+        with self._lock:
+            return self._muted
+
+    @property
+    def state(self) -> str:
+        with self._lock:
+            return self._state
+
+    def start(self) -> bool:
+        """开启全双工语音通话。"""
+        with self._lock:
+            if self._active:
+                return True
+            self._active = True
+            self._muted = False
+            self._state = "listening"
+            self._barge_streak = 0
+            self._pcm_queue.clear()
+            self._wake.clear()
+
+        try:
+            rec = self._ensure_recognizer()
+            ok, reason = rec.availability()
+            if not ok:
+                raise RuntimeError(reason)
+            rec.reset()
+            stream = self._open_stream()
+            with self._lock:
+                self._stream = stream
+        except Exception as ex:
+            with self._lock:
+                self._active = False
+                self._state = "idle"
+                self._stream = None
+            msg = "无法开启语音通话：%s" % ex
+            log("[语音通话] %s" % msg, logging.WARNING)
+            self.error_occurred.emit(msg)
+            self.state_changed.emit("idle", "")
+            return False
+
+        self._worker = threading.Thread(
+            target=self._process_loop, name="dfy-voice-call", daemon=True,
+        )
+        self._worker.start()
+        self._emit_state("listening")
+        return True
+
+    def stop(self) -> None:
+        """挂断通话并释放麦克风流。"""
+        with self._lock:
+            was = self._active
+            self._active = False
+            self._state = "idle"
+            stream = self._stream
+            self._stream = None
+            self._pcm_queue.clear()
+        self._wake.set()
+        self._close_stream(stream)
+        self._echo.set_tts_playing(False)
+        if was:
+            self.level_changed.emit(0.0)
+            self.state_changed.emit("idle", "")
+
+    def set_muted(self, muted: bool) -> None:
+        with self._lock:
+            if not self._active:
+                return
+            self._muted = bool(muted)
+            self._barge_streak = 0
+            st = "muted" if self._muted else "listening"
+            self._state = st
+        self._emit_state(st)
+
+    def trigger_manual_barge_in(self) -> None:
+        """手动点「打断」按钮：立即停播 + 停生成 + 回到聆听态。"""
+        if not self.active:
+            return
+        self._fire_barge_in()
+
+    def sync_playback_state(self, *, busy: bool, playing: bool) -> None:
+        """主线程周期同步聊天生成与语音播放状态。"""
+        emit = None
+        with self._lock:
+            if not self._active or self._muted:
+                return
+            if playing:
+                self._echo.set_tts_playing(True, tts_rms=700.0)
+                if self._state != "speaking":
+                    self._state = "speaking"
+                    self._barge_streak = 0
+                    emit = "speaking"
+            elif busy:
+                self._echo.set_tts_playing(True, tts_rms=0.0)
+                if self._state not in ("thinking", "hearing"):
+                    self._state = "thinking"
+                    emit = "thinking"
+            else:
+                self._echo.set_tts_playing(False)
+                if self._state in ("speaking", "thinking"):
+                    self._state = "listening"
+                    self._barge_streak = 0
+                    emit = "listening"
+        if emit:
+            self._emit_state(emit)
+
+    def _emit_state(self, st: str) -> None:
+        _, label = _STATE_META.get(st, ("#3b82f6", ""))
+        self.state_changed.emit(st, label)
+
+    def _ensure_recognizer(self):
+        if self._recognizer is None:
+            if callable(self._recognizer_factory):
+                self._recognizer = self._recognizer_factory()
+            else:
+                self._recognizer = LocalSpeechRecognizer(VoiceInputConfig(
+                    sample_rate=SAMPLE_RATE,
+                    min_speech_sec=0.25,
+                    min_silence_sec=0.55,
+                    parse_tags=True,
+                ))
+        return self._recognizer
+
+    def _open_stream(self):
+        if callable(self._stream_factory):
+            return self._stream_factory(self._on_audio_chunk)
+        import sounddevice as sd
+
+        def _cb(indata, frames, time_info, status):
+            del frames, time_info, status
+            self._on_audio_chunk(bytes(indata))
+
+        stream = sd.RawInputStream(
+            samplerate=SAMPLE_RATE,
+            channels=CHANNELS,
+            dtype="int16",
+            blocksize=BLOCK_SAMPLES,
+            callback=_cb,
+        )
+        stream.start()
+        return stream
+
+    @staticmethod
+    def _close_stream(stream) -> None:
+        if stream is None:
+            return
+        for fn_name in ("stop", "close"):
+            fn = getattr(stream, fn_name, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
+
+    def _on_audio_chunk(self, pcm: bytes) -> None:
+        if not pcm:
+            return
+        emit_lvl = None
+        now = time.monotonic()
+        with self._lock:
+            if not self._active or self._muted:
+                return
+            # 队列上限防积压（最多保留约 2 秒未处理帧）
+            if len(self._pcm_queue) < 64:
+                self._pcm_queue.append(pcm)
+            if now - self._last_level_ts >= 0.06:
+                self._last_level_ts = now
+                emit_lvl = pcm16_rms_norm(pcm)
+        self._wake.set()
+        if emit_lvl is not None:
+            self.level_changed.emit(emit_lvl)
+
+    def _fire_barge_in(self) -> None:
+        if callable(self._barge_in_fn):
+            try:
+                self._barge_in_fn()
+            except Exception:
+                pass
+        if callable(self._stop_llm_fn):
+            try:
+                self._stop_llm_fn()
+            except Exception:
+                pass
+        self._echo.set_tts_playing(False)
+        with self._lock:
+            self._barge_streak = 0
+            if self._active and not self._muted:
+                self._state = "hearing"
+        if self._recognizer is not None:
+            try:
+                self._recognizer.reset()
+            except Exception:
+                pass
+        self.barge_in_triggered.emit()
+        self._emit_state("hearing")
+
+    def _process_loop(self) -> None:
+        while True:
+            self._wake.wait(timeout=PORT_CHECK * 0.25)
+            self._wake.clear()
+            with self._lock:
+                if not self._active:
+                    return
+                batch = self._pcm_queue[:]
+                self._pcm_queue.clear()
+            for pcm in batch:
+                self._handle_frame(pcm)
+
+    def _handle_frame(self, pcm: bytes) -> None:
+        with self._lock:
+            if not self._active or self._muted:
+                return
+            st = self._state
+
+        # 播放或思考态：用回声抑制 + 连续帧防抖检测真人插嘴
+        if st in ("speaking", "thinking"):
+            triggered, _rms = self._echo.measure(pcm)
+            if triggered:
+                self._barge_streak += 1
+                if self._barge_streak >= self._barge_in_need:
+                    self._fire_barge_in()
+                else:
+                    return
+            else:
+                self._barge_streak = 0
+                return
+
+        rec = self._recognizer
+        if rec is None:
+            return
+        try:
+            events = rec.feed_pcm16(pcm)
+        except Exception as ex:
+            log("[语音通话] VAD/ASR 帧处理异常: %s" % ex, logging.DEBUG)
+            return
+
+        # 正在说话视觉反馈
+        if getattr(rec, "_in_speech", False) and self.state == "listening":
+            with self._lock:
+                if self._state == "listening":
+                    self._state = "hearing"
+            self._emit_state("hearing")
+
+        for ev in events or []:
+            txt = str(ev.get("text") or "").strip()
+            if not txt:
+                continue
+            hint = str(ev.get("prompt_hint") or "").strip()
+            with self._lock:
+                if not self._active:
+                    return
+                self._state = "thinking"
+            self._emit_state("thinking")
+            self.utterance_ready.emit(txt, hint)
+
+
+class _CallSpectrum(QWidget):
+    """16 根多状态动态声波条（按通话态实时变色）。"""
+
+    def __init__(self, parent=None, n_bars: int = 16):
+        super().__init__(parent)
+        self._bars = [0.16] * n_bars
+        self._color = QColor("#3b82f6")
+        self.setFixedHeight(26)
+        self.setMinimumWidth(116)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+    def set_color(self, hex_color: str) -> None:
+        self._color = QColor(hex_color)
+        self.update()
+
+    def push_level(self, lvl: float) -> None:
+        v = max(0.14, min(1.0, float(lvl)))
+        self._bars = self._bars[1:] + [v]
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        del event
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+        n = len(self._bars)
+        gap = 3.0
+        bw = max(3.0, (w - gap * (n - 1)) / max(1, n))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self._color)
+        for i, v in enumerate(self._bars):
+            bh = max(4.0, v * (h - 4.0))
+            x = i * (bw + gap)
+            y = (h - bh) / 2.0
+            p.drawRoundedRect(QRectF(x, y, bw, bh), bw / 2.0, bw / 2.0)
+        p.end()
+
+
+class VoiceCallPanel(QFrame):
+    """豆包风格全双工语音通话面板（嵌入聊天顶栏下方，不挡聊天与工具）。"""
+
+    mute_toggled = Signal(bool)
+    barge_in_clicked = Signal()
+    hangup_clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("VoiceCallPanel")
+        self._muted = False
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 10, 14, 10)
+        root.setSpacing(6)
+
+        top = QHBoxLayout()
+        top.setSpacing(10)
+
+        self._spec = _CallSpectrum(self)
+        top.addWidget(self._spec, 0)
+
+        txt_col = QVBoxLayout()
+        txt_col.setSpacing(2)
+        self._status = QLabel("聆听中 · 直接说话即可")
+        self._status.setObjectName("CallStatusLabel")
+        self._sub = QLabel("支持随时插嘴打断 · 看屏 / 记待办 / 聊天全互通")
+        self._sub.setObjectName("CallSubLabel")
+        txt_col.addWidget(self._status)
+        txt_col.addWidget(self._sub)
+        top.addLayout(txt_col, 1)
+
+        self._mute_btn = QPushButton("🎙 静音")
+        self._mute_btn.setObjectName("CallMuteBtn")
+        self._mute_btn.setFixedHeight(28)
+        self._mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._mute_btn.clicked.connect(self._on_mute)
+        top.addWidget(self._mute_btn, 0)
+
+        self._cut_btn = QPushButton("✋ 打断")
+        self._cut_btn.setObjectName("CallCutBtn")
+        self._cut_btn.setFixedHeight(28)
+        self._cut_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._cut_btn.clicked.connect(self.barge_in_clicked.emit)
+        top.addWidget(self._cut_btn, 0)
+
+        self._hang_btn = QPushButton("挂断")
+        self._hang_btn.setObjectName("CallHangBtn")
+        self._hang_btn.setFixedHeight(28)
+        self._hang_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._hang_btn.clicked.connect(self.hangup_clicked.emit)
+        top.addWidget(self._hang_btn, 0)
+
+        root.addLayout(top)
+
+    def _on_mute(self) -> None:
+        self._muted = not self._muted
+        self._mute_btn.setText("🔇 已静音" if self._muted else "🎙 静音")
+        self.mute_toggled.emit(self._muted)
+
+    def set_call_state(self, state: str, label: str) -> None:
+        color, default_label = _STATE_META.get(state, ("#3b82f6", label))
+        self._spec.set_color(color)
+        self._status.setText(label or default_label)
+        self._cut_btn.setVisible(state in ("speaking", "thinking"))
+
+    def set_subtitle(self, text: str) -> None:
+        s = (text or "").strip()
+        if s:
+            self._sub.setText(s[:48] + ("…" if len(s) > 48 else ""))
+
+    def set_level(self, lvl: float) -> None:
+        self._spec.push_level(lvl)
+
+    def reset_ui(self) -> None:
+        self._muted = False
+        self._mute_btn.setText("🎙 静音")
+        self.set_call_state("listening", "聆听中 · 直接说话即可")
+        self._sub.setText("支持随时插嘴打断 · 看屏 / 记待办 / 聊天全互通")
+
+
+def _ensure_call_voice_cfg(win) -> None:
+    """进入通话模式前确保语音总开关、语音回复与自动播报均已开启。"""
+    try:
+        vcfg = win.pet.voice_cfg()
+        patch = {k: True for k in ("enabled", "chat_voice_reply", "chat_voice_autoplay")
+                 if not vcfg.get(k)}
+        if patch and hasattr(win.pet, "save_voice_cfg"):
+            win.pet.save_voice_cfg(patch)
+            if hasattr(win, "sync_voice_ui"):
+                win.sync_voice_ui()
+    except Exception:
+        pass
+
+
+def attach_voice_call_to_chat(win) -> VoiceCallEngine:
+    """将全双工语音通话引擎与面板绑定到 ChatWindow。"""
+    def _barge_in():
+        vc = getattr(getattr(win, "pet", None), "_voice_coordinator", None)
+        if vc is not None and hasattr(vc, "barge_in_voice"):
+            vc.barge_in_voice(fade_ms=80.0)
+        p = getattr(getattr(win, "pet", None), "_voice_player", None)
+        if p is not None and hasattr(p, "stop"):
+            try:
+                p.stop()
+            except Exception:
+                pass
+
+    def _stop_llm():
+        if getattr(win, "busy", False) and hasattr(win, "stop_stream"):
+            try:
+                win.stop_stream()
+            except Exception:
+                pass
+
+    eng = VoiceCallEngine(win, barge_in_fn=_barge_in, stop_llm_fn=_stop_llm)
+    win.call_engine = eng
+    panel = getattr(win, "call_panel", None)
+    top_bar = getattr(win, "top_bar", None)
+
+    poll = QTimer(win)
+    poll.setInterval(180)
+
+    def _poll_playback():
+        if not eng.active:
+            poll.stop()
+            return
+        p = getattr(getattr(win, "pet", None), "_voice_player", None)
+        playing = bool(p is not None and callable(getattr(p, "is_playing", None)) and p.is_playing())
+        eng.sync_playback_state(busy=bool(getattr(win, "busy", False)), playing=playing)
+
+    poll.timeout.connect(_poll_playback)
+    win._call_poll_timer = poll
+
+    def _toggle_call():
+        if eng.active:
+            eng.stop()
+            poll.stop()
+            if panel is not None:
+                panel.hide()
+            if top_bar is not None and hasattr(top_bar, "set_call_active"):
+                top_bar.set_call_active(False)
+            return
+        _ensure_call_voice_cfg(win)
+        if panel is not None:
+            panel.reset_ui()
+        if eng.start():
+            if panel is not None:
+                panel.show()
+            if top_bar is not None and hasattr(top_bar, "set_call_active"):
+                top_bar.set_call_active(True)
+            poll.start()
+
+    if top_bar is not None and hasattr(top_bar, "call_toggled"):
+        top_bar.call_toggled.connect(_toggle_call)
+    if panel is not None:
+        panel.mute_toggled.connect(eng.set_muted)
+        panel.barge_in_clicked.connect(eng.trigger_manual_barge_in)
+        panel.hangup_clicked.connect(_toggle_call)
+        eng.state_changed.connect(
+            lambda st, lbl: panel.set_call_state(st, lbl) if st != "idle" else None)
+        eng.level_changed.connect(panel.set_level)
+
+    def _on_utterance(text: str, hint: str):
+        if panel is not None:
+            panel.set_subtitle("你说：" + text)
+        try:
+            if hasattr(win, "input"):
+                win.input.setPlainText(text)
+            if hint:
+                win._pending_voice_emotion_hint = hint
+            if not getattr(win, "busy", False) and hasattr(win, "send_message"):
+                win.send_message()
+        except Exception as ex:
+            log("[语音通话] 发送识别句失败: %s" % ex, logging.WARNING)
+
+    eng.utterance_ready.connect(_on_utterance)
+    eng.barge_in_triggered.connect(
+        lambda: panel.set_subtitle("已打断，请直接说…") if panel is not None else None)
+    eng.error_occurred.connect(
+        lambda m: win._add_notice("📞 " + str(m)) if hasattr(win, "_add_notice") else None)
+    return eng
