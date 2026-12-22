@@ -334,7 +334,7 @@ def _polish_vocal_pedalboard(v, sr1, out_n):
         board = Pedalboard([
             HighpassFilter(cutoff_frequency_hz=80.0),
             Compressor(threshold_db=-18.0, ratio=2.4, attack_ms=10.0, release_ms=90.0),
-            Reverb(room_size=0.22, damping=0.65, wet_level=0.05, dry_level=1.0, width=0.8),
+            Reverb(room_size=0.48, damping=0.62, wet_level=0.11, dry_level=0.92, width=0.88),
         ])
         padded = np.pad(v, (0, max(0, out_n - v.size)))[:out_n].astype(np.float32)
         st = np.stack([padded, padded], axis=0)
