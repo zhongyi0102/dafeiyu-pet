@@ -51,6 +51,9 @@ class PartnerSettingsPage:
         self._build_pt_voice(ilay)
         self._build_pt_profile(ilay)
         self._build_pt_self(ilay)
+        from petcore.settings.partner_insights import build_partner_insights_section
+
+        build_partner_insights_section(self, ilay)
         self._build_pt_footer(outer, ilay)
 
     def _build_pt_identity(self, ilay):
