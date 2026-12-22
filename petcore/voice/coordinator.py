@@ -52,6 +52,8 @@ class VoiceCoordinator:
         self._live_bridge_failed = False
         self._live_player = None
         self._touch_reactions = None
+        self.last_fallback_engine = ""
+        self.last_fallback_ts = 0.0
 
     def _get_live_player(self):
         if self._live_player is None:
@@ -241,15 +243,18 @@ class VoiceCoordinator:
 
     def _synthesize_with_fallback(self, cfg, text, emotion, instruct, speed, segments):
         try:
-            return self.voice.synthesize(
+            res = self.voice.synthesize(
                 cfg, text, emotion=emotion, instruct=instruct,
                 speed=speed, segments=segments)
         except TypeError:
             try:
-                return self.voice.synthesize(
+                res = self.voice.synthesize(
                     cfg, text, emotion=emotion, instruct=instruct, speed=speed)
             except TypeError:
-                return self.voice.synthesize(cfg, text, emotion=emotion)
+                res = self.voice.synthesize(cfg, text, emotion=emotion)
+        self.last_fallback_engine = str(getattr(self.voice, "last_fallback_engine", "") or "")
+        self.last_fallback_ts = float(getattr(self.voice, "last_fallback_ts", 0.0) or 0.0)
+        return res
 
     @staticmethod
     def _maybe_polish_wav(wav):
@@ -384,9 +389,10 @@ class VoiceCoordinator:
                 try:
                     p = getattr(self.app, "_voice_player", None)
                     if p is not None and hasattr(p, "play_file"):
-                        p.play_file(path, volume=cfg.get("volume", 80))
-                except Exception:
-                    pass
+                        ok_play = p.play_file(path, volume=cfg.get("volume", 80))
+                        log("[语音] 落盘后自动播放: ok=%s path=%s" % (ok_play, path))
+                except Exception as ex:
+                    log("[语音] 落盘后自动播放异常: %s" % ex, logging.WARNING)
             self._prune_voice_cache(d)
             return path, sec, ""
         except Exception as ex:

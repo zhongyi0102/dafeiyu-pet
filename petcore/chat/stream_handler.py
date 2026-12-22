@@ -85,7 +85,11 @@ def _on_chunk(self, text):
             if _lb is not None and _tid is not None:
                 _sents = _lb.on_stream_chunk(_tid, text)
                 if _sents:
-                    getattr(self, "_live_synth_async", lambda *_a: None)(_tid, _sents)
+                    _syn = getattr(self, "_live_synth_async", None)
+                    if callable(_syn):
+                        _syn(_tid, _sents)
+                    else:
+                        _live_synth_async(self, _tid, _sents)
         except Exception:
             pass
         if self._n_chunk <= 3 or self._n_chunk % 20 == 0:
