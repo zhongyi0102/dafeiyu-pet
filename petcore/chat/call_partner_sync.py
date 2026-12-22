@@ -213,6 +213,48 @@ def _maybe_trigger_reflect(pet, now: float, allow_reflect: bool | None) -> bool:
         return False
 
 
+def _collect_recent_call_lines(win, max_lines: int = 12) -> list[str]:
+    """从通话窗口的聊天记录中提取最近若干条文本行，供后台画像提取使用。"""
+    if win is None:
+        return []
+    raw_msgs = getattr(win, "messages", None)
+    if not raw_msgs:
+        return []
+    lines: list[str] = []
+    for item in list(raw_msgs)[-max_lines:]:
+        if isinstance(item, dict):
+            txt = str(item.get("content") or "").strip()
+            if not txt:
+                continue
+            who = "主人" if item.get("role") == "user" else "我"
+            lines.append("%s：%s" % (who, txt[:120]))
+        else:
+            txt = str(item or "").strip()
+            if txt:
+                lines.append(txt[:120])
+    return lines
+
+
+def _maybe_trigger_portrait(win, pet, now: float, allow_reflect: bool | None) -> bool:
+    """深度通话（>=4 轮）后按 A18 门禁触发后台主人画像提取（惰性导入，保持本模块零 Qt）。"""
+    if pet is None:
+        return False
+    recent_lines = _collect_recent_call_lines(win, max_lines=12)
+    if not recent_lines:
+        return False
+    try:
+        from petcore.app.portrait_reflect import maybe_trigger_portrait_reflect
+
+        return bool(
+            maybe_trigger_portrait_reflect(
+                pet, recent_lines, allow_reflect=allow_reflect, now=now,
+            )
+        )
+    except Exception as ex:
+        log("[通话同步] 触发主人画像提取失败: %s" % ex, logging.DEBUG)
+        return False
+
+
 def _post_summary_card(win, summary_card: str) -> bool:
     """静默将通话纪要卡写入聊天时间线（仅走 notice/system 渠道，绝不触发 TTS）。"""
     card = str(summary_card or "").strip()
@@ -239,12 +281,13 @@ def sync_call_hangup_to_partner(
     allow_reflect: bool | None = None,
     now: float | None = None,
 ) -> dict:
-    """通话挂断时将互动结果同步回 Partner（好感/冲动引擎/A18反思/通话纪要卡）。"""
+    """通话挂断时将互动结果同步回 Partner（好感/冲动引擎/A18反思与画像/通话纪要卡）。"""
     _ = duration_sec
     res = {
         "affection_updated": False,
         "needs_updated": False,
         "reflect_triggered": False,
+        "portrait_triggered": False,
         "summary_posted": False,
     }
     t_count = max(0, int(turns or 0))
@@ -257,6 +300,7 @@ def sync_call_hangup_to_partner(
         res["affection_updated"] = _sync_affection(pet, cur)
     if t_count >= 4:
         res["reflect_triggered"] = _maybe_trigger_reflect(pet, cur, allow_reflect)
+        res["portrait_triggered"] = _maybe_trigger_portrait(win, pet, cur, allow_reflect)
     if summary_card:
         res["summary_posted"] = _post_summary_card(win, summary_card)
     return res

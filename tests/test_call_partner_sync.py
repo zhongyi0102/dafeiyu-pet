@@ -216,6 +216,7 @@ def test_graceful_noop_when_missing_components():
         "needs_updated": False,
         "reflect_triggered": False,
         "summary_posted": False,
+        "portrait_triggered": False,
     }
     res_empty = sync_call_hangup_to_partner(
         SimpleNamespace(pet=None), turns=5, duration_sec=60.0,
