@@ -22,7 +22,7 @@ DEFAULT_SESSION = "sing"
 DEFAULT_EXEC_TIMEOUT = 600
 DEFAULT_CMD_TIMEOUT = 120
 DEFAULT_IDLE_STOP_SEC = 900  # 15 分钟无新任务自动释放 T4
-DEFAULT_STEPS = 30
+DEFAULT_STEPS = 25
 DEFAULT_CFG = 0.58
 REMOTE_WORK_DIR = "/content"
 
@@ -228,12 +228,14 @@ def convert_via_colab(vocals, ref_path, out_path, pitch=0, steps=DEFAULT_STEPS,
             return err
 
         qs = shlex.quote(session)
+        use_dereverb = (os.environ.get("DFY_COLAB_DEREVERB") or "").strip().lower() in ("1", "true", "yes")
+        extra_flags = ',"--skip-dereverb"' if not use_dereverb else ""
         py_runner = (
             "import subprocess,sys;"
             'r=subprocess.run([sys.executable,"-u","%s","--source","%s","--ref","%s",'
-            '"--output","%s","--pitch","%d","--steps","%d","--cfg","%.2f"]);'
+            '"--output","%s","--pitch","%d","--steps","%d","--cfg","%.2f"%s]);'
             'assert r.returncode==0,f"worker rc={r.returncode}"'
-            % (r_worker, r_voc, r_ref, r_out, int(pitch), int(steps), float(cfg))
+            % (r_worker, r_voc, r_ref, r_out, int(pitch), int(steps), float(cfg), extra_flags)
         )
         exec_cmd = "printf '%%s\\n' %s | %s exec -s %s --timeout %d" % (
             shlex.quote(py_runner), COLAB_BIN, qs, DEFAULT_EXEC_TIMEOUT

@@ -123,23 +123,30 @@ def _patch_my_inference(repo_dir):
         print("[worker] 已热修 my_inference.py", flush=True)
 
 
-def _ensure_deps():
+def _ensure_deps(need_dereverb=False):
     """首次在全新 Colab 运行时补装缺失的轻量依赖（已有 marker 时 0s 跳过）。"""
     marker = "/content/.dfy_ym_deps_ok"
-    if os.path.isfile(marker):
-        return
-    print("[worker][heartbeat] 首次初始化 Colab 依赖...", flush=True)
-    subprocess.run(["pip", "install", "-q", "audio-separator[gpu]"], check=False)
-    subprocess.run([
-        "pip", "install", "-q",
-        "munch", "einops", "transformers", "librosa", "pydub", "soundfile",
-        "huggingface_hub", "hydra-core", "descript-audio-codec", "pedalboard", "scipy",
-    ], check=True)
-    try:
-        with open(marker, "w", encoding="utf-8") as f:
-            f.write("ok\n")
-    except OSError:
-        pass
+    if not os.path.isfile(marker):
+        print("[worker][heartbeat] 首次初始化 Colab 依赖...", flush=True)
+        subprocess.run([
+            "pip", "install", "-q",
+            "munch", "einops", "transformers", "librosa", "pydub", "soundfile",
+            "huggingface_hub", "hydra-core", "descript-audio-codec", "pedalboard", "scipy",
+        ], check=True)
+        try:
+            with open(marker, "w", encoding="utf-8") as f:
+                f.write("ok\n")
+        except OSError:
+            pass
+    if need_dereverb:
+        dr_marker = "/content/.dfy_dr_deps_ok"
+        if not os.path.isfile(dr_marker):
+            subprocess.run(["pip", "install", "-q", "audio-separator[gpu]"], check=False)
+            try:
+                with open(dr_marker, "w", encoding="utf-8") as f:
+                    f.write("ok\n")
+            except OSError:
+                pass
 
 
 def _patch_bigvgan(repo_dir):
@@ -274,7 +281,7 @@ def main(argv=None):
         print("[worker] 找不到参考音频: %s" % args.ref, file=sys.stderr, flush=True)
         return 1
 
-    _ensure_deps()
+    _ensure_deps(need_dereverb=not args.skip_dereverb)
     work_dir = os.path.join(os.path.dirname(os.path.abspath(args.output)), "dereverb")
     dry_vocal = args.source if args.skip_dereverb else _dereverb_vocal(args.source, work_dir)
     print("[worker][heartbeat] 检查/热修 YingMusic-SVC 仓库...", flush=True)
