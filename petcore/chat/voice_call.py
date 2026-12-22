@@ -226,8 +226,8 @@ class VoiceCallEngine(QObject):
             else:
                 self._recognizer = LocalSpeechRecognizer(VoiceInputConfig(
                     sample_rate=SAMPLE_RATE,
-                    min_speech_sec=0.25,
-                    min_silence_sec=0.55,
+                    min_speech_sec=0.22,
+                    min_silence_sec=0.38,
                     parse_tags=True,
                 ))
         return self._recognizer

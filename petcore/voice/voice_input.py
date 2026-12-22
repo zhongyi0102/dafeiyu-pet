@@ -268,8 +268,10 @@ class _SherpaVadAdapter:
                 self._run = 0
             self._vad.accept_waveform(frame)
             if not self._vad.empty():
-                # 段结束：不清空候选，外侧静音计数自行收句
+                # 段结束：立即清空活跃态，交由外层快速收句
                 self._drained = True
+                self._active = False
+                self._run = 0
                 continue
             if self._vad.is_speech_detected():
                 self._run += 1
@@ -363,8 +365,8 @@ class LocalSpeechRecognizer:
             silero = sherpa.SileroVadModelConfig(
                 model=path,
                 threshold=float(self.config.vad_threshold),
-                min_silence_duration=float(self.config.min_silence_sec),
-                min_speech_duration=float(self.config.min_speech_sec),
+                min_silence_duration=min(0.22, float(self.config.min_silence_sec)),
+                min_speech_duration=min(0.15, float(self.config.min_speech_sec)),
             )
             try:
                 # sherpa-onnx >= 2.0.4：VadModelConfig 包装 SileroVadModelConfig
