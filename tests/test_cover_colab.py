@@ -203,16 +203,25 @@ class TestColabWorkerScript:
         repo = tmp_path / "YingMusic-SVC"
         (repo / "modules" / "bigvgan").mkdir(parents=True)
         infer = repo / "my_inference.py"
-        infer.write_text("import torchaudio.sox_effects as sox\nx = 1\n", encoding="utf-8")
+        infer.write_text(
+            "from Remix.auger import echo_then_reverb_save\n"
+            "import torchaudio.sox_effects as sox\nx = 1\n",
+            encoding="utf-8",
+        )
         bv = repo / "modules" / "bigvgan" / "bigvgan.py"
-        bv.write_text("def _from_pretrained(cls, model_id):\n    return None\n", encoding="utf-8")
+        bv.write_text(
+            "def _from_pretrained(\n    cls,\n    proxies: Optional[Dict],\n"
+            "    resume_download: bool,\n    local_files_only: bool,\n):\n    return None\n",
+            encoding="utf-8",
+        )
 
         mod._patch_my_inference(str(repo))
         mod._patch_bigvgan(str(repo))
-        assert "import torchaudio.sox_effects" not in infer.read_text(encoding="utf-8")
+        inf_txt = infer.read_text(encoding="utf-8")
+        assert "from Remix.auger import" not in inf_txt
+        assert "import torchaudio.sox_effects" not in inf_txt
         bv_txt = bv.read_text(encoding="utf-8")
-        assert "proxies=None" in bv_txt and "resume_download=False" in bv_txt
-        assert "local_files_only=False" in bv_txt
+        assert "= None," in bv_txt and "= False," in bv_txt
 
     def test_worker_dereverb_runs_in_isolated_subprocess(self, monkeypatch, tmp_path):
         mod = _load_worker_module()

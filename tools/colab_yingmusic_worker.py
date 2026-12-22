@@ -102,10 +102,14 @@ def _patch_my_inference(repo_dir):
         return
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         src = f.read()
+    patched = src.replace(
+        "from Remix.auger import echo_then_reverb_save",
+        "echo_then_reverb_save = None",
+    )
     patched = re.sub(
         r"^[ \t]*(?:import|from)[ \t]+torchaudio\.sox_effects[^\n]*$",
         "# patched: removed torchaudio.sox_effects",
-        src,
+        patched,
         flags=re.MULTILINE,
     )
     patched = re.sub(
@@ -119,20 +123,34 @@ def _patch_my_inference(repo_dir):
         print("[worker] 已热修 my_inference.py", flush=True)
 
 
+def _ensure_deps():
+    """首次在全新 Colab 运行时补装缺失的轻量依赖（已有 marker 时 0s 跳过）。"""
+    marker = "/content/.dfy_ym_deps_ok"
+    if os.path.isfile(marker):
+        return
+    print("[worker][heartbeat] 首次初始化 Colab 依赖...", flush=True)
+    subprocess.run(["pip", "install", "-q", "audio-separator[gpu]"], check=False)
+    subprocess.run([
+        "pip", "install", "-q",
+        "munch", "einops", "transformers", "librosa", "pydub", "soundfile",
+        "huggingface_hub", "hydra-core", "descript-audio-codec", "pedalboard", "scipy",
+    ], check=True)
+    try:
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write("ok\n")
+    except OSError:
+        pass
+
+
 def _patch_bigvgan(repo_dir):
     """热修 bigvgan.py：兼容新版 huggingface_hub 的 _from_pretrained 参数签名。"""
     matches = glob.glob(os.path.join(repo_dir, "**", "bigvgan.py"), recursive=True)
     for path in matches:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             src = f.read()
-        patched = src
-        if "def _from_pretrained(" in patched and "proxies=None" not in patched:
-            patched = re.sub(
-                r"(def _from_pretrained\([^)]*)\):",
-                r"\1, proxies=None, resume_download=False, local_files_only=False):",
-                patched,
-                count=1,
-            )
+        patched = re.sub(r"(proxies\s*:\s*[^=,\n]+)(,)", r"\1 = None\2", src)
+        patched = re.sub(r"(resume_download\s*:\s*[^=,\n]+)(,)", r"\1 = False\2", patched)
+        patched = re.sub(r"(local_files_only\s*:\s*[^=,\n]+)(,)", r"\1 = False\2", patched)
         if patched != src:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(patched)
@@ -185,37 +203,47 @@ def _collect_output_wav(out_dir, target_wav):
 
 def _run_inference(repo_dir, ckpt_path, dry_vocal, ref_path, out_path,
                    pitch, steps, cfg):
-    """调用 YingMusic-SVC my_inference.py 执行半精度推理（流式心跳防断连）。"""
+    """直接调用 YingMusic-SVC load_models_api + run_inference 执行半精度推理。"""
+    import torch
+
+    os.environ["USE_TF"] = "0"
+    os.environ["TRANSFORMERS_NO_TF"] = "1"
     infer_out_dir = os.path.join(os.path.dirname(os.path.abspath(out_path)), "ym_out")
-    os.makedirs(infer_out_dir, exist_ok=True)
-    cmd = [
-        sys.executable, "-u",
-        os.path.join(repo_dir, "my_inference.py"),
-        "--source", os.path.abspath(dry_vocal),
-        "--target", os.path.abspath(ref_path),
-        "--output", infer_out_dir,
-        "--checkpoint", os.path.abspath(ckpt_path),
-        "--diffusion-steps", str(int(steps)),
-        "--inference-cfg-rate", str(float(cfg)),
-        "--semi-tone-shift", str(int(pitch)),
-        "--fp16", "True",
-    ]
-    env = dict(os.environ)
-    env["PYTHONUNBUFFERED"] = "1"
+    os.makedirs(os.path.join(infer_out_dir, "dfy"), exist_ok=True)
     print("[worker][heartbeat] 启动 YingMusic-SVC 推理: pitch=%+d steps=%d cfg=%.2f"
           % (pitch, steps, cfg), flush=True)
-    proc = subprocess.Popen(
-        cmd, cwd=repo_dir, env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace",
-    )
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        print("[ym] %s" % line.rstrip(), flush=True)
-    rc = proc.wait()
-    if rc != 0:
-        raise RuntimeError("YingMusic-SVC 推理退出码=%s" % rc)
-    if not _collect_output_wav(infer_out_dir, out_path):
+    prev_cwd = os.getcwd()
+    os.chdir(repo_dir)
+    if repo_dir not in sys.path:
+        sys.path.insert(0, repo_dir)
+    try:
+        import my_inference as MI
+
+        device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+        ns = argparse.Namespace(
+            source=os.path.abspath(dry_vocal),
+            target=os.path.abspath(ref_path),
+            diffusion_steps=int(steps),
+            checkpoint=os.path.abspath(ckpt_path),
+            expname="dfy",
+            cuda=device,
+            fp16=torch.cuda.is_available(),
+            accompany=None,
+            config="./configs/YingMusic-SVC.yml",
+            length_adjust=1.0,
+            inference_cfg_rate=float(cfg),
+            f0_condition=True,
+            semi_tone_shift=int(pitch),
+            output=infer_out_dir,
+        )
+        models = MI.load_models_api(ns, device=device)
+        produced = MI.run_inference(ns, models, device=device)
+    finally:
+        os.chdir(prev_cwd)
+    if produced and os.path.isfile(produced):
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        shutil.copy2(produced, out_path)
+    elif not _collect_output_wav(os.path.join(infer_out_dir, "dfy"), out_path):
         raise RuntimeError("YingMusic-SVC 推理未产出 WAV 文件")
     _free_cuda()
 
@@ -246,6 +274,7 @@ def main(argv=None):
         print("[worker] 找不到参考音频: %s" % args.ref, file=sys.stderr, flush=True)
         return 1
 
+    _ensure_deps()
     work_dir = os.path.join(os.path.dirname(os.path.abspath(args.output)), "dereverb")
     dry_vocal = args.source if args.skip_dereverb else _dereverb_vocal(args.source, work_dir)
     print("[worker][heartbeat] 检查/热修 YingMusic-SVC 仓库...", flush=True)
