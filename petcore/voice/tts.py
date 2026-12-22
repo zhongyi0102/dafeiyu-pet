@@ -54,6 +54,8 @@ DEFAULT_VOICE_CFG = {
     "chat_voice_reply": False,
     "chat_voice_autoplay": True,
     "remind_voice": True,
+    "wake_word_enabled": False,
+    "speaker_lock_enabled": False,
     "speed": 0.96,
     "timeout": 20,
     "volume": 80,
@@ -96,6 +98,10 @@ def normalize_voice_cfg(raw):
         d["chat_voice_autoplay"] = raw["chat_voice_autoplay"]
     if isinstance(raw.get("remind_voice"), bool):
         d["remind_voice"] = raw["remind_voice"]
+    if isinstance(raw.get("wake_word_enabled"), bool):
+        d["wake_word_enabled"] = raw["wake_word_enabled"]
+    if isinstance(raw.get("speaker_lock_enabled"), bool):
+        d["speaker_lock_enabled"] = raw["speaker_lock_enabled"]
     try:
         if raw.get("speed") is not None:
             d["speed"] = round(max(0.85, min(1.10, float(raw["speed"]))), 2)

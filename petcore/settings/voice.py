@@ -21,6 +21,9 @@ class VoiceSettingsPage:
         c_audio = self._card(lay, "声音与联动") if hasattr(self, "_card") else lay
         self._build_voice_volume(c_audio, cfg)
 
+        from petcore.settings.voice_advanced import build_voice_advanced_section
+        build_voice_advanced_section(self, lay)
+
         c_srv = self._card(lay, "服务与测试") if hasattr(self, "_card") else lay
         self._build_voice_actions(c_srv)
         lay.addStretch(1)
@@ -577,7 +580,11 @@ class VoiceSettingsPage:
                                       (getattr(self, "_voice_autoplay", None),
                                        cfg.get("chat_voice_autoplay", True)),
                                       (getattr(self, "_voice_remind", None),
-                                       cfg.get("remind_voice", True))):
+                                       cfg.get("remind_voice", True)),
+                                      (getattr(self, "_voice_wake_word", None),
+                                       cfg.get("wake_word_enabled", False)),
+                                      (getattr(self, "_voice_speaker_lock", None),
+                                       cfg.get("speaker_lock_enabled", False))):
                     if widget is None:
                         continue
                     blocked = widget.blockSignals(True)

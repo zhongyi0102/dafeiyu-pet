@@ -125,6 +125,8 @@ def _default_voice_cfg():
         "chat_voice_reply": False,
         "chat_voice_autoplay": True,
         "remind_voice": True,
+        "wake_word_enabled": False,
+        "speaker_lock_enabled": False,
         "speed": 0.96,
         "timeout": 25,
         "volume": 80,

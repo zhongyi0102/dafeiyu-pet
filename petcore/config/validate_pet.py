@@ -298,7 +298,14 @@ def _migrate_voice_cfg(_vc, _vd):
                 max(0.0, min(1.2, float(_vc["indextts_emo_alpha"]))), 2)
     except Exception:
         pass
-    for _bk in ("stream", "chat_voice_reply", "chat_voice_autoplay", "remind_voice"):
+    for _bk in (
+        "stream",
+        "chat_voice_reply",
+        "chat_voice_autoplay",
+        "remind_voice",
+        "wake_word_enabled",
+        "speaker_lock_enabled",
+    ):
         if isinstance(_vc.get(_bk), bool):
             _vd[_bk] = _vc[_bk]
     try:
