@@ -448,6 +448,7 @@ class ChatRequestDomain:
         except Exception:
             self._live_turn_id = None
         _base, _key2, _model = self.pet._chat_cfg()
+        _call_fast = bool(getattr(getattr(self, "call_engine", None), "active", False)) and not getattr(self, "_turn_is_sing", False)
         self.worker = self._chat_runtime['ChatWorker'](
             messages, key,
             max_tokens=self.pet.cfg.get("max_tokens", self._chat_runtime['MAX_TOKENS_DEFAULT']),
@@ -457,7 +458,7 @@ class ChatRequestDomain:
             stream=bool(self.pet.cfg.get("stream_output", True)),
             reasoning_effort=self.pet.cfg.get("reasoning_effort") or None,
             cfg=self.pet.cfg,
-            enable_agent=bool(self.pet.cfg.get("agent_brain_enabled", True)))
+            enable_agent=(False if _call_fast else bool(self.pet.cfg.get("agent_brain_enabled", True))))
         self.pet.set_work_state("thinking")
         self.worker.chunk.connect(self._on_chunk)
         self.worker.done.connect(self._on_done)

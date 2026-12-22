@@ -100,6 +100,8 @@ class ChatWorker(QThread):
         """优先走 pydantic-ai 意图大脑（支持 read_aloud 等工具）；不可用时返回 False 无缝回退。"""
         if not self.enable_agent or self._stop:
             return False
+        if any(isinstance(m, dict) and isinstance(m.get("content"), list) for m in (self.messages or ())):
+            return False
         from petcore.chat import agent_brain
         res = agent_brain.run_agent_turn(
             self.messages,

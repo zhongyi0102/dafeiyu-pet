@@ -195,12 +195,22 @@ def _on_done(self, full, usage):
             _live_finish_async(self, getattr(self, "_live_turn_id", None))
     except Exception:
         pass
-    # 打字节奏：还在等待窗口内就把收尾挂起，等 _pace_open_gate 放行后再走。
-    # 用 full 覆盖攒下的流式文本（full 是最终权威全文），避免重复累计。
+    # 打字节奏：语音回复/通话快路径跳过打字等待窗，立即进入语音合成。
+    _voice_fast = (
+        self._is_voice_reply_mode()
+        or bool(getattr(getattr(self, "call_engine", None), "active", False))
+    )
     if not self._pace_open:
-        self._pace_deferred = (full, usage)
-        self._pace_hold(full or "", replace=True)
-        return
+        if _voice_fast:
+            if hasattr(self, "_pace_reset"):
+                self._pace_reset()
+            else:
+                self._pace_open = True
+                self._pace_deferred = None
+        else:
+            self._pace_deferred = (full, usage)
+            self._pace_hold(full or "", replace=True)
+            return
     self._hide_typing()
 
     prepared = self._done_prepare_text(full, _turn_user)
