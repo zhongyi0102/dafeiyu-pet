@@ -34,8 +34,9 @@ for _k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
            "NUMEXPR_NUM_THREADS"):
     os.environ.setdefault(_k, _UVR_THREADS)
 
-# 默认分段：128 是实测能稳定处理长歌的值（256 处理 5 分钟歌必 bad allocation）
+# 默认分段：CPU 用 128 防长歌 bad allocation；DirectML 匹配 Voc_FT 原生 dim_t=256 避免回退 PyTorch
 DEFAULT_SEGMENT = 128
+DEFAULT_DML_SEGMENT = 256
 DEFAULT_OVERLAP = 0.35
 DEFAULT_MODEL = "UVR-MDX-NET-Voc_FT.onnx"
 _ORT_DISABLE_MEM_PATTERN = False
@@ -70,6 +71,7 @@ def _disable_ort_mem_arena(disable_mem_pattern=False):
         opts.enable_cpu_mem_arena = False
         if _ORT_DISABLE_MEM_PATTERN:
             opts.enable_mem_pattern = False
+            opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         return opts
 
     ort.SessionOptions = _patched_session_options
@@ -138,12 +140,11 @@ def _model_dir():
 
 def _run_separate(sep_cls, model_dir, out_dir, model, segment, src,
                   use_directml=False):
-    """实例化 Separator 并执行分离。"""
+    """实例化 Separator 并执行分离（纯 onnxruntime-directml 场景直接注入 provider）。"""
     sep = sep_cls(
         model_file_dir=model_dir,
         output_dir=out_dir,
         output_format="wav",
-        use_directml=use_directml,
         # segment_size 必须放在 mdx_params 里；顶层传会被拒
         mdx_params={
             "segment_size": segment,
@@ -152,6 +153,10 @@ def _run_separate(sep_cls, model_dir, out_dir, model, segment, src,
             "hop_length": 1024,
         },
     )
+    if use_directml:
+        sep.onnx_execution_provider = ["DmlExecutionProvider", "CPUExecutionProvider"]
+    else:
+        sep.onnx_execution_provider = ["CPUExecutionProvider"]
     sep.load_model(model_filename=model)
     return sep.separate(src)
 
@@ -169,10 +174,13 @@ def main():
 
     model_dir = _model_dir()
     model = os.environ.get("DFY_UVR_MODEL") or DEFAULT_MODEL
+    env_seg = (os.environ.get("DFY_UVR_SEGMENT") or "").strip()
     try:
-        segment = int(os.environ.get("DFY_UVR_SEGMENT") or DEFAULT_SEGMENT)
+        explicit_seg = int(env_seg) if env_seg else None
     except (TypeError, ValueError):
-        segment = DEFAULT_SEGMENT
+        explicit_seg = None
+    cpu_segment = explicit_seg if explicit_seg is not None else DEFAULT_SEGMENT
+    dml_segment = explicit_seg if explicit_seg is not None else DEFAULT_DML_SEGMENT
 
     model_path = os.path.join(model_dir, model)
     if not os.path.isfile(model_path):
@@ -191,7 +199,7 @@ def main():
     if use_dml:
         try:
             outs = _run_separate(
-                Separator, model_dir, out_dir, model, segment, src,
+                Separator, model_dir, out_dir, model, dml_segment, src,
                 use_directml=True)
         except Exception as dml_ex:
             print("DirectML 分离异常，静默回退 CPU: %s: %s"
@@ -200,7 +208,7 @@ def main():
     if outs is None:
         try:
             outs = _run_separate(
-                Separator, model_dir, out_dir, model, segment, src,
+                Separator, model_dir, out_dir, model, cpu_segment, src,
                 use_directml=False)
         except Exception as ex:
             print("分离失败: %s: %s" % (type(ex).__name__, ex), file=sys.stderr)

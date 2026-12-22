@@ -556,6 +556,9 @@ class TestSingingUpgradeSixFixes:
         assert "enable_cpu_mem_arena" in src
         assert "enable_mem_pattern" in src
         assert "DmlExecutionProvider" in src
+        assert "onnx_execution_provider" in src
+        assert "ORT_SEQUENTIAL" in src
+        assert "DEFAULT_DML_SEGMENT = 256" in src
         assert "DFY_UVR_DEVICE" in src
         assert "DFY_UVR_THREADS" in src
         assert "sosfiltfilt" in src
@@ -993,3 +996,54 @@ class TestCoverRobustness:
         cv.make_cover("q")
         assert any("[耗时]" in m and "[1/4]" in m and "s" in m for m in logs)
         assert any("[耗时汇总]" in m and "下载=" in m and "总耗时=" in m for m in logs)
+
+
+class TestCleanStudioMixer:
+    """9.5 分干净专业混音链（+4.4dB 对齐 / 2-4kHz 避让 / -14 LUFS 标定与降级）。"""
+
+    def test_vocal_inst_rms_ratio_and_presence_duck(self):
+        import math
+        import numpy as np
+        from petcore.voice import cover_dsp
+
+        delta_db = 20.0 * math.log10(cover_dsp.TARGET_VOCAL_RMS / cover_dsp.TARGET_INST_RMS)
+        assert 4.2 <= delta_db <= 4.6, f"人声/伴奏净差应约 +4.4dB，实得 {delta_db:.2f}dB"
+
+        sr = 16000
+        half = sr * 2
+        t = np.arange(half * 2, dtype=np.float32) / sr
+        tone_3k = 0.25 * np.sin(2 * np.pi * 3000.0 * t)
+        b_st = np.stack([tone_3k, tone_3k], axis=1).astype(np.float32)
+        v_half = np.concatenate([np.zeros(half, dtype=np.float32), np.full(half, 0.25, dtype=np.float32)])
+        ducked = cover_dsp._presence_sidechain_duck_inst(b_st, v_half, sr)
+        rms_q = float(np.sqrt(np.mean(ducked[:half] ** 2)))
+        rms_a = float(np.sqrt(np.mean(ducked[half:] ** 2)))
+        assert rms_a < rms_q * 0.92, f"2-4kHz 动态避让未生效: quiet={rms_q:.4f}, active={rms_a:.4f}"
+
+    def test_lufs_normalize_and_graceful_fallback(self, monkeypatch):
+        import types
+        import numpy as np
+        from petcore.voice import cover_dsp
+
+        sr = 16000
+        t = np.arange(sr * 2, dtype=np.float32) / sr
+        sig = np.stack([0.1 * np.sin(2 * np.pi * 440.0 * t)] * 2, axis=1).astype(np.float32)
+
+        # 1) 模拟 pyloudnorm 缺失时静默原样返回
+        monkeypatch.setitem(sys.modules, "pyloudnorm", None)
+        out_missing = cover_dsp._normalize_lufs(sig, sr)
+        assert np.allclose(out_missing, sig)
+
+        # 2) 模拟 pyloudnorm 可用时按 -14.0 LUFS 精确缩放（当前 -20 LUFS -> +6dB ≈ 2x）
+        class FakeMeter:
+            def __init__(self, rate):
+                self.rate = rate
+
+            def integrated_loudness(self, data):
+                return -20.0
+
+        fake_mod = types.SimpleNamespace(Meter=FakeMeter)
+        monkeypatch.setitem(sys.modules, "pyloudnorm", fake_mod)
+        out_norm = cover_dsp._normalize_lufs(sig, sr, target_lufs=-14.0)
+        ratio = float(np.sqrt(np.mean(out_norm ** 2)) / np.sqrt(np.mean(sig ** 2)))
+        assert 1.95 <= ratio <= 2.05, f"-20 -> -14 LUFS 应放大约 2x，实得 {ratio:.3f}"

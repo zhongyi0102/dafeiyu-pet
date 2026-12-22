@@ -1,14 +1,5 @@
 # -*- coding: utf-8 -*-
-r"""cover_dsp.py — AI 翻唱纯音频 DSP 与 MIDI 定调模块（无 Qt 依赖）。
-
-职责：
-  1. WAV 读写与线性重采样
-  2. MIDI 空间 P10/P50/P92 基频统计与安全移调代价函数
-  3. 活跃帧门控 RMS 响度估算（消除静音段虚抬）
-  4. 防 OOM 唱片级立体声混音（零相位动态去齿音 + 两级串联压缩
-     + M/S 中置 1.0-4.5kHz 动态侧链避让 + oaconvolve 双层带通混响
-     + 分块 float32 4x 过采样真峰值限幅 -1.0 dBTP）
-"""
+r"""cover_dsp.py — AI 翻唱纯音频 DSP 与 MIDI 定调模块（无 Qt 依赖）。"""
 import math
 import os
 
@@ -19,9 +10,10 @@ AUTO_PITCH_TARGET_CENTER_MIDI = 63.0  # Eb4 (~311Hz)
 AUTO_PITCH_SAFE_HIGH_MIDI = 73.0      # C#5 (~554Hz)
 AUTO_PITCH_MAX_BACKING_SHIFT = 5      # 伴奏最多移 ±5 半音，防编曲失真
 
-# 活跃帧门控响度基准（避开前奏/间奏静音虚抬）
-TARGET_VOCAL_RMS = 0.14
-TARGET_INST_RMS = 0.12
+# 活跃帧门控响度基准（人声/伴奏精确对齐 +4.4 dB 净差）
+TARGET_VOCAL_RMS = 0.125
+TARGET_INST_RMS = 0.075
+TARGET_LUFS = -14.0
 REVERB_TAIL_SEC = 2.5
 REVERB_TAIL_MIN_SONG_SEC = 5.0
 
@@ -57,9 +49,7 @@ def _read_wav_np(path):
     import numpy as np
 
     with wave.open(path, "rb") as w:
-        sr = w.getframerate()
-        ch = w.getnchannels()
-        sw = w.getsampwidth()
+        sr, ch, sw = w.getframerate(), w.getnchannels(), w.getsampwidth()
         raw = w.readframes(w.getnframes())
     if sw == 2:
         a = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
@@ -67,11 +57,7 @@ def _read_wav_np(path):
         a = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
     else:
         raise RuntimeError("不支持的位深: %d" % sw)
-    if ch > 1:
-        a = a.reshape(-1, ch)
-    else:
-        a = a.reshape(-1, 1)
-    return a, sr
+    return a.reshape(-1, ch if ch > 1 else 1), sr
 
 
 def _resample(samples, src_sr, dst_sr, ch=1):
@@ -175,60 +161,38 @@ def _detect_f0_stats(vocals_path, log_fn=None):
 
 
 def _choose_midi_pitch_plan(
-    p10_midi,
-    p50_midi,
-    p92_midi,
-    safe_low=AUTO_PITCH_SAFE_LOW_MIDI,
-    target_center=AUTO_PITCH_TARGET_CENTER_MIDI,
-    safe_high=AUTO_PITCH_SAFE_HIGH_MIDI,
-    max_backing_shift=AUTO_PITCH_MAX_BACKING_SHIFT,
+    p10_midi, p50_midi, p92_midi,
+    safe_low=AUTO_PITCH_SAFE_LOW_MIDI, target_center=AUTO_PITCH_TARGET_CENTER_MIDI,
+    safe_high=AUTO_PITCH_SAFE_HIGH_MIDI, max_backing_shift=AUTO_PITCH_MAX_BACKING_SHIFT,
 ):
-    """MIDI 空间 P10/P50/P92 代价函数，返回最优 (vocal_pitch, inst_shift)。
-
-    候选集严格满足 (vocal_pitch - inst_shift) ∈ {0, +12, -12}，保证合调：
-      - 同移调: (s, s), s ∈ [-max_backing_shift, +max_backing_shift]
-      - 升八度 + 伴奏微调: (12 + s, s)，支持“人声 +12 + 伴奏 -3~-5”同调保高音
-      - 降八度 + 伴奏微调: (-12 + s, s)
-    """
-    best = (0, 0)
-    best_cost = float("inf")
+    """MIDI 空间 P10/P50/P92 代价函数，返回最优 (vocal_pitch, inst_shift)。"""
+    best, best_cost = (0, 0), float("inf")
     for oct_shift in (0, 12, -12):
         for inst_shift in range(-max_backing_shift, max_backing_shift + 1):
             vp = oct_shift + inst_shift
-            np10 = p10_midi + vp
-            np50 = p50_midi + vp
-            np92 = p92_midi + vp
-
-            over_hi = max(0.0, np92 - safe_high)
-            under_lo = max(0.0, safe_low - np10)
-            hi_pen = 12.0 * over_hi + 2.5 * (over_hi ** 2)
-            lo_pen = 6.0 * under_lo + 1.5 * (under_lo ** 2)
-            center_pen = abs(np50 - target_center)
-            inst_pen = 0.45 * abs(inst_shift)
-            voc_pen = 0.35 * abs(vp)
-            extreme_pen = 3.0 * max(0, abs(vp) - 12)
-            oct_pen = 0.30 if oct_shift != 0 else 0.0
-
-            cost = hi_pen + lo_pen + center_pen + inst_pen + voc_pen + extreme_pen + oct_pen
+            over_hi = max(0.0, p92_midi + vp - safe_high)
+            under_lo = max(0.0, safe_low - (p10_midi + vp))
+            cost = (
+                12.0 * over_hi + 2.5 * over_hi ** 2
+                + 6.0 * under_lo + 1.5 * under_lo ** 2
+                + abs(p50_midi + vp - target_center)
+                + 0.45 * abs(inst_shift) + 0.35 * abs(vp)
+                + 3.0 * max(0, abs(vp) - 12) + (0.30 if oct_shift else 0.0)
+            )
             if cost < best_cost - 1e-9:
-                best_cost = cost
-                best = (vp, inst_shift)
+                best_cost, best = cost, (vp, inst_shift)
     return best
 
 
 def _biquad_peaking(sr, freq, q, gain_db):
-    """通用参量均衡二阶滤波器系数（Audio EQ Cookbook）。"""
+    """二阶参量均衡滤波器系数。"""
     a_amp = 10.0 ** (gain_db / 40.0)
     w0 = 2.0 * math.pi * freq / float(sr)
-    alpha = math.sin(w0) / (2.0 * q)
-    cos_w0 = math.cos(w0)
-    b0 = 1.0 + alpha * a_amp
-    b1 = -2.0 * cos_w0
-    b2 = 1.0 - alpha * a_amp
+    alpha, c = math.sin(w0) / (2.0 * q), math.cos(w0)
     a0 = 1.0 + alpha / a_amp
-    a1 = -2.0 * cos_w0
-    a2 = 1.0 - alpha / a_amp
-    return [b0 / a0, b1 / a0, b2 / a0], [1.0, a1 / a0, a2 / a0]
+    return [(1.0 + alpha * a_amp) / a0, -2.0 * c / a0, (1.0 - alpha * a_amp) / a0], [
+        1.0, -2.0 * c / a0, (1.0 - alpha / a_amp) / a0
+    ]
 
 
 def _make_bandpass_reverb_ir(sr, rt60=0.45, predelay_ms=12.0,
@@ -328,110 +292,104 @@ def _two_stage_compress(v, sr, ref_rms=TARGET_VOCAL_RMS):
 
 
 def _true_peak_limit_chunked(mix, sr, ceil_db=-1.0, oversample=4, chunk_sec=10.0):
-    """分块 float32 4x 过采样真峰值限幅（默认 -1.0 dBTP），防长歌 OOM。"""
+    """分块 float32 4x 真峰值限幅（默认 -1.0 dBTP）。"""
     import numpy as np
     from scipy import signal
 
     a = np.asarray(mix, dtype=np.float32)
     if a.size == 0:
         return a
-    ceil = float(10.0 ** (ceil_db / 20.0))
-    n = a.shape[0]
-    chunk = max(int(sr * chunk_sec), 4096)
-    pad = min(2048, max(64, n // 16))
+    ceil, n = float(10.0 ** (ceil_db / 20.0)), a.shape[0]
+    chunk, pad = max(int(sr * chunk_sec), 4096), min(2048, max(64, n // 16))
     win = max(1, int(sr * 0.008))
     kernel = np.ones(win, dtype=np.float32) / float(win)
     out = np.empty_like(a, dtype=np.float32)
-
     for start in range(0, n, chunk):
         end = min(n, start + chunk)
-        p0 = max(0, start - pad)
-        p1 = min(n, end + pad)
+        p0, p1 = max(0, start - pad), min(n, end + pad)
         blk = a[p0:p1]
         if blk.shape[0] >= 16 and oversample > 1:
             up = signal.resample_poly(blk, oversample, 1, axis=0).astype(np.float32)
             up_n = (up.shape[0] // oversample) * oversample
             tp = np.max(np.abs(up[:up_n]).reshape(-1, oversample, blk.shape[1]), axis=(1, 2))
-            if tp.size < blk.shape[0]:
-                tp = np.pad(tp, (0, blk.shape[0] - tp.size), mode="edge")
-            else:
-                tp = tp[:blk.shape[0]]
+            tp = np.pad(tp, (0, blk.shape[0] - tp.size), mode="edge") if tp.size < blk.shape[0] else tp[:blk.shape[0]]
         else:
             tp = np.max(np.abs(blk), axis=1)
-
-        raw_gain = np.minimum(1.0, ceil / np.maximum(tp, 1e-8)).astype(np.float32)
-        if raw_gain.size > win:
-            smooth_gain = np.minimum(
-                raw_gain,
-                np.convolve(raw_gain, kernel, mode="same").astype(np.float32),
-            )
-        else:
-            smooth_gain = raw_gain
-        limited = blk * smooth_gain[:, None]
-        np.clip(limited, -ceil, ceil, out=limited)
+        rg = np.minimum(1.0, ceil / np.maximum(tp, 1e-8)).astype(np.float32)
+        sg = np.minimum(rg, np.convolve(rg, kernel, mode="same").astype(np.float32)) if rg.size > win else rg
+        limited = np.clip(blk * sg[:, None], -ceil, ceil)
         off0 = start - p0
-        off1 = off0 + (end - start)
-        out[start:end] = limited[off0:off1]
+        out[start:end] = limited[off0:off0 + (end - start)]
     return out
 
 
+def _polish_vocal_pedalboard(v, sr1, out_n):
+    """可选 C++ pedalboard 加速链（Highpass + Compressor + 轻短混响）；不可用返回 None。"""
+    try:
+        import numpy as np
+        from pedalboard import Compressor, HighpassFilter, Pedalboard, Reverb
+    except Exception:
+        return None
+    try:
+        board = Pedalboard([
+            HighpassFilter(cutoff_frequency_hz=80.0),
+            Compressor(threshold_db=-18.0, ratio=2.4, attack_ms=10.0, release_ms=90.0),
+            Reverb(room_size=0.22, damping=0.65, wet_level=0.05, dry_level=1.0, width=0.8),
+        ])
+        padded = np.pad(v, (0, max(0, out_n - v.size)))[:out_n].astype(np.float32)
+        st = np.stack([padded, padded], axis=0)
+        proc = board(st, float(sr1))
+        return np.asarray(proc.T, dtype=np.float32)
+    except Exception:
+        return None
+
+
 def _polish_vocal_stereo(v, sr1, return_dry=False):
-    """唱片级人声润色：85Hz 零相位高通 + 活跃帧归一 + 5.5-9.5kHz 动态去齿音 + 两级压缩 + oaconvolve 双层混响。"""
+    """极简纯净人声链：80Hz 高通 + 柔和两段压缩 + 零相位去齿音 + 极克制短房间混响。"""
     import numpy as np
     from scipy import signal
 
     v = np.asarray(v, dtype=np.float32)
     orig_n = v.size
     if sr1 > 400 and orig_n > 32:
-        sos_hp = signal.butter(2, 85.0, btype="high", fs=sr1, output="sos")
+        sos_hp = signal.butter(2, 80.0, btype="high", fs=sr1, output="sos")
         v = signal.sosfiltfilt(sos_hp, v).astype(np.float32)
 
     rms_v = _active_rms(v, sr1)
     if rms_v > 1e-6:
         v = (v * (TARGET_VOCAL_RMS / rms_v)).astype(np.float32)
-        v = _dynamic_deess_zero_phase(v, sr1, ref_rms=TARGET_VOCAL_RMS)
         v = _two_stage_compress(v, sr1, ref_rms=TARGET_VOCAL_RMS)
-        v = _soft_limit(v, knee=0.78, ceil=0.90)
+        v = _dynamic_deess_zero_phase(v, sr1, ref_rms=TARGET_VOCAL_RMS)
+        v = _soft_limit(v, knee=0.80, ceil=0.90)
 
     dry = v
     if sr1 >= 8000 and orig_n > 64:
         tail_n = int(sr1 * REVERB_TAIL_SEC) if orig_n >= int(sr1 * REVERB_TAIL_MIN_SONG_SEC) else 0
         out_n = orig_n + tail_n
+        v_st = _polish_vocal_pedalboard(v, sr1, out_n)
+        if v_st is None:
+            ir_room = _make_bandpass_reverb_ir(
+                sr1, rt60=0.35, predelay_ms=22.0, hp_hz=300.0, lp_hz=6000.0,
+                seed=42, gain=0.016,
+            )
 
-        ir_room = _make_bandpass_reverb_ir(
-            sr1, rt60=0.45, predelay_ms=10.0, hp_hz=320.0, lp_hz=7000.0, seed=42, gain=0.045
-        )
-        ir_plate = _make_bandpass_reverb_ir(
-            sr1, rt60=1.60, predelay_ms=22.0, hp_hz=260.0, lp_hz=7000.0, seed=137, gain=0.032
-        )
+            def _fit_len(arr, target_n):
+                if arr.size >= target_n:
+                    return arr[:target_n].astype(np.float32)
+                return np.pad(arr.astype(np.float32), (0, target_n - arr.size))
 
-        # 使用 Overlap-Add 卷积避免 5 分钟整曲大 FFT 峰值内存 OOM，并统一对齐至 out_n
-        def _fit_len(arr, target_n):
-            if arr.size >= target_n:
-                return arr[:target_n].astype(np.float32)
-            return np.pad(arr.astype(np.float32), (0, target_n - arr.size))
-
-        room_l = _fit_len(signal.oaconvolve(v, ir_room[:, 0], mode="full"), out_n)
-        room_r = _fit_len(signal.oaconvolve(v, ir_room[:, 1], mode="full"), out_n)
-        plate_l = _fit_len(signal.oaconvolve(v, ir_plate[:, 0], mode="full"), out_n)
-        plate_r = _fit_len(signal.oaconvolve(v, ir_plate[:, 1], mode="full"), out_n)
-
-        dry_pad = _fit_len(v, out_n)
-        st_l = dry_pad + 0.12 * room_l + 0.10 * plate_l
-        st_r = dry_pad + 0.12 * room_r + 0.10 * plate_r
+            room_l = _fit_len(signal.oaconvolve(v, ir_room[:, 0], mode="full"), out_n)
+            room_r = _fit_len(signal.oaconvolve(v, ir_room[:, 1], mode="full"), out_n)
+            dry_pad = _fit_len(v, out_n)
+            v_st = np.stack([dry_pad + room_l, dry_pad + room_r], axis=-1).astype(np.float32)
         if tail_n > 0:
             fade = min(tail_n, int(sr1 * 0.25))
             if fade > 1:
-                ramp = np.linspace(1.0, 0.0, fade, dtype=np.float32)
-                st_l[-fade:] *= ramp
-                st_r[-fade:] *= ramp
-        v_st = np.stack([st_l, st_r], axis=-1).astype(np.float32)
+                v_st[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)[:, None]
     else:
         v_st = np.stack([v, v], axis=-1).astype(np.float32)
 
-    if return_dry:
-        return v_st, dry
-    return v_st
+    return (v_st, dry) if return_dry else v_st
 
 
 def _prepare_inst_stereo(inst, sr1):
@@ -483,10 +441,7 @@ def _ms_sidechain_duck_inst(b_st, vocal_dry, sr, ref_vocal_rms=TARGET_VOCAL_RMS)
 
 
 def _detect_chorus_mask(inst_st, sr, win_sec=2.0):
-    """伴奏滑窗 RMS 能量曲线 -> 副歌平滑掩膜(float32 0~1)；<5s 全 0 防破坏单测。
-
-    能量高出 中位+P25(0.5*IQR) 判为核心副歌，边缘逐帧映射，主歌为 0 且过渡无硬切。
-    """
+    """伴奏滑窗 RMS -> 副歌平滑掩膜(0~1)；<5s 全 0。"""
     import numpy as np
 
     a = np.asarray(inst_st, dtype=np.float32)
@@ -512,11 +467,7 @@ def _detect_chorus_mask(inst_st, sr, win_sec=2.0):
 
 
 def _apply_chorus_adt(vocal_dry, chorus_mask, sr):
-    """副歌微距双轨加厚（ADT）：左轨 +14ms、右轨 +19ms 微延迟 + 轻微音色差。
-
-    仅 chorus_mask > 0.05 生效，按 0.18 系数（约 -15dB）随掩膜平滑混入极扩声场；
-    主歌段恒为 0。返回与 vocal_dry 等长的 (adt_l, adt_r)。
-    """
+    """副歌微距双轨加厚（保留供单测兼容）。"""
     import numpy as np
     from scipy import signal
 
@@ -545,7 +496,7 @@ def _apply_chorus_adt(vocal_dry, chorus_mask, sr):
 
 
 def _air_shelf_gain(x, sr, mask, max_db=1.2, lo=4000.0, hi=8000.0):
-    """副歌 4-8kHz 零相位空气感微提：按 mask 平滑加权，最多 +max_db。"""
+    """副歌空气感微提（保留供单测兼容）。"""
     import numpy as np
     from scipy import signal
 
@@ -556,12 +507,11 @@ def _air_shelf_gain(x, sr, mask, max_db=1.2, lo=4000.0, hi=8000.0):
     band = signal.sosfiltfilt(sos, x).astype(np.float32)
     m = np.clip(np.asarray(mask, dtype=np.float32), 0.0, 1.0)
     m = np.pad(m, (0, n - m.size), mode="edge")[:n] if m.size < n else m[:n]
-    g = np.power(10.0, (float(max_db) * m) / 20.0).astype(np.float32)
-    return (x + band * (g - 1.0)).astype(np.float32)
+    return (x + band * (np.power(10.0, (float(max_db) * m) / 20.0) - 1.0)).astype(np.float32)
 
 
 def _apply_chorus_dynamics(mix, v_dry, b_st, orig_n, sr):
-    """主/副歌分段动态混音：副歌 ADT 双轨加厚 + 4-6kHz 空气感微提 + 混响发送微抬。"""
+    """旧版副歌动态混音（保留供单测兼容，_mix_studio 已停用强推 1.35x 与 ADT）。"""
     import numpy as np
 
     cm = _detect_chorus_mask(b_st, sr) if b_st is not None else None
@@ -573,17 +523,58 @@ def _apply_chorus_dynamics(mix, v_dry, b_st, orig_n, sr):
     nv = min(mix.shape[0], v_dry.size)
     v_full[:nv] = v_dry[:nv]
     adt_l, adt_r = _apply_chorus_adt(v_full, m_full, sr)
-
     out = (mix * (1.0 + 0.35 * m_full).astype(np.float32)[:, None]).astype(np.float32)
-    out[:, 0] += adt_l
-    out[:, 1] += adt_r
-    out[:, 0] = _air_shelf_gain(out[:, 0], sr, m_full, hi=6000.0)
-    out[:, 1] = _air_shelf_gain(out[:, 1], sr, m_full, hi=6000.0)
+    out[:, 0] = _air_shelf_gain(out[:, 0] + adt_l, sr, m_full, hi=6000.0)
+    out[:, 1] = _air_shelf_gain(out[:, 1] + adt_r, sr, m_full, hi=6000.0)
     return out.astype(np.float32)
 
 
+def _presence_sidechain_duck_inst(b_st, vocal_dry, sr,
+                                  ref_vocal_rms=TARGET_VOCAL_RMS, max_duck_db=1.5):
+    """伴奏 2-4 kHz 动态 -1.5 dB 侧链避让，防止高潮鼓组挤压人声咬字。"""
+    import numpy as np
+    from scipy import signal
+
+    n = min(b_st.shape[0], vocal_dry.size)
+    hi = min(4000.0, sr * 0.45)
+    if n < 64 or sr < 10000 or hi <= 2200.0:
+        return b_st
+    sos = signal.butter(2, [2000.0, hi], btype="bandpass", fs=sr, output="sos")
+    band = signal.sosfiltfilt(sos, b_st[:n], axis=0).astype(np.float32)
+    win = max(1, int(sr * 0.030))
+    env = np.sqrt(np.convolve(
+        vocal_dry[:n] ** 2, np.ones(win, dtype=np.float32) / float(win), mode="same"
+    ) + 1e-12).astype(np.float32)
+    thr = max(0.015, float(ref_vocal_rms) * 0.35)
+    depth = np.clip((env - thr) / max(1e-6, float(ref_vocal_rms) * 1.4), 0.0, 1.0)
+    atten = float(1.0 - 10.0 ** (-abs(max_duck_db) / 20.0))
+    out = b_st.copy()
+    out[:n] = b_st[:n] - band * (atten * depth)[:, None]
+    return out
+
+
+def _normalize_lufs(mix, sr, target_lufs=TARGET_LUFS):
+    """若 pyloudnorm 可用，对立体声成品做 ITU-R BS.1770-4 -14.0 LUFS 标定；否则静默跳过。"""
+    import numpy as np
+    try:
+        import pyloudnorm as pyln
+    except Exception:
+        return mix
+    if mix.shape[0] < int(sr * 0.5):
+        return mix
+    try:
+        meter = pyln.Meter(int(sr))
+        loud = float(meter.integrated_loudness(mix.astype(np.float64)))
+        if not math.isfinite(loud) or loud <= -70.0:
+            return mix
+        gain = min(6.0, float(10.0 ** ((float(target_lufs) - loud) / 20.0)))
+        return (mix * gain).astype(np.float32)
+    except Exception:
+        return mix
+
+
 def _mix_studio(converted, inst, out_path):
-    """防 OOM 唱片级立体声混音：活跃帧归一 + M/S 中置侧链避让 + 双层混响 + 4x 真峰值限幅 (-1.0 dBTP)。"""
+    """干净专业立体声混音：+4.4 dB 活跃 RMS 对齐 + M/S 与 2-4kHz 侧链避让 + -14 LUFS + 4x 真峰值限幅。"""
     import wave
     import numpy as np
 
@@ -597,6 +588,7 @@ def _mix_studio(converted, inst, out_path):
         if rms_b > 1e-6:
             b_st = (b_st * (TARGET_INST_RMS / rms_b)).astype(np.float32)
         b_st = _ms_sidechain_duck_inst(b_st, v_dry, sr1, ref_vocal_rms=TARGET_VOCAL_RMS)
+        b_st = _presence_sidechain_duck_inst(b_st, v_dry, sr1, ref_vocal_rms=TARGET_VOCAL_RMS)
 
         orig_n = min(v_mono.size, b_st.shape[0])
         tail_n = max(0, v_st.shape[0] - v_mono.size)
@@ -608,14 +600,12 @@ def _mix_studio(converted, inst, out_path):
         if tail_n > 0 and copy_n < out_n:
             fade = min(copy_n, int(sr1 * 0.15))
             if fade > 1:
-                ramp = np.linspace(1.0, 0.0, fade, dtype=np.float32)[:, None]
-                b_use[copy_n - fade:copy_n] *= ramp
-        mix = v_use * 0.92 + b_use * 0.82
-        if orig_n >= int(sr1 * 5.0):
-            mix = _apply_chorus_dynamics(mix, v_dry, b_st, orig_n, sr1)
+                b_use[copy_n - fade:copy_n] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)[:, None]
+        mix = v_use + b_use
     else:
         mix = v_st
 
+    mix = _normalize_lufs(mix, sr1, target_lufs=TARGET_LUFS)
     mix = _true_peak_limit_chunked(mix, sr1, ceil_db=-1.0, oversample=4)
     pcm = np.clip(mix * 32767.0, -32768, 32767).astype(np.int16)
     with wave.open(out_path, "wb") as w:
