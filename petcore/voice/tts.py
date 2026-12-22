@@ -93,7 +93,7 @@ def normalize_voice_cfg(raw):
     if isinstance(raw.get("gpt_url"), str) and raw["gpt_url"].strip():
         d["gpt_url"] = raw["gpt_url"].strip().rstrip("/")
     eng = raw.get("engine")
-    if eng in ("edge", "voxcpm", "yin1", "cosyvoice", "indextts", "minimax"):
+    if eng in ("edge", "voxcpm", "yin1", "cosyvoice", "indextts", "minimax", "fish"):
         d["engine"] = eng
     if isinstance(raw.get("vox_control"), str):
         d["vox_control"] = raw["vox_control"]
@@ -127,7 +127,8 @@ def normalize_voice_cfg(raw):
     d["volume"] = max(0, min(100, d["volume"]))
     d["vox_steps"] = max(4, min(60, d["vox_steps"]))
     from petcore.voice.expressive import normalize_expressive_cfg
-    return normalize_expressive_cfg(raw, d)
+    from petcore.voice.fish_tts import normalize_fish_cfg
+    return normalize_fish_cfg(raw, normalize_expressive_cfg(raw, d))
 
 
 # 唱歌/发声意图的关键词（只有命中这些才用语音，日常一律文字）
@@ -875,6 +876,25 @@ def synthesize(cfg, text, emotion="", instruct="", speed=None, segments=None):
     emotion：情绪名（happy/sad/...）；instruct：中文语气/节奏指令；speed：单轮覆盖语速。
     """
     eng = (cfg or {}).get("engine") or "edge"
+    if eng == "fish":
+        from petcore.voice.fish_tts import fish_tts, strip_fish_tags
+        wav, err = fish_tts(
+            cfg, text, emotion=emotion, instruct=instruct, speed=speed,
+            timeout=max(30, int(cfg.get("timeout", 45) or 45)))
+        if wav and not err:
+            return wav, ""
+        if (cfg or {}).get("gpt_url"):
+            log("[语音] Fish Audio 不可用（%s），自动回退本地 GPT-SoVITS" % err, logging.WARNING)
+            clean_t = strip_fish_tags(text)
+            base = max(180, int(cfg.get("timeout", 120) or 120) * 4)
+            eff_sp = speed if (speed is not None and float(speed or 0) > 0) else cfg.get("speed")
+            fwav, ferr = gptsovits_tts(
+                cfg.get("gpt_url"), clean_t,
+                timeout=max(base, 60 + len(clean_t) * 4),
+                emotion=emotion, speed=eff_sp, segments=segments)
+            if fwav and not ferr:
+                return fwav, ""
+        return None, err
     if eng == "minimax":
         from petcore.voice.expressive import minimax_tts
         wav, err = minimax_tts(
