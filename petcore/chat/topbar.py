@@ -15,6 +15,7 @@ class ChatTopBar(QWidget):
     reply_mode_changed = Signal(bool)   # 回复形式切换：True=语音 False=文字
     autoplay_changed = Signal(bool)     # 聊天语音自动播放切换：True=自动播 False=静音手动播
     voice_status_clicked = Signal()     # 顶栏语音未启动提示被点击（触发一键拉起）
+    call_toggled = Signal()             # 顶栏「📞 通话」全双工语音通话开关
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -64,6 +65,15 @@ class ChatTopBar(QWidget):
             "「唱/念」等明确要求不受影响。")
         self.mode_btn.clicked.connect(self._toggle_reply_mode)
         lay.addWidget(self.mode_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.call_btn = QPushButton("📞 通话", self)
+        self.call_btn.setObjectName("CallModeBtn")
+        self.call_btn.setProperty("calling", "false")
+        self.call_btn.setFixedHeight(26)
+        self.call_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.call_btn.setToolTip("开启免按键全双工语音通话（豆包级：说完就回、随时插嘴打断）")
+        self.call_btn.clicked.connect(self.call_toggled.emit)
+        lay.addWidget(self.call_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         self._sync_mode_btn()
 
         # 双击时临时替换成输入框
@@ -84,6 +94,16 @@ class ChatTopBar(QWidget):
         """外部同步设置页「启用语音」总开关状态。"""
         self._voice_master_on = bool(enabled)
         self._sync_mode_btn()
+
+    def set_call_active(self, active: bool):
+        """同步顶栏「📞 通话」按钮高亮状态。"""
+        try:
+            self.call_btn.setProperty("calling", "true" if active else "false")
+            self.call_btn.setText("📞 通话中" if active else "📞 通话")
+            self.call_btn.style().unpolish(self.call_btn)
+            self.call_btn.style().polish(self.call_btn)
+        except Exception:
+            pass
 
     def set_voice_service_state(self, state: str):
         """更新顶栏副标题：''=在线 / ready=语音就绪 / loading=预热中 / offline=未启动（可点）。"""

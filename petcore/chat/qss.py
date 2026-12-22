@@ -46,6 +46,37 @@ def _ptt_qss():
         border-radius: 11px; font-size: 11.5px; padding: 0 10px;
     }
     QPushButton#PttCancelBtn:hover { background: #f2cfcf; }
+    QPushButton#CallModeBtn {
+        background: #eef4ff; color: #2b5ce6;
+        border: 1px solid #cddcfb; border-radius: 13px;
+        font-size: 11.5px; font-weight: 600; padding: 0 10px;
+    }
+    QPushButton#CallModeBtn:hover { background: #dde9ff; }
+    QPushButton#CallModeBtn[calling="true"] {
+        background: #14b8a6; color: #ffffff; border-color: #14b8a6;
+    }
+    QFrame#VoiceCallPanel {
+        background: #f5f9ff; border-bottom: 1px solid #dde7f8;
+    }
+    QLabel#CallStatusLabel {
+        color: #1e293b; font-size: 13px; font-weight: 600; background: transparent;
+    }
+    QLabel#CallSubLabel {
+        color: #64748b; font-size: 11.5px; background: transparent;
+    }
+    QPushButton#CallMuteBtn, QPushButton#CallCutBtn {
+        background: #ffffff; color: #334155;
+        border: 1px solid #d5dfef; border-radius: 14px;
+        font-size: 11.5px; padding: 0 10px;
+    }
+    QPushButton#CallMuteBtn:hover, QPushButton#CallCutBtn:hover {
+        background: #eaf1fc;
+    }
+    QPushButton#CallHangBtn {
+        background: #e85d5d; color: #ffffff; border: none;
+        border-radius: 14px; font-size: 11.5px; font-weight: 600; padding: 0 12px;
+    }
+    QPushButton#CallHangBtn:hover { background: #d64545; }
     """
 
 

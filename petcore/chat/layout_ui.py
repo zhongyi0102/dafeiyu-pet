@@ -160,6 +160,10 @@ def _build_right_pane(self):
     rlay.setContentsMargins(0, 0, 0, 8)
     rlay.setSpacing(0)
     self._build_top_bar(right, rlay)
+    from petcore.chat.voice_call import VoiceCallPanel
+    self.call_panel = VoiceCallPanel(right)
+    self.call_panel.hide()
+    rlay.addWidget(self.call_panel)
     _body = self._build_message_area(right, rlay)
     self._build_input_card(right, rlay)
     # 允许拖拽文件进窗口
@@ -263,6 +267,8 @@ def _build_input_card(self, right, rlay):
     self._refresh_model_label()
     from petcore.chat.voice_ptt import attach_ptt_to_chat
     attach_ptt_to_chat(self)
+    from petcore.chat.voice_call import attach_voice_call_to_chat
+    attach_voice_call_to_chat(self)
 
 def _build_input_tool_row(self):
     """输入区工具行：加号 / 模型信息 / 发送。"""
