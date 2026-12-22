@@ -116,9 +116,22 @@ class ChatAudioDomain:
                 "[语音] 占位卡片创建失败: %s: %s" % (type(ex).__name__, ex),
                 self._chat_runtime['logging'].WARNING)
 
+        live_worker = getattr(self, "_live_synth_worker", None)
+        live_tid = getattr(self, "_live_turn_id", None)
+        self._live_synth_worker = None
+        reuse_w = (
+            live_worker if (
+                live_worker is not None
+                and getattr(live_worker, "turn_id", None) == live_tid
+                and not instruct and speed is None and segments is None
+            ) else None
+        )
+
         def work():
             path, sec, err = "", 0.0, ""
             speak_text = self._tts_speak_text(text)
+            if reuse_w and self._emit_reused_live_wav(reuse_w, text):
+                return
             try:
                 autoplay = bool(self.pet.voice_cfg().get("chat_voice_autoplay", True))
                 in_dnd = getattr(self.pet, "_in_dnd", None)
@@ -145,6 +158,21 @@ class ChatAudioDomain:
                                    err or "", text)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _emit_reused_live_wav(self, live_worker, text):
+        """等待流式分句合成队列收尾并复用拼接后的完整 WAV 落盘（避免二次合成）。"""
+        try:
+            from petcore.timeouts import TTS_GPT
+            wav, ok = live_worker.wait_and_collect(timeout=TTS_GPT)
+            vc = getattr(self.pet, "_voice_coordinator", None)
+            if ok and wav and vc is not None and hasattr(vc, "save_wav_bytes"):
+                path, sec, err = vc.save_wav_bytes(wav)
+                if path and not err:
+                    self._voice_ready.emit(path, float(sec or 0.0), "", text)
+                    return True
+        except Exception:
+            pass
+        return False
 
     def _start_cover_task(self, sing_query):
         """启动后台翻唱任务（含并发保护与状态气泡计时器）。"""

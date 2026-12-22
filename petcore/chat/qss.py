@@ -64,13 +64,16 @@ def _ptt_qss():
     QLabel#CallSubLabel {
         color: #64748b; font-size: 11.5px; background: transparent;
     }
-    QPushButton#CallMuteBtn, QPushButton#CallCutBtn {
+    QPushButton#CallScreenBtn, QPushButton#CallMuteBtn, QPushButton#CallCutBtn {
         background: #ffffff; color: #334155;
         border: 1px solid #d5dfef; border-radius: 14px;
         font-size: 11.5px; padding: 0 10px;
     }
-    QPushButton#CallMuteBtn:hover, QPushButton#CallCutBtn:hover {
+    QPushButton#CallScreenBtn:hover, QPushButton#CallMuteBtn:hover, QPushButton#CallCutBtn:hover {
         background: #eaf1fc;
+    }
+    QPushButton#CallScreenBtn[active="true"] {
+        background: #14b8a6; color: #ffffff; border-color: #14b8a6;
     }
     QPushButton#CallHangBtn {
         background: #e85d5d; color: #ffffff; border: none;

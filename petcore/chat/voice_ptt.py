@@ -249,9 +249,10 @@ class VoicePttController(QObject):
                 self._state = "idle"
 
         self.state_changed.emit("idle", "")
+        from petcore.voice.live_playback import has_spoken_content
         if err:
             self.error_occurred.emit(err)
-        elif text:
+        elif text and has_spoken_content(text):
             self.recognized.emit(text)
         else:
             self.error_occurred.emit("没听清刚才那句，请再说一次")
@@ -360,14 +361,58 @@ class PttWaveBar(QWidget):
         self._label.setText("%02d:%02d · 正在聆听（点🎤发送 / Esc 取消）" % (mm, ss))
 
 
+def handle_chat_barge_in(win, fade_ms: float = 80.0) -> bool:
+    """统一聊天打断处理：先读播放进度，再 80ms 淡出停播，并按已听比例截断最后一条回复历史。"""
+    pet = getattr(win, "pet", None)
+    vc = getattr(pet, "_voice_coordinator", None)
+    p = getattr(pet, "_voice_player", None)
+    live_playing = bool(vc is not None and callable(getattr(vc, "is_live_playing", None)) and vc.is_live_playing())
+    qt_playing = bool(p is not None and callable(getattr(p, "is_playing", None)) and p.is_playing())
+    was_playing = live_playing or qt_playing
+    ratio = 0.0
+    if was_playing:
+        if vc is not None and callable(getattr(vc, "played_ratio", None)):
+            try:
+                ratio = float(vc.played_ratio())
+            except Exception:
+                ratio = 0.0
+        if ratio <= 0.0 and p is not None and callable(getattr(p, "played_ratio", None)):
+            try:
+                ratio = float(p.played_ratio())
+            except Exception:
+                ratio = 0.0
+
+    if vc is not None and hasattr(vc, "barge_in_voice"):
+        try:
+            vc.barge_in_voice(fade_ms=fade_ms)
+        except Exception:
+            pass
+    if p is not None and hasattr(p, "stop"):
+        try:
+            p.stop(fade_ms=fade_ms)
+        except TypeError:
+            try:
+                p.stop()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    if was_playing and 0.0 < ratio < 0.95:
+        try:
+            from petcore.voice.live_playback import truncate_last_assistant_message
+            if truncate_last_assistant_message(getattr(win, "messages", None), ratio):
+                if hasattr(win, "save_history"):
+                    win.save_history()
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def attach_ptt_to_chat(win) -> VoicePttController:
     """将 PTT 控制器与动态声波条绑定到 ChatWindow 实例。"""
-    def _barge_in():
-        vc = getattr(getattr(win, "pet", None), "_voice_coordinator", None)
-        if vc is not None and hasattr(vc, "barge_in_voice"):
-            vc.barge_in_voice()
-
-    ctrl = VoicePttController(win, barge_in_fn=_barge_in)
+    ctrl = VoicePttController(win, barge_in_fn=lambda: handle_chat_barge_in(win))
     win.ptt_ctrl = ctrl
     if hasattr(win, "ptt_bar") and win.ptt_bar is not None:
         win.ptt_bar.bind_elapsed(ctrl.elapsed_sec)

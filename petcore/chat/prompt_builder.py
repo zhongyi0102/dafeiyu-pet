@@ -148,15 +148,26 @@ def _deliver_cached_cover(self, track):
         self._finish_busy()
         self._chat_runtime['log']("[歌单] 聊天秒播失败: %s" % ex, self._chat_runtime['logging'].WARNING)
 
+def _apply_voice_emotion_hint(self, msgs):
+    """每轮仅消费一次语音语气提示，只追加到发给模型的末尾用户消息（不污染 system 与气泡）。"""
+    hint = (getattr(self, "_pending_voice_emotion_hint", "") or "").strip()
+    if hasattr(self, "_pending_voice_emotion_hint"):
+        self._pending_voice_emotion_hint = ""
+    if not hint:
+        return
+    for i in range(len(msgs) - 1, -1, -1):
+        if msgs[i].get("role") == "user":
+            base = msgs[i].get("content") or ""
+            msgs[i]["content"] = (base + "\n" + hint) if base else hint
+            return
+
+
 def _build_request_messages(self):
-    # 开头永远是同一段 system（伙伴 + 人设 + 功能规则 + 长期记忆）。
-    # 伙伴层和人设不变则 system 恒定 → 前缀缓存稳定。
+    # 开头固定 system（伙伴+人设+规则+记忆）保持前缀缓存稳定
     persona = self._chat_runtime['persona_from_cfg'](self.pet.cfg)
     sys_text = self._chat_runtime['build_system_prompt'](
         persona, self._partner_cfg(),
         app_dir=self._chat_runtime['APP_DIR'], cfg=self.pet.cfg)
-    # 唱歌场景：**联网搜真实歌词**，搜到就直接用（跳过模型）
-    # 搜不到才回退到"让模型写歌词"
     self._sing_lyrics = None
     self._sing_title = ""
     self._sing_query = ""
@@ -234,6 +245,7 @@ def _build_request_messages(self):
         hist = hist[-keep:]
     for m in hist:
         msgs.append({"role": m["role"], "content": m["content"]})
+    _apply_voice_emotion_hint(self, msgs)
     # 动态环境块（时间/城市/天气）：追加在历史**末尾**（稳定前缀不动，易变内容殿后）
     try:
         from petcore.context_env import dynamic_env_text

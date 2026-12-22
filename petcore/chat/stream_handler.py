@@ -9,45 +9,49 @@ def _live_bridge(self):
         return None
 
 
+def _ensure_live_synth_worker(self, turn_id):
+    """按 turn_id 获取或创建本轮串行后台合成队列（跨句有序、过期即停）。"""
+    worker = getattr(self, "_live_synth_worker", None)
+    if worker is not None and getattr(worker, "turn_id", None) == turn_id:
+        return worker
+    lb = _live_bridge(self)
+    if lb is None or turn_id is None:
+        return None
+    from petcore.voice.live_playback import LiveTurnSynthWorker
+
+    def _synth(sent):
+        cfg = self.pet.voice_cfg()
+        if not cfg.get("enabled"):
+            return None, "disabled"
+        return self.pet._voice_coordinator.voice.synthesize(cfg, sent, emotion="")
+
+    worker = LiveTurnSynthWorker(turn_id, lb, _synth)
+    self._live_synth_worker = worker
+    return worker
+
+
 def _live_synth_async(self, turn_id, sentences):
-    """首句抢跑：后台线程合成就绪句子，校验仍属本轮后提交 live 桥接。
-
-    防重入：由 _on_chunk 以 _live_synth_armed 单线程触发一次；
-    任何失败都静默（文字链路不受影响）。
-    """
-    import threading
-
-    def job():
-        lb = _live_bridge(self)
-        if lb is None:
-            return
-        for sent in sentences or []:
-            try:
-                if lb.is_stale(turn_id):
-                    return
-                cfg = self.pet.voice_cfg()
-                if not cfg.get("enabled"):
-                    return
-                wav, err = self.pet._voice_coordinator.voice.synthesize(
-                    cfg, sent, emotion="")
-                if err or not wav:
-                    continue
-                lb.submit_synthesized_wav(turn_id, wav)
-            except Exception:
-                continue
-
+    """连续多句抢跑合成：将所有就绪句子按序投入本轮串行后台队列，过期轮次自动取消。"""
     try:
-        threading.Thread(target=job, name="dfy-live-synth", daemon=True).start()
+        worker = _ensure_live_synth_worker(self, turn_id)
+        if worker is not None:
+            worker.enqueue(list(sentences or []))
     except Exception:
         pass
 
 
 def _live_finish_async(self, turn_id):
-    """轮次收尾：flush 剩余句（垫词取消失放），失败静默。"""
+    """轮次收尾：flush 剩余句投入队列并标记结束（同时取消垫词），失败静默。"""
     try:
         lb = _live_bridge(self)
-        if lb is not None and turn_id is not None:
-            lb.finish_turn(turn_id)
+        if lb is None or turn_id is None:
+            return
+        tail = lb.finish_turn(turn_id) or []
+        worker = getattr(self, "_live_synth_worker", None)
+        if tail and self._is_voice_reply_mode() and not getattr(self, "_turn_is_sing", False):
+            worker = _ensure_live_synth_worker(self, turn_id)
+        if worker is not None and getattr(worker, "turn_id", None) == turn_id:
+            worker.finish(tail if (self._is_voice_reply_mode() and not getattr(self, "_turn_is_sing", False)) else [])
     except Exception:
         pass
 
@@ -63,15 +67,13 @@ def _on_chunk(self, text):
     if self._is_voice_reply_mode():
         self._n_chunk = getattr(self, "_n_chunk", 0) + 1
         self.current_text += text
-        # live 桥接：喂入分句器（首句到达即取消 1.2s 思考垫词）；
-        # 本轮就绪句子可异步抢跑合成（单线程防重入：仅本轮首个 chunk 触发）
+        # live 桥接：喂入分句器（首句到达即取消 1.2s 思考垫词），所有就绪句连续按序异步合成
         try:
             _lb = _live_bridge(self)
             _tid = getattr(self, "_live_turn_id", None)
             if _lb is not None and _tid is not None:
                 _sents = _lb.on_stream_chunk(_tid, text)
-                if _sents and not getattr(self, "_live_synth_armed", False):
-                    self._live_synth_armed = True
+                if _sents:
                     getattr(self, "_live_synth_async", lambda *_a: None)(_tid, _sents)
         except Exception:
             pass

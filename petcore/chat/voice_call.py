@@ -10,11 +10,13 @@
 from __future__ import annotations
 
 import logging
+import os
+import tempfile
 import threading
 import time
 
 from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -25,9 +27,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from petcore.chat.voice_ptt import BLOCK_SAMPLES, CHANNELS, SAMPLE_RATE, pcm16_rms_norm
+from petcore.chat.voice_ptt import (
+    BLOCK_SAMPLES,
+    CHANNELS,
+    SAMPLE_RATE,
+    handle_chat_barge_in,
+    pcm16_rms_norm,
+)
 from petcore.consts import log
 from petcore.timeouts import PORT_CHECK
+from petcore.voice.live_playback import has_spoken_content
 from petcore.voice.voice_input import (
     EchoSuppressor,
     LocalSpeechRecognizer,
@@ -337,7 +346,7 @@ class VoiceCallEngine(QObject):
 
         for ev in events or []:
             txt = str(ev.get("text") or "").strip()
-            if not txt:
+            if not txt or not has_spoken_content(txt):
                 continue
             hint = str(ev.get("prompt_hint") or "").strip()
             with self._lock:
@@ -390,6 +399,7 @@ class VoiceCallPanel(QFrame):
     """豆包风格全双工语音通话面板（嵌入聊天顶栏下方，不挡聊天与工具）。"""
 
     mute_toggled = Signal(bool)
+    screen_toggled = Signal(bool)
     barge_in_clicked = Signal()
     hangup_clicked = Signal()
 
@@ -397,6 +407,7 @@ class VoiceCallPanel(QFrame):
         super().__init__(parent)
         self.setObjectName("VoiceCallPanel")
         self._muted = False
+        self._screen_on = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 10, 14, 10)
@@ -417,6 +428,15 @@ class VoiceCallPanel(QFrame):
         txt_col.addWidget(self._status)
         txt_col.addWidget(self._sub)
         top.addLayout(txt_col, 1)
+
+        self._screen_btn = QPushButton("🖥 看屏")
+        self._screen_btn.setObjectName("CallScreenBtn")
+        self._screen_btn.setProperty("active", "false")
+        self._screen_btn.setFixedHeight(28)
+        self._screen_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._screen_btn.setToolTip("开启后每次说话自动静默截屏发给大肥鱼看")
+        self._screen_btn.clicked.connect(self._on_screen)
+        top.addWidget(self._screen_btn, 0)
 
         self._mute_btn = QPushButton("🎙 静音")
         self._mute_btn.setObjectName("CallMuteBtn")
@@ -441,6 +461,23 @@ class VoiceCallPanel(QFrame):
 
         root.addLayout(top)
 
+    @property
+    def screen_enabled(self) -> bool:
+        return bool(self._screen_on)
+
+    def _refresh_screen_btn(self) -> None:
+        self._screen_btn.setText("🖥 看屏中" if self._screen_on else "🖥 看屏")
+        self._screen_btn.setProperty("active", "true" if self._screen_on else "false")
+        st = self._screen_btn.style()
+        if st is not None:
+            st.unpolish(self._screen_btn)
+            st.polish(self._screen_btn)
+
+    def _on_screen(self) -> None:
+        self._screen_on = not self._screen_on
+        self._refresh_screen_btn()
+        self.screen_toggled.emit(self._screen_on)
+
     def _on_mute(self) -> None:
         self._muted = not self._muted
         self._mute_btn.setText("🔇 已静音" if self._muted else "🎙 静音")
@@ -462,9 +499,38 @@ class VoiceCallPanel(QFrame):
 
     def reset_ui(self) -> None:
         self._muted = False
+        self._screen_on = False
         self._mute_btn.setText("🎙 静音")
+        self._refresh_screen_btn()
         self.set_call_state("listening", "聆听中 · 直接说话即可")
         self._sub.setText("支持随时插嘴打断 · 看屏 / 记待办 / 聊天全互通")
+
+
+def _capture_call_screen_jpeg(max_side: int = 1024) -> str:
+    """看屏通话静默截屏并缩放到 <=max_side 的 JPEG（DFY_TEST_MODE=1 时安全空返回）。"""
+    if os.environ.get("DFY_TEST_MODE") == "1":
+        return ""
+    try:
+        scr = QGuiApplication.primaryScreen()
+        if scr is None:
+            return ""
+        pix = scr.grabWindow(0)
+        if pix.isNull():
+            return ""
+        if max(pix.width(), pix.height()) > max_side:
+            pix = pix.scaled(
+                max_side, max_side,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        path = os.path.join(
+            tempfile.gettempdir(),
+            "dfy_call_screen_%d.jpg" % int(time.time() * 1000),
+        )
+        return path if pix.save(path, "JPEG", 82) else ""
+    except Exception as ex:
+        log("[语音通话] 静默截屏失败: %s" % ex, logging.WARNING)
+        return ""
 
 
 def _ensure_call_voice_cfg(win) -> None:
@@ -483,17 +549,6 @@ def _ensure_call_voice_cfg(win) -> None:
 
 def attach_voice_call_to_chat(win) -> VoiceCallEngine:
     """将全双工语音通话引擎与面板绑定到 ChatWindow。"""
-    def _barge_in():
-        vc = getattr(getattr(win, "pet", None), "_voice_coordinator", None)
-        if vc is not None and hasattr(vc, "barge_in_voice"):
-            vc.barge_in_voice(fade_ms=80.0)
-        p = getattr(getattr(win, "pet", None), "_voice_player", None)
-        if p is not None and hasattr(p, "stop"):
-            try:
-                p.stop()
-            except Exception:
-                pass
-
     def _stop_llm():
         if getattr(win, "busy", False) and hasattr(win, "stop_stream"):
             try:
@@ -501,7 +556,11 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
             except Exception:
                 pass
 
-    eng = VoiceCallEngine(win, barge_in_fn=_barge_in, stop_llm_fn=_stop_llm)
+    eng = VoiceCallEngine(
+        win,
+        barge_in_fn=lambda: handle_chat_barge_in(win, fade_ms=80.0),
+        stop_llm_fn=_stop_llm,
+    )
     win.call_engine = eng
     panel = getattr(win, "call_panel", None)
     top_bar = getattr(win, "top_bar", None)
@@ -513,8 +572,13 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
         if not eng.active:
             poll.stop()
             return
-        p = getattr(getattr(win, "pet", None), "_voice_player", None)
-        playing = bool(p is not None and callable(getattr(p, "is_playing", None)) and p.is_playing())
+        pet = getattr(win, "pet", None)
+        p = getattr(pet, "_voice_player", None)
+        vc = getattr(pet, "_voice_coordinator", None)
+        playing = bool(
+            (p is not None and callable(getattr(p, "is_playing", None)) and p.is_playing())
+            or (vc is not None and callable(getattr(vc, "is_live_playing", None)) and vc.is_live_playing())
+        )
         eng.sync_playback_state(busy=bool(getattr(win, "busy", False)), playing=playing)
 
     poll.timeout.connect(_poll_playback)
@@ -553,6 +617,10 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
         if panel is not None:
             panel.set_subtitle("你说：" + text)
         try:
+            if panel is not None and getattr(panel, "screen_enabled", False):
+                shot = _capture_call_screen_jpeg()
+                if shot and hasattr(win, "_add_attachment_path"):
+                    win._add_attachment_path(shot)
             if hasattr(win, "input"):
                 win.input.setPlainText(text)
             if hint:
