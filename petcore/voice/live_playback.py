@@ -278,8 +278,13 @@ class LiveAudioPlayer:
                 finished_callback=done_ev.set,
             ):
                 done_ev.wait()
-            return True
-        except Exception:
+            return self._played_frames > 0
+        except Exception as ex:
+            try:
+                from petcore.consts import log as _log
+                _log("[语音] LiveAudioPlayer 播放失败: %s: %s" % (type(ex).__name__, ex))
+            except Exception:
+                pass
             return False
         finally:
             with self._lock:

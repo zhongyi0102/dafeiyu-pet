@@ -149,8 +149,16 @@ def sync_inserted_voice_autoplay(win, inserted, sing_req) -> None:
         )
         if live_now and hasattr(inserted, "attach_live_playback"):
             inserted.attach_live_playback()
-        elif not getattr(win, "_last_voice_reused_live", False) and hasattr(inserted, "_play_voice"):
-            inserted._play_voice()
+        elif hasattr(inserted, "_play_voice"):
+            # 只要当前没有在播（且后台未能持续出声），无条件用卡片 QMediaPlayer 立刻自动播报并显示 ⏸
+            already_played = bool(
+                getattr(win, "_last_voice_reused_live", False)
+                and vc is not None
+                and callable(getattr(vc, "played_ratio", None))
+                and vc.played_ratio() >= 0.85
+            )
+            if not already_played:
+                inserted._play_voice()
     except Exception:
         pass
 
