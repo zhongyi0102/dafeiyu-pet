@@ -514,6 +514,16 @@ class LocalSpeechRecognizer:
             return ""
         return _extract_text(res)
 
+    def recognize_pcm16(self, pcm_bytes: bytes) -> dict:
+        """单段 PTT 整句识别：直接对整段 16kHz s16le PCM 运行离线 SenseVoice。"""
+        ok, reason = self.availability()
+        if not ok:
+            raise RuntimeError(reason)
+        raw = self._recognize(pcm_bytes)
+        if not raw:
+            return {"text": "", "emotion": "neutral", "events": [], "prompt_hint": ""}
+        return parse_sensevoice_tags(raw)
+
     def reset(self) -> None:
         """清空 VAD 缓冲与未完成语音段（不卸载引擎）。"""
         self._pending = bytearray()

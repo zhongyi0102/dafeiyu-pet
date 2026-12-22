@@ -230,7 +230,10 @@ class VoicePttController(QObject):
         err = ""
         try:
             rec = self._get_recognizer()
-            raw = rec.recognize(pcm, sample_rate=SAMPLE_RATE)
+            if hasattr(rec, "recognize_pcm16"):
+                raw = rec.recognize_pcm16(pcm)
+            else:
+                raw = rec.recognize(pcm, sample_rate=SAMPLE_RATE)
             if isinstance(raw, dict):
                 text = str(raw.get("text") or "").strip()
             else:

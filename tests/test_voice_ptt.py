@@ -109,3 +109,15 @@ def test_ptt过短音频给出轻量提示():
     streams[0].cb(_sine_pcm(0.05, amp=2000))
     assert ctrl.stop(cancel=False) is False
     assert errs and "短" in errs[0]
+
+
+def test_真实LocalSpeechRecognizer类recognize_pcm16联调():
+    from petcore.voice.voice_input import LocalSpeechRecognizer
+
+    rec = LocalSpeechRecognizer(
+        vad_engine=lambda samples: 0.9,
+        asr_engine=lambda samples: "<|zh|><|HAPPY|><|Speech|>你好大肥鱼",
+    )
+    out = rec.recognize_pcm16(_sine_pcm(0.3, amp=2000))
+    assert out["text"] == "你好大肥鱼"
+    assert out["emotion"] == "happy"
