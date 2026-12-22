@@ -141,6 +141,10 @@ def _default_voice_cfg():
         "minimax_group_id": "",
         "minimax_model": "speech-2.8-hd",
         "minimax_voice_id": "lisy_pet_v1",
+        "fish_url": "https://api.fish.audio/v1/tts",
+        "fish_api_key": "",
+        "fish_model": "s2.1-pro-free",
+        "fish_reference_id": "",
     }
 
 

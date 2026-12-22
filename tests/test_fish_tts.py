@@ -86,6 +86,25 @@ def test_synthesize_fish失败自动剥离标签回退本地(monkeypatch):
     assert called["text"] == "晚安呀"
 
 
+def test_config启动校验保留fish配置():
+    from petcore.config.defaults import _default_voice_cfg
+    from petcore.config.validate_pet import _migrate_voice_cfg
+
+    out = _migrate_voice_cfg({
+        "enabled": True,
+        "engine": "fish",
+        "fish_url": "https://api.fish.audio/v1/tts/",
+        "fish_api_key": "sk-fish-demo",
+        "fish_model": "s2.1-pro-free",
+        "fish_reference_id": "fcc5270a1f3140ff95ced0fab202d01e",
+    }, _default_voice_cfg())
+    assert out["engine"] == "fish"
+    assert out["fish_url"] == "https://api.fish.audio/v1/tts"
+    assert out["fish_api_key"] == "sk-fish-demo"
+    assert out["fish_model"] == "s2.1-pro-free"
+    assert out["fish_reference_id"] == "fcc5270a1f3140ff95ced0fab202d01e"
+
+
 def test_无Qt依赖且体积受控():
     path = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
