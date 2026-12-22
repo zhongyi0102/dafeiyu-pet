@@ -1030,24 +1030,24 @@ _CALM_FAMILY = frozenset({"sad", "gentle", "calm", "fearful"})
 
 
 def _punctuation_pause_ms(text, base_ms=None):
-    """紧凑标点感知停顿 + ±10% 确定性微扰动（收紧至 180~340ms，杜绝 1.4s 断层）。"""
+    """差异化标点停顿 + ±15% 确定性微抖动（打破 500ms 节拍器感，拉开疏密呼吸对比）。"""
     s = (text or "").strip()
     if not s:
         return 0
-    if s.endswith(("……", "...", "…")):
-        ms = 520
+    if s.endswith(("……", "...", "…", "——")):
+        ms = 660
     elif s.endswith(("？", "?", "！", "!")):
-        ms = 330
+        ms = 400
     elif s.endswith("。"):
-        ms = 300
+        ms = 360
     elif s.endswith(("，", ",", "；", ";", "、")):
-        ms = 180
+        ms = 200
     else:
         ms = 280
-    # ±10% 确定性微扰动
+    # ±15% 确定性微扰动，打破等时机械感
     h = int(hashlib.md5(s.encode("utf-8")).hexdigest()[:4], 16)
-    jitter = 0.90 + (h % 21) * 0.01  # [0.90, 1.10]
-    return max(140, min(620, int(ms * jitter)))
+    jitter = 0.85 + (h % 31) * 0.01  # [0.85, 1.15]
+    return max(150, min(820, int(ms * jitter)))
 
 
 def _split_prosody_chunks(text, first_max=46, chunk_max=60):
