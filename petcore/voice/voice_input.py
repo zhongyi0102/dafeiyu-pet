@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 import os
 import re
+from collections import deque
 from dataclasses import dataclass
 
 __all__ = [
@@ -30,6 +31,7 @@ __all__ = [
     "truncate_spoken_history",
     "pcm16_rms",
     "parse_sensevoice_tags",
+    "preprocess_asr_samples",
     "ChineseEndOfTurnPolicy",
     "DEFAULT_MARKER",
     "PUNCTUATION_BOUNDARY",
@@ -61,6 +63,8 @@ class VoiceInputConfig:
     vad_buffer_sec: float = 30.0
     #: 是否用 SenseVoice 富文本标签解析情绪/事件（关闭时按纯文本输出）
     parse_tags: bool = True
+    #: ASR 后端：sensevoice / paraformer / auto
+    asr_backend: str = "sensevoice"
 
 
 def _clamp01(value) -> float:
@@ -211,7 +215,9 @@ def truncate_spoken_history(full_text, played_ratio, marker: str = DEFAULT_MARKE
 from petcore.voice.voice_input_rules import (  # noqa: F401
     ChineseEndOfTurnPolicy,
     _TAG_RE,
+    load_sherpa_asr,
     parse_sensevoice_tags,
+    preprocess_asr_samples,
 )
 
 
@@ -224,6 +230,11 @@ def _repo_root() -> str:
 def _default_asr_dir() -> str:
     """默认 SenseVoice int8 模型目录：<repo>/voice-server/models/asr/sense-voice-int8。"""
     return os.path.join(_repo_root(), "voice-server", "models", "asr", "sense-voice-int8")
+
+
+def _default_paraformer_dir() -> str:
+    """默认 Paraformer-zh 模型目录：<repo>/voice-server/models/asr/paraformer-zh。"""
+    return os.path.join(_repo_root(), "voice-server", "models", "asr", "paraformer-zh")
 
 
 def _default_vad_path() -> str:
@@ -304,6 +315,7 @@ class LocalSpeechRecognizer:
         self._load_error = ""
         self._loaded = False
         self._pending = bytearray()   # 未满一帧的原始字节
+        self._preroll: deque[bytes] = deque(maxlen=12)  # ~384ms 起音环形缓冲
         self._speech = bytearray()    # 当前语音段缓存
         self._in_speech = False
         self._speech_frames = 0       # 连续语音帧
@@ -385,25 +397,18 @@ class LocalSpeechRecognizer:
             return None
 
     def _load_asr(self):
-        d = self.config.asr_model_dir or _default_asr_dir()
-        if not d:
-            self._load_error = "未配置 ASR 模型目录（VoiceInputConfig.asr_model_dir 为空）"
-            return None
-        if not os.path.isdir(d):
-            self._load_error = "ASR 模型目录不存在: %s" % d
-            return None
         sherpa = self._import_sherpa()
         if sherpa is None:
             return None
-        try:
-            rec = sherpa.OfflineRecognizer.from_sense_voice(
-                model=os.path.join(d, "model.int8.onnx"),
-                tokens=os.path.join(d, "tokens.txt"),
-                num_threads=1,
-                use_itn=True,
-            )
-        except Exception as ex:
-            self._load_error = "ASR 模型加载失败: %s" % ex
+        rec, err = load_sherpa_asr(
+            sherpa,
+            self.config.asr_backend,
+            self.config.asr_model_dir,
+            _default_asr_dir(),
+            _default_paraformer_dir(),
+        )
+        if err:
+            self._load_error = err
             return None
         return _SenseVoiceEngine(rec)
 
@@ -434,6 +439,10 @@ class LocalSpeechRecognizer:
 
     def _consume_frame(self, frame: bytes) -> dict | None:
         if self._is_speech(frame):
+            if self._speech_frames == 0 and not self._in_speech and self._preroll:
+                for pre in self._preroll:
+                    self._speech.extend(pre)
+                self._preroll.clear()
             self._speech_frames += 1
             self._silence_frames = 0
             if self._speech_frames >= self._min_frames(self.config.min_speech_sec):
@@ -445,6 +454,7 @@ class LocalSpeechRecognizer:
             if self._speech or self._speech_frames:
                 self._speech = bytearray()
             self._speech_frames = 0
+            self._preroll.append(frame)
             return None
         self._speech.extend(frame)
         if self._silence_frames >= self._min_frames(self.config.min_silence_sec):
@@ -454,6 +464,7 @@ class LocalSpeechRecognizer:
     def _finalize(self) -> dict | None:
         speech_bytes = bytes(self._speech)
         self._speech = bytearray()
+        self._preroll.clear()
         self._speech_frames = 0
         self._silence_frames = 0
         self._in_speech = False
@@ -529,6 +540,7 @@ class LocalSpeechRecognizer:
     def reset(self) -> None:
         """清空 VAD 缓冲与未完成语音段（不卸载引擎）。"""
         self._pending = bytearray()
+        self._preroll.clear()
         self._speech = bytearray()
         self._in_speech = False
         self._speech_frames = 0
@@ -536,34 +548,17 @@ class LocalSpeechRecognizer:
 
 
 class _SenseVoiceEngine:
-    """sherpa-onnx >= 2.0.4 离线识别适配：create_stream -> accept_waveform -> decode_stream -> stream.result。"""
-
-    _MAX_LEAD_SEC = 0.0625   # 最多裁掉 2 帧前置静音（约 62 ms）
-    _NOISE_FLOOR = 0.003
-    _BLOCK = 512
+    """sherpa-onnx >= 2.0.4 离线识别适配（SenseVoice / Paraformer 通用）。"""
 
     def __init__(self, recognizer) -> None:
         self._rec = recognizer
 
     def recognize(self, samples, sample_rate: int = 16000) -> str:
+        sr = int(sample_rate)
         stream = self._rec.create_stream()
-        stream.accept_waveform(int(sample_rate), _trim_lead_silence(list(samples), self._MAX_LEAD_SEC))
+        stream.accept_waveform(sr, preprocess_asr_samples(samples, sr))
         self._rec.decode_stream(stream)
         return _extract_text(stream.result)
-
-
-def _trim_lead_silence(samples: list, max_sec: float, noise_floor: float = 0.003) -> list:
-    """裁掉语音段开头的静音帧（按 512 采样块判 RMS），避免识别起点偏移。"""
-    n = len(samples)
-    max_cut = min(n, int(max_sec * 16000))
-    cut = 0
-    while cut + _FRAME_SAMPLES <= max_cut:
-        blk = samples[cut:cut + _FRAME_SAMPLES]
-        rms = math.sqrt(sum(float(v) * float(v) for v in blk) / _FRAME_SAMPLES)
-        if rms > noise_floor:
-            break
-        cut += _FRAME_SAMPLES
-    return samples[cut:]
 
 
 def _frame_sec(sample_rate) -> float:

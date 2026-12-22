@@ -13,6 +13,7 @@
      且不抛异常；全程不得导入 PySide6/Qt。
 """
 import importlib.util
+import math
 import os
 import struct
 import sys
@@ -695,4 +696,116 @@ def test_真实模型端到端识别_lisy_ref_bright():
         assert set(e) == {"text", "barge_in", "emotion", "events", "prompt_hint"}
         assert e["emotion"] in ("happy", "sad", "angry", "neutral", "fearful", "disgusted", "surprised")
         assert isinstance(e["events"], list)
+
+
+class TestPreRollBuffer:
+    def test_preroll保留起音前静音帧(self):
+        vad, asr = StubVad(), StubAsr("起音完整")
+        rec = LocalSpeechRecognizer(_cfg(), vad_engine=vad, asr_engine=asr)
+        blob = _pcm(_silence(FRAME * 6) + _tone(FRAME * 10) + _silence(FRAME * 15))
+        events = rec.feed_pcm16(blob)
+        assert [e["text"] for e in events] == ["起音完整"]
+        assert asr.segments[0] == FRAME * (6 + 10 + 11)
+
+    def test_preroll上限12帧约384ms(self):
+        vad, asr = StubVad(), StubAsr("上限截断")
+        rec = LocalSpeechRecognizer(_cfg(), vad_engine=vad, asr_engine=asr)
+        blob = _pcm(_silence(FRAME * 20) + _tone(FRAME * 10) + _silence(FRAME * 15))
+        events = rec.feed_pcm16(blob)
+        assert [e["text"] for e in events] == ["上限截断"]
+        assert asr.segments[0] == FRAME * (12 + 10 + 11)
+
+    def test_preroll在reset后清空(self):
+        vad, asr = StubVad(), StubAsr("清空缓冲")
+        rec = LocalSpeechRecognizer(_cfg(), vad_engine=vad, asr_engine=asr)
+        rec.feed_pcm16(_pcm(_silence(FRAME * 5)))
+        rec.reset()
+        events = rec.feed_pcm16(_speech_plus_silence())
+        assert [e["text"] for e in events] == ["清空缓冲"]
+        assert asr.segments[0] == FRAME * (10 + 11)
+
+
+class TestPreprocessAsrSamples:
+    def test_高通滤除直流偏置(self):
+        from petcore.voice.voice_input_rules import preprocess_asr_samples
+        out = preprocess_asr_samples([0.25] * 1600, sample_rate=16000)
+        assert len(out) == 1600
+        rms = math.sqrt(sum(v * v for v in out) / len(out))
+        assert rms < 0.002
+
+    def test_AGC抬升轻声信号并限幅(self):
+        from petcore.voice.voice_input_rules import preprocess_asr_samples
+        quiet = [0.02 * math.sin(2.0 * math.pi * 440.0 * i / 16000.0) for i in range(3200)]
+        out = preprocess_asr_samples(quiet, sample_rate=16000)
+        rms = math.sqrt(sum(v * v for v in out) / len(out))
+        assert 0.09 <= rms <= 0.14
+        assert max(abs(v) for v in out) <= 0.92 + 1e-9
+
+    def test_静音不被AGC放大(self):
+        from petcore.voice.voice_input_rules import preprocess_asr_samples
+        noise = [0.0005 * math.sin(2.0 * math.pi * 440.0 * i / 16000.0) for i in range(1600)]
+        out = preprocess_asr_samples(noise, sample_rate=16000)
+        rms = math.sqrt(sum(v * v for v in out) / len(out))
+        assert rms < 0.002
+
+    def test_空输入安全返回(self):
+        from petcore.voice.voice_input_rules import preprocess_asr_samples
+        assert preprocess_asr_samples([]) == []
+
+
+class TestAsrBackends:
+    def test_sensevoice锁定中文与4线程(self, monkeypatch, tmp_path):
+        sv_dir = tmp_path / "sv"
+        sv_dir.mkdir()
+        calls = {}
+
+        class _Rec:
+            @staticmethod
+            def from_sense_voice(**kw):
+                calls["sv"] = kw
+                return object()
+
+        import types as _t
+        mod = _t.ModuleType("sherpa_onnx")
+        mod.OfflineRecognizer = _Rec
+        monkeypatch.setitem(sys.modules, "sherpa_onnx", mod)
+
+        rec = LocalSpeechRecognizer(
+            _cfg(asr_model_dir=str(sv_dir), asr_backend="sensevoice"),
+            vad_engine=StubVad(),
+        )
+        ok, msg = rec.availability()
+        assert ok is True, msg
+        assert calls["sv"]["language"] == "zh"
+        assert calls["sv"]["num_threads"] == 4
+        assert calls["sv"]["use_itn"] is True
+
+    def test_paraformer后端加载路径(self, monkeypatch, tmp_path):
+        pf_dir = tmp_path / "paraformer-zh"
+        pf_dir.mkdir()
+        (pf_dir / "model.int8.onnx").write_bytes(b"fake")
+        (pf_dir / "tokens.txt").write_text("a\n", encoding="utf-8")
+        calls = {}
+
+        class _Rec:
+            @staticmethod
+            def from_paraformer(**kw):
+                calls["pf"] = kw
+                return object()
+
+        import types as _t
+        mod = _t.ModuleType("sherpa_onnx")
+        mod.OfflineRecognizer = _Rec
+        monkeypatch.setitem(sys.modules, "sherpa_onnx", mod)
+
+        rec = LocalSpeechRecognizer(
+            _cfg(asr_model_dir=str(pf_dir), asr_backend="paraformer"),
+            vad_engine=StubVad(),
+        )
+        ok, msg = rec.availability()
+        assert ok is True, msg
+        assert calls["pf"]["paraformer"].replace("\\", "/").endswith("paraformer-zh/model.int8.onnx")
+        assert calls["pf"]["tokens"].replace("\\", "/").endswith("paraformer-zh/tokens.txt")
+        assert calls["pf"]["num_threads"] == 4
+
 

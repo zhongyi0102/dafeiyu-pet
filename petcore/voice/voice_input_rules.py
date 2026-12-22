@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
-"""voice_input_rules.py — SenseVoice 情绪标签解析与中文停顿防抢答策略（无 Qt 依赖）。"""
+"""voice_input_rules.py — SenseVoice 标签解析、音频前端预处理与多引擎 ASR 加载（无 Qt 依赖）。"""
+import math
+import os
 import re
 
 _TAG_RE = re.compile(r"<\|([^<>|]+)\|>")
@@ -75,3 +77,87 @@ class ChineseEndOfTurnPolicy:
         if text.endswith(self._THINKING_TAILS) or len(text) <= 2:
             return self.thinking_silence_sec
         return self._BOUNDARY_SILENCE
+
+
+def preprocess_asr_samples(samples, sample_rate: int = 16000) -> list[float]:
+    """ASR 音频前端：80Hz 一阶高通去底噪/直流偏置 + 轻声软 AGC（不放大静音）。"""
+    xs = [float(v) for v in samples]
+    n = len(xs)
+    if n == 0:
+        return []
+    sr = int(sample_rate or 16000)
+    if sr <= 0:
+        sr = 16000
+    rc = 1.0 / (2.0 * math.pi * 80.0)
+    dt = 1.0 / float(sr)
+    a = rc / (rc + dt)
+    out = [0.0] * n
+    prev_x = xs[0]
+    prev_y = 0.0
+    for i in range(1, n):
+        x = xs[i]
+        y = a * (prev_y + x - prev_x)
+        out[i] = y
+        prev_x = x
+        prev_y = y
+    rms = math.sqrt(sum(v * v for v in out) / float(n))
+    if 0.002 < rms < 0.12:
+        gain = min(10.0, 0.12 / rms)
+        out = [max(-0.92, min(0.92, v * gain)) for v in out]
+    return out
+
+
+def _resolve_asr_backend(backend: str, model_dir: str, default_sv_dir: str, default_pf_dir: str) -> str:
+    bk = (backend or "sensevoice").strip().lower()
+    if bk != "auto":
+        return bk
+    if model_dir:
+        base = os.path.basename(os.path.normpath(model_dir)).lower()
+        return "paraformer" if "paraformer" in base else "sensevoice"
+    if os.path.isdir(default_sv_dir):
+        return "sensevoice"
+    if os.path.isdir(default_pf_dir):
+        return "paraformer"
+    return "sensevoice"
+
+
+def load_sherpa_asr(
+    sherpa,
+    backend: str,
+    model_dir: str,
+    default_sv_dir: str,
+    default_pf_dir: str,
+) -> tuple[object | None, str]:
+    """按 backend（sensevoice / paraformer / auto）加载 sherpa-onnx 离线识别器。"""
+    bk = _resolve_asr_backend(backend, model_dir, default_sv_dir, default_pf_dir)
+    if bk not in ("sensevoice", "paraformer"):
+        return None, "不支持的 ASR 后端: %s" % backend
+    d = model_dir or (default_pf_dir if bk == "paraformer" else default_sv_dir)
+    if not d:
+        return None, "未配置 ASR 模型目录（VoiceInputConfig.asr_model_dir 为空）"
+    if not os.path.isdir(d):
+        return None, "ASR 模型目录不存在: %s" % d
+    tokens = os.path.join(d, "tokens.txt")
+    model = os.path.join(d, "model.int8.onnx")
+    if bk == "paraformer" and not os.path.exists(model):
+        alt = os.path.join(d, "model.onnx")
+        if os.path.exists(alt):
+            model = alt
+    try:
+        if bk == "paraformer":
+            rec = sherpa.OfflineRecognizer.from_paraformer(
+                paraformer=model,
+                tokens=tokens,
+                num_threads=4,
+            )
+        else:
+            rec = sherpa.OfflineRecognizer.from_sense_voice(
+                model=model,
+                tokens=tokens,
+                language="zh",
+                num_threads=4,
+                use_itn=True,
+            )
+    except Exception as ex:
+        return None, "ASR 模型加载失败: %s" % ex
+    return rec, ""
