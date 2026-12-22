@@ -208,9 +208,12 @@ def _collect_output_wav(out_dir, target_wav):
     return os.path.isfile(target_wav) and os.path.getsize(target_wav) > 1000
 
 
+_KERNEL_MODEL_CACHE = {}
+
+
 def _run_inference(repo_dir, ckpt_path, dry_vocal, ref_path, out_path,
                    pitch, steps, cfg):
-    """直接调用 YingMusic-SVC load_models_api + run_inference 执行半精度推理。"""
+    """直接调用 YingMusic-SVC load_models_api + run_inference，并在常驻 kernel 缓存显存模型。"""
     import torch
 
     os.environ["USE_TF"] = "0"
@@ -243,16 +246,51 @@ def _run_inference(repo_dir, ckpt_path, dry_vocal, ref_path, out_path,
             semi_tone_shift=int(pitch),
             output=infer_out_dir,
         )
-        models = MI.load_models_api(ns, device=device)
+        cache_key = (os.path.abspath(ckpt_path), str(device), bool(ns.fp16))
+        models = _KERNEL_MODEL_CACHE.get(cache_key)
+        if models is None:
+            print("[worker][heartbeat] 首次加载 YingMusic-SVC 到显存...", flush=True)
+            models = MI.load_models_api(ns, device=device)
+            _KERNEL_MODEL_CACHE[cache_key] = models
+        else:
+            print("[worker][heartbeat] 命中显存常驻模型（0s 冷启）", flush=True)
         produced = MI.run_inference(ns, models, device=device)
     finally:
         os.chdir(prev_cwd)
     if produced and os.path.isfile(produced):
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-        shutil.copy2(produced, out_path)
+        if out_path.lower().endswith(".flac"):
+            r_enc = subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-i", produced, "-c:a", "flac", out_path],
+                check=False,
+            )
+            if r_enc.returncode != 0 or not os.path.isfile(out_path):
+                shutil.copy2(produced, out_path)
+        else:
+            shutil.copy2(produced, out_path)
     elif not _collect_output_wav(os.path.join(infer_out_dir, "dfy"), out_path):
         raise RuntimeError("YingMusic-SVC 推理未产出 WAV 文件")
-    _free_cuda()
+    try:
+        import torch as _t
+        if _t.cuda.is_available():
+            _t.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def run_in_kernel(source, ref, output, pitch=0, steps=DEFAULT_STEPS,
+                  cfg=DEFAULT_CFG, skip_dereverb=True, repo_dir=DEFAULT_REPO_DIR):
+    """供 Colab 常驻 Jupyter kernel 直接调用，复用显存模型（0s 加载）。"""
+    argv = [
+        "--source", source, "--ref", ref, "--output", output,
+        "--pitch", str(int(pitch)), "--steps", str(int(steps)),
+        "--cfg", "%.2f" % float(cfg), "--repo-dir", repo_dir,
+    ]
+    if skip_dereverb:
+        argv.append("--skip-dereverb")
+    rc = main(argv)
+    if rc != 0:
+        raise RuntimeError("worker exited rc=%s" % rc)
 
 
 def parse_args(argv=None):

@@ -22,7 +22,7 @@ DEFAULT_SESSION = "sing"
 DEFAULT_EXEC_TIMEOUT = 600
 DEFAULT_CMD_TIMEOUT = 120
 DEFAULT_IDLE_STOP_SEC = 900  # 15 分钟无新任务自动释放 T4
-DEFAULT_STEPS = 25
+DEFAULT_STEPS = 20
 DEFAULT_CFG = 0.58
 REMOTE_WORK_DIR = "/content"
 
@@ -191,13 +191,48 @@ def _upload_files(session, pairs, deadline, cancel_event):
     return ""
 
 
+def _restart_kernel_async(session):
+    """取消任务时异步重启 Colab kernel，清掉远端排队旧任务，避免堵住下一首歌。"""
+    def _do():
+        try:
+            _run_wsl("%s restart-kernel -s %s" % (COLAB_BIN, shlex.quote(session)), timeout=25)
+        except Exception:
+            pass
+    threading.Thread(target=_do, daemon=True).start()
+
+
+def _compress_for_upload(wav_path):
+    """尝试用 ffmpeg 转成单声道 FLAC 提速上传（~4x 压缩，数学无损），失败回退原 WAV。"""
+    flac_path = os.path.splitext(wav_path)[0] + "_up.flac"
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", wav_path, "-ac", "1", "-c:a", "flac", flac_path],
+            capture_output=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if r.returncode == 0 and os.path.isfile(flac_path) and os.path.getsize(flac_path) > 1000:
+            return flac_path, True
+    except Exception:
+        pass
+    return wav_path, False
+
+
+def _decompress_download(dl_path, out_wav):
+    """将下载的 FLAC 解码为标准 WAV；若非 FLAC 则直接就位。"""
+    if not dl_path.lower().endswith(".flac"):
+        return os.path.isfile(out_wav) and os.path.getsize(out_wav) > 1000
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", dl_path, "-c:a", "pcm_s16le", out_wav],
+            capture_output=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return r.returncode == 0 and os.path.isfile(out_wav) and os.path.getsize(out_wav) > 1000
+    except Exception:
+        return False
+
+
 def convert_via_colab(vocals, ref_path, out_path, pitch=0, steps=DEFAULT_STEPS,
                       cfg=DEFAULT_CFG, deadline=None, cancel_event=None):
-    """通过 Colab T4 YingMusic-SVC 转换人声。
-
-    成功返回 ""；用户取消返回 CANCEL_MSG（绝不回退本地）；
-    其他网络/配额/执行失败返回清晰错误信息供调用方回退本地引擎。
-    """
+    """通过 Colab T4 YingMusic-SVC 转换人声（显存常驻 + FLAC 无损压缩传输）。"""
     if cancel_event is not None and cancel_event.is_set():
         return CANCEL_MSG
     worker = _worker_script_path()
@@ -209,33 +244,38 @@ def convert_via_colab(vocals, ref_path, out_path, pitch=0, steps=DEFAULT_STEPS,
     session = _session_name()
     _cancel_idle_timer()
     used_session = False
+    up_tmp = ""
+    dl_tmp = ""
     try:
         err = _ensure_session(session, deadline, cancel_event)
         if err:
             return err
         used_session = True
 
-        r_voc = "%s/dfy_source.wav" % REMOTE_WORK_DIR
+        up_src, is_flac = _compress_for_upload(vocals)
+        if is_flac:
+            up_tmp = up_src
+        r_voc = "%s/dfy_source.%s" % (REMOTE_WORK_DIR, "flac" if is_flac else "wav")
         r_ref = "%s/dfy_ref.wav" % REMOTE_WORK_DIR
         r_worker = "%s/colab_yingmusic_worker.py" % REMOTE_WORK_DIR
-        r_out = "%s/dfy_converted.wav" % REMOTE_WORK_DIR
+        r_out = "%s/dfy_converted.%s" % (REMOTE_WORK_DIR, "flac" if is_flac else "wav")
 
         err = _upload_files(
-            session, [(vocals, r_voc), (ref_path, r_ref), (worker, r_worker)],
+            session, [(up_src, r_voc), (ref_path, r_ref), (worker, r_worker)],
             deadline, cancel_event,
         )
         if err:
             return err
 
         qs = shlex.quote(session)
-        use_dereverb = (os.environ.get("DFY_COLAB_DEREVERB") or "").strip().lower() in ("1", "true", "yes")
-        extra_flags = ',"--skip-dereverb"' if not use_dereverb else ""
+        skip_dr = (os.environ.get("DFY_COLAB_DEREVERB") or "").strip().lower() not in ("1", "true", "yes")
         py_runner = (
-            "import subprocess,sys;"
-            'r=subprocess.run([sys.executable,"-u","%s","--source","%s","--ref","%s",'
-            '"--output","%s","--pitch","%d","--steps","%d","--cfg","%.2f"%s]);'
-            'assert r.returncode==0,f"worker rc={r.returncode}"'
-            % (r_worker, r_voc, r_ref, r_out, int(pitch), int(steps), float(cfg), extra_flags)
+            "import sys,importlib;"
+            'sys.path.insert(0,"%s");'
+            "import colab_yingmusic_worker as W;"
+            "W.run_in_kernel("
+            'source="%s",ref="%s",output="%s",pitch=%d,steps=%d,cfg=%.2f,skip_dereverb=%s)'
+            % (REMOTE_WORK_DIR, r_voc, r_ref, r_out, int(pitch), int(steps), float(cfg), bool(skip_dr))
         )
         exec_cmd = "printf '%%s\\n' %s | %s exec -s %s --timeout %d" % (
             shlex.quote(py_runner), COLAB_BIN, qs, DEFAULT_EXEC_TIMEOUT
@@ -249,25 +289,36 @@ def convert_via_colab(vocals, ref_path, out_path, pitch=0, steps=DEFAULT_STEPS,
             return "Colab 推理失败: %s" % (_tail(r_exec) or "rc=%s" % r_exec.returncode)
 
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        dl_local = (os.path.splitext(out_path)[0] + "_dl.flac") if is_flac else out_path
+        if is_flac:
+            dl_tmp = dl_local
         dl_cmd = "%s download -s %s %s %s" % (
-            COLAB_BIN, qs, shlex.quote(r_out), shlex.quote(_win_to_wsl_path(out_path))
+            COLAB_BIN, qs, shlex.quote(r_out), shlex.quote(_win_to_wsl_path(dl_local))
         )
         r_dl = _run_wsl(
             dl_cmd,
             timeout=_stage_timeout(DEFAULT_CMD_TIMEOUT, deadline),
             cancel_event=cancel_event,
         )
-        if r_dl.returncode != 0 or not os.path.isfile(out_path) or os.path.getsize(out_path) <= 1000:
+        if r_dl.returncode != 0 or not _decompress_download(dl_local, out_path):
             return "Colab 下载结果失败: %s" % (_tail(r_dl) or "文件缺失或过小")
         _log("[翻唱][Colab] YingMusic-SVC 转换完成 (session=%s, pitch=%+d)" % (session, pitch))
         return ""
     except CoverCancelled:
+        if used_session:
+            _restart_kernel_async(session)
         return CANCEL_MSG
     except subprocess.TimeoutExpired:
         return "Colab 远端推理超时"
     except Exception as ex:
         return "Colab 异常: %s: %s" % (type(ex).__name__, ex)
     finally:
+        for p in (up_tmp, dl_tmp):
+            if p and os.path.isfile(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
         if used_session:
             _arm_idle_timer(session)
 
