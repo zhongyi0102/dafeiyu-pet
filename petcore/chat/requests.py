@@ -1,4 +1,4 @@
-from petcore.chat import prompt_builder, stream_handler
+from petcore.chat import call_fast_tools, prompt_builder, stream_handler
 # -*- coding: utf-8 -*-
 """现有ChatWindow领域方法；配置/窗口/运行状态仍由宿主持有。
 
@@ -39,16 +39,9 @@ class ChatRequestDomain:
         self.pet.chat_paused = True
         self.current_text = ""
         self.current_bubble = None
-        # 每轮必须重置：_on_chunk 靠它判断「本轮是不是唱/念」，
-        # 而它原先只在一轮结束时（_done_prepare_text）赋值，
-        # 不重置就沿用上一轮残留值——上轮唱歌、这轮普通聊天时，
-        # 流式阶段会误判成非语音模式去建文字气泡，收尾再删，
-        # 导致「语音条=2 文字气泡=3」这种该互斥却并存的错乱。
+        # 每轮重置唱/念与纯语音模式缓存，避免沿用上轮状态或中途切换开关错乱
         self._turn_is_sing = self._resolve_turn_is_sing(
             display_text or send_text)
-        # 回复形式也在轮次开始时定死：流式阶段和收尾阶段都读这个缓存。
-        # 否则用户在生成中途切换顶栏开关，会让前半段按语音、收尾按文字，
-        # 出现「气泡该建没建 / 建了又被删」。
         self._turn_voice_mode = self._resolve_turn_voice_mode(self._turn_is_sing)
         self._set_usage_label("本次　生成中…")
         self._show_typing()
@@ -102,6 +95,8 @@ class ChatRequestDomain:
         try:
             if self.pet.handle_remind_chat(text):
                 self._add_notice("⏰ 已设置提醒")
+                call_fast_tools.handle_call_reminder_voice(
+                    self, call_fast_tools.resolve_reminder_reply(self, text))
                 self._finish_busy()
                 return
         except Exception as _ex:
@@ -124,6 +119,14 @@ class ChatRequestDomain:
             if _vi:
                 self._run_vision_tool_async(_vi, _vt)
                 return
+
+        if call_fast_tools.maybe_handle_voice_control(self, text):
+            self._finish_busy()
+            return
+
+        if call_fast_tools.maybe_start_quick_sing(self, text):
+            self._finish_busy()
+            return
 
         self.busy = True
         self._stop_seen = False

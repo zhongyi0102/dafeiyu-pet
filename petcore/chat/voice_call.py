@@ -700,8 +700,10 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
             attach_call_screen_views(win, panel, text, screen_mem, _capture_call_screen_jpeg)
             if hasattr(win, "input"):
                 win.input.setPlainText(text)
-            win._pending_voice_emotion_hint = _build_call_turn_hint(
+            base_hint = _build_call_turn_hint(
                 hint, CALL_STYLE_HINT, screen_on=bool(panel and getattr(panel, "screen_enabled", False)))
+            from petcore.chat.call_fast_tools import enrich_call_turn_context
+            win._pending_voice_emotion_hint = enrich_call_turn_context(win, text, base_hint)
             if not getattr(win, "busy", False) and hasattr(win, "send_message"):
                 win.send_message()
         except Exception as ex:
