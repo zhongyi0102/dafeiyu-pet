@@ -113,16 +113,17 @@ class ChatRequestDomain:
             self.pet.memory.add(mem_text, cfg=self.pet.cfg)
             self._add_notice("✅ 已记住：" + mem_text)
 
-        # 视觉工具意图（找元素/列元素/主色/对比/长图OCR/抠图）
-        # 本地关键词识别，命中才触发，不命中继续走普通聊天
-        try:
-            from petcore.vision import intent as _VI
-            _vi, _vt = _VI.detect_intent(text)
-        except Exception:
-            _vi, _vt = "", ""
-        if _vi:
-            self._run_vision_tool_async(_vi, _vt)
-            return
+        # 视觉工具意图：通话或已挂看屏图时直通多模态，否则走本地拦截
+        if not (getattr(getattr(self, "call_engine", None), "active", False)
+                or getattr(self, "_pending_call_screen_images", None)):
+            try:
+                from petcore.vision import intent as _VI
+                _vi, _vt = _VI.detect_intent(text)
+            except Exception:
+                _vi, _vt = "", ""
+            if _vi:
+                self._run_vision_tool_async(_vi, _vt)
+                return
 
         self.busy = True
         self._stop_seen = False
@@ -304,12 +305,7 @@ class ChatRequestDomain:
         return None
 
     def _pace_arm(self, ms):
-        """（重新）启动一次性计时器；Qt 不可用时直接放行，不影响聊天。
-
-        ms <= 0（模型已超出目标时长）时就地放行，不再等一个事件循环——
-        否则短回复会白闪一帧「正在想…」。收尾挂号期间例外：_on_done 正在
-        栈上，同步放行会重入 _on_done，改用 0 毫秒计时器延到下一拍。
-        """
+        """启动一次性打字节奏计时器；ms<=0 且无收尾挂号时就地放行，Qt 不可用则直接放行。"""
         ms = int(max(0, min(60000, ms)))
         if ms <= 0 and self._pace_deferred is None:
             self._pace_open_gate()

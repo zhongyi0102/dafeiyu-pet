@@ -23,6 +23,13 @@ def _ensure_live_synth_worker(self, turn_id):
         cfg = self.pet.voice_cfg()
         if not cfg.get("enabled"):
             return None, "disabled"
+        try:
+            from petcore.vision.screen_hud import extract_hud_regions
+            sent, _ = extract_hud_regions(sent)
+        except Exception:
+            pass
+        if not (sent or "").strip():
+            return None, "empty"
         return self.pet._voice_coordinator.voice.synthesize(cfg, sent, emotion="")
 
     worker = LiveTurnSynthWorker(turn_id, lb, _synth)
@@ -61,7 +68,13 @@ def _sync_call_overlay_subtitle(self):
     if ov is not None and callable(getattr(ov, "set_assistant_subtitle", None)):
         try:
             if ov.isVisible():
-                ov.set_assistant_subtitle(self.current_text)
+                txt = self.current_text
+                try:
+                    from petcore.vision.screen_hud import extract_hud_regions
+                    txt, _ = extract_hud_regions(txt)
+                except Exception:
+                    pass
+                ov.set_assistant_subtitle(txt)
         except Exception:
             pass
 
@@ -195,6 +208,10 @@ def _on_done(self, full, usage):
     turn_emotion = prepared["emotion"]
     is_sing = prepared["is_sing"]
     voice_reply_mode = prepared["voice_reply_mode"]
+    hud_regions = prepared.get("hud_regions") or []
+    if hud_regions:
+        from petcore.chat.voice_call_helpers import show_screen_hud_regions
+        show_screen_hud_regions(self, hud_regions, duration_ms=3500)
 
     if is_sing or voice_reply_mode:
         # 语音分支也要过去 AI 痕迹：pending 会进历史、气泡（唱/念时）、
@@ -378,6 +395,12 @@ def _done_prepare_text(self, full, turn_user):
         full, turn_emotion = _split_emo(full)
     except Exception:
         pass
+    hud_regions = []
+    try:
+        from petcore.vision.screen_hud import extract_hud_regions
+        full, hud_regions = extract_hud_regions(full)
+    except Exception:
+        pass
     if not full:
         full = "（这轮没有返回内容）"
 
@@ -398,7 +421,7 @@ def _done_prepare_text(self, full, turn_user):
     # 否则用户生成中途切开关，流式阶段按旧值、收尾按新值，两者分叉。
     voice_reply_mode = self._is_voice_reply_mode()
     return {"full": full, "emotion": turn_emotion, "is_sing": is_sing,
-            "voice_reply_mode": voice_reply_mode}
+            "voice_reply_mode": voice_reply_mode, "hud_regions": hud_regions}
 
 def _done_voice_branch(self, full, usage, turn_user, is_sing,
                        voice_reply_mode, turn_emotion):

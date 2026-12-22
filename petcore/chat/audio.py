@@ -224,8 +224,13 @@ class ChatAudioDomain:
         净化失败或净化后为空时一律回退原文，保证一定有东西可念。
         """
         try:
+            from petcore.vision.screen_hud import extract_hud_regions
+            stripped, _ = extract_hud_regions(text)
+        except Exception:
+            stripped = text
+        try:
             from petcore import humanize as _HZ
-            speak_text = _HZ.tts_clean_or_raw(text)
+            speak_text = _HZ.tts_clean_or_raw(stripped)
             if speak_text != text:
                 self._chat_runtime['log'](
                     "[语音] TTS 净化: %d字 → %d字"
@@ -236,7 +241,7 @@ class ChatAudioDomain:
                 "[语音] TTS 净化失败，按原文合成: %s: %s"
                 % (type(ex).__name__, ex),
                 self._chat_runtime['logging'].WARNING)
-            return text
+            return stripped
 
     def _on_cover_progress(self, msg):
         """翻唱进度（主线程）：更新状态气泡 + 输入框上方提示。"""

@@ -27,9 +27,11 @@ from PySide6.QtWidgets import (
 )
 
 from petcore.chat.voice_call_helpers import (
+    build_call_turn_hint as _build_call_turn_hint,
     capture_call_screen_jpeg as _capture_call_screen_jpeg,
     ensure_call_voice_cfg as _ensure_call_voice_cfg,
     poll_call_state as _poll_call_state,
+    resolve_asr_backend as _resolve_asr_backend,
 )
 from petcore.chat.voice_ptt import (
     BLOCK_SAMPLES,
@@ -76,10 +78,13 @@ class VoiceCallEngine(QObject):
         stop_llm_fn=None,
         barge_in_frames: int = 8,
         barge_in_vad_threshold: float | None = None,
+        asr_backend_getter=None,
     ) -> None:
         super().__init__(parent)
         self._stream_factory = stream_factory
         self._recognizer_factory = recognizer_factory
+        self._asr_backend_getter = asr_backend_getter
+        self._recognizer_backend: str | None = None
         self._barge_in_fn = barge_in_fn
         self._stop_llm_fn = stop_llm_fn
         self._barge_in_need = max(1, int(barge_in_frames))
@@ -241,7 +246,20 @@ class VoiceCallEngine(QObject):
         _, label = _STATE_META.get(st, ("#3b82f6", ""))
         self.state_changed.emit(st, label)
 
+    def _resolve_asr_backend(self) -> str:
+        if callable(self._asr_backend_getter):
+            bk = str(self._asr_backend_getter() or "sensevoice").strip().lower()
+            return bk if bk in ("sensevoice", "paraformer") else "sensevoice"
+        return _resolve_asr_backend(self.parent())
+
     def _ensure_recognizer(self):
+        bk = self._resolve_asr_backend()
+        if (
+            self._recognizer is not None
+            and not callable(self._recognizer_factory)
+            and self._recognizer_backend != bk
+        ):
+            self._recognizer = None
         if self._recognizer is None:
             if callable(self._recognizer_factory):
                 self._recognizer = self._recognizer_factory()
@@ -251,7 +269,9 @@ class VoiceCallEngine(QObject):
                     min_speech_sec=0.22,
                     min_silence_sec=0.38,
                     parse_tags=True,
+                    asr_backend=bk,
                 ))
+            self._recognizer_backend = bk
         return self._recognizer
 
     def _open_stream(self):
@@ -662,8 +682,8 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
             attach_call_screen_views(win, panel, text, screen_mem, _capture_call_screen_jpeg)
             if hasattr(win, "input"):
                 win.input.setPlainText(text)
-            full_hint = (hint + " " + CALL_STYLE_HINT).strip() if hint else CALL_STYLE_HINT
-            win._pending_voice_emotion_hint = full_hint
+            win._pending_voice_emotion_hint = _build_call_turn_hint(
+                hint, CALL_STYLE_HINT, screen_on=bool(panel and getattr(panel, "screen_enabled", False)))
             if not getattr(win, "busy", False) and hasattr(win, "send_message"):
                 win.send_message()
         except Exception as ex:

@@ -12,6 +12,48 @@ from PySide6.QtGui import QGuiApplication
 
 from petcore.consts import log
 
+CALL_SCREEN_HUD_HINT = (
+    "[如需指出屏幕上的具体按钮、区域或报错，可在句尾附加可选高亮标记 "
+    "[HUD:x1,y1,x2,y2,简短标签]（坐标为0-1000归一化值，仅在需要指路时使用）]"
+)
+
+
+def build_call_turn_hint(emotion_hint: str, style_hint: str, *, screen_on: bool = False) -> str:
+    """组装本轮用户侧通话提示（绝不污染 system 前缀缓存）；看屏开启时附加 1 行 HUD 坐标提示。"""
+    parts = [p.strip() for p in (emotion_hint, style_hint) if (p or "").strip()]
+    if screen_on:
+        parts.append(CALL_SCREEN_HUD_HINT)
+    return " ".join(parts)
+
+
+def show_screen_hud_regions(win, regions, duration_ms: int = 3500) -> bool:
+    """懒创建并显示屏幕高亮 HUD（DFY_TEST_MODE=1 时安全不弹窗）。"""
+    if not regions:
+        return False
+    try:
+        hud = getattr(win, "_screen_hud", None)
+        if hud is None:
+            if os.environ.get("DFY_TEST_MODE") == "1" and QGuiApplication.instance() is None:
+                return False
+            from petcore.vision.screen_hud import ScreenHighlightHud
+            hud = ScreenHighlightHud()
+            win._screen_hud = hud
+        return bool(hud.show_regions(regions, duration_ms=duration_ms))
+    except Exception as ex:
+        log("[看屏HUD] 显示高亮失败: %s" % ex, logging.WARNING)
+        return False
+
+
+def resolve_asr_backend(owner) -> str:
+    """从 win.pet.voice_cfg() 读取 asr_backend，非法值回退为 'sensevoice'。"""
+    try:
+        pet = getattr(owner, "pet", None)
+        vcfg = pet.voice_cfg() if (pet is not None and callable(getattr(pet, "voice_cfg", None))) else {}
+        bk = str((vcfg or {}).get("asr_backend") or "sensevoice").strip().lower()
+        return bk if bk in ("sensevoice", "paraformer") else "sensevoice"
+    except Exception:
+        return "sensevoice"
+
 
 def capture_call_screen_jpeg(max_side: int = 1024) -> str:
     """看屏通话静默截屏并缩放到 <=max_side 的 JPEG（DFY_TEST_MODE=1 时安全空返回）。"""
