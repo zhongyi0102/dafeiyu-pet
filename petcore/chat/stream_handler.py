@@ -56,6 +56,16 @@ def _live_finish_async(self, turn_id):
         pass
 
 
+def _sync_call_overlay_subtitle(self):
+    ov = getattr(self, "call_overlay", None)
+    if ov is not None and callable(getattr(ov, "set_assistant_subtitle", None)):
+        try:
+            if ov.isVisible():
+                ov.set_assistant_subtitle(self.current_text)
+        except Exception:
+            pass
+
+
 def _on_chunk(self, text):
     if self.pet._work_state == "thinking":
         self.pet.set_work_state("working")
@@ -67,6 +77,7 @@ def _on_chunk(self, text):
     if self._is_voice_reply_mode():
         self._n_chunk = getattr(self, "_n_chunk", 0) + 1
         self.current_text += text
+        _sync_call_overlay_subtitle(self)
         # live 桥接：喂入分句器（首句到达即取消 1.2s 思考垫词），所有就绪句连续按序异步合成
         try:
             _lb = _live_bridge(self)
@@ -96,6 +107,7 @@ def _on_chunk(self, text):
         self.current_bubble = self._add_bubble("assistant", "")
     self.current_text += text
     self.current_bubble.set_text(self.current_text)
+    _sync_call_overlay_subtitle(self)
     self._scroll_bottom_if_follow()
 
 def _is_voice_reply_mode(self):

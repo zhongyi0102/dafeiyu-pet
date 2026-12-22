@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -216,6 +217,7 @@ class VoiceCallOverlay(QWidget):
 
     mute_toggled = Signal(bool)
     screen_toggled = Signal(bool)
+    captions_toggled = Signal(bool)
     barge_in_clicked = Signal()
     hangup_clicked = Signal()
     compact_changed = Signal(bool)
@@ -226,6 +228,7 @@ class VoiceCallOverlay(QWidget):
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._compact = self._muted = self._screen_on = False
+        self._captions_on = True
         self._state, self._accent = "listening", QColor(STATE_META["listening"][0])
         self._sub, self._drag = "随时说话或插嘴打断", None
         self._stack = QStackedWidget(self)
@@ -236,6 +239,7 @@ class VoiceCallOverlay(QWidget):
         self._stack.addWidget(self._imm_pg)
         self._stack.addWidget(self._cap_pg)
         self.setFixedSize(*_IMM_SZ)
+        self._refresh_toggles()
         self.set_call_state("listening")
         self.set_subtitle(self._sub)
 
@@ -252,8 +256,23 @@ class VoiceCallOverlay(QWidget):
     def _build_immersive(self, avatar: QPixmap | None) -> QWidget:
         page, lay = QWidget(self), QVBoxLayout()
         page.setLayout(lay)
-        lay.setContentsMargins(16, 14, 16, 16)
-        lay.setSpacing(6)
+        lay.setContentsMargins(14, 10, 14, 12)
+        lay.setSpacing(4)
+        top_row = QHBoxLayout()
+        top_row.setContentsMargins(0, 0, 0, 0)
+        top_row.setSpacing(6)
+        self._screen_badge = self._lbl(
+            page, "",
+            "color:rgba(125,211,252,0.92);font-size:11px;font-weight:500;",
+        )
+        self._screen_badge.setFixedHeight(20)
+        self._screen_badge.hide()
+        self.caption_btn = _round_btn("字", "显示/隐藏实时字幕", 24)
+        self.caption_btn.clicked.connect(lambda: self.set_captions_enabled(not self._captions_on, emit=True))
+        top_row.addWidget(self._screen_badge, 1)
+        top_row.addStretch(0)
+        top_row.addWidget(self.caption_btn, 0, Qt.AlignmentFlag.AlignRight)
+        lay.addLayout(top_row)
         self.halo = BreathingHaloWidget(page, avatar=avatar)
         self.halo.double_clicked.connect(self.toggle_compact)
         lay.addWidget(self.halo, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -299,6 +318,7 @@ class VoiceCallOverlay(QWidget):
     call_state = property(lambda s: s._state)
     muted = property(lambda s: s._muted)
     screen_enabled = property(lambda s: s._screen_on)
+    captions_enabled = property(lambda s: s._captions_on)
 
     def set_avatar(self, pixmap):
         self.halo.set_avatar(pixmap)
@@ -339,6 +359,24 @@ class VoiceCallOverlay(QWidget):
         self.subtitle_label.setText(_elide_two_lines(self._sub, self.subtitle_label.font(), 240))
         self._refresh_cap_text()
 
+    def set_assistant_subtitle(self, text: str):
+        """展示大肥鱼流式回复的末尾约 48 字实时字幕。"""
+        clean = " ".join((text or "").split()).strip()
+        if not clean:
+            return
+        tail = ("…" + clean[-47:]) if len(clean) > 48 else clean
+        self.set_subtitle("大肥鱼：" + tail)
+
+    def set_screen_presence(self, text: str):
+        """更新单行看屏状态徽标（空文本时自动隐藏）。"""
+        msg = (text or "").strip()
+        if msg:
+            self._screen_badge.setText(msg)
+            self._screen_badge.show()
+        else:
+            self._screen_badge.setText("")
+            self._screen_badge.hide()
+
     def _refresh_cap_text(self):
         src = self._sub or self.state_label.text()
         self.capsule_label.setText(QFontMetrics(self.capsule_label.font()).elidedText(src, _ELIDE_R, 112))
@@ -347,8 +385,11 @@ class VoiceCallOverlay(QWidget):
         self.mute_btn.setText("🔇" if self._muted else "🎙")
         m_bg = "rgba(148,163,184,0.38)" if self._muted else "rgba(255,255,255,0.12)"
         s_bg = "rgba(56,189,248,0.36)" if self._screen_on else "rgba(255,255,255,0.12)"
+        c_bg = "rgba(56,189,248,0.34)" if self._captions_on else "rgba(255,255,255,0.10)"
         self.mute_btn.setStyleSheet(_btn_qss(m_bg, "rgba(255,255,255,0.24)", 19, 15))
         self.screen_btn.setStyleSheet(_btn_qss(s_bg, "rgba(56,189,248,0.48)", 19, 15))
+        self.caption_btn.setStyleSheet(_btn_qss(c_bg, "rgba(56,189,248,0.48)", 12, 11))
+        self.subtitle_label.setVisible(self._captions_on)
 
     def _set_flag(self, attr, val, sig, emit):
         v = bool(val)
@@ -363,10 +404,17 @@ class VoiceCallOverlay(QWidget):
 
     def set_screen_enabled(self, enabled: bool, *, emit: bool = False):
         self._set_flag("_screen_on", enabled, self.screen_toggled, emit)
+        if not self._screen_on:
+            self.set_screen_presence("")
+
+    def set_captions_enabled(self, enabled: bool, *, emit: bool = False):
+        self._set_flag("_captions_on", enabled, self.captions_toggled, emit)
 
     def reset_ui(self):
         self._muted = self._screen_on = False
+        self._captions_on = True
         self._refresh_toggles()
+        self.set_screen_presence("")
         self.set_call_state("listening")
         self.set_subtitle("随时说话或插嘴打断")
         self.set_level(0.0)
@@ -485,30 +533,95 @@ CALL_STYLE_HINT = (
 
 
 def attach_call_screen_views(win, panel, text: str, mem, fallback_fn=None) -> None:
-    """看屏开启或检测到看屏意图时，静默挂载活动窗口+鼠标局部双图（隐私窗口自动跳过）。"""
+    """看屏开启或检测到看屏意图时，纯后台静默采集屏幕（绝不往输入框塞图、绝不弹确认框）。"""
     try:
-        from petcore.vision.call_screen import capture_dual_view, is_screen_intent
-        want = bool(panel is not None and getattr(panel, "screen_enabled", False)) or is_screen_intent(text)
-        if not want or not hasattr(win, "_add_attachment_path"):
+        from petcore.vision.call_screen import (
+            capture_dual_view, get_screen_presence_text, is_screen_intent,
+        )
+        screen_on = bool(panel is not None and getattr(panel, "screen_enabled", False))
+        want = screen_on or is_screen_intent(text)
+        if not want:
             return
+        ov = getattr(win, "call_overlay", None)
+        if ov is not None and screen_on:
+            try:
+                ov.set_screen_presence(get_screen_presence_text())
+            except Exception:
+                pass
+        prior = list(mem.recent_paths(limit=3)) if mem is not None else []
         shots = capture_dual_view()
-        if not shots and panel is not None and getattr(panel, "screen_enabled", False) and callable(fallback_fn):
+        if not shots and screen_on and callable(fallback_fn):
             fb = fallback_fn()
             if fb:
                 shots = [fb]
+        if not shots:
+            return
         for p in shots:
-            win._add_attachment_path(p)
             if mem is not None:
                 try:
-                    mem.push_frame(p, None)
+                    mem.push_frame(p, p)
                 except Exception:
                     pass
+        seen = {os.path.normcase(os.path.abspath(p)) for p in shots if p}
+        extra = [p for p in reversed(prior) if p and os.path.normcase(os.path.abspath(p)) not in seen][:1]
+        # 仅写入后台隐式多模态队列，聊天界面与输入框保持 100% 干净无图无弹窗
+        win._pending_call_screen_images = list(shots) + extra
     except Exception:
         pass
 
 
+def _attach_screen_heartbeat(win, eng, panel, overlay, mem) -> QTimer:
+    """挂接 4 秒后台静默看屏心跳（DFY_TEST_MODE=1 时跳过轮询）并同步看屏徽标。"""
+    hb = QTimer(win if isinstance(win, QWidget) else None)
+    hb.setInterval(4000)
+
+    def _refresh_badge():
+        if overlay is None:
+            return
+        screen_on = bool(panel is not None and getattr(panel, "screen_enabled", False))
+        if not screen_on:
+            overlay.set_screen_presence("")
+            return
+        try:
+            from petcore.vision.call_screen import get_screen_presence_text
+            overlay.set_screen_presence(get_screen_presence_text())
+        except Exception:
+            pass
+
+    def _tick():
+        if os.environ.get("DFY_TEST_MODE") == "1" or not getattr(eng, "active", False):
+            return
+        screen_on = bool(panel is not None and getattr(panel, "screen_enabled", False))
+        if not screen_on:
+            if overlay is not None:
+                overlay.set_screen_presence("")
+            return
+        try:
+            from petcore.vision.call_screen import capture_heartbeat_frame
+            badge, _ = capture_heartbeat_frame(mem)
+            if overlay is not None:
+                overlay.set_screen_presence(badge)
+        except Exception:
+            pass
+
+    def _on_state(st, _lbl=""):
+        if st == "idle" or not getattr(eng, "active", False):
+            hb.stop()
+        elif os.environ.get("DFY_TEST_MODE") != "1" and not hb.isActive():
+            hb.start()
+
+    hb.timeout.connect(_tick)
+    _connect_if(eng, "state_changed", _on_state)
+    _connect_if(overlay, "screen_toggled", lambda _on: _refresh_badge())
+    _connect_if(panel, "screen_toggled", lambda _on: _refresh_badge())
+    _connect_if(overlay, "hangup_clicked", hb.stop)
+    if win is not None:
+        win._call_screen_hb_timer = hb
+    return hb
+
+
 def wire_call_companions(win, eng, panel):
-    """挂载呼吸光环双态浮窗、桌宠动作同步与 30s 滚动视觉记忆。"""
+    """挂载呼吸光环双态浮窗、桌宠动作同步、30s 滚动视觉记忆与 4s 后台看屏心跳。"""
     overlay = None
     try:
         overlay = bind_overlay_to_call(win, eng, panel)
@@ -525,4 +638,8 @@ def wire_call_companions(win, eng, panel):
         mem = RollingScreenMemory()
     except Exception:
         mem = None
+    try:
+        _attach_screen_heartbeat(win, eng, panel, overlay, mem)
+    except Exception:
+        pass
     return overlay, mem

@@ -235,3 +235,75 @@ def test_bind_overlay_to_call_sync_and_auto_hide():
         assert overlay.isVisible() is False
     finally:
         overlay.close()
+
+
+def test_overlay_captions_toggle_assistant_subtitle_and_stream_forward():
+    get_qapp()
+    overlay = VoiceCallOverlay()
+    try:
+        assert overlay.captions_enabled is True
+        assert overlay.subtitle_label.isHidden() is False
+
+        toggles: list[bool] = []
+        overlay.captions_toggled.connect(toggles.append)
+        overlay.caption_btn.click()
+        assert overlay.captions_enabled is False
+        assert overlay.subtitle_label.isHidden() is True
+        overlay.caption_btn.click()
+        assert overlay.captions_enabled is True
+        assert overlay.subtitle_label.isHidden() is False
+        assert toggles == [False, True]
+
+        # 流式助手字幕截断到末尾约 48 字并带前缀
+        long_reply = "一二三四五六七八九十" * 6
+        overlay.set_assistant_subtitle(long_reply)
+        assert overlay._sub.startswith("大肥鱼：…")
+        assert len(overlay._sub) <= len("大肥鱼：") + 48
+
+        # stream_handler._on_chunk 在浮窗可见时转发 current_text
+        from petcore.chat import stream_handler
+        overlay.show()
+        fake_win = SimpleNamespace(
+            pet=SimpleNamespace(_work_state="thinking", set_work_state=lambda _s: None),
+            busy=True,
+            current_text="",
+            _n_chunk=0,
+            call_overlay=overlay,
+            _chat_runtime={"log": lambda *_a: None},
+            _is_voice_reply_mode=lambda: True,
+            _scroll_bottom_if_follow=lambda: None,
+        )
+        stream_handler._on_chunk(fake_win, "收到啦，正在帮你看！")
+        assert "大肥鱼：收到啦，正在帮你看！" == overlay._sub
+    finally:
+        overlay.close()
+
+
+def test_overlay_screen_presence_badge_and_privacy_format():
+    from petcore.vision.call_screen import format_screen_presence
+
+    get_qapp()
+    overlay = VoiceCallOverlay()
+    try:
+        assert overlay._screen_badge.isHidden() is True
+
+        normal = format_screen_presence("这是一个超过二十二个字符的超长编辑器窗口标题名称.py", "Code.exe")
+        assert normal.startswith("👁 正在看：")
+        assert len(normal.removeprefix("👁 正在看：")) <= 22
+
+        priv = format_screen_presence("支付宝 - 确认支付", "chrome.exe")
+        assert priv == "🔒 隐私窗口已自动避让"
+
+        overlay.set_screen_enabled(True)
+        overlay.set_screen_presence(normal)
+        assert overlay._screen_badge.isHidden() is False
+        assert overlay._screen_badge.text() == normal
+
+        overlay.set_screen_presence(priv)
+        assert overlay._screen_badge.text() == priv
+
+        # 关闭看屏自动隐藏徽标
+        overlay.set_screen_enabled(False)
+        assert overlay._screen_badge.isHidden() is True
+    finally:
+        overlay.close()
