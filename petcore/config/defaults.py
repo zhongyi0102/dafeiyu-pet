@@ -111,6 +111,7 @@ def _default_voice_cfg():
     return {
         "enabled": False,
         "engine": "edge",
+        "asr_backend": "sensevoice",
         "url": "http://127.0.0.1:9880",
         "vox_url": "http://127.0.0.1:9881",
         "gpt_url": "http://127.0.0.1:9882",

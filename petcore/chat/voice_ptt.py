@@ -49,12 +49,14 @@ class VoicePttController(QObject):
     error_occurred = Signal(str)       # 错误提示（不弹窗，走轻量提示）
 
     def __init__(self, parent=None, *, stream_factory=None, recognizer_factory=None,
-                 barge_in_fn=None, max_sec: float = MAX_RECORD_SEC):
+                 barge_in_fn=None, max_sec: float = MAX_RECORD_SEC,
+                 asr_backend_getter=None):
         super().__init__(parent)
         self._stream_factory = stream_factory
         self._recognizer_factory = recognizer_factory
         self._barge_in_fn = barge_in_fn
         self._max_sec = float(max_sec)
+        self._asr_backend_getter = asr_backend_getter
 
         self._lock = threading.Lock()
         self._state = "idle"
@@ -63,6 +65,7 @@ class VoicePttController(QObject):
         self._started_at = 0.0
         self._last_level_ts = 0.0
         self._recognizer = None
+        self._recognizer_backend: str | None = None
 
     @property
     def state(self) -> str:
@@ -216,13 +219,28 @@ class VoicePttController(QObject):
                 target=lambda: self.stop(cancel=False), daemon=True,
             ).start()
 
+    def _resolve_asr_backend(self) -> str:
+        if callable(self._asr_backend_getter):
+            bk = str(self._asr_backend_getter() or "sensevoice").strip().lower()
+            return bk if bk in ("sensevoice", "paraformer") else "sensevoice"
+        from petcore.chat.voice_call_helpers import resolve_asr_backend
+        return resolve_asr_backend(self.parent())
+
     def _get_recognizer(self):
+        bk = self._resolve_asr_backend()
+        if (
+            self._recognizer is not None
+            and not callable(self._recognizer_factory)
+            and self._recognizer_backend != bk
+        ):
+            self._recognizer = None
         if self._recognizer is None:
             if callable(self._recognizer_factory):
                 self._recognizer = self._recognizer_factory()
             else:
-                from petcore.voice.voice_input import LocalSpeechRecognizer
-                self._recognizer = LocalSpeechRecognizer()
+                from petcore.voice.voice_input import LocalSpeechRecognizer, VoiceInputConfig
+                self._recognizer = LocalSpeechRecognizer(VoiceInputConfig(asr_backend=bk))
+            self._recognizer_backend = bk
         return self._recognizer
 
     def _recognize_worker(self, pcm: bytes) -> None:

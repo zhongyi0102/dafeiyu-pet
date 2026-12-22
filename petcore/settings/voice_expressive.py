@@ -98,6 +98,34 @@ def build_expressive_voice_boxes(owner, lay, cfg):
     owner._voice_indextts_box = idx_box
     _build_minimax_box(owner, lay, cfg)
     _build_fish_box(owner, lay, cfg)
+    build_asr_backend_row(owner, lay, cfg)
+
+
+def build_asr_backend_row(owner, lay, cfg):
+    """构建本地语音识别（ASR）后端选择下拉框（SenseVoice / Paraformer-zh）。"""
+    rt = owner._settings_runtime
+    row = rt['QHBoxLayout']()
+    row.setContentsMargins(22, 4, 0, 0)
+    lab = rt['QLabel']("语音识别")
+    lab.setFixedWidth(76)
+    row.addWidget(lab)
+    combo = rt['QComboBox']()
+    combo.addItem("SenseVoice（0.14s·带情绪与标点）", "sensevoice")
+    combo.addItem("Paraformer-zh（0.09s·纯普通话极稳）", "paraformer")
+    cur = str((cfg or {}).get("asr_backend") or "sensevoice").strip().lower()
+    idx = combo.findData(cur)
+    combo.setCurrentIndex(idx if idx >= 0 else 0)
+    combo.setMinimumHeight(30)
+    combo.setSizeAdjustPolicy(
+        rt['QComboBox'].SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(0)
+    combo.currentIndexChanged.connect(
+        lambda _i, _c=combo: owner._set_voice({"asr_backend": _c.currentData() or "sensevoice"}))
+    row.addWidget(combo, 1)
+    lay.addLayout(row)
+    lay.addWidget(owner._sub_hint(
+        "离线本地识别引擎：SenseVoice 支持情绪/标点与多语种；Paraformer-zh 纯中文极速稳定，切换后下一轮语音自动生效。"))
+    owner._voice_asr_backend = combo
 
 
 def _build_fish_box(owner, lay, cfg):

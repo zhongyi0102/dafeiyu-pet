@@ -38,45 +38,25 @@ def log(msg, level=logging.INFO):
         pass
 
 DEFAULT_VOICE_CFG = {
-    "enabled": False,          # 默认关（外部服务没搭好前不请求）
-    # engine: "edge"   = Edge-TTS + RVC（快，2 秒）
-    #         "voxcpm" = VoxCPM2 直出（慢，约 3 分钟，48kHz 高音质）
-    #         "yin1"   = GPT-SoVITS 直出（CPU 下约为音频时长的 1.5 倍，
-    #                    离线、不需 Edge-TTS，音色由 GPT-SoVITS 模型决定）
+    "enabled": False,
     "engine": "edge",
-    "url": "http://127.0.0.1:9880",        # RVC 服务
-    "vox_url": "http://127.0.0.1:9881",    # VoxCPM2 服务
-    "gpt_url": "http://127.0.0.1:9882",    # GPT-SoVITS 服务（yin1 音色）
-    "vox_steps": 24,                       # VoxCPM 推理步数（少=快）
-    "vox_control": "",                     # 空=用服务端默认音色描述
-    # SoVITS 音色模型（决定音色，服务端读）。相对路径按项目根解析。
-    # 融合模型：voice-server\refs\voice-models-blend\blend_a50.pth
-    #   a00=纯yin1  a25/a50/a75=渐变  a100=纯清秋
+    "asr_backend": "sensevoice",
+    "url": "http://127.0.0.1:9880",
+    "vox_url": "http://127.0.0.1:9881",
+    "gpt_url": "http://127.0.0.1:9882",
+    "vox_steps": 24,
+    "vox_control": "",
     "sovits_path": "",
-    # GPT（s1）语调模型。留空 = 服务端默认 yin1.ckpt。
-    # 换音色时 s1/s2 要成对切，否则语调与音色不匹配。
     "gpt_path": "",
-    # 情绪参考音频目录。留空 = 服务端默认 emotion-refs。
-    # 目录名含 lisy 时服务端自动切到 lisY 的参考文本表。
     "emotion_dir": "",
-    # 单一音色模式下的参考文本（与 sovits_path 配套）。
-    # 留空 = 服务端按 REF_TEXT 默认；给了就透传给服务端。
     "ref_text": "",
-    # 流式播放：边合成边播，首音更快（仅 engine=yin1 生效）
     "stream": True,
-    # 聊天回复形式（聊天窗口顶栏开关切换）：
-    #   True  = 语音：回复只出语音条，不出文字气泡
-    #   False = 文字：只出文字气泡，不出声
-    # 「唱/念」等明确要求仍走语音，不受此开关限制
     "chat_voice_reply": False,
-    # 聊天语音条自动播放：开启时边合成边播（首音更快），播完仍落盘保留语音条
     "chat_voice_autoplay": True,
-    # 提醒/待办语音轻播报（免打扰时段自动静音）
     "remind_voice": True,
-    # 语音语速（0.85~1.10，默认 0.96，实时透传 9882）
     "speed": 0.96,
     "timeout": 20,
-    "volume": 80,              # 0~100
+    "volume": 80,
 }
 
 
@@ -95,6 +75,9 @@ def normalize_voice_cfg(raw):
     eng = raw.get("engine")
     if eng in ("edge", "voxcpm", "yin1", "cosyvoice", "indextts", "minimax", "fish"):
         d["engine"] = eng
+    asr_bk = raw.get("asr_backend")
+    if asr_bk in ("sensevoice", "paraformer"):
+        d["asr_backend"] = asr_bk
     if isinstance(raw.get("vox_control"), str):
         d["vox_control"] = raw["vox_control"]
     if isinstance(raw.get("sovits_path"), str):
@@ -149,19 +132,22 @@ _VOICE_WORDS = _SING_WORDS + _SPEAK_WORDS
 
 
 _ACTION_RE = None   # 延迟编译
+_HUD_STRIP_RE = None
 
 
 def strip_actions(text):
-    """剥掉括号舞台动作：（捂脸）（小声）【表情】等。
+    """剥掉括号舞台动作：（捂脸）（小声）【表情】及 [HUD:...] 屏幕高亮坐标标记。
 
     唱歌/念台词时这些指令不该被念出来。全剥完为空则返回空串。
     """
-    global _ACTION_RE
+    global _ACTION_RE, _HUD_STRIP_RE
     if _ACTION_RE is None:
         import re
         _ACTION_RE = re.compile(
             r"[（(【\[][^（）()【\]】]{0,40}[）)】\]]")
-    t = _ACTION_RE.sub("", text or "")
+        _HUD_STRIP_RE = re.compile(r"\[\s*HUD\s*[:：][^\]]*\]", re.IGNORECASE)
+    t = _HUD_STRIP_RE.sub("", text or "")
+    t = _ACTION_RE.sub("", t)
     if not t:
         return ""
     # 保留换行（歌词要一句一行），只压缩行内多余空格和空行

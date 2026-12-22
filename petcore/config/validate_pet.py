@@ -274,6 +274,9 @@ def _migrate_voice_cfg(_vc, _vd):
     _eng = _vc.get("engine")
     if _eng in ("edge", "voxcpm", "yin1", "cosyvoice", "indextts", "minimax", "fish"):
         _vd["engine"] = _eng
+    _asr = _vc.get("asr_backend")
+    if _asr in ("sensevoice", "paraformer"):
+        _vd["asr_backend"] = _asr
     for _k in ("url", "vox_url", "gpt_url", "cosy_url", "indextts_url", "minimax_url", "fish_url"):
         _v = _vc.get(_k)
         if isinstance(_v, str) and _v.strip():
