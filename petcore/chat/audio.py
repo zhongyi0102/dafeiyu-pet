@@ -177,46 +177,14 @@ class ChatAudioDomain:
         return False
 
     def _start_cover_task(self, sing_query):
-        """启动后台翻唱任务（含并发保护与状态气泡计时器）。"""
-        import threading
-        if getattr(self, "_cover_session_id", None):
-            self._chat_runtime['log']("[翻唱] 已有翻唱任务进行中（会话 %s），忽略本次请求《%s》"
-                % (self._cover_session_id, sing_query), self._chat_runtime['logging'].INFO)
-            try:
-                self._say_cover_busy()
-            except Exception as ex:
-                self._chat_runtime['log']("[翻唱] 忙碌提示写入失败: %s: %s"
-                    % (type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
-            return
-        self._cover_query = sing_query
-        self._cover_stage = "[1/4] 准备搜索并下载原曲…"
-        try:
-            self._cover_status_bubble = self._add_bubble(
-                "note", "🎵 正在翻唱《%s》…\n%s" % (sing_query, self._cover_stage))
-        except Exception:
-            self._cover_status_bubble = None
-        self._cover_session_id = self.current_id
-        self._cover_started = self._chat_runtime['time'].time()
-        self._cover_timer = getattr(self, "_cover_timer", None)
-        if self._cover_timer is None:
-            from PySide6.QtCore import QTimer as _QT
-            self._cover_timer = _QT(self)
-            self._cover_timer.timeout.connect(self._on_cover_tick)
-        self._cover_timer.start(2000)
+        """启动后台翻唱任务（含并发保护、取消按钮与代数中止）。"""
+        from petcore.chat import cover_cancel as _cc
+        _cc.start_cover_task(self, sing_query)
 
-        def work_cover():
-            from petcore.voice import cover as _CV
-            def prog(msg):
-                try:
-                    self._cover_progress.emit(msg)
-                except Exception:
-                    pass
-            try:
-                path, name, artist, err = _CV.make_cover(sing_query, progress=prog)
-            except Exception as ex:
-                path, name, artist, err = "", "", "", "%s: %s" % (type(ex).__name__, ex)
-            self._cover_ready.emit(path or "", name or "", artist or "", err or "")
-        threading.Thread(target=work_cover, daemon=True).start()
+    def cancel_cover_task(self, notify=True):
+        """一键取消当前进行中的翻唱任务。"""
+        from petcore.chat import cover_cancel as _cc
+        return _cc.cancel_cover_task(self, notify=notify)
 
     def _tts_speak_text(self, text):
         """TTS 前置净化：只影响念出来的音频，气泡/历史/记忆仍用原文。
@@ -274,6 +242,8 @@ class ChatAudioDomain:
                 except Exception:
                     pass
             self._cover_status_bubble = self._add_bubble("note", "🎵 正在翻唱…")
+            from petcore.chat import cover_cancel as _cc
+            _cc.attach_cancel_button(self, self._cover_status_bubble)
             self._update_cover_status()
             self._chat_runtime['log']("[翻唱] 切回发起会话 %s，恢复状态气泡" % sid)
         except Exception as ex:

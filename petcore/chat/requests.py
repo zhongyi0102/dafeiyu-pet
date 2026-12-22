@@ -1,4 +1,4 @@
-from petcore.chat import call_fast_tools, prompt_builder, stream_handler
+from petcore.chat import call_fast_tools, cover_cancel, prompt_builder, stream_handler
 # -*- coding: utf-8 -*-
 """现有ChatWindow领域方法；配置/窗口/运行状态仍由宿主持有。
 
@@ -82,15 +82,16 @@ class ChatRequestDomain:
         self._turn_user_bubble = self.render_message("user", text)
         self._turn_user_text = text
         self.save_history()
-        # 自动记忆：重置空闲计时 + 累计条数检查（点歌类内部会跳过）
+        # 自动记忆与好感度
         self._mem_after_user_message(text)
-        # 好感度：记一次互动（+1，每天最多 +10）
         try:
             if getattr(self.pet, "_care", None) is not None:
                 self.pet._care.note_interaction()
         except Exception:
             pass
 
+        if cover_cancel.maybe_cancel_cover_on_text(self, text):
+            return
         # 「提醒我 X 分钟后 xxx」→ 本地解析成待办（不调用模型）
         try:
             if self.pet.handle_remind_chat(text):
