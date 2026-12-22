@@ -178,9 +178,11 @@ def _refresh_model_label(self):
     """刷新底部工具行的模型按钮文字（模型名 · 推理等级）。"""
     try:
         name = (self.pet.cfg.get("chat_model") or "").strip()
+        if name.startswith("models/"):
+            name = name[7:]
         name = name or "未配置模型"
-        if len(name) > 22:
-            name = name[:20] + "…"
+        if len(name) > 24:
+            name = name[:22] + "…"
         lv = (self.pet.cfg.get("reasoning_effort") or "").strip()
         if lv:
             label = dict((k, v) for k, v in REASONING_LEVELS).get(lv, lv)
@@ -199,10 +201,10 @@ def _autosize_input(self):
         line_h = max(15, fm.lineSpacing())
         doc = self.input.document()
         doc.setTextWidth(max(80, self.input.viewport().width()))
-        lines = max(2, min(CHAT_INPUT_MAX_LINES,
+        lines = max(1, min(CHAT_INPUT_MAX_LINES,
                            doc.size().height() / max(1.0, line_h)))
-        h = int(lines * line_h + 12)
-        h = max(CHAT_INPUT_MIN_H, h)
+        h = int(lines * line_h + 10)
+        h = max(34, h)
         if abs(self.input.height() - h) > 1:
             self.input.setFixedHeight(h)
     except Exception:

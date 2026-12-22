@@ -63,12 +63,11 @@ class VoiceCardMixin:
             _t = theme if theme is not None else _CT
             vc.setStyleSheet(
                 "QWidget#VoiceCard{"
-                "background:%(vc_card_bg)s;"
-                "border:1px solid %(vc_card_border)s;"
-                "border-radius:4px 16px 16px 16px;}"
+                "background:transparent;"
+                "border:none;}"
                 "QPushButton#VoicePlayBtn{"
                 "background:%(vc_play_bg)s;color:%(vc_play_fg)s;"
-                "border:none;border-radius:16px;font-size:13px;}"
+                "border:none;border-radius:18px;font-size:13px;}"
                 "QLabel#VoiceTime{color:%(vc_time_fg)s;font-size:12px;}"
                 "QPushButton#VoiceRateBtn{"
                 "background:%(vc_rate_bg)s;color:%(vc_rate_fg)s;"
@@ -79,8 +78,6 @@ class VoiceCardMixin:
                 "border:1px solid %(vc_rate_border)s;"
                 "border-radius:12px;font-size:10px;font-weight:bold;"
                 "padding:0;}" % {
-                    "vc_card_bg": _t["vc_card_bg"],
-                    "vc_card_border": _t["vc_card_border"],
                     "vc_play_bg": _t["vc_play_bg"],
                     "vc_play_fg": _t["vc_play_fg"],
                     "vc_time_fg": _t["vc_time_fg"],

@@ -428,7 +428,10 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             self.top_bar.set_voice_enabled(bool(vcfg.get("enabled", False)))
             self.top_bar.set_reply_mode(bool(vcfg.get("chat_voice_reply", False)))
             self.top_bar.set_autoplay(bool(vcfg.get("chat_voice_autoplay", True)))
-            self._probe_voice_service_async()
+            if vcfg.get("enabled") and (vcfg.get("engine") or "") == "fish":
+                self.top_bar.set_voice_service_state("fish_ready")
+            else:
+                self._probe_voice_service_async()
         except Exception:
             pass
 
@@ -615,6 +618,8 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         # 关闭只是隐藏，内容和历史都保留；隐藏期间暂停语音健康轮询避免后台空转
         if hasattr(self, "_voice_health_timer") and self._voice_health_timer.isActive():
             self._voice_health_timer.stop()
+        if getattr(self, "ptt_ctrl", None) is not None:
+            self.ptt_ctrl.shutdown()
         self._save_geometry()
         self._sync_session(touch=False)
         self._write_sessions()
@@ -623,6 +628,8 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
 
     def shutdown(self):
         """退出前调用：保存会话与窗口位置、停掉后台请求线程"""
+        if getattr(self, "ptt_ctrl", None) is not None:
+            self.ptt_ctrl.shutdown()
         try:
             self._sync_session(touch=False)
             self._write_sessions()

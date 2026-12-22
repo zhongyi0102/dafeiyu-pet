@@ -89,6 +89,7 @@ class ChatTopBar(QWidget):
         """更新顶栏副标题：''=在线 / ready=语音就绪 / loading=预热中 / offline=未启动（可点）。"""
         self._voice_srv_state = str(state or "")
         labels = {
+            "fish_ready": ("在线 · Fish 李诗雅", "云端仿真人李诗雅，断网自动回退本地 GPT-SoVITS"),
             "ready": ("在线 · 语音就绪", ""),
             "loading": ("在线 · 语音预热中…", "模型正在后台加载，完成后即可开口"),
             "offline": ("在线 · 语音未启动（点此启动）", "点击后台拉起 GPT-SoVITS(9882)"),

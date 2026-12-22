@@ -234,7 +234,7 @@ def _build_input_card(self, right, rlay):
     self.input.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
     self.input.installEventFilter(self)
     self.input.textChanged.connect(self._autosize_input)
-    self.input.setFixedHeight(CHAT_INPUT_MIN_H)
+    self.input.setFixedHeight(34)
     # 附件缩略条（有附件时才显示）
     self._pending_atts = []
     self.attach_bar = QWidget()
@@ -261,6 +261,8 @@ def _build_input_card(self, right, rlay):
     _card.addLayout(self._botrow)
     rlay.addWidget(self.input_card)
     self._refresh_model_label()
+    from petcore.chat.voice_ptt import attach_ptt_to_chat
+    attach_ptt_to_chat(self)
 
 def _build_input_tool_row(self):
     """输入区工具行：加号 / 模型信息 / 发送。"""
@@ -273,19 +275,31 @@ def _build_input_tool_row(self):
     self.attach_btn.setCursor(Qt.CursorShape.PointingHandCursor)
     self.attach_btn.clicked.connect(self._show_attach_menu)
 
+    self.mic_btn = QPushButton("🎤")
+    self.mic_btn.setObjectName("MicBtn")
+    self.mic_btn.setProperty("recording", "false")
+    self.mic_btn.setFixedSize(30, 30)
+    self.mic_btn.setToolTip("语音输入（点击开关，或按 Alt+Space 说话）")
+    self.mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    self.mic_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
     self.send_btn = SendButton()
     self.send_btn.setDefault(True)
     self.send_btn.setToolTip("发送")
     self.send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
     self.send_btn.clicked.connect(self._on_send_clicked)
 
-    # ---- 第一行：输入框（全宽，DSH 结构）----
+    # ---- 第一行：输入框 + 录音态原位动态声波条 ----
+    from petcore.chat.voice_ptt import PttWaveBar
+    self.ptt_bar = PttWaveBar()
+    self.ptt_bar.hide()
     self._inrow = QHBoxLayout()
     self._inrow.setSpacing(0)
     self._inrow.setContentsMargins(2, 0, 2, 0)
     self._inrow.addWidget(self.input, 1)
+    self._inrow.addWidget(self.ptt_bar, 1)
 
-    # ---- 第二行：加号 + 模型名 + 发送（DSH 工具行）----
+    # ---- 第二行：加号 + 模型名 + 麦克风 + 发送 ----
     self._botrow = QHBoxLayout()
     self._botrow.setSpacing(8)
     self._botrow.setContentsMargins(0, 0, 0, 0)
@@ -298,6 +312,7 @@ def _build_input_tool_row(self):
     self.model_btn.setFlat(True)
     self.model_btn.clicked.connect(self._show_model_menu)
     self._botrow.addWidget(self.model_btn, 0)
+    self._botrow.addWidget(self.mic_btn, 0)
     self._botrow.addWidget(self.send_btn, 0)
 
 def _build_usage_row(self, rlay):

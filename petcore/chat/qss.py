@@ -22,6 +22,33 @@ def _consts():
 
 
 
+def _ptt_qss():
+    """语音输入按钮与录音态原位波形条样式。"""
+    return """
+    QFrame#InputCard[recording="true"] {
+        background: #fff8f8;
+        border: 1px solid #f2a6a6;
+    }
+    QPushButton#MicBtn {
+        background: #f5f6f7; color: #2f3237;
+        border: none; border-radius: 15px;
+        font-size: 14px; padding: 0;
+    }
+    QPushButton#MicBtn:hover { background: #e8eefc; color: #3a6df0; }
+    QPushButton#MicBtn[recording="true"] {
+        background: #e85d5d; color: #ffffff;
+    }
+    QPushButton#MicBtn[recording="true"]:hover { background: #d64b4b; }
+    QLabel#PttDot { color: #e85d5d; font-size: 12px; background: transparent; }
+    QLabel#PttHint { color: #7a4242; font-size: 12px; background: transparent; }
+    QPushButton#PttCancelBtn {
+        background: #f7e4e4; color: #9c3a3a; border: none;
+        border-radius: 11px; font-size: 11.5px; padding: 0 10px;
+    }
+    QPushButton#PttCancelBtn:hover { background: #f2cfcf; }
+    """
+
+
 def chat_qss(t):
     """聊天窗口整体样式表（颜色/字体集中在这里）"""
     c = _consts()
@@ -322,4 +349,4 @@ def chat_qss(t):
         "menu_sep": t["menu_sep"], "menu_danger_fg": t["menu_danger_fg"],
         "menu_danger_hover": t["menu_danger_hover"], "focus_bg": t["focus_bg"],
         "vc_error_fg": t["vc_error_fg"],
-    }
+    } + _ptt_qss()

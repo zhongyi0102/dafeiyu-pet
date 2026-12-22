@@ -338,7 +338,7 @@ class ChatBubble(VoiceCardMixin, QFrame):
         self.voice_ctrl = QWidget()
         self.voice_ctrl.setObjectName("VoiceCard")
         _vh = QHBoxLayout(self.voice_ctrl)
-        _vh.setContentsMargins(16, 12, 16, 12)
+        _vh.setContentsMargins(4, 2, 4, 2)
         _vh.setSpacing(10)
         # 播放/暂停圆钮：32×32 圆形，固定尺寸不被压缩
         self.voice_pause_btn = QPushButton("▶")
@@ -410,12 +410,11 @@ class ChatBubble(VoiceCardMixin, QFrame):
         """语音卡片样式表（配色来自主题令牌）。"""
         return (
             "QWidget#VoiceCard{"
-            "background:%(vc_card_bg)s;"
-            "border:1px solid %(vc_card_border)s;"
-            "border-radius:4px 16px 16px 16px;}"
+            "background:transparent;"
+            "border:none;}"
             "QPushButton#VoicePlayBtn{"
             "background:%(vc_play_bg)s;color:%(vc_play_fg)s;"
-            "border:none;border-radius:16px;font-size:13px;}"
+            "border:none;border-radius:18px;font-size:13px;}"
             "QPushButton#VoicePlayBtn:hover{background:%(vc_play_bg)s;}"
             "QLabel#VoiceTime{color:%(vc_time_fg)s;font-size:12px;}"
             "QPushButton#VoiceRateBtn{"
@@ -431,8 +430,6 @@ class ChatBubble(VoiceCardMixin, QFrame):
             "padding:0;}"
             "QPushButton#VoiceTextBtn:hover{"
             "background:%(vc_rate_bg)s;}" % {
-                "vc_card_bg": t["vc_card_bg"],
-                "vc_card_border": t["vc_card_border"],
                 "vc_play_bg": t["vc_play_bg"],
                 "vc_play_fg": t["vc_play_fg"],
                 "vc_time_fg": t["vc_time_fg"],
