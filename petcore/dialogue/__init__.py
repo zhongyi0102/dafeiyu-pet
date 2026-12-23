@@ -21,6 +21,18 @@ from petcore.dialogue.obs_masker import (
     fold_tool_observation,
     mask_history_by_epoch,
 )
+from petcore.dialogue.rag_classics_fts import (
+    CLASSIC_SEED_DOCS,
+    search_knowledge_base,
+    sync_knowledge_dir,
+    verify_classic_quote,
+)
+from petcore.dialogue.rag_crag_router import (
+    fetch_page_markdown,
+    rewrite_search_queries,
+    run_crag_search,
+    score_retrieval_confidence,
+)
 from petcore.dialogue.runner import (
     UnifiedTurnResult,
     build_unified_agent,
@@ -46,6 +58,7 @@ from petcore.dialogue.tools_registry import (
 
 __all__ = [
     "ANTI_AI_SLOP_RULES",
+    "CLASSIC_SEED_DOCS",
     "CircuitBreaker",
     "DialogueTelemetry",
     "DialogueToolDeps",
@@ -64,6 +77,7 @@ __all__ = [
     "compute_cache_hit_ratio",
     "compute_mask_epoch_boundary",
     "detect_ai_slop",
+    "fetch_page_markdown",
     "fold_tool_observation",
     "format_todos_programmatic",
     "get_default_breaker",
@@ -73,7 +87,13 @@ __all__ = [
     "mask_history_by_epoch",
     "prefix_fingerprint",
     "register_dialogue_tools",
+    "rewrite_search_queries",
     "route_style_hint",
+    "run_crag_search",
     "run_unified_turn",
+    "score_retrieval_confidence",
+    "search_knowledge_base",
     "sort_tool_schemas",
+    "sync_knowledge_dir",
+    "verify_classic_quote",
 ]

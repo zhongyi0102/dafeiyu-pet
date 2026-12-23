@@ -148,7 +148,7 @@ def test_fetch_web_search_tavily_and_bing_fallback(monkeypatch):
 
 
 def test_tools_registry_sorted_ten_tools_and_programmatic_todos():
-    assert len(TOOL_NAMES) == 10
+    assert len(TOOL_NAMES) == 13
     assert list(TOOL_NAMES) == sorted(TOOL_NAMES)
     schemas = get_sorted_tool_schemas()
     assert [s["name"] for s in schemas] == list(TOOL_NAMES)

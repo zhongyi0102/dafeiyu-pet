@@ -21,19 +21,27 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Sequence
 
+from petcore.dialogue.rag_classics_fts import (
+    search_knowledge_base as _search_kb_local,
+    verify_classic_quote as _verify_classic_local,
+)
+from petcore.dialogue.rag_crag_router import run_crag_search as _run_crag_local
 from petcore.dialogue.schema_sort import sort_tool_schemas
 from petcore.dialogue.web_tools import fetch_weather, fetch_web_search
 
 TOOL_NAMES: tuple[str, ...] = tuple(sorted((
+    "deep_web_search",
     "get_weather",
     "web_search",
     "query_todos",
     "recall_memory",
     "get_current_context",
+    "search_knowledge_base",
     "set_reminder",
     "save_memory",
     "sing_song",
     "read_aloud",
+    "verify_classic_quote",
     "vision_tool",
 )))
 
@@ -85,6 +93,8 @@ class DialogueToolDeps:
     todo_provider: Callable[[str], Sequence[Dict[str, Any]]] | None = None
     memory_provider: Callable[[str], str] | None = None
     context_provider: Callable[[], Dict[str, Any]] | None = None
+    kb_db_path: str = ""
+    crag_fetcher: Callable[..., Dict[str, Any]] | None = None
 
 
 def format_todos_programmatic(items: Sequence[Dict[str, Any]]) -> str:
@@ -172,6 +182,38 @@ def _register_query_tools(agent) -> None:
         t0 = time.monotonic()
         res = ctx.deps.search_fetcher(query)
         _record_event(ctx.deps, "web_search", t0, res)
+        return json.dumps(res, ensure_ascii=False)
+
+    @agent.tool
+    def verify_classic_quote(ctx: RunContext[DialogueToolDeps], query: str) -> str:
+        """核验古诗词、文言文或名句出处与原文，防止张冠李戴或编造诗句。"""
+        t0 = time.monotonic()
+        res = _verify_classic_local(query, db_path=ctx.deps.kb_db_path)
+        _record_event(ctx.deps, "verify_classic_quote", t0, {"status": "ok", "source": "local_fts5"})
+        return json.dumps(res, ensure_ascii=False)
+
+    @agent.tool
+    def search_knowledge_base(ctx: RunContext[DialogueToolDeps], query: str, top_k: int = 4) -> str:
+        """检索本地典籍库与用户自定义知识库文档（毫秒级 FTS5 混合检索）。"""
+        t0 = time.monotonic()
+        res = _search_kb_local(query, db_path=ctx.deps.kb_db_path, top_k=top_k)
+        _record_event(ctx.deps, "search_knowledge_base", t0, res)
+        return json.dumps(res, ensure_ascii=False)
+
+    @agent.tool
+    def deep_web_search(ctx: RunContext[DialogueToolDeps], query: str) -> str:
+        """CRAG 自纠错深度检索：先查本地知识库，低置信时自动改写查询并全网精读正文。"""
+        t0 = time.monotonic()
+        if ctx.deps.crag_fetcher is not None:
+            res = ctx.deps.crag_fetcher(query)
+        else:
+            res = _run_crag_local(
+                query,
+                db_path=ctx.deps.kb_db_path,
+                memory_provider=ctx.deps.memory_provider,
+                search_fetcher=ctx.deps.search_fetcher,
+            )
+        _record_event(ctx.deps, "deep_web_search", t0, res)
         return json.dumps(res, ensure_ascii=False)
 
 
