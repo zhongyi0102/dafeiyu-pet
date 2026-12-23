@@ -383,8 +383,43 @@ def _synthesize_raw(cfg, text, emotion="", instruct="", speed=None, segments=Non
     )
 
 
+def _synthesize_segmented(cfg, text, emotion="", instruct="", speed=None):
+    """多段渐变朗诵合成（闲聊 → 换气过渡 → 诗词/抒情慢读）；单段或失败时返回 None 回退原路径。"""
+    from petcore.voice.segmented_prosody import concat_prosody_wavs, plan_prosody_segments
+
+    plan = plan_prosody_segments(text, base_emotion=emotion, base_speed=speed)
+    if len(plan) <= 1:
+        return None
+    parts: list[tuple[bytes, int, bool]] = []
+    for seg in plan:
+        seg_wav, seg_err = _synthesize_raw(
+            cfg,
+            seg["text"],
+            emotion=seg["emotion"],
+            instruct=instruct,
+            speed=seg["speed"],
+            segments=None,
+        )
+        if not seg_wav or seg_err:
+            _log("[语音] 多段渐变切片单段失败（%s），回退整体合成" % (seg_err or "empty"), logging.WARNING)
+            return None
+        parts.append((seg_wav, int(seg["pause_before_ms"]), bool(seg["insert_breath"])))
+    merged = concat_prosody_wavs(
+        parts,
+        breath_dir=str((cfg or {}).get("tts_breath_dir", "") or ""),
+    )
+    return merged if merged else None
+
+
 def synthesize(cfg, text, emotion="", instruct="", speed=None, segments=None):
     """按配置的引擎合成语音，云端失败时自动回退本地 GPT-SoVITS，并应用人声母带链。"""
+    c = cfg or {}
+    if not segments and bool(c.get("tts_segmented_prosody", True)):
+        merged = _synthesize_segmented(
+            cfg, text, emotion=emotion, instruct=instruct, speed=speed,
+        )
+        if merged:
+            return _maybe_master_wav(cfg, merged, "")
     wav, err = _synthesize_raw(
         cfg, text, emotion=emotion, instruct=instruct, speed=speed, segments=segments,
     )
