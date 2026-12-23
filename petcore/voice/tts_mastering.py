@@ -84,14 +84,7 @@ def master_tts_wav(
     if bytes(wav_bytes[:4]) != b"RIFF":
         return wav_bytes
     try:
-        from pedalboard import (
-            Compressor,
-            HighpassFilter,
-            Limiter,
-            PeakFilter,
-            Pedalboard,
-            Reverb,
-        )
+        from pedalboard import HighpassFilter, Limiter, Pedalboard
     except Exception:
         return wav_bytes
 
@@ -100,12 +93,10 @@ def master_tts_wav(
         if decoded is None:
             return wav_bytes
         audio, sr, ch = decoded
+        # 音色零染色母带：仅滤除 60Hz 以下超低频杂音 + -16 LUFS 响度统一 + -1dB 防削波
+        # 不做低频增厚/高频削减/混响，100% 忠实保留李诗雅原声清亮音色
         board = Pedalboard([
-            HighpassFilter(cutoff_frequency_hz=80.0),
-            PeakFilter(cutoff_frequency_hz=240.0, gain_db=1.5, q=1.0),
-            PeakFilter(cutoff_frequency_hz=6800.0, gain_db=-2.2, q=2.2),
-            Compressor(threshold_db=-18.0, ratio=2.2, attack_ms=10.0, release_ms=90.0),
-            Reverb(room_size=0.05, damping=0.6, wet_level=0.015, dry_level=0.985),
+            HighpassFilter(cutoff_frequency_hz=60.0),
             Limiter(threshold_db=-1.0),
         ])
         proc = board(audio, float(sr))

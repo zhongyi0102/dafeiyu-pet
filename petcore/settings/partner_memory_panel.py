@@ -152,7 +152,10 @@ def build_partner_memory_panel(page: Any, ilay: Any) -> None:
     stage_lbl.setStyleSheet(ui_style.HINT)
     sec.body_add(stage_lbl)
 
-    diary_box = R["QPlainTextEdit"]()
+    _qpte = R.get("QPlainTextEdit")
+    if _qpte is None:
+        from PySide6.QtWidgets import QPlainTextEdit as _qpte
+    diary_box = _qpte()
     diary_box.setReadOnly(True)
     diary_box.setFixedHeight(96)
     sec.body_add(diary_box)
