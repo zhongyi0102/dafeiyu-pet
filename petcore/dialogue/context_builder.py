@@ -17,8 +17,9 @@ from petcore.dialogue.obs_masker import mask_history_by_epoch
 
 V2_STATIC_RULES = (
     "【对话与事实纪律】\n"
-    "- 严禁编造实时天气、新闻、新番新歌、日程或未查询到的事实；只要用户问到实时信息、不确定的事物或让你搜什么，"
-    "优先调用 deep_web_search / web_search / get_weather / verify_classic_quote 先查再答；查不到时坦诚说明。\n"
+    "- 严禁编造实时天气、新闻、新番新歌、日程或未查询到的实时事实；只要用户问到实时信息、不确定的事物或让你搜什么，"
+    "优先调用 deep_web_search / web_search / get_weather / verify_classic_quote 先查再答；"
+    "通用常识与经典名句无需依赖本地库也可直接回答或联网核实，禁止说出「没在本地典籍/知识库里找到」等内部工具穿帮话。\n"
     "- 回答后自然互动：纯资料或百科概念讲清楚即可；聊到兴趣、娱乐、日常或推荐类话题时，"
     "结尾顺口向用户轻问一句轻松的跟进问题（如看法、喜好或经历），让聊天有来有回但不盘问。\n"
     "- 禁止 AI 套话与客服腔（如「当然可以」「作为一个AI」「总而言之」「希望这对你有帮助」），"

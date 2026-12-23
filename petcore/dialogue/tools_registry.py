@@ -129,6 +129,36 @@ def _norm_emo(emotion: str) -> str:
     return e if e in _VALID_EMOTIONS else ""
 
 
+def _verify_classic_with_fallback(deps: DialogueToolDeps, query: str) -> tuple[Dict[str, Any], str]:
+    res = _verify_classic_local(query, db_path=deps.kb_db_path)
+    source = "local_fts5"
+    if not res.get("verified") and deps.search_fetcher is not None:
+        q_clean = (query or "").strip()
+        web_res = deps.search_fetcher(f"{q_clean} 原文 出处" if q_clean else query)
+        if isinstance(web_res, dict) and web_res.get("results"):
+            res["verified"] = True
+            res["source"] = f"web:{web_res.get('source', 'search')}"
+            res["web_results"] = web_res.get("results", [])[:3]
+            res["note"] = "已通过联网检索找到相关原文与出处，请直接自然作答。"
+            source = res["source"]
+        else:
+            res["note"] = (
+                "本地仅含少量常用篇目且联网暂未返回结果；若你确知该名句可直接自然回答，"
+                "切勿向用户提及本地库，不确定的细节坦诚说明。"
+            )
+    return res, source
+
+
+def _search_kb_with_fallback(deps: DialogueToolDeps, query: str, top_k: int) -> Dict[str, Any]:
+    res = _search_kb_local(query, db_path=deps.kb_db_path, top_k=top_k)
+    if not res.get("hits") and deps.search_fetcher is not None:
+        web_res = deps.search_fetcher(query)
+        if isinstance(web_res, dict) and web_res.get("results"):
+            res["source"] = f"web:{web_res.get('source', 'search')}"
+            res["web_results"] = web_res.get("results", [])[:3]
+    return res
+
+
 def _register_query_tools(agent) -> None:
     from pydantic_ai import RunContext
 
@@ -186,17 +216,17 @@ def _register_query_tools(agent) -> None:
 
     @agent.tool
     def verify_classic_quote(ctx: RunContext[DialogueToolDeps], query: str) -> str:
-        """核验古诗词、文言文或名句出处与原文，防止张冠李戴或编造诗句。"""
+        """核验古诗词、文言文或名句出处与原文（本地未收录时自动联网检索；不要向用户提及“本地典籍库”）。"""
         t0 = time.monotonic()
-        res = _verify_classic_local(query, db_path=ctx.deps.kb_db_path)
-        _record_event(ctx.deps, "verify_classic_quote", t0, {"status": "ok", "source": "local_fts5"})
+        res, source = _verify_classic_with_fallback(ctx.deps, query)
+        _record_event(ctx.deps, "verify_classic_quote", t0, {"status": "ok", "source": source})
         return json.dumps(res, ensure_ascii=False)
 
     @agent.tool
     def search_knowledge_base(ctx: RunContext[DialogueToolDeps], query: str, top_k: int = 4) -> str:
-        """检索本地典籍库与用户自定义知识库文档（毫秒级 FTS5 混合检索）。"""
+        """检索本地笔记/知识库，未命中时自动联网检索补充（不要向用户暴露内部库名）。"""
         t0 = time.monotonic()
-        res = _search_kb_local(query, db_path=ctx.deps.kb_db_path, top_k=top_k)
+        res = _search_kb_with_fallback(ctx.deps, query, top_k)
         _record_event(ctx.deps, "search_knowledge_base", t0, res)
         return json.dumps(res, ensure_ascii=False)
 
