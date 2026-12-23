@@ -153,8 +153,7 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self._turn_user_text = ""
         self._typing_bubble = None
         self._typing_dots = 0
-        # 打字节奏（见 chat_requests.ChatRequestDomain._pace_*）：默认放行，
-        # 每轮请求发出时由 _pace_begin 重新关闭闸门。
+        # 打字节奏（见 requests.ChatRequestDomain._pace_*）
         self._pace_timer = None
         self._pace_t0 = None
         self._pace_open = True
@@ -166,16 +165,12 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
         self._render_limit = 50
         self._render_from = 0
         self._sidebar_collapsed = False
-        # 流式渲染节流：chunk 先攒进 _stream_buf，由 _flush_timer 每 60ms
-        # 批量刷一次；done/失败/停止时立即 flush，保证不丢字。
+        # 流式渲染节流（60ms 批量刷）
         self._stream_buf = ""
         self._flush_timer = None
-        # 滚动跟随：显式布尔，不靠 _is_at_bottom 每次现算。
-        # 内容变高会让 maximum() 立刻变大，_is_at_bottom() 瞬间变 False，
-        # 用它做判断会在流式输出时把读者反复拽回底部。
+        # 滚动跟随
         self._follow_tail = True
         self._last_scroll_value = 0
-        # 多选批量删除模式（Memoh #1305 的做法）
         self._multi_select = False
 
     def _init_timers(self):
@@ -670,14 +665,16 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
             except Exception:
                 pass
         if obj is self.input and et == QEvent.Type.KeyPress:
+            from petcore.chat.composer_tools import handle_slash_key
+            if handle_slash_key(self, event):
+                return True
             key = event.key()
             mods = event.modifiers()
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 if mods & Qt.KeyboardModifier.ShiftModifier:
-                    return False  # Shift+Enter 换行，交给 QTextEdit
+                    return False
                 self._on_send_clicked()
                 return True
-            # Ctrl+V：剪贴板里有图片就先加附件，不把图片当文本粘贴
             if key == Qt.Key.Key_V and (mods & Qt.KeyboardModifier.ControlModifier):
                 if self._paste_image_from_clipboard():
                     return True

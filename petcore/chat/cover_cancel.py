@@ -108,8 +108,14 @@ def maybe_cancel_cover_on_text(win, text: str) -> bool:
     return True
 
 
-def start_cover_task(win, sing_query: str) -> None:
-    """启动后台翻唱任务（含并发保护、代数取消保护、状态气泡取消按钮与计时器）。"""
+def start_cover_task(
+    win,
+    sing_query: str,
+    *,
+    quick: bool = False,
+    force_local: bool = False,
+) -> None:
+    """启动后台翻唱任务（由 Sticky TaskBanner 呈现进度，彻底解耦聊天消息流）。"""
     import threading
     if getattr(win, "_cover_session_id", None):
         win._chat_runtime['log'](
@@ -123,25 +129,30 @@ def start_cover_task(win, sing_query: str) -> None:
                 win._chat_runtime['logging'].WARNING)
         return
     win._cover_query = sing_query
+    win._cover_quick = bool(quick)
+    win._cover_force_local = bool(force_local)
     win._cover_stage = "[1/4] 准备搜索并下载原曲…"
     win._cover_job_gen = int(getattr(win, "_cover_job_gen", 0) or 0) + 1
     my_gen = win._cover_job_gen
     cancel_ev = threading.Event()
     win._cover_cancel_event = cancel_ev
-    try:
-        win._cover_status_bubble = win._add_bubble(
-            "note", "🎵 正在翻唱《%s》…\n%s" % (sing_query, win._cover_stage))
-        attach_cancel_button(win, win._cover_status_bubble)
-    except Exception:
-        win._cover_status_bubble = None
+    win._cover_status_bubble = None
     win._cover_session_id = win.current_id
     win._cover_started = win._chat_runtime['time'].time()
+    hub = getattr(win, "task_hub", None)
+    if hub is not None:
+        hub.begin_task(
+            sing_query,
+            str(win.current_id or ""),
+            quick=bool(quick),
+            engine=("本地" if force_local else "Colab T4"),
+        )
     win._cover_timer = getattr(win, "_cover_timer", None)
     if win._cover_timer is None:
         from PySide6.QtCore import QTimer as _QT
         win._cover_timer = _QT(win)
         win._cover_timer.timeout.connect(win._on_cover_tick)
-    win._cover_timer.start(2000)
+    win._cover_timer.start(1000)
 
     def work_cover():
         from petcore.voice import cover as _CV
@@ -153,8 +164,8 @@ def start_cover_task(win, sing_query: str) -> None:
             except Exception:
                 pass
         try:
-            path, name, artist, err = _CV.make_cover(
-                sing_query, progress=prog, cancel_event=cancel_ev)
+            kwargs = {"progress": prog, "cancel_event": cancel_ev, "quick": bool(quick)}
+            path, name, artist, err = _CV.make_cover(sing_query, **kwargs)
         except Exception as ex:
             path, name, artist, err = "", "", "", "%s: %s" % (type(ex).__name__, ex)
         if getattr(win, "_cover_job_gen", 0) != my_gen:

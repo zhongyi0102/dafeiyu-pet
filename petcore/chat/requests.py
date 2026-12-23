@@ -77,6 +77,10 @@ class ChatRequestDomain:
             self._send_with_attachments(text, atts)
             return
 
+        from petcore.chat import composer_tools as _ct
+        if _ct.dispatch_slash_command(self, text):
+            return
+
         self.messages.append({"role": "user", "content": text, "ts": self._chat_runtime['time'].time()})
         self._maybe_auto_title(text)
         self._turn_user_bubble = self.render_message("user", text)

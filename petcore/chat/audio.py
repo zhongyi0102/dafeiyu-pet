@@ -176,10 +176,10 @@ class ChatAudioDomain:
             pass
         return False
 
-    def _start_cover_task(self, sing_query):
-        """启动后台翻唱任务（含并发保护、取消按钮与代数中止）。"""
+    def _start_cover_task(self, sing_query, quick=False, force_local=False):
+        """启动后台翻唱任务（Sticky TaskBanner 展示进度与取消）。"""
         from petcore.chat import cover_cancel as _cc
-        _cc.start_cover_task(self, sing_query)
+        _cc.start_cover_task(self, sing_query, quick=quick, force_local=force_local)
 
     def cancel_cover_task(self, notify=True):
         """一键取消当前进行中的翻唱任务。"""
@@ -222,55 +222,22 @@ class ChatAudioDomain:
         self._update_cover_status(msg)
 
     def _restore_cover_status(self):
-        """翻唱任务进行中、且当前会话是发起会话时，重建状态气泡。
-
-        切换会话会销毁所有气泡（含状态气泡），切回时必须补回来，
-        否则用户看不到「还在跑」的反馈。
-        任务已完成（_cover_session_id 已清）时不重建，避免残留。
-        """
-        try:
-            sid = getattr(self, "_cover_session_id", None)
-            if not sid or sid != self.current_id:
-                return
-            # 已有有效气泡就不重复建
-            b = getattr(self, "_cover_status_bubble", None)
-            if b is not None:
-                try:
-                    import shiboken6 as _sb
-                    if _sb.isValid(b):
-                        return
-                except Exception:
-                    pass
-            self._cover_status_bubble = self._add_bubble("note", "🎵 正在翻唱…")
-            from petcore.chat import cover_cancel as _cc
-            _cc.attach_cancel_button(self, self._cover_status_bubble)
-            self._update_cover_status()
-            self._chat_runtime['log']("[翻唱] 切回发起会话 %s，恢复状态气泡" % sid)
-        except Exception as ex:
-            self._chat_runtime['log']("[翻唱] 恢复状态气泡失败（会话 %s）: %s: %s"
-                % (getattr(self, "_cover_session_id", None),
-                   type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
+        """Sticky TaskBanner 独立于消息流，切换会话无需重建气泡，仅同步状态即可。"""
+        hub = getattr(self, "task_hub", None)
+        if hub is not None:
+            hub.sync()
 
     def _update_cover_status(self, msg=None):
-        """刷新「正在翻唱」状态气泡与灵动岛顶部摘要（保留真实阶段 + 已用时间）。"""
+        """刷新 Sticky TaskBanner 与灵动岛顶部摘要（不再在消息流插入临时气泡）。"""
         if msg:
             self._cover_stage = msg
             self._sync_island_cover(msg)
-        b = getattr(self, "_cover_status_bubble", None)
-        if b is None:
-            return
-        try:
-            import time as _t
-            sec = max(0, int(_t.time() - getattr(self, "_cover_started", _t.time())))
-            stage = getattr(self, "_cover_stage", "") or "正在处理"
-            title = getattr(self, "_cover_query", "")
-            head = ("🎵 正在翻唱《%s》…" % title) if title else "🎵 正在翻唱…"
-            mm, ss = divmod(sec, 60)
-            elapsed = ("%d分%02d秒" % (mm, ss)) if mm else ("%d秒" % ss)
-            b.set_text("%s\n%s（已用 %s）" % (head, stage, elapsed))
-            self._scroll_bottom()
-        except Exception:
-            pass
+        hub = getattr(self, "task_hub", None)
+        if hub is not None:
+            if msg:
+                hub.on_progress(msg)
+            else:
+                hub.on_tick()
 
     def _sync_island_cover(self, stage_text=None):
         """把翻唱阶段同步到灵动岛顶部摘要；stage_text 为 None 时恢复原摘要。"""
@@ -294,18 +261,20 @@ class ChatAudioDomain:
             pass
 
     def _on_cover_tick(self):
-        """每 2 秒刷新一次已用时间（保留上次上报的真实阶段文案）。"""
-        if getattr(self, "_cover_status_bubble", None) is not None:
+        """每秒刷新一次 Sticky TaskBanner 的已耗时与 ETA。"""
+        if getattr(self, "_cover_session_id", None):
             self._update_cover_status()
 
     def _close_cover_status(self):
-        """翻唱结束：移除状态气泡、停计时器、清任务标记。"""
-        # 先清 _cover_session_id，标记任务已结束：
-        # 这样之后任何 _render_current_session 都不会再重建状态气泡。
+        """翻唱结束：停计时器、关闭 Sticky TaskBanner、清任务标记。"""
         self._cover_session_id = None
         self._cover_stage = ""
         self._cover_query = ""
+        self._cover_status_bubble = None
         self._sync_island_cover(None)
+        hub = getattr(self, "task_hub", None)
+        if hub is not None:
+            hub.finish_task()
         try:
             t = getattr(self, "_cover_timer", None)
             if t is not None:
@@ -313,17 +282,6 @@ class ChatAudioDomain:
         except Exception as ex:
             self._chat_runtime['log']("[翻唱] 停止状态计时器失败: %s: %s"
                 % (type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
-        b = getattr(self, "_cover_status_bubble", None)
-        self._cover_status_bubble = None
-        if b is not None:
-            try:
-                import shiboken6 as _sb
-                if _sb.isValid(b):
-                    self._remove_bubble(b)
-            except Exception as ex:
-                # 对象已被销毁属正常（会话切换重渲染），不刷屏
-                self._chat_runtime['log']("[翻唱] 移除状态气泡跳过: %s: %s"
-                    % (type(ex).__name__, ex), self._chat_runtime['logging'].DEBUG)
 
     def _say_cover_line(self, song="", fail=False):
         """翻唱结束后发一句本地人设短评（不调模型、不入语音链路）。"""

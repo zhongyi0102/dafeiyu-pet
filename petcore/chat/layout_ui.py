@@ -164,6 +164,11 @@ def _build_right_pane(self):
     self.call_panel = VoiceCallPanel(right)
     self.call_panel.hide()
     rlay.addWidget(self.call_panel)
+    from petcore.chat.task_hub import CoverTaskHub, TaskBannerWidget
+    self.task_banner = TaskBannerWidget(right)
+    self.task_hub = CoverTaskHub(self.task_banner, self)
+    self.task_banner.cancel_requested.connect(lambda: self.cancel_cover_task(notify=True))
+    rlay.addWidget(self.task_banner)
     _body = self._build_message_area(right, rlay)
     self._build_input_card(right, rlay)
     # 允许拖拽文件进窗口
@@ -252,6 +257,14 @@ def _build_input_card(self, right, rlay):
 
     self._build_input_tool_row()
 
+    from petcore.chat.composer_tools import (
+        SkillCapsuleBar, SlashCommandPopup,
+        apply_slash_selection, on_skill_triggered, update_slash_popup,
+    )
+    self.skill_bar = SkillCapsuleBar(right)
+    self.skill_bar.skill_triggered.connect(lambda sid: on_skill_triggered(self, sid))
+    rlay.addWidget(self.skill_bar)
+
     self.input_card = QFrame()
     self.input_card.setObjectName("InputCard")
     self.input_card.setProperty("focused", "false")   # 默认灰边，聚焦才蓝
@@ -264,6 +277,10 @@ def _build_input_card(self, right, rlay):
     _card.addLayout(self._inrow)
     _card.addLayout(self._botrow)
     rlay.addWidget(self.input_card)
+    self.slash_popup = SlashCommandPopup(self)
+    self.slash_popup.command_selected.connect(
+        lambda c, f, a: apply_slash_selection(self, c, f, a))
+    self.input.textChanged.connect(lambda: update_slash_popup(self))
     self._refresh_model_label()
     from petcore.chat.voice_ptt import attach_ptt_to_chat
     attach_ptt_to_chat(self)

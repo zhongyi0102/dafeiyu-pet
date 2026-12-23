@@ -83,6 +83,91 @@ def _ptt_qss():
     """
 
 
+def _plan_b_qss(t):
+    """方案 B 极简顶栏、Sticky 任务条、技能胶囊与 `/` 指令浮层样式。"""
+    return """
+    QLabel#TopBarDot { font-size: 9px; background: transparent; color: #22c55e; }
+    QLabel#TopBarDot[state="loading"] { color: #f59e0b; }
+    QLabel#TopBarDot[state="offline"] { color: #ef4444; }
+    QPushButton#TopBarMoreBtn {
+        background: transparent; color: %(sub)s;
+        border: 1px solid %(border)s; border-radius: 13px;
+        font-size: 14px; font-weight: 700; padding: 0;
+    }
+    QPushButton#TopBarMoreBtn:hover { background: %(btn_bg)s; color: %(fg)s; }
+    QFrame#TaskBanner {
+        background: #f4f7ff; border-bottom: 1px solid #dbe5fb;
+    }
+    QFrame#TaskBanner[mode="failed"] {
+        background: #fff5f5; border-bottom: 1px solid #f7d4d4;
+    }
+    QLabel#TaskBannerDot { color: #3b82f6; font-size: 10px; background: transparent; }
+    QLabel#TaskBannerTitle {
+        color: #1e293b; font-size: 12px; font-weight: 600; background: transparent;
+    }
+    QLabel#TaskBannerMeta {
+        color: #64748b; font-size: 11px; background: transparent;
+    }
+    QPushButton#TaskExpandBtn, QPushButton#TaskCancelBtn {
+        background: transparent; color: #475569;
+        border: none; border-radius: 11px; font-size: 12px; padding: 0;
+    }
+    QPushButton#TaskExpandBtn:hover { background: #e2e8f0; color: #0f172a; }
+    QPushButton#TaskCancelBtn:hover { background: #fee2e2; color: #b91c1c; }
+    QPushButton#TaskRetryBtn {
+        background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5;
+        border-radius: 11px; font-size: 11px; padding: 0 8px;
+    }
+    QPushButton#TaskRetryBtn:hover { background: #fecaca; }
+    QLabel#TaskStagePill {
+        background: #e9eef8; color: #64748b;
+        border-radius: 9px; padding: 2px 7px; font-size: 10.5px;
+    }
+    QLabel#TaskStagePill[state="active"] {
+        background: #3b82f6; color: #ffffff; font-weight: 600;
+    }
+    QLabel#TaskStagePill[state="done"] {
+        background: #dcfce7; color: #15803d;
+    }
+    QLabel#TaskStageArrow { color: #94a3b8; font-size: 11px; background: transparent; }
+    QLabel#TaskEngineBadge {
+        background: #ede9fe; color: #6d28d9;
+        border-radius: 8px; padding: 1px 6px; font-size: 10px; font-weight: 600;
+    }
+    QPushButton#TaskQueueBtn {
+        background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe;
+        border-radius: 10px; font-size: 10.5px; padding: 0 7px;
+    }
+    QPushButton#SkillCapsuleBtn {
+        background: %(btn_bg)s; color: %(fg)s;
+        border: 1px solid %(border)s; border-radius: 12px;
+        font-size: 11.5px; padding: 0 10px;
+    }
+    QPushButton#SkillCapsuleBtn:hover {
+        background: %(accent)s; color: %(accent_fg)s; border-color: %(accent)s;
+    }
+    QFrame#SlashCommandPopup {
+        background: %(menu_bg)s; border: 1px solid %(menu_border)s;
+        border-radius: 10px;
+    }
+    QListWidget#SlashCommandList {
+        background: transparent; border: none; outline: none;
+        font-size: 12px; color: %(menu_item_fg)s;
+    }
+    QListWidget#SlashCommandList::item {
+        padding: 5px 10px; border-radius: 6px;
+    }
+    QListWidget#SlashCommandList::item:selected {
+        background: %(menu_item_hover)s; color: %(fg)s;
+    }
+    """ % {
+        "fg": t["fg"], "sub": t["sub"], "btn_bg": t["btn_bg"],
+        "border": t["border"], "accent": t["accent"], "accent_fg": t["accent_fg"],
+        "menu_bg": t["menu_bg"], "menu_border": t["menu_border"],
+        "menu_item_fg": t["menu_item_fg"], "menu_item_hover": t["menu_item_hover"],
+    }
+
+
 def chat_qss(t):
     """聊天窗口整体样式表（颜色/字体集中在这里）"""
     c = _consts()
@@ -383,4 +468,4 @@ def chat_qss(t):
         "menu_sep": t["menu_sep"], "menu_danger_fg": t["menu_danger_fg"],
         "menu_danger_hover": t["menu_danger_hover"], "focus_bg": t["focus_bg"],
         "vc_error_fg": t["vc_error_fg"],
-    } + _ptt_qss()
+    } + _ptt_qss() + _plan_b_qss(t)
