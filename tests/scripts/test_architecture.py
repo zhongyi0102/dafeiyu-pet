@@ -392,7 +392,7 @@ def check_file_size_ratchet():
 
 # 底层领域子包：严禁反向导入 Qt 或上层 UI/应用编排模块
 LAYERED_PURE_PACKAGES = (
-    "petcore/config", "petcore/memory", "petcore/todo",
+    "petcore/config", "petcore/events", "petcore/memory", "petcore/todo",
     "petcore/vision", "petcore/proactive", "petcore/voice",
     "petcore/dialogue",
 )
