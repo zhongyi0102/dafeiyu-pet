@@ -62,6 +62,7 @@ class VoiceCallEngine(QObject):
     level_changed = Signal(float)           # 0.0 ~ 1.0
     utterance_ready = Signal(str, str)      # (text, prompt_hint)
     barge_in_triggered = Signal()           # 检测到用户插嘴打断
+    stop_llm_requested = Signal()           # 主线程安全停止 LLM 流式生成
     error_occurred = Signal(str)
 
     def __init__(
@@ -347,6 +348,7 @@ class VoiceCallEngine(QObject):
                 self._barge_in_fn()
             except Exception:
                 pass
+        self.stop_llm_requested.emit()
         if callable(self._stop_llm_fn):
             try:
                 self._stop_llm_fn()
@@ -440,13 +442,11 @@ class VoiceCallEngine(QObject):
         rec = self._recognizer
         if rec is None:
             return
-        # TTS 刚结束 200ms 内抬高 VAD 阈值，抑制房间尾音混响误触
+        # TTS 刚结束 200ms 内用无状态能量门控抑制房间尾音混响，严禁预喂入有状态 VAD
         if st == "listening" and not getattr(rec, "_in_speech", False):
             boost = self._tail_guard.vad_threshold_boost()
-            if boost > 0.0:
-                base_thr = float(getattr(getattr(rec, "config", None), "vad_threshold", 0.5))
-                if not self._eval_barge_in_vad(pcm, threshold=min(0.99, base_thr + boost)):
-                    return
+            if boost > 0.0 and pcm16_rms_norm(pcm) < min(0.95, 0.25 + boost):
+                return
         try:
             events = rec.feed_pcm16(pcm)
         except Exception as ex:
@@ -612,9 +612,9 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
     eng = VoiceCallEngine(
         win,
         barge_in_fn=lambda: handle_chat_barge_in(win, fade_ms=80.0),
-        stop_llm_fn=_stop_llm,
         aec_binder=lambda fn: _bind_call_aec_observer(win, fn),
     )
+    eng.stop_llm_requested.connect(_stop_llm, Qt.ConnectionType.QueuedConnection)
     win.call_engine = eng
     panel = getattr(win, "call_panel", None)
     top_bar = getattr(win, "top_bar", None)

@@ -207,7 +207,17 @@ class NumpyVecNlmsBackend:
     def process_frame(self, mic_f32: np.ndarray, ref_f32: np.ndarray) -> np.ndarray:
         L = self._filter_len
         n_samples = int(mic_f32.size)
-        ref_window = np.concatenate((self._ref_history, ref_f32)) if L > 1 else ref_f32
+        if n_samples <= 0:
+            return np.empty(0, dtype=np.float32)
+        if ref_f32.size < n_samples:
+            ref_aligned = np.zeros(n_samples, dtype=np.float32)
+            if ref_f32.size > 0:
+                ref_aligned[: ref_f32.size] = ref_f32
+        elif ref_f32.size > n_samples:
+            ref_aligned = ref_f32[:n_samples]
+        else:
+            ref_aligned = ref_f32
+        ref_window = np.concatenate((self._ref_history, ref_aligned)) if L > 1 else ref_aligned
         if L > 1:
             self._ref_history = ref_window[-(L - 1) :].copy()
 
