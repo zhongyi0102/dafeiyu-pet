@@ -71,6 +71,7 @@ DEFAULT_VOICE_CFG = {
     "remind_voice": True,
     "wake_word_enabled": False,
     "speaker_lock_enabled": False,
+    "tts_mastering": True,
     "speed": 0.96,
     "timeout": 20,
     "volume": 80,
@@ -82,7 +83,8 @@ def normalize_voice_cfg(raw):
     if not isinstance(raw, dict):
         return d
     for k in ("enabled", "stream", "chat_voice_reply", "chat_voice_autoplay",
-              "remind_voice", "wake_word_enabled", "speaker_lock_enabled"):
+              "remind_voice", "wake_word_enabled", "speaker_lock_enabled",
+              "tts_mastering"):
         if isinstance(raw.get(k), bool):
             d[k] = raw[k]
     for k in ("url", "vox_url", "gpt_url"):

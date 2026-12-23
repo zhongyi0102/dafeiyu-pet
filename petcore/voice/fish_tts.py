@@ -16,10 +16,19 @@ import threading
 import wave
 
 from petcore.timeouts import LOOK_VISION
-
-DEFAULT_FISH_URL = "https://api.fish.audio/v1/tts"
-DEFAULT_FISH_MODEL = "s2.1-pro-free"
-DEFAULT_FISH_SAMPLE_RATE = 44100
+from petcore.voice.fish_policy import (
+    DEFAULT_FISH_MODEL,  # noqa: F401
+    DEFAULT_FISH_SAMPLE_RATE,
+    DEFAULT_FISH_URL,
+    FALLBACK_FISH_MODEL,
+    _FALLBACK_STATUS_CODES,
+    _S3_FALLBACK_MODELS,
+    mark_fish_model_fallback,
+    normalize_fish_cfg,  # noqa: F401
+    reset_fish_model_fallback,  # noqa: F401
+    resolve_fish_model,
+    resolve_fish_sampling,
+)
 
 _SESSION_LOCK = threading.Lock()
 _FISH_SESSION = None
@@ -53,7 +62,7 @@ def _http_post(url: str, *, headers: dict, json: dict, timeout: float, stream: b
     )
 
 _EMO_TO_TAG = {
-    "sad": "[sad] [soft tone]",
+    "sad": "[soft tone]",
     "gentle": "[soft tone]",
     "shy": "[soft tone]",
     "sleepy": "[soft tone]",
@@ -92,36 +101,19 @@ def inject_fish_emotion_tags(text: str, emotion: str = "", instruct: str = "") -
     if _FISH_TAG_RE.search(s):
         return s
 
-    prefixes = []
+    tag = ""
     inst = str(instruct or "").strip()
     emo = str(emotion or "").strip().lower()
-    if any(k in inst for k in ("低声", "轻声", "耳语", "悄悄")):
-        prefixes.append("[soft tone]")
     if any(k in inst for k in ("哽咽", "叹息", "叹气", "难过", "伤感")):
-        prefixes.append("[sigh]")
+        tag = "[sigh]"
     elif any(k in inst for k in ("轻笑", "笑", "调皮", "开心")):
-        prefixes.append("[chuckle]")
+        tag = "[chuckle]"
+    elif any(k in inst for k in ("低声", "轻声", "耳语", "悄悄")):
+        tag = "[soft tone]"
     elif emo in _EMO_TO_TAG:
-        prefixes.append(_EMO_TO_TAG[emo])
+        tag = _EMO_TO_TAG[emo]
 
-    if not prefixes:
-        return s
-    return " ".join(dict.fromkeys(prefixes)) + " " + s
-
-
-def normalize_fish_cfg(raw: dict, dst: dict) -> dict:
-    """将 Fish Audio 相关配置项规范化写入 voice_cfg。"""
-    if not isinstance(raw, dict):
-        return dst
-    for k, default in (
-        ("fish_api_key", ""),
-        ("fish_model", DEFAULT_FISH_MODEL),
-        ("fish_reference_id", ""),
-        ("fish_url", DEFAULT_FISH_URL),
-    ):
-        v = raw.get(k)
-        dst[k] = v.strip() if isinstance(v, str) and v.strip() else default
-    return dst
+    return f"{tag} {s}" if tag else s
 
 
 def pcm_to_wav(
@@ -159,24 +151,35 @@ def _build_fish_request(
     fmt: str = "wav",
     sample_rate: int | None = None,
     latency: str = "normal",
+    temperature: float | None = None,
+    top_p: float | None = None,
+    chunk_length: int | None = None,
+    model_override: str | None = None,
 ) -> tuple[dict | None, str]:
     c = cfg or {}
     api_key = (c.get("fish_api_key") or os.environ.get("FISH_AUDIO_API_KEY") or "").strip()
     if not api_key:
         return None, "未配置 Fish Audio API Key"
     ref_id = (c.get("fish_reference_id") or os.environ.get("FISH_AUDIO_REF_ID") or "").strip()
-    model = (c.get("fish_model") or DEFAULT_FISH_MODEL).strip()
+    model = str(model_override).strip() if model_override else resolve_fish_model(c)[0]
     url = (c.get("fish_url") or DEFAULT_FISH_URL).strip()
 
     tagged = inject_fish_emotion_tags(text, emotion=emotion, instruct=instruct)
     if not tagged:
         return None, "空文本"
 
+    temp, tp, cl = resolve_fish_sampling(
+        c, streaming=(latency == "balanced"),
+        temperature=temperature, top_p=top_p, chunk_length=chunk_length,
+    )
     payload: dict = {
         "text": tagged,
         "format": fmt,
         "normalize": True,
         "latency": latency,
+        "temperature": temp,
+        "top_p": tp,
+        "chunk_length": cl,
     }
     if sample_rate is not None and fmt == "pcm":
         payload["sample_rate"] = int(sample_rate)
@@ -280,6 +283,21 @@ def fish_tts(
     except Exception as ex:
         return None, "Fish Audio 请求异常: %s" % ex
 
+    used_model = req["headers"].get("model", "")
+    if r.status_code in _FALLBACK_STATUS_CODES and used_model in _S3_FALLBACK_MODELS:
+        mark_fish_model_fallback(used_model)
+        req_fb, err_fb = _build_fish_request(
+            cfg, text, emotion=emotion, instruct=instruct, speed=speed,
+            fmt="wav", model_override=FALLBACK_FISH_MODEL,
+        )
+        if not err_fb and req_fb is not None:
+            try:
+                r = _http_post(
+                    req_fb["url"], headers=req_fb["headers"], json=req_fb["payload"], timeout=timeout,
+                )
+            except Exception as ex:
+                return None, "Fish Audio 请求异常: %s" % ex
+
     if r.status_code != 200:
         detail = (r.text or "")[:180].replace("\n", " ")
         return None, "Fish Audio HTTP %d: %s" % (r.status_code, detail)
@@ -294,34 +312,37 @@ def _open_fish_stream_response(
     cfg: dict, text: str, *, emotion: str, instruct: str, speed: float | None,
     timeout: float, sr: int, use_fmt: str,
 ):
-    req, err = _build_fish_request(
-        cfg, text, emotion=emotion, instruct=instruct, speed=speed,
-        fmt=use_fmt, sample_rate=sr if use_fmt == "pcm" else None, latency="balanced",
-    )
-    if err or req is None:
-        return None, err
-    try:
-        r = _http_post(
-            req["url"], headers=req["headers"], json=req["payload"],
-            timeout=timeout, stream=True,
-        )
-    except Exception as ex:
-        return None, "Fish Audio 请求异常: %s" % ex
-    if r.status_code in (400, 422) and use_fmt == "pcm":
-        _close_response(r)
-        req_wav, err_wav = _build_fish_request(
+    def _post(fmt_name: str, model_ov: str | None = None):
+        req, err = _build_fish_request(
             cfg, text, emotion=emotion, instruct=instruct, speed=speed,
-            fmt="wav", latency="balanced",
+            fmt=fmt_name, sample_rate=sr if fmt_name == "pcm" else None,
+            latency="balanced", model_override=model_ov,
         )
-        if err_wav or req_wav is None:
-            return None, err_wav
+        if err or req is None:
+            return None, "", err
         try:
-            r = _http_post(
-                req_wav["url"], headers=req_wav["headers"], json=req_wav["payload"],
+            resp = _http_post(
+                req["url"], headers=req["headers"], json=req["payload"],
                 timeout=timeout, stream=True,
             )
+            return resp, req["headers"].get("model", ""), ""
         except Exception as ex:
-            return None, "Fish Audio 请求异常: %s" % ex
+            return None, "", "Fish Audio 请求异常: %s" % ex
+
+    r, used_model, err = _post(use_fmt)
+    if err or r is None:
+        return None, err
+    if r.status_code in (400, 422) and use_fmt == "pcm":
+        _close_response(r)
+        r, used_model, err = _post("wav")
+        if err or r is None:
+            return None, err
+    if r.status_code in _FALLBACK_STATUS_CODES and used_model in _S3_FALLBACK_MODELS:
+        _close_response(r)
+        mark_fish_model_fallback(used_model)
+        r, _m, err = _post(use_fmt, model_ov=FALLBACK_FISH_MODEL)
+        if err or r is None:
+            return None, err
     return r, ""
 
 

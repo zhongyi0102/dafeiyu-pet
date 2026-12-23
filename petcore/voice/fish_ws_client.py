@@ -8,11 +8,15 @@ import time
 from typing import Callable, Optional
 
 from petcore.voice.fish_tts import (
-    DEFAULT_FISH_MODEL,
     DEFAULT_FISH_SAMPLE_RATE,
+    FALLBACK_FISH_MODEL,
+    _S3_FALLBACK_MODELS,
     fish_tts_stream,
     inject_fish_emotion_tags,
+    mark_fish_model_fallback,
     pcm_to_wav,
+    resolve_fish_model,
+    resolve_fish_sampling,
 )
 
 DEFAULT_FISH_WS_URL = "wss://api.fish.audio/v1/tts/live"
@@ -89,15 +93,24 @@ def _build_ws_start_payload(
     *,
     sample_rate: int,
     speed: float | None = None,
+    temperature: float | None = None,
+    top_p: float | None = None,
+    chunk_length: int | None = None,
 ) -> dict:
     c = cfg or {}
     ref_id = (c.get("fish_reference_id") or os.environ.get("FISH_AUDIO_REF_ID") or "").strip()
+    temp, tp, cl = resolve_fish_sampling(
+        c, streaming=True, temperature=temperature, top_p=top_p, chunk_length=chunk_length,
+    )
     req: dict = {
         "text": "",
         "format": "pcm",
         "sample_rate": int(sample_rate),
         "normalize": True,
         "latency": "balanced",
+        "temperature": temp,
+        "top_p": tp,
+        "chunk_length": cl,
     }
     if ref_id:
         req["reference_id"] = ref_id
@@ -209,31 +222,48 @@ def fish_ws_tts_stream(
 
     sr = max(8000, int(sample_rate or DEFAULT_FISH_SAMPLE_RATE))
     url = (c.get("fish_ws_url") or DEFAULT_FISH_WS_URL).strip()
-    model = (c.get("fish_model") or DEFAULT_FISH_MODEL).strip()
-    headers = {"Authorization": "Bearer %s" % api_key, "model": model}
+    model, _req_model = resolve_fish_model(c)
     open_t = max(0.2, min(float(first_chunk_timeout), DEFAULT_WS_OPEN_TIMEOUT_SEC))
+    start_payload = _build_ws_start_payload(c, sample_rate=sr, speed=speed)
 
-    try:
-        conn = _open_ws_connection(url, headers, open_t, ws_connect=ws_connect)
-    except Exception as ex:
-        cb.trip("ws_connect_error: %s" % ex)
-        return None, "Fish WS 连接异常: %s" % ex
+    def _run_once(cur_model: str) -> tuple[bytes, str, bool]:
+        emitted = [False]
 
-    try:
-        with conn as ws:
-            ws.send(_pack_msg(_build_ws_start_payload(c, sample_rate=sr, speed=speed)))
-            ws.send(_pack_msg({"event": "text", "text": tagged}))
-            ws.send(_pack_msg({"event": "stop"}))
-            pcm_raw, err = _receive_ws_pcm_chunks(
-                ws,
-                first_chunk_timeout=max(0.1, float(first_chunk_timeout)),
-                next_chunk_timeout=max(0.5, float(next_chunk_timeout)),
-                should_stop=should_stop,
-                on_pcm_chunk=on_pcm_chunk,
-            )
-    except Exception as ex:
-        cb.trip("ws_session_error: %s" % ex)
-        return None, "Fish WS 会话异常: %s" % ex
+        def _cb_chunk(chunk: bytes) -> None:
+            emitted[0] = True
+            if callable(on_pcm_chunk):
+                on_pcm_chunk(chunk)
+
+        headers = {"Authorization": "Bearer %s" % api_key, "model": cur_model}
+        try:
+            conn = _open_ws_connection(url, headers, open_t, ws_connect=ws_connect)
+        except Exception as ex:
+            return b"", "ws_connect_error: %s" % ex, False
+        try:
+            with conn as ws:
+                ws.send(_pack_msg(start_payload))
+                ws.send(_pack_msg({"event": "text", "text": tagged}))
+                ws.send(_pack_msg({"event": "stop"}))
+                pcm_bytes, recv_err = _receive_ws_pcm_chunks(
+                    ws,
+                    first_chunk_timeout=max(0.1, float(first_chunk_timeout)),
+                    next_chunk_timeout=max(0.5, float(next_chunk_timeout)),
+                    should_stop=should_stop,
+                    on_pcm_chunk=_cb_chunk,
+                )
+                return pcm_bytes, recv_err, emitted[0]
+        except Exception as ex:
+            return b"", "ws_session_error: %s" % ex, emitted[0]
+
+    pcm_raw, err, emitted_any = _run_once(model)
+    if (
+        err
+        and err not in ("stopped", "first_chunk_timeout", "chunk_timeout")
+        and not emitted_any
+        and model in _S3_FALLBACK_MODELS
+    ):
+        mark_fish_model_fallback(model)
+        pcm_raw, err, _emitted2 = _run_once(FALLBACK_FISH_MODEL)
 
     if err == "stopped":
         return None, "stopped"

@@ -146,8 +146,9 @@ def _default_voice_cfg():
         "minimax_voice_id": "lisy_pet_v1",
         "fish_url": "https://api.fish.audio/v1/tts",
         "fish_api_key": "",
-        "fish_model": "s2.1-pro-free",
+        "fish_model": "s3-pro-free",
         "fish_reference_id": "",
+        "tts_mastering": True,
     }
 
 

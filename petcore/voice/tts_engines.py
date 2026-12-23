@@ -310,8 +310,14 @@ def _fallback_gptsovits(cfg, text, emotion="", speed=None, segments=None):
     )
 
 
-def synthesize(cfg, text, emotion="", instruct="", speed=None, segments=None):
-    """按配置的引擎合成语音，云端失败时自动回退本地 GPT-SoVITS。返回 (wav_bytes, err)。"""
+def _maybe_master_wav(cfg, wav, err):
+    if wav and not err and bool((cfg or {}).get("tts_mastering", True)):
+        from petcore.voice.tts_mastering import master_tts_wav
+        return master_tts_wav(wav, enabled=True), ""
+    return wav, err
+
+
+def _synthesize_raw(cfg, text, emotion="", instruct="", speed=None, segments=None):
     eng = (cfg or {}).get("engine") or "edge"
     if eng == "fish":
         from petcore.voice.fish_tts import fish_tts, strip_fish_tags
@@ -370,6 +376,14 @@ def synthesize(cfg, text, emotion="", instruct="", speed=None, segments=None):
         timeout=max(120, int(cfg.get("timeout", 120) or 120)),
         speed=float(eff_sp),
     )
+
+
+def synthesize(cfg, text, emotion="", instruct="", speed=None, segments=None):
+    """按配置的引擎合成语音，云端失败时自动回退本地 GPT-SoVITS，并应用人声母带链。"""
+    wav, err = _synthesize_raw(
+        cfg, text, emotion=emotion, instruct=instruct, speed=speed, segments=segments,
+    )
+    return _maybe_master_wav(cfg, wav, err)
 
 
 __all__ = [

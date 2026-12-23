@@ -613,7 +613,7 @@ class VoiceSettingsPage:
                 return
             _eng = cfg.get("engine") or "fish"
             if _eng == "fish":
-                _addr = cfg.get("fish_model") or "s2.1-pro-free"
+                _addr = cfg.get("fish_model") or "s3-pro-free"
             elif _eng == "yin1":
                 _addr = cfg.get("gpt_url")
             elif _eng == "voxcpm":

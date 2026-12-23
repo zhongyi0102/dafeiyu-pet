@@ -39,7 +39,8 @@ def test_修复流式WAV占位长度头():
 
 def test_情绪与指令映射及剥离标签():
     out = inject_fish_emotion_tags("好吧，我祝你平安。", emotion="sad", instruct="低声略带哽咽")
-    assert "[soft tone]" in out and "[sigh]" in out
+    assert out.startswith("[sigh] ")
+    assert "[soft tone]" not in out
     assert strip_fish_tags(out) == "好吧，我祝你平安。"
     # 已有标签不重复叠加
     already = "[chuckle] 哈哈真的呀"

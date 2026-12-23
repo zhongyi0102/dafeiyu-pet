@@ -305,6 +305,7 @@ def _migrate_voice_cfg(_vc, _vd):
         "remind_voice",
         "wake_word_enabled",
         "speaker_lock_enabled",
+        "tts_mastering",
     ):
         if isinstance(_vc.get(_bk), bool):
             _vd[_bk] = _vc[_bk]

@@ -141,7 +141,7 @@ def _build_fish_box(owner, lay, cfg):
     )
     owner._voice_fish_model = _add_line_row(
         owner, flay, "模型名", "fish_model", cfg.get("fish_model"),
-        placeholder="s2.1-pro-free 或 s3-pro",
+        placeholder="s3-pro-free（不可用自动回退 s2.1-pro-free）",
     )
     owner._voice_fish_ref = _add_line_row(
         owner, flay, "音色 ID", "fish_reference_id", cfg.get("fish_reference_id"),
