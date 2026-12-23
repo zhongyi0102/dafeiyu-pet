@@ -1,14 +1,5 @@
 # -*- coding: utf-8 -*-
-r"""cover.py — AI 翻唱流水线（桌宠侧调用）
-
-流程：
-  1. 按歌名搜索并下载原曲
-  2. UVR5 分离人声/伴奏
-  3. RVC 把原唱换成目标音色
-  4. 混音输出成品
-
-调用方式：后台线程，通过信号回主线程。
-"""
+r"""cover.py — AI 翻唱流水线（桌宠侧调用：搜歌→分离→换音色→混音）。"""
 import logging
 import os
 import subprocess
@@ -338,6 +329,8 @@ def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False,
     返回 (成品路径, 歌名, 歌手, err)
     """
     deadline = time.monotonic() + float(timeout) if timeout else None
+    from petcore.voice import cover_post as _cp
+    _cp.configure_cover_env()
 
     def cancelled():
         return cancel_event is not None and cancel_event.is_set()
@@ -390,6 +383,7 @@ def make_cover(query, progress=None, timeout=COVER_TOTAL, quick=False,
         if err:
             return "", name, artist, err
         report("[3/4] 音色转换完成")
+        converted = _cp.maybe_enhance_singing(converted, vocals, out_dir)
 
         # ---- 4. 混音收尾 ----
         if cancelled():

@@ -25,6 +25,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 import uuid
 
 __all__ = [
@@ -35,7 +36,9 @@ __all__ = [
     "ENV_AUDIOSR_PYTHON",
     "ENV_RESEMBLE_MODEL_DIR",
     "ENV_RESEMBLE_PYTHON",
+    "ENV_TTS_RESEMBLE_DENOISE",
     "audiosr_enhance",
+    "maybe_resemble_denoise_bytes",
     "resemble_denoise",
 ]
 
@@ -43,6 +46,7 @@ ENV_RESEMBLE_PYTHON = "DFY_RESEMBLE_PYTHON"
 ENV_AUDIOSR_PYTHON = "DFY_AUDIOSR_PYTHON"
 ENV_RESEMBLE_MODEL_DIR = "DFY_RESEMBLE_MODEL_DIR"
 ENV_AUDIOSR_CKPT = "DFY_AUDIOSR_CKPT"
+ENV_TTS_RESEMBLE_DENOISE = "DFY_TTS_RESEMBLE_DENOISE"
 
 DEFAULT_RESEMBLE_TIMEOUT = 180.0
 DEFAULT_AUDIOSR_TIMEOUT = 300.0
@@ -390,3 +394,40 @@ def audiosr_enhance(
         timeout=timeout,
         tool=tool,
     )
+
+
+def _env_truthy(value) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def maybe_resemble_denoise_bytes(
+    wav_bytes: bytes,
+    *,
+    python_exe: str = "",
+    timeout: float = 60.0,
+) -> bytes:
+    """TTS 可选 Resemble denoise_only：仅 DFY_TTS_RESEMBLE_DENOISE 开启且可用时处理，失败返回原字节。"""
+    if not wav_bytes or not _env_truthy(os.environ.get(ENV_TTS_RESEMBLE_DENOISE, "")):
+        return wav_bytes
+    try:
+        tmp_root = (
+            os.environ.get("RVC_TMP_DIR", "").strip()
+            or os.environ.get("DFY_TTS_TMP_DIR", "").strip()
+            or None
+        )
+        with tempfile.TemporaryDirectory(prefix="dfy_resemble_", dir=tmp_root) as td:
+            in_p = os.path.join(td, "in.wav")
+            out_p = os.path.join(td, "out.wav")
+            with open(in_p, "wb") as f:
+                f.write(wav_bytes)
+            ok, _msg = resemble_denoise(
+                in_p, out_p, python_exe=python_exe, timeout=timeout, denoise_only=True
+            )
+            if ok and os.path.isfile(out_p):
+                with open(out_p, "rb") as f:
+                    data = f.read()
+                if len(data) > 100:
+                    return data
+    except Exception:
+        pass
+    return wav_bytes

@@ -260,6 +260,19 @@ def _post_enhance(audio, sr, formant_shift=0.0, cleanup_mode="off"):
     return out
 
 
+def _env_float(name, default):
+    try:
+        raw = (os.environ.get(name, "") or "").strip()
+        return float(raw) if raw else float(default)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _env_cleanup_default():
+    raw = (os.environ.get("DFY_RVC_CLEANUP_MODE", "") or "").strip().lower()
+    return raw if raw in ("off", "light") else "off"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input", help="输入音频文件")
@@ -276,11 +289,13 @@ def main():
                     help="FAISS 特征索引路径（默认自动按模型名找）")
     ap.add_argument("--index-rate", type=float, default=0.75,
                     help="索引混合比例 0-1（默认 0.75，越高越像训练集音色）")
-    ap.add_argument("--autotune-strength", type=float, default=0.0,
+    ap.add_argument("--autotune-strength", type=float,
+                    default=_env_float("DFY_RVC_AUTOTUNE_STRENGTH", 0.0),
                     help="F0 温和自动修音强度 0~1（默认 0=关闭；建议 0.15~0.3，过高会削平颤音/滑音）")
-    ap.add_argument("--formant-shift", type=float, default=0.0,
+    ap.add_argument("--formant-shift", type=float,
+                    default=_env_float("DFY_RVC_FORMANT_SHIFT", 0.0),
                     help="共振峰移调半音数（默认 0=关闭/无操作；正偏亮，负偏厚，范围 -12~12）")
-    ap.add_argument("--cleanup-mode", default="off", choices=["off", "light"],
+    ap.add_argument("--cleanup-mode", default=_env_cleanup_default(), choices=["off", "light"],
                     help="输出轻降噪模式（默认 off；light=FFmpeg afftdn 12dB，不可用时警告跳过；不提供 speech）")
     args = ap.parse_args()
     auto_strength = float(args.autotune_strength or 0.0)

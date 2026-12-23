@@ -314,11 +314,17 @@ def _maybe_master_wav(cfg, wav, err):
     c = cfg or {}
     if wav and not err and bool(c.get("tts_mastering", True)):
         from petcore.voice.tts_mastering import master_tts_wav
-        return master_tts_wav(
+        out = master_tts_wav(
             wav,
             enabled=True,
             enable_breath=bool(c.get("tts_real_breath", True)),
-        ), ""
+        )
+        try:
+            from petcore.voice.audio_restore import maybe_resemble_denoise_bytes
+            out = maybe_resemble_denoise_bytes(out)
+        except Exception:
+            pass
+        return out, ""
     return wav, err
 
 

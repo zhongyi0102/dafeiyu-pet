@@ -398,3 +398,33 @@ def test_public_api_end_to_end_with_real_subprocess_dummy_python(tmp_path):
     assert "rc=" in msg or "失败" in msg
     assert not out.exists()
     assert _tmp_leftovers(tmp_path) == []
+
+
+def test_maybe_resemble_denoise_bytes_off_by_default(monkeypatch):
+    data = b"RIFF" + b"\x00" * 128
+    monkeypatch.delenv(ar.ENV_TTS_RESEMBLE_DENOISE, raising=False)
+    assert ar.maybe_resemble_denoise_bytes(data) == data
+
+
+def test_maybe_resemble_denoise_bytes_success_and_fallback(tmp_path, monkeypatch):
+    data = b"RIFF" + b"\x00" * 128
+    monkeypatch.setenv(ar.ENV_TTS_RESEMBLE_DENOISE, "1")
+    monkeypatch.setenv("RVC_TMP_DIR", str(tmp_path))
+    seen = {}
+
+    def fake_ok(in_p, out_p, **kw):
+        seen["kw"] = kw
+        with open(out_p, "wb") as f:
+            f.write(b"RIFF" + b"\x01" * 200)
+        return True, "ok"
+
+    monkeypatch.setattr(ar, "resemble_denoise", fake_ok)
+    got = ar.maybe_resemble_denoise_bytes(data)
+    assert got == b"RIFF" + b"\x01" * 200
+    assert seen["kw"]["denoise_only"] is True
+
+    def fake_fail(in_p, out_p, **kw):
+        return False, "boom"
+
+    monkeypatch.setattr(ar, "resemble_denoise", fake_fail)
+    assert ar.maybe_resemble_denoise_bytes(data) == data
