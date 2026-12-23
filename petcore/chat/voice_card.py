@@ -264,12 +264,33 @@ class VoiceCardMixin:
             return "00:00 / 00:00"
 
     def _refresh_song_label(self):
-        """用正文里的「🎵 歌名」更新歌名小字行；没有就隐藏。"""
+        """仅对真正的音乐/翻唱语音条显示「🎵 歌名」小字行；普通对话语音条一律隐藏。"""
+        import re as _re
+
+        plain = (getattr(self, "_plain", "") or "").strip()
+        is_music = bool(getattr(self, "_is_music_voice", False) or ("🎵" in plain))
+        name = ""
+        if is_music:
+            try:
+                m = _re.search(r"🎵\s*([^\n]+?)\s*$", plain, _re.MULTILINE)
+                if m:
+                    name = m.group(1).strip()
+            except Exception:
+                pass
+            if not name:
+                # 仅音乐/翻唱条才允许退化读取歌词首行（普通对话严禁把正文渲染进 🎵 槽位）
+                src = (getattr(self, "_song_line_src", "") or "").strip()
+                first = src.splitlines()[0].strip() if src else ""
+                if first and ":" not in first and "/" not in first and "\\" not in first:
+                    name = first
+
         lab = getattr(self, "voice_song_label", None)
+        if not name:
+            if lab is not None:
+                lab.setText("")
+                lab.hide()
+            return
         if lab is None:
-            # 首次：根据来源创建（正文优先，其次歌词首行）
-            if not getattr(self, "_song_line_src", ""):
-                return
             from PySide6.QtWidgets import QLabel as _QL
             _t = _cur_theme()
             self.voice_song_label = _QL()
@@ -278,7 +299,6 @@ class VoiceCardMixin:
                 "QLabel#VoiceSong{color:%(vc_song_fg)s;font-size:13px;"
                 "background:transparent;padding:0;}"
                 % {"vc_song_fg": _t["vc_song_fg"]})
-            # 单行 + 超长省略号（任何长度都不换行、不裁切）
             self.voice_song_label.setWordWrap(False)
             self.voice_song_label.setMinimumWidth(0)
             self.voice_song_label.setSizePolicy(
@@ -295,39 +315,18 @@ class VoiceCardMixin:
             except Exception:
                 self.layout().addWidget(self.voice_song_label)
             lab = self.voice_song_label
-        # 提取歌名：正文「🎵 XXX - YYY」优先
-        import re as _re
-        name = ""
+
+        full = "🎵 %s" % name
         try:
-            m = _re.search(r"🎵\s*([^\n]+?)\s*$",
-                           (self._plain or "").strip(),
-                           _re.MULTILINE)
-            if m:
-                name = m.group(1).strip()
+            from PySide6.QtGui import QFontMetrics as _FM
+            cap = max(80, getattr(self, "_voice_card_max", 340) - 32)
+            fm = _FM(lab.font())
+            shown = fm.elidedText(full, Qt.TextElideMode.ElideRight, cap)
         except Exception:
-            pass
-        if not name:
-            # 退化：歌词首行（不是路径）
-            src = (getattr(self, "_song_line_src", "") or "").strip()
-            first = src.splitlines()[0].strip() if src else ""
-            if first and ":" not in first and ":" not in first \
-                    and "/" not in first and "\\" not in first:
-                name = first
-        if name:
-            full = "🎵 %s" % name
-            # 单行省略：按卡片宽度用 QFontMetrics 截断
-            try:
-                from PySide6.QtGui import QFontMetrics as _FM
-                cap = max(80, getattr(self, "_voice_card_max", 340) - 32)
-                fm = _FM(lab.font())
-                shown = fm.elidedText(full, Qt.TextElideMode.ElideRight, cap)
-            except Exception:
-                shown = full
-            lab.setText(shown)
-            lab.setToolTip(full)          # 悬停显示完整歌名
-            lab.show()
-        else:
-            lab.hide()
+            shown = full
+        lab.setText(shown)
+        lab.setToolTip(full)
+        lab.show()
 
     def _play_voice(self):
         """播放这条语音。三态：未播 → 播放；播放中 → 暂停；暂停中 → 继续。"""

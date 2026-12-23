@@ -30,27 +30,63 @@ def _need_summary(self):
     return (self._estimate_tokens() > self._chat_runtime['SUMMARIZE_AT_TOKENS'] or
             self._estimate_tokens() > self._chat_runtime['CONTEXT_LIMIT_TOKENS'] * 0.7)
 
-def _prepare_system_and_weather(self, sys_text, timeout_sec=1.2):
-    """并行拉取语义记忆与过期天气（带短超时熔断），避免串行拖慢首字响应。
-
-    任一外部请求超时或失败立即回退本地关键词记忆 / 已有天气缓存，绝不卡住聊天。
-    """
-    from concurrent.futures import ThreadPoolExecutor
-
-    query = self._current_user_query()
-    sem_cfg = self._cfg_with_semantic()
-    digest = self._digest_text()
-
-    # 读取现有天气缓存并判断是否过期
-    weather = None
-    need_weather = False
-    svc = None
-    city = ""
+def _read_cached_weather(self):
+    """只读本地已有天气快照缓存（不阻塞发起默认城市网络请求）。"""
     try:
         state = getattr(self.pet, "state", None)
         if state is not None:
             w = state.data("weather") or {}
-            weather = w.get("snapshot")
+            return w.get("snapshot")
+    except Exception:
+        pass
+    return None
+
+
+def _prepare_v2_runtime(self, timeout_sec=None):
+    """V2 路径：只拉取动态记忆块并读取已有天气缓存，不改写静态 system 前缀，不发起默认城市天气盲注。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from petcore.timeouts import PROBE_TCP
+
+    wait_sec = PROBE_TCP if timeout_sec is None else timeout_sec
+    query = self._current_user_query()
+    sem_cfg = self._cfg_with_semantic()
+    digest = self._digest_text()
+    weather = _read_cached_weather(self)
+
+    ex = ThreadPoolExecutor(max_workers=1)
+    try:
+        f_mem = ex.submit(
+            self.pet.memory.block,
+            query=query, cfg=sem_cfg, digest_text=digest)
+        try:
+            mem_block = f_mem.result(timeout=wait_sec) or ""
+        except Exception:
+            self._chat_runtime['log'](
+                "[记忆] 语义检索超时或异常（>%.1fs），回退本地关键词匹配" % wait_sec,
+                self._chat_runtime['logging'].WARNING)
+            mem_block = self.pet.memory.block(
+                query=query, cfg=None, digest_text=digest) or ""
+    finally:
+        ex.shutdown(wait=False)
+    self._v2_runtime_memory = mem_block.strip()
+    return weather
+
+
+def _prepare_system_and_weather(self, sys_text, timeout_sec=None):
+    """并行拉取语义记忆与过期天气（带短超时熔断），保留旧接口 100% 兼容。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from petcore.timeouts import PROBE_TCP
+
+    wait_sec = PROBE_TCP if timeout_sec is None else timeout_sec
+    query = self._current_user_query()
+    sem_cfg = self._cfg_with_semantic()
+    digest = self._digest_text()
+
+    weather = _read_cached_weather(self)
+    need_weather = False
+    svc = None
+    city = ""
+    try:
         ci = (self.pet.cfg.get("context_inject") or {})
         if ci.get("dynamic_env"):
             svc = getattr(self.pet, "_weather_service", None)
@@ -66,33 +102,32 @@ def _prepare_system_and_weather(self, sys_text, timeout_sec=1.2):
     except Exception:
         need_weather = False
 
+    t0 = time.monotonic()
     ex = ThreadPoolExecutor(max_workers=2)
     try:
         f_sys = ex.submit(
             self.pet.memory.system_content,
             sys_text, query=query, cfg=sem_cfg, digest_text=digest)
         f_weather = (
-            ex.submit(svc.refresh_blocking, city, timeout=timeout_sec)
+            ex.submit(svc.refresh_blocking, city, timeout=wait_sec)
             if need_weather else None
         )
-
         try:
-            sys_content = f_sys.result(timeout=timeout_sec)
+            sys_content = f_sys.result(timeout=wait_sec)
         except Exception:
             self._chat_runtime['log'](
-                "[记忆] 语义检索超时或异常（>%.1fs），回退本地关键词匹配" % timeout_sec,
+                "[记忆] 语义检索超时或异常（>%.1fs），回退本地关键词匹配" % wait_sec,
                 self._chat_runtime['logging'].WARNING)
             sys_content = self.pet.memory.system_content(
                 sys_text, query=query, cfg=None, digest_text=digest)
 
         if f_weather is not None:
             try:
-                w_wait = (0.05 if f_sys.done() else timeout_sec)
-                fresh = f_weather.result(timeout=w_wait)
+                rem = max(0.01, wait_sec - (time.monotonic() - t0))
+                fresh = f_weather.result(timeout=rem)
                 if fresh:
                     weather = fresh
             except Exception:
-                # 后台继续更新缓存供下轮用，本轮直接用旧缓存不等待
                 pass
     finally:
         ex.shutdown(wait=False)
@@ -187,12 +222,73 @@ def _apply_voice_emotion_hint(self, msgs):
         return
 
 
-def _build_request_messages(self):
-    # 开头固定 system（伙伴+人设+规则+记忆）保持前缀缓存稳定
-    persona = self._chat_runtime['persona_from_cfg'](self.pet.cfg)
-    sys_text = self._chat_runtime['build_system_prompt'](
-        persona, self._partner_cfg(),
-        app_dir=self._chat_runtime['APP_DIR'], cfg=self.pet.cfg)
+def _collect_v2_runtime_context(self, weather):
+    """汇总 V2 末尾 `<runtime_context>`（环境/缓存天气/动态记忆/有效事实/ESM/风格提示）。"""
+    from petcore.dialogue.context_builder import build_runtime_context
+
+    env_text = ""
+    try:
+        from petcore.context_env import dynamic_env_text
+        env_text = dynamic_env_text(self.pet.cfg, weather=weather) or ""
+    except Exception as ex:
+        try:
+            self._chat_runtime['log'](
+                "[环境] 动态块注入失败: %s: %s" % (type(ex).__name__, ex),
+                self._chat_runtime['logging'].WARNING)
+        except Exception:
+            pass
+    mem_text = getattr(self, "_v2_runtime_memory", "") or ""
+    facts_text = ""
+    esm_tag = ""
+    style_hint = ""
+    try:
+        recall_fn = getattr(self, "_get_v2_active_facts_text", None)
+        if callable(recall_fn):
+            facts_text = recall_fn() or ""
+    except Exception:
+        pass
+    try:
+        esm_fn = getattr(self, "_get_v2_esm_tag", None)
+        if callable(esm_fn):
+            esm_tag = esm_fn() or ""
+    except Exception:
+        pass
+    try:
+        style_fn = getattr(self, "_get_v2_style_hint", None)
+        if callable(style_fn):
+            style_hint = style_fn() or ""
+    except Exception:
+        pass
+    return build_runtime_context(
+        env_text=env_text,
+        memory_text=mem_text,
+        facts_text=facts_text,
+        esm_tag=esm_tag,
+        style_hint=style_hint,
+    )
+
+
+def _trim_history_window(self):
+    """按配置截取当前会话历史窗口（偶数对齐，不拆开问答对）。"""
+    try:
+        limit = int(self.pet.cfg.get(
+            "history_msg_limit",
+            self._chat_runtime['HISTORY_MSG_LIMIT'],
+        ) or self._chat_runtime['HISTORY_MSG_LIMIT'])
+    except Exception:
+        limit = self._chat_runtime['HISTORY_MSG_LIMIT']
+    limit = max(self._chat_runtime['HISTORY_MSG_MIN'],
+                min(self._chat_runtime['HISTORY_MSG_MAX'], limit))
+    hist = self.messages[self.summarized_upto:]
+    if len(hist) > limit:
+        keep = limit if limit % 2 == 0 else limit - 1
+        keep = max(self._chat_runtime['HISTORY_MSG_MIN'], keep)
+        hist = hist[-keep:]
+    return hist
+
+
+def _prepare_sing_or_cover(self, sys_text):
+    """处理点歌/翻唱秒播与歌词检索；命中缓存曲库时返回短消息列表，否则返回 (None, sys_text)。"""
     self._sing_lyrics = None
     self._sing_title = ""
     self._sing_query = ""
@@ -205,15 +301,11 @@ def _build_request_messages(self):
         _hit = self._try_match_cached_cover(_last_user)
         if _hit is not None:
             self._cached_cover_track = _hit
-            return [{"role": "user", "content": _last_user}]
+            return [{"role": "user", "content": _last_user}], sys_text
         from petcore.voice import tts as _V
-        # 只有「唱歌」意图才搜歌词走翻唱；
-        # 「用语言说X」「念一下X」是说话，走普通 TTS（模型正常回复）
         if _V.is_sing_request(_last_user) and _V.is_cover_request(_last_user):
             from petcore.island import lyrics as _LY
-            # 从用户话里提取歌名（去掉"唱""给我听"等）
             _q = _V.strip_actions(_last_user)
-            # 先剥长词组，再剥单字动词，避免「唱指纹」把"唱"留在 query 里
             for w in ("唱一首", "唱个", "唱一段", "唱首", "唱一曲",
                       "来一首", "来首", "来一曲",
                       "哼一首", "哼一段", "哼个", "哼一句", "哼一下",
@@ -226,18 +318,16 @@ def _build_request_messages(self):
                 _q = _q.replace(w, " ")
             _q = " ".join(_q.split()).strip()
             if _q:
-                # 曲库里已有这首歌且用户没说「重唱」→ 秒播缓存，不重跑 5 分钟翻唱
                 _hit2 = self._try_match_cached_cover(_last_user, sing_query=_q)
                 if _hit2 is not None:
                     self._cached_cover_track = _hit2
-                    return [{"role": "user", "content": _last_user}]
+                    return [{"role": "user", "content": _last_user}], sys_text
                 self._sing_query = _q
                 _text, _name, _artist = _LY.build_sing_text(_q)
                 if _text:
                     self._sing_lyrics = _text
                     self._sing_title = ("%s - %s" % (_name, _artist)
                                         if _artist else _name)
-                    # 同步把优先匹配到的歌手（如女声原唱）带给翻唱下载，避免下载到男声翻唱
                     if _artist and _artist.lower() not in _q.lower():
                         self._sing_query = "%s %s" % (_name or _q, _artist)
                     self._chat_runtime['log']("[歌词] 搜到《%s》%d 行，跳过模型"
@@ -250,28 +340,50 @@ def _build_request_messages(self):
     except Exception as ex:
         self._sing_lyrics = None
         self._chat_runtime['log']("[歌词] 搜索异常: %s" % ex, self._chat_runtime['logging'].WARNING)
+    return None, sys_text
+
+
+def _build_request_messages(self):
+    # 开头固定 system（伙伴+人设+规则）保持前缀缓存稳定
+    persona = self._chat_runtime['persona_from_cfg'](self.pet.cfg)
+    sys_text = self._chat_runtime['build_system_prompt'](
+        persona, self._partner_cfg(),
+        app_dir=self._chat_runtime['APP_DIR'], cfg=self.pet.cfg)
+    early, sys_text = _prepare_sing_or_cover(self, sys_text)
+    if early is not None:
+        return early
+
+    from petcore.dialogue.context_builder import assemble_messages, is_v2_context_enabled
+
+    hist = _trim_history_window(self)
+    if is_v2_context_enabled():
+        self._v2_runtime_memory = ""
+        if hasattr(getattr(self.pet, "memory", None), "block"):
+            _sys_content = sys_text
+            _weather = _prepare_v2_runtime(self)
+        else:
+            _sys_content, _weather = self._prepare_system_and_weather(sys_text)
+        msgs = assemble_messages(
+            static_system=_sys_content,
+            history=hist,
+            summary=self.summary or "",
+            runtime_context="",
+        )
+        _apply_voice_emotion_hint(self, msgs)
+        rt_ctx = _collect_v2_runtime_context(self, _weather)
+        if rt_ctx:
+            msgs.append({"role": "user", "content": rt_ctx})
+        return msgs
+
     _sys_content, _weather = self._prepare_system_and_weather(sys_text)
+
     msgs = [{"role": "system", "content": _sys_content}]
     if self.summary:
         msgs.append({"role": "system",
                      "content": "以下是你和用户更早的聊天摘要（原始记录保留在本地，不再重复发送）：\n" + self.summary})
-    # 当前会话的历史按原顺序追加，但受「上下文消息条数上限」约束
-    try:
-        limit = int(self.pet.cfg.get("history_msg_limit",
-                                     self._chat_runtime['HISTORY_MSG_LIMIT']) or self._chat_runtime['HISTORY_MSG_LIMIT'])
-    except Exception:
-        limit = self._chat_runtime['HISTORY_MSG_LIMIT']
-    limit = max(self._chat_runtime['HISTORY_MSG_MIN'], min(self._chat_runtime['HISTORY_MSG_MAX'], limit))
-    hist = self.messages[self.summarized_upto:]
-    if len(hist) > limit:
-        # 只保留最近 limit 条；条数对齐到偶数，避免把一问一答拆开
-        keep = limit if limit % 2 == 0 else limit - 1
-        keep = max(self._chat_runtime['HISTORY_MSG_MIN'], keep)
-        hist = hist[-keep:]
     for m in hist:
         msgs.append({"role": m["role"], "content": m["content"]})
     _apply_voice_emotion_hint(self, msgs)
-    # 动态环境块（时间/城市/天气）：追加在历史**末尾**（稳定前缀不动，易变内容殿后）
     try:
         from petcore.context_env import dynamic_env_text
         _dyn = dynamic_env_text(self.pet.cfg, weather=_weather)

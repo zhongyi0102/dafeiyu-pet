@@ -394,6 +394,7 @@ def check_file_size_ratchet():
 LAYERED_PURE_PACKAGES = (
     "petcore/config", "petcore/memory", "petcore/todo",
     "petcore/vision", "petcore/proactive", "petcore/voice",
+    "petcore/dialogue",
 )
 _LAYERED_QT_EXEMPT = frozenset({
     # QThread 后台提取线程包装器，仅使用 PySide6.QtCore，仍严禁反向依赖上层 UI/应用模块

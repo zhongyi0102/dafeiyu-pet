@@ -336,9 +336,10 @@ class ChatBubble(VoiceCardMixin, QFrame):
                 lay.addWidget(self.music_card)
                 return
             self._build_voice_row(voice_path, sec, QPushButton, lay)
-            # ===== 第二行：歌名（13px，单行省略号，悬停看全名）=====
+            # ===== 第二行：歌名（仅真正的音乐/翻唱条显示，普通对话语音条不填歌名槽位）=====
             self.voice_song_label = None
-            self._song_line_src = self._voice_text
+            self._is_music_voice = bool("🎵" in (self._raw_text or ""))
+            self._song_line_src = self._voice_text if self._is_music_voice else ""
             self._playing_now = False
             self._paused_now = False
             # 卡片固定宽 min(340, 可用宽)：由 _apply_voice_card_width 控制
