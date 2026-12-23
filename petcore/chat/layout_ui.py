@@ -160,6 +160,8 @@ def _build_right_pane(self):
     rlay.setContentsMargins(0, 0, 0, 8)
     rlay.setSpacing(0)
     self._build_top_bar(right, rlay)
+    from petcore.chat.chat_search_bar import attach_chat_search_to_window
+    attach_chat_search_to_window(self, right, rlay)
     from petcore.chat.voice_call import VoiceCallPanel
     self.call_panel = VoiceCallPanel(right)
     self.call_panel.hide()
