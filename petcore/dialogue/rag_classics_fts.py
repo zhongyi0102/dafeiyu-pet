@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Tuple
 
 from petcore.dialogue.rag_classics_seed import CLASSIC_SEED_DOCS
 
-_SEED_VERSION = "2026-12-v1"
+_SEED_VERSION = "2026-12-v2"
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS kb_meta (
@@ -57,7 +57,7 @@ _SHELL_PREFIX_RE = re.compile(
     r"原文是啥|原文是什么|是谁写的|出自哪里|出自哪首诗|出自哪篇)[:：，,\s]*"
 )
 _SHELL_SUFFIX_RE = re.compile(
-    r"(?:是谁写的|是谁说的|出自哪里|出自哪首诗|出自哪篇|原文是什么|原文是啥|对不对|是真的吗|吗|呢|呀|吧|\?|？)+$"
+    r"(?:下一句是什么|上一句是什么|下一句|上一句|是谁写的|是谁说的|出自哪里|出自哪首诗|出自哪篇|原文是什么|原文是啥|对不对|是真的吗|吗|呢|呀|吧|\?|？|，|,|」|「)+$"
 )
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _WORD_RE = re.compile(r"[A-Za-z0-9_]{2,}")

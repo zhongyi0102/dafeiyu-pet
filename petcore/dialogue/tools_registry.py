@@ -253,7 +253,8 @@ def _register_action_tools(agent) -> None:
 
     @agent.tool
     def set_reminder(ctx: RunContext[DialogueToolDeps], request: str) -> str:
-        """设置定时提醒或待办（如“明早7点带伞”、“10分钟后提醒喝水”）。"""
+        """设置定时提醒或待办（如“明早7点带伞”、“10分钟后提醒喝水”）。
+        仅在用户明确要求提醒且前置条件已满足时调用；若用户说了条件（如“如果下雨就提醒”），查询结果不满足条件时严禁调用本工具。"""
         t0 = time.monotonic()
         clean = (request or ctx.deps.user_text or "").strip()
         if clean:
