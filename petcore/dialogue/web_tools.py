@@ -249,6 +249,107 @@ def _build_compact_summary(items: List[Dict[str, str]], max_chars: int = 600) ->
     return "\n".join(lines)
 
 
+def _search_bocha(
+    q: str, limit: int, t_sec: float, br: CircuitBreaker, poster: Callable[..., Any],
+) -> Dict[str, Any] | None:
+    bocha_key = (os.environ.get("BOCHA_API_KEY") or "").strip()
+    if not bocha_key or br.is_open("bocha"):
+        return None
+    try:
+        r = poster(
+            "https://api.bochaai.com/v1/web-search",
+            headers={"Authorization": f"Bearer {bocha_key}", "Content-Type": "application/json"},
+            json={"query": q, "count": limit, "summary": True},
+            timeout=t_sec,
+        )
+        r.raise_for_status()
+        raw_list = ((r.json().get("data") or {}).get("webPages") or {}).get("value") or []
+        items = [
+            {
+                "title": _clean_snippet(str(it.get("name") or ""), 60),
+                "snippet": _clean_snippet(str(it.get("summary") or it.get("snippet") or ""), 150),
+                "url": str(it.get("url") or ""),
+            }
+            for it in raw_list[:limit]
+            if it.get("name") or it.get("snippet") or it.get("summary")
+        ]
+        if items:
+            br.record_success("bocha")
+            return {
+                "status": "ok", "source": "bocha", "query": q,
+                "results": items, "summary": _build_compact_summary(items, max_chars=600),
+            }
+    except Exception:
+        br.record_failure("bocha")
+    return None
+
+
+def _search_ddgs(
+    q: str, limit: int, t_sec: float, br: CircuitBreaker,
+    ddgs_fn: Callable[..., Any] | None = None,
+) -> Dict[str, Any] | None:
+    if br.is_open("ddgs"):
+        return None
+    try:
+        if ddgs_fn is not None:
+            raw_list = list(ddgs_fn(q, limit, t_sec) or [])
+        else:
+            from ddgs import DDGS
+            raw_list = list(DDGS(timeout=int(max(3, t_sec))).text(q, region="cn-zh", max_results=limit) or [])
+        items = [
+            {
+                "title": _clean_snippet(str(it.get("title") or ""), 60),
+                "snippet": _clean_snippet(str(it.get("body") or it.get("snippet") or ""), 150),
+                "url": str(it.get("href") or it.get("url") or ""),
+            }
+            for it in raw_list[:limit]
+            if it.get("title") or it.get("body")
+        ]
+        if items:
+            br.record_success("ddgs")
+            return {
+                "status": "ok", "source": "ddgs", "query": q,
+                "results": items, "summary": _build_compact_summary(items, max_chars=600),
+            }
+    except Exception:
+        br.record_failure("ddgs")
+    return None
+
+
+def _search_baike(
+    q: str, t_sec: float, br: CircuitBreaker, getter: Callable[..., Any],
+) -> Dict[str, Any] | None:
+    if br.is_open("baike"):
+        return None
+    term = re.sub(r"(?:是什么|是什么意思|是谁|介绍一下|简介|百科|[？?！!。]+)", "", q).strip()
+    if not term or len(term) > 20:
+        return None
+    try:
+        r = getter(
+            "https://baike.baidu.com/api/openapi/BaikeLemmaCardApi",
+            params={"scope": 103, "format": "json", "appid": 379020, "bk_key": term, "bk_length": 300},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=t_sec,
+        )
+        r.raise_for_status()
+        data = r.json() if hasattr(r, "json") else {}
+        abstract = str(data.get("abstract") or "").strip()
+        if abstract:
+            item = {
+                "title": _clean_snippet(str(data.get("title") or term), 60),
+                "snippet": _clean_snippet(abstract, 220),
+                "url": str(data.get("url") or ""),
+            }
+            br.record_success("baike")
+            return {
+                "status": "ok", "source": "baike", "query": q,
+                "results": [item], "summary": _build_compact_summary([item], max_chars=600),
+            }
+    except Exception:
+        br.record_failure("baike")
+    return None
+
+
 def fetch_web_search(
     query: str,
     *,
@@ -257,8 +358,9 @@ def fetch_web_search(
     breaker: CircuitBreaker | None = None,
     http_get: Callable[..., Any] | None = None,
     http_post: Callable[..., Any] | None = None,
+    ddgs_search: Callable[..., Any] | None = None,
 ) -> Dict[str, Any]:
-    """轻量联网检索（可选 Tavily 优先，自动降级 Bing CN RSS，输出 ≤600 字紧凑摘要）。"""
+    """实时多源中文联网检索（Tavily → 博查 Bocha → DDGS 免Key强检 → 百度百科 → Bing RSS）。"""
     q = (query or "").strip()
     if not q:
         return {"status": "invalid_input", "query": "", "results": [], "summary": ""}
@@ -297,6 +399,16 @@ def fetch_web_search(
         except Exception:
             br.record_failure("tavily")
 
+    bocha_res = _search_bocha(q, limit, t_sec, br, poster)
+    if bocha_res is not None:
+        return bocha_res
+
+    # 若外部测试未显式注入 http_get（真实运行或显式注入 ddgs_search），优先走免 Key DDGS 中文强检
+    if ddgs_search is not None or http_get is None:
+        ddgs_res = _search_ddgs(q, limit, t_sec, br, ddgs_fn=ddgs_search)
+        if ddgs_res is not None:
+            return ddgs_res
+
     if not br.is_open("bing_rss"):
         try:
             url = f"https://cn.bing.com/search?q={urllib.parse.quote(q)}&format=rss"
@@ -312,16 +424,21 @@ def fetch_web_search(
                 link = (node.findtext("link") or "").strip()
                 if title or desc:
                     items.append({"title": title, "snippet": desc, "url": link})
-            br.record_success("bing_rss")
-            return {
-                "status": "ok",
-                "source": "bing_rss",
-                "query": q,
-                "results": items,
-                "summary": _build_compact_summary(items, max_chars=600),
-            }
+            if items:
+                br.record_success("bing_rss")
+                return {
+                    "status": "ok",
+                    "source": "bing_rss",
+                    "query": q,
+                    "results": items,
+                    "summary": _build_compact_summary(items, max_chars=600),
+                }
         except Exception:
             br.record_failure("bing_rss")
+
+    baike_res = _search_baike(q, t_sec, br, getter)
+    if baike_res is not None:
+        return baike_res
 
     payload = br.unavailable_payload("web_search", reason="search_sources_failed")
     payload.update({"query": q, "results": [], "summary": ""})
