@@ -546,17 +546,19 @@ def _done_tail(self, full, usage, turn_user):
     first = self._first_sentence(full)
     if first:
         self.pet.say(first)
-    # 情绪反馈：按这轮对话内容播一个对应动作
-    # （_mood_action 内部会停掉 work_hold_timer 并重置 work_state，
-    #   所以能覆盖掉 work_ok）
+    # 情绪反馈
     try:
         self.pet._mood_action(turn_user, full)
     except Exception:
         pass
-    # 自我认知：每 N 轮在后台跑一次反思（不阻塞对话）
     try:
         if hasattr(self.pet, "self_on_turn"):
             self.pet.self_on_turn()
+        from petcore.dialogue.runtime_hooks import on_turn_completed_async
+        on_turn_completed_async(
+            self._chat_runtime.get("APP_DIR", ""), str(getattr(self, "cur_sid", "") or "default"),
+            turn_user or "", full or "",
+        )
     except Exception:
         pass
 
