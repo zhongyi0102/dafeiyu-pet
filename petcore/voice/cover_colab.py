@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import threading
 
+from petcore.timeouts import CHAT_PROBE, LYRICS_FALLBACK, PROC_STOP
 from petcore.voice.cover_proc import (
     CANCEL_MSG,
     CoverCancelled,
@@ -91,7 +92,7 @@ def _check_wsl_colab():
     try:
         r = _run_cancellable(
             ["wsl", "-d", WSL_DISTRO, "--", "bash", "-lc", "test -x %s" % COLAB_BIN],
-            timeout=10,
+            timeout=PROC_STOP,
         )
         return r.returncode == 0
     except Exception:
@@ -102,6 +103,8 @@ def is_available():
     """未禁用且非强制本地引擎，且 WSL2 Ubuntu 已安装 colab-cli 时返回 True。"""
     engine = (os.environ.get("COVER_ENGINE") or "").strip().lower()
     if engine in ("rvc", "seedvc"):
+        return False
+    if (os.environ.get("DFY_COVER_FORCE_LOCAL") or "").strip() == "1":
         return False
     if (os.environ.get("DFY_COLAB_ENABLE") or "").strip() == "0":
         return False
@@ -129,7 +132,7 @@ def stop_session(session=None):
     """释放 Colab 会话，不抛出异常。"""
     sess = session or _session_name()
     try:
-        r = _run_wsl("%s stop -s %s" % (COLAB_BIN, shlex.quote(sess)), timeout=30)
+        r = _run_wsl("%s stop -s %s" % (COLAB_BIN, shlex.quote(sess)), timeout=CHAT_PROBE)
         _log("[翻唱][Colab] 已自动释放空闲会话 %s (rc=%s)" % (sess, r.returncode))
     except Exception as ex:
         _log("[翻唱][Colab] 释放会话失败: %s" % ex, logging.WARNING)
@@ -195,7 +198,7 @@ def _restart_kernel_async(session):
     """取消任务时异步重启 Colab kernel，清掉远端排队旧任务，避免堵住下一首歌。"""
     def _do():
         try:
-            _run_wsl("%s restart-kernel -s %s" % (COLAB_BIN, shlex.quote(session)), timeout=25)
+            _run_wsl("%s restart-kernel -s %s" % (COLAB_BIN, shlex.quote(session)), timeout=LYRICS_FALLBACK)
         except Exception:
             pass
     threading.Thread(target=_do, daemon=True).start()
@@ -207,7 +210,7 @@ def _compress_for_upload(wav_path):
     try:
         r = subprocess.run(
             ["ffmpeg", "-y", "-v", "error", "-i", wav_path, "-ac", "1", "-c:a", "flac", flac_path],
-            capture_output=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            capture_output=True, timeout=CHAT_PROBE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if r.returncode == 0 and os.path.isfile(flac_path) and os.path.getsize(flac_path) > 1000:
             return flac_path, True
@@ -223,7 +226,7 @@ def _decompress_download(dl_path, out_wav):
     try:
         r = subprocess.run(
             ["ffmpeg", "-y", "-v", "error", "-i", dl_path, "-c:a", "pcm_s16le", out_wav],
-            capture_output=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            capture_output=True, timeout=CHAT_PROBE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         return r.returncode == 0 and os.path.isfile(out_wav) and os.path.getsize(out_wav) > 1000
     except Exception:

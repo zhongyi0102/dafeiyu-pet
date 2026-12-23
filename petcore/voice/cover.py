@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 from petcore.timeouts import (
-    COVER_TOTAL, COVER_STAGE, COVER_MIX, COVER_SEEDVC_IDLE, seedvc_timeout,
+    COVER_KILL_WAIT, COVER_TOTAL, COVER_STAGE, COVER_MIX, COVER_SEEDVC_IDLE, seedvc_timeout,
 )
 from petcore.voice.cover_dsp import (
     AUTO_PITCH_MAX_BACKING_SHIFT,
@@ -309,7 +309,7 @@ def _run_convert_and_shift(vocals, converted, inst, out_dir, vocal_pitch,
 
     if shift_th is not None:
         if err or (cancel_event is not None and cancel_event.is_set()):
-            shift_th.join(timeout=5.0)
+            shift_th.join(timeout=COVER_KILL_WAIT)
         else:
             shift_th.join()
 

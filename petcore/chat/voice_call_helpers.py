@@ -7,8 +7,9 @@ import os
 import tempfile
 import time
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QPainter
+from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from petcore.consts import log
 
@@ -361,3 +362,41 @@ def dispatch_call_utterance(win, panel, screen_mem, mood_tracker, text: str, hin
             win.send_message()
     except Exception as ex:
         log("[语音通话] 发送识别句失败: %s" % ex, logging.WARNING)
+
+
+class _CallSpectrum(QWidget):
+    """16 根多状态动态声波条（按通话态实时变色）。"""
+
+    def __init__(self, parent=None, n_bars: int = 16):
+        super().__init__(parent)
+        self._bars = [0.16] * n_bars
+        self._color = QColor("#3b82f6")
+        self.setFixedHeight(26)
+        self.setMinimumWidth(116)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+    def set_color(self, hex_color: str) -> None:
+        self._color = QColor(hex_color)
+        self.update()
+
+    def push_level(self, lvl: float) -> None:
+        v = max(0.14, min(1.0, float(lvl)))
+        self._bars = self._bars[1:] + [v]
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        del event
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+        n = len(self._bars)
+        gap = 3.0
+        bw = max(3.0, (w - gap * (n - 1)) / max(1, n))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self._color)
+        for i, v in enumerate(self._bars):
+            bh = max(4.0, v * (h - 4.0))
+            x = i * (bw + gap)
+            y = (h - bh) / 2.0
+            p.drawRoundedRect(QRectF(x, y, bw, bh), bw / 2.0, bw / 2.0)
+        p.end()

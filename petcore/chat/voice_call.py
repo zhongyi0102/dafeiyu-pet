@@ -7,19 +7,17 @@ import struct
 import threading
 import time
 
-from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QSizePolicy,
     QVBoxLayout,
-    QWidget,
 )
 
 from petcore.chat.voice_call_helpers import (
+    _CallSpectrum,
     bind_call_aec_observer as _bind_call_aec_observer,
     capture_call_screen_jpeg as _capture_call_screen_jpeg,
     ensure_call_voice_cfg as _ensure_call_voice_cfg,
@@ -39,6 +37,7 @@ from petcore.chat.voice_ptt import (
 )
 from petcore.consts import log
 from petcore.timeouts import PORT_CHECK
+from petcore.voice.audio_bus import BargeInPrerollBuffer, TailEchoGuard
 from petcore.voice.live_playback import has_spoken_content
 from petcore.voice.voice_input import (
     EchoSuppressor,
@@ -107,6 +106,8 @@ class VoiceCallEngine(QObject):
         ))
         self._echo.barge_in_rms_floor = 1150.0
         self._aec = _make_speaker_aec(SAMPLE_RATE)
+        self._preroll = BargeInPrerollBuffer(sample_rate=SAMPLE_RATE)
+        self._tail_guard = TailEchoGuard()
         self._barge_streak = 0
         self._last_level_ts = 0.0
         self._pcm_queue: list[bytes] = []
@@ -145,6 +146,8 @@ class VoiceCallEngine(QObject):
             self._barge_streak = 0
             self._pcm_queue.clear()
             self._wake.clear()
+        self._preroll.clear()
+        self._tail_guard.reset()
 
         try:
             rec = self._ensure_recognizer()
@@ -183,6 +186,8 @@ class VoiceCallEngine(QObject):
             self._aec_binder(None)
         if self._aec is not None:
             self._aec.reset()
+        self._preroll.clear()
+        self._tail_guard.reset()
         with self._lock:
             was = self._active
             self._active = False
@@ -232,16 +237,21 @@ class VoiceCallEngine(QObject):
                     emit = "singing"
             elif playing:
                 self._echo.set_tts_playing(True, tts_rms=700.0)
+                self._tail_guard.mark_tts_start()
                 if self._state != "speaking":
                     self._state = "speaking"
                     self._barge_streak = 0
                     emit = "speaking"
             elif busy:
+                if self._state == "speaking":
+                    self._tail_guard.mark_tts_end()
                 self._echo.set_tts_playing(True, tts_rms=0.0)
                 if self._state not in ("thinking", "hearing"):
                     self._state = "thinking"
                     emit = "thinking"
             else:
+                if self._state == "speaking":
+                    self._tail_guard.mark_tts_end()
                 self._echo.set_tts_playing(False)
                 if self._state in ("speaking", "thinking", "singing"):
                     self._state = "listening"
@@ -331,7 +341,7 @@ class VoiceCallEngine(QObject):
         if emit_lvl is not None:
             self.level_changed.emit(emit_lvl)
 
-    def _fire_barge_in(self) -> None:
+    def _fire_barge_in(self, *, replay_preroll: bool = False) -> None:
         if callable(self._barge_in_fn):
             try:
                 self._barge_in_fn()
@@ -343,13 +353,19 @@ class VoiceCallEngine(QObject):
             except Exception:
                 pass
         self._echo.set_tts_playing(False)
+        self._tail_guard.reset()
         with self._lock:
             self._barge_streak = 0
             if self._active and not self._muted and not self._singing_paused:
                 self._state = "hearing"
+        head_pcm = self._preroll.pop_preroll() if replay_preroll else b""
+        if not replay_preroll:
+            self._preroll.clear()
         if self._recognizer is not None:
             try:
                 self._recognizer.reset()
+                if head_pcm:
+                    self._recognizer.feed_pcm16(head_pcm)
             except Exception:
                 pass
         self.barge_in_triggered.emit()
@@ -367,7 +383,7 @@ class VoiceCallEngine(QObject):
             for pcm in batch:
                 self._handle_frame(pcm)
 
-    def _eval_barge_in_vad(self, pcm: bytes) -> bool:
+    def _eval_barge_in_vad(self, pcm: bytes, threshold: float | None = None) -> bool:
         """播放态叠加 Silero VAD 高阈值（默认 >= 0.75），过滤大响动与回声误触。"""
         rec = self._recognizer
         vad_eng = getattr(rec, "_vad_engine", None) if rec is not None else None
@@ -382,6 +398,7 @@ class VoiceCallEngine(QObject):
         if n <= 0:
             return False
         samples = [v / 32768.0 for v in struct.unpack("<%dh" % n, pcm[: n * 2])]
+        thr = self._barge_in_vad_threshold if threshold is None else float(threshold)
         try:
             try:
                 prob = fn(samples, sample_rate=SAMPLE_RATE)
@@ -389,7 +406,7 @@ class VoiceCallEngine(QObject):
                 prob = fn(samples)
             if isinstance(prob, (list, tuple)) and prob:
                 prob = prob[0]
-            return float(prob) >= self._barge_in_vad_threshold
+            return float(prob) >= thr
         except Exception:
             return False
 
@@ -405,24 +422,31 @@ class VoiceCallEngine(QObject):
         if self._aec is not None:
             pcm, _ = self._aec.cancel_echo_pcm16(pcm)
 
-        # 播放或思考态：用回声抑制 + 连续帧防抖检测真人插嘴；播放态叠加 Silero VAD 高阈值
+        # 播放或思考态：缓存 AEC 后 clean_pcm 供打断回灌，防吞开头字
         if st in ("speaking", "thinking"):
+            self._preroll.push(pcm)
             triggered, _rms = self._echo.measure(pcm)
             if triggered and st == "speaking":
                 triggered = self._eval_barge_in_vad(pcm)
             if triggered:
                 self._barge_streak += 1
                 if self._barge_streak >= self._barge_in_need:
-                    self._fire_barge_in()
-                else:
+                    self._fire_barge_in(replay_preroll=True)
                     return
-            else:
-                self._barge_streak = 0
                 return
+            self._barge_streak = 0
+            return
 
         rec = self._recognizer
         if rec is None:
             return
+        # TTS 刚结束 200ms 内抬高 VAD 阈值，抑制房间尾音混响误触
+        if st == "listening" and not getattr(rec, "_in_speech", False):
+            boost = self._tail_guard.vad_threshold_boost()
+            if boost > 0.0:
+                base_thr = float(getattr(getattr(rec, "config", None), "vad_threshold", 0.5))
+                if not self._eval_barge_in_vad(pcm, threshold=min(0.99, base_thr + boost)):
+                    return
         try:
             events = rec.feed_pcm16(pcm)
         except Exception as ex:
@@ -447,44 +471,6 @@ class VoiceCallEngine(QObject):
                 self._state = "thinking"
             self._emit_state("thinking")
             self.utterance_ready.emit(txt, hint)
-
-
-class _CallSpectrum(QWidget):
-    """16 根多状态动态声波条（按通话态实时变色）。"""
-
-    def __init__(self, parent=None, n_bars: int = 16):
-        super().__init__(parent)
-        self._bars = [0.16] * n_bars
-        self._color = QColor("#3b82f6")
-        self.setFixedHeight(26)
-        self.setMinimumWidth(116)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-
-    def set_color(self, hex_color: str) -> None:
-        self._color = QColor(hex_color)
-        self.update()
-
-    def push_level(self, lvl: float) -> None:
-        v = max(0.14, min(1.0, float(lvl)))
-        self._bars = self._bars[1:] + [v]
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        del event
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        w, h = self.width(), self.height()
-        n = len(self._bars)
-        gap = 3.0
-        bw = max(3.0, (w - gap * (n - 1)) / max(1, n))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(self._color)
-        for i, v in enumerate(self._bars):
-            bh = max(4.0, v * (h - 4.0))
-            x = i * (bw + gap)
-            y = (h - bh) / 2.0
-            p.drawRoundedRect(QRectF(x, y, bw, bh), bw / 2.0, bw / 2.0)
-        p.end()
 
 
 class VoiceCallPanel(QFrame):
