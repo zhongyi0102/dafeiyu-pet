@@ -1,0 +1,284 @@
+# -*- coding: utf-8 -*-
+"""runtime_hooks.py — 纯 Python 零 Qt 统一对话运行时钩子门面。
+
+供 `petcore/chat/` 在 prompt_builder / stream_handler 中各用 1-2 行代码直接接入：
+  1. `build_turn_runtime_context(app_dir, session_id, user_query, extra_context="")`：
+     <15ms 快速汇总 ① 双时间线有效事实 ② ESM 情绪标签 ③ 话题脉络锚点 ④ Style Bank 2 条动态样本，
+     拼装成紧凑 `<runtime_context>` 尾段（绝不污染静态 `system` 前缀，零异常传播）。
+  2. `on_turn_completed_async(app_dir, session_id, user_text, assistant_text, ...)`：
+     0ms 阻塞主线程，异步喂给 `AsyncFactExtractor`、更新 `ESMStateMachine` 与 `TopicSpineTracker`，
+     并静默沉淀高质量 `style_bank` 偏好对。
+"""
+from __future__ import annotations
+
+import os
+import re
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Dict, Sequence
+
+from petcore.dialogue.context_builder import build_runtime_context
+from petcore.dialogue.esm_state import ESMStateMachine
+from petcore.dialogue.style_bank import record_preference_pair, retrieve_style_examples
+from petcore.dialogue.style_router import detect_ai_slop, route_style_hint
+from petcore.dialogue.topic_spine import TopicSpineTracker
+from petcore.memory.fact_extractor import AsyncFactExtractor
+from petcore.memory.fact_ledger import FactLedger
+from petcore.memory.recall_router import RecallRouter
+
+_MOOD_RE = re.compile(r"mood=([a-z]+)")
+
+
+def _env_flag(name: str, default: bool = True) -> bool:
+    raw = str(os.environ.get(name, "1" if default else "0")).strip().lower()
+    return raw not in ("0", "false", "off", "no")
+
+
+@dataclass
+class _AppRuntimeBundle:
+    app_dir: str
+    ledger: FactLedger
+    recall_router: RecallRouter
+    extractor: AsyncFactExtractor
+    esm: ESMStateMachine
+    topic_spine: TopicSpineTracker
+    style_db_path: str
+
+
+_BUNDLE_LOCK = threading.Lock()
+_BUNDLES: Dict[str, _AppRuntimeBundle] = {}
+
+
+def _get_bundle(app_dir: str) -> _AppRuntimeBundle:
+    key = os.path.abspath(app_dir) if app_dir else os.path.abspath(".")
+    with _BUNDLE_LOCK:
+        bundle = _BUNDLES.get(key)
+        if bundle is not None:
+            return bundle
+        mem_dir = os.path.join(key, "memory")
+        os.makedirs(mem_dir, exist_ok=True)
+        ledger = FactLedger(os.path.join(mem_dir, "facts_ledger.sqlite3"))
+        recall_router = RecallRouter(ledger)
+        extractor = AsyncFactExtractor(ledger, debounce_sec=0.35, batch_turns=3)
+        esm = ESMStateMachine(os.path.join(mem_dir, "esm_state.json"))
+        spine = TopicSpineTracker()
+        style_db = os.path.join(mem_dir, "style_bank.sqlite3")
+        bundle = _AppRuntimeBundle(
+            app_dir=key,
+            ledger=ledger,
+            recall_router=recall_router,
+            extractor=extractor,
+            esm=esm,
+            topic_spine=spine,
+            style_db_path=style_db,
+        )
+        _BUNDLES[key] = bundle
+        return bundle
+
+
+def flush_runtime_hooks(app_dir: str = "") -> int:
+    """同步刷出异步事实抽取队列并落盘 ESM 状态（供测试或退出收尾调用）。"""
+    flushed = 0
+    with _BUNDLE_LOCK:
+        targets = (
+            [_BUNDLES[os.path.abspath(app_dir)]]
+            if app_dir and os.path.abspath(app_dir) in _BUNDLES
+            else list(_BUNDLES.values())
+        )
+    for b in targets:
+        try:
+            flushed += int(b.extractor.flush())
+        except Exception:
+            pass
+        try:
+            b.esm.flush_now()
+        except Exception:
+            pass
+    return flushed
+
+
+def reset_runtime_hooks(app_dir: str = "") -> None:
+    """关闭并清理缓存的运行时组件（供隔离单测或切换目录使用）。"""
+    with _BUNDLE_LOCK:
+        if app_dir:
+            key = os.path.abspath(app_dir)
+            b = _BUNDLES.pop(key, None)
+            targets = [b] if b is not None else []
+        else:
+            targets = list(_BUNDLES.values())
+            _BUNDLES.clear()
+    for b in targets:
+        try:
+            b.extractor.close()
+        except Exception:
+            pass
+        try:
+            b.ledger.close()
+        except Exception:
+            pass
+
+
+def _extract_mood_from_tag(esm_tag: str) -> str:
+    m = _MOOD_RE.search(esm_tag or "")
+    return m.group(1) if m else "steady"
+
+
+def build_turn_runtime_context(
+    app_dir: str,
+    session_id: str,
+    user_query: str,
+    extra_context: str = "",
+    *,
+    mode: str = "text",
+) -> Dict[str, Any]:
+    """<15ms 汇总有效事实、ESM 标签、话题脉络与动态口吻样本，生成 `<runtime_context>`。"""
+    t0 = time.monotonic()
+    empty = {
+        "runtime_context": "",
+        "facts_text": "",
+        "esm_tag": "",
+        "topic_spine": "",
+        "style_hint": "",
+        "elapsed_ms": 0.0,
+    }
+    if not _env_flag("DFY_RUNTIME_HOOKS", True):
+        return empty
+
+    facts_text = ""
+    esm_tag = ""
+    topic_spine = ""
+    style_hint = ""
+    try:
+        b = _get_bundle(app_dir)
+        # 1) 双时间线有效事实（<5ms 只读 valid_until IS NULL）
+        try:
+            facts_text = b.recall_router.build_runtime_facts_block(user_query, limit=16)
+        except Exception:
+            facts_text = ""
+
+        # 2) ESM 1 行情绪标签
+        if _env_flag("DFY_ESM_ENABLED", True):
+            try:
+                esm_tag = b.esm.format_runtime_tag()
+            except Exception:
+                esm_tag = ""
+
+        # 3) 话题脉络锚点
+        if _env_flag("DFY_TOPIC_SPINE", True):
+            try:
+                topic_spine = b.topic_spine.format_spine_hint(session_id)
+            except Exception:
+                topic_spine = ""
+
+        # 4) Style Bank 动态口吻样本（2 条）
+        style_parts = [route_style_hint(mode=mode, esm_tag=esm_tag)]
+        if _env_flag("DFY_STYLE_BANK", True):
+            try:
+                mood = _extract_mood_from_tag(esm_tag)
+                sb = retrieve_style_examples(
+                    user_query, esm_mood=mood, top_k=2, db_path=b.style_db_path,
+                )
+                if sb.get("formatted"):
+                    style_parts.append(str(sb["formatted"]))
+            except Exception:
+                pass
+        style_hint = "\n".join(p for p in style_parts if p).strip()
+
+        env_parts = [p.strip() for p in (topic_spine, extra_context) if p and p.strip()]
+        runtime_ctx = build_runtime_context(
+            env_text="\n\n".join(env_parts),
+            facts_text=facts_text,
+            esm_tag=esm_tag,
+            style_hint=style_hint,
+        )
+    except Exception:
+        runtime_ctx = ""
+
+    return {
+        "runtime_context": runtime_ctx,
+        "facts_text": facts_text,
+        "esm_tag": esm_tag,
+        "topic_spine": topic_spine,
+        "style_hint": style_hint,
+        "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+    }
+
+
+def _record_style_bg(
+    db_path: str,
+    user_text: str,
+    assistant_text: str,
+    rejected_reply: str,
+    esm_mood: str,
+) -> None:
+    try:
+        record_preference_pair(
+            user_msg=user_text,
+            chosen_reply=assistant_text,
+            rejected_reply=rejected_reply,
+            esm_mood=esm_mood,
+            db_path=db_path,
+        )
+    except Exception:
+        pass
+
+
+def on_turn_completed_async(
+    app_dir: str,
+    session_id: str,
+    user_text: str,
+    assistant_text: str,
+    *,
+    tool_names: Sequence[str] = (),
+    user_sentiment: float = 0.0,
+    rejected_reply: str = "",
+) -> None:
+    """对话结束后 0ms 阻塞主线程：异步事实抽取、更新 ESM 与话题脉络、沉淀风格对。"""
+    if not _env_flag("DFY_RUNTIME_HOOKS", True):
+        return
+    u = (user_text or "").strip()
+    a = (assistant_text or "").strip()
+    if not u and not a:
+        return
+    try:
+        b = _get_bundle(app_dir)
+        # 1) 内存态更新话题脉络（微秒级）
+        if _env_flag("DFY_TOPIC_SPINE", True):
+            try:
+                b.topic_spine.update_from_turn(session_id, u, a, tool_names=tool_names)
+            except Exception:
+                pass
+
+        # 2) 内存态更新 ESM（内部自动异步落盘）
+        mood = "steady"
+        if _env_flag("DFY_ESM_ENABLED", True):
+            try:
+                sent = max(-1.0, min(1.0, float(user_sentiment)))
+                b.esm.update(
+                    valence=0.2 + 0.6 * sent,
+                    arousal=0.45 + 0.25 * abs(sent),
+                    affection=0.55 + (0.15 if sent >= 0 else 0.0),
+                )
+                mood = _extract_mood_from_tag(b.esm.format_runtime_tag())
+            except Exception:
+                pass
+
+        # 3) 零阻塞入队双时间线事实抽取
+        try:
+            b.extractor.enqueue_turn(u, a)
+        except Exception:
+            pass
+
+        # 4) 后台静默沉淀风格样本（显式反馈或高质量无 AI 味回复）
+        if _env_flag("DFY_STYLE_BANK", True) and u and (
+            rejected_reply.strip() or (6 <= len(a) <= 120 and not detect_ai_slop(a))
+        ):
+            th = threading.Thread(
+                target=_record_style_bg,
+                args=(b.style_db_path, u, a, rejected_reply.strip(), mood),
+                daemon=True,
+            )
+            th.start()
+    except Exception:
+        pass
