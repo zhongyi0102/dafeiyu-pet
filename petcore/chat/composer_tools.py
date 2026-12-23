@@ -184,6 +184,18 @@ def apply_slash_selection(win, cmd: str, fill_text: str, auto_send: bool) -> Non
         inp.setFocus()
 
 
+def _trigger_look_screen(win) -> bool:
+    """触发真正的「看看屏幕」框选看屏流程（PetApp._begin_region_select）。"""
+    pet = getattr(win, "pet", None)
+    fn = getattr(pet, "_begin_region_select", None)
+    if callable(fn):
+        fn()
+        return True
+    if hasattr(win, "_add_notice"):
+        win._add_notice("当前窗口暂未挂载看屏入口，可右键桌宠点「看看屏幕」。")
+    return False
+
+
 def dispatch_slash_command(win, text: str) -> bool:
     """在发送消息前拦截 `/sing` `/quick` `/look` `/songs` `/todo` `/cancel`。"""
     raw = (text or "").strip()
@@ -200,10 +212,7 @@ def dispatch_slash_command(win, text: str) -> bool:
         return True
 
     if cmd == "/look":
-        if hasattr(win, "_run_vision_tool_async"):
-            win._run_vision_tool_async("look_screen", arg or "看看屏幕")
-            return True
-        return False
+        return _trigger_look_screen(win)
 
     if cmd == "/songs":
         if hasattr(win, "open_song_library"):
@@ -245,8 +254,7 @@ def dispatch_slash_command(win, text: str) -> bool:
 def on_skill_triggered(win, skill_id: str) -> None:
     """响应技能胶囊点击。"""
     if skill_id == "look":
-        if hasattr(win, "_run_vision_tool_async"):
-            win._run_vision_tool_async("look_screen", "看看屏幕")
+        _trigger_look_screen(win)
         return
     if skill_id == "songs":
         if hasattr(win, "open_song_library"):

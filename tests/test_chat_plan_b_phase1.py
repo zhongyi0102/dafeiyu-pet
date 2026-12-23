@@ -138,9 +138,9 @@ def test_skill_capsules_and_slash_popup_dispatch():
     # dispatch_slash_command 路由测试
     calls = []
     dummy = SimpleNamespace(
+        pet=SimpleNamespace(_begin_region_select=lambda: calls.append(("look_screen",))),
         _start_cover_task=lambda q, quick=False: calls.append(("cover", q, quick)),
         cancel_cover_task=lambda notify=True: (calls.append(("cancel", notify)) or True),
-        _run_vision_tool_async=lambda kind, arg: calls.append(("vision", kind, arg)),
         open_song_library=lambda: calls.append(("songs",)),
         _add_notice=lambda msg: calls.append(("notice", msg)),
     )
@@ -153,7 +153,7 @@ def test_skill_capsules_and_slash_popup_dispatch():
     assert calls == [
         ("cover", "晴天", False),
         ("cover", "稻香", True),
-        ("vision", "look_screen", "看看屏幕"),
+        ("look_screen",),
         ("songs",),
         ("cancel", True),
     ]
