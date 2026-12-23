@@ -118,7 +118,10 @@ class TestEchoCancellation:
         assert tail_mean_erle >= 10.0, f"expected >= 10 dB ERLE, got {tail_mean_erle:.2f} dB"
 
     def test_double_talk_preserves_near_end_speech(self):
-        aec = SpeakerReferenceAEC(sample_rate=16000, filter_len=256, step_size=0.35)
+        # 向量化 NLMS 后端精确零相位双讲保护验证
+        aec = SpeakerReferenceAEC(
+            sample_rate=16000, filter_len=256, step_size=0.35, backend="nlms",
+        )
         sr = 16000
         frame_len = 512
         # 前 0.8s 纯回声收敛，后 0.6s 近端人声（多谐波语音模型）叠加回声
@@ -296,3 +299,63 @@ class TestPerformanceAndArchitecture:
                 mod = node.module or ""
                 assert not mod.startswith(qt_prefixes), f"Qt import found: {mod}"
         assert os.path.getsize(src_path) <= 15 * 1024
+
+
+class TestWebRtcAndNlmsBackends:
+    def test_auto_prefers_webrtc_and_falls_back_to_nlms_on_missing_dep(self, monkeypatch):
+        aec_auto = SpeakerReferenceAEC(sample_rate=16000)
+        assert aec_auto.backend_name == "webrtc"
+
+        aec_nlms = SpeakerReferenceAEC(sample_rate=16000, backend="nlms")
+        assert aec_nlms.backend_name == "nlms"
+
+        # 模拟 pywebrtc_audio 缺失时自动无感降级到向量化 NLMS
+        import petcore.voice.speaker_aec as sa_mod
+
+        def _boom(*_a, **_k):
+            raise ImportError("no pywebrtc_audio")
+
+        monkeypatch.setattr(sa_mod, "WebRtcAecBackend", _boom)
+        aec_fb = SpeakerReferenceAEC(sample_rate=16000, backend="auto")
+        assert aec_fb.backend_name == "nlms"
+
+    def test_nlms_vectorized_echo_cancels_at_least_10db_erle(self):
+        aec = SpeakerReferenceAEC(sample_rate=16000, filter_len=256, step_size=0.35, backend="nlms")
+        n_total = 16000
+        frame_len = 512
+        ref = _speech_like_signal(n_total, sr=16000, seed=7)
+        mic = _apply_acoustic_echo(ref, delay=64, gain=0.45)
+
+        erles = []
+        for pos in range(0, n_total - frame_len + 1, frame_len):
+            aec.feed_reference_pcm16(_float_to_pcm16(ref[pos : pos + frame_len]), sample_rate=16000)
+            _, erle_db = aec.cancel_echo_pcm16(_float_to_pcm16(mic[pos : pos + frame_len]))
+            erles.append(erle_db)
+        assert float(np.mean(erles[len(erles) // 2 :])) >= 10.0
+
+    def test_webrtc_double_talk_preserves_near_end_energy_and_suppresses_echo(self):
+        aec = SpeakerReferenceAEC(sample_rate=16000, backend="webrtc")
+        assert aec.backend_name == "webrtc"
+        sr = 16000
+        frame_len = 512
+        n_adapt = int(0.6 * sr)
+        n_dt = int(0.6 * sr)
+        n_total = n_adapt + n_dt
+
+        ref = _speech_like_signal(n_total, sr=sr, seed=29)
+        echo = _apply_acoustic_echo(ref, delay=40, gain=0.55)
+        t_dt = np.arange(n_dt, dtype=np.float32) / float(sr)
+        near = (0.14 * np.sin(2.0 * math.pi * 300.0 * t_dt)).astype(np.float32)
+        mic = echo.copy()
+        mic[n_adapt:] += near
+
+        cleaned_frames = []
+        for pos in range(0, n_total - frame_len + 1, frame_len):
+            aec.feed_reference_pcm16(_float_to_pcm16(ref[pos : pos + frame_len]), sample_rate=sr)
+            out_pcm, _ = aec.cancel_echo_pcm16(_float_to_pcm16(mic[pos : pos + frame_len]))
+            cleaned_frames.append(_pcm16_to_float(out_pcm))
+        cleaned = np.concatenate(cleaned_frames)
+        # 纯回声段显著抑制，双讲段保留近端人声能量
+        echo_only_rms = float(np.sqrt(np.mean(cleaned[n_adapt // 2 : n_adapt] ** 2)))
+        dt_rms = float(np.sqrt(np.mean(cleaned[n_adapt:] ** 2)))
+        assert dt_rms > echo_only_rms * 2.5
