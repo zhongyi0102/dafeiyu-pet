@@ -290,9 +290,9 @@ def test_coordinator_try_stream_to_wav_supports_fish(monkeypatch):
     fake_wav = _make_wav(_sine_pcm16(2205, sr=44100), sr=44100)
     seen: list[dict] = []
 
-    def fake_stream(lp, cfg, text, **kw):
+    def fake_stream(cfg, text, lp, should_stop=None, **kw):
         seen.append({"lp": lp, "text": text, "volume": kw.get("volume"), "instruct": kw.get("instruct")})
-        return fake_wav, ""
+        return fake_wav, "", True
 
     monkeypatch.setattr("petcore.voice.live_playback.stream_fish_to_player", fake_stream)
     app = types.SimpleNamespace(cfg={"voice": {"engine": "fish", "stream": True, "volume": 70}})

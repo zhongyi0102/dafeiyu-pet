@@ -217,12 +217,14 @@ class VoiceCoordinator:
         volume = self._effective_volume(cfg)
         eff_sp = speed if (speed is not None and float(speed or 0) > 0) else cfg.get("speed")
         if lp is not None:
-            return stream_fish_to_player(
-                lp, cfg, text,
+            wav, err, _played = stream_fish_to_player(
+                cfg, text, lp,
                 emotion=emotion, instruct=instruct, speed=eff_sp,
                 volume=volume, sample_rate=DEFAULT_FISH_SAMPLE_RATE,
                 fish_stream_fn=fish_tts_stream,
             )
+            if wav and not err:
+                return wav, ""
         return fish_tts_stream(
             cfg, text, emotion=emotion, instruct=instruct, speed=eff_sp,
             sample_rate=DEFAULT_FISH_SAMPLE_RATE,

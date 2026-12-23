@@ -55,6 +55,7 @@ class StreamingSentenceSplitter:
         *,
         first_max_chars: int | None = None,
         normal_clause_min_chars: int | None = None,
+        first_aggressive: bool = True,
     ) -> None:
         explicit_first_min = first_min_chars is not None
         f_min = 6 if first_min_chars is None else int(first_min_chars)
@@ -65,6 +66,7 @@ class StreamingSentenceSplitter:
         self.first_min_chars = f_min
         self.normal_min_chars = n_min
         self.max_chars = m_max
+        self.first_aggressive = bool(first_aggressive)
         self._first_end_min = min(4, self.first_min_chars)
         if first_max_chars is not None:
             if int(first_max_chars) < 1:
@@ -73,10 +75,10 @@ class StreamingSentenceSplitter:
         else:
             # 生产默认（未显式传 first_min_chars）启用首句 14 字无标点抢跑
             self.first_max_chars = self.max_chars if explicit_first_min else 14
-        if normal_clause_min_chars is not None:
-            self.normal_clause_min_chars = max(1, int(normal_clause_min_chars))
-        else:
-            self.normal_clause_min_chars = max(self.normal_min_chars, 16)
+        # 后续句默认保持句末切分保证自然韵律（仅在显式指定 normal_clause_min_chars 时启用逗号切分）
+        self.normal_clause_min_chars = (
+            max(1, int(normal_clause_min_chars)) if normal_clause_min_chars is not None else None
+        )
         self._buf = ""
         self._emitted = 0
         self._in_code = False
@@ -200,8 +202,12 @@ class StreamingSentenceSplitter:
         buf = self._buf
         is_first = self._emitted == 0
         end_min = self._first_end_min if is_first else self.normal_min_chars
-        clause_min = self.first_min_chars if is_first else self.normal_clause_min_chars
-        clause_chars = _FIRST_CLAUSE if is_first else _CLAUSE
+        if is_first:
+            clause_min = self.first_min_chars if self.first_aggressive else None
+            clause_chars = _FIRST_CLAUSE if self.first_aggressive else ""
+        else:
+            clause_min = self.normal_clause_min_chars
+            clause_chars = _CLAUSE if clause_min is not None else ""
         hard_limit = self.first_max_chars if is_first else self.max_chars
 
         depth = 0
@@ -217,7 +223,12 @@ class StreamingSentenceSplitter:
                 continue
             if ch in _END and self._readable(buf[:i]) >= end_min:
                 return i + 1
-            if ch in clause_chars and self._readable(buf[:i]) >= clause_min and clause_cut is None:
+            if (
+                clause_min is not None
+                and ch in clause_chars
+                and self._readable(buf[:i]) >= clause_min
+                and clause_cut is None
+            ):
                 clause_cut = i + 1
 
         if depth > 0:
