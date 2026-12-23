@@ -279,7 +279,7 @@ def _run_inference(repo_dir, ckpt_path, dry_vocal, ref_path, out_path,
 
 
 def run_in_kernel(source, ref, output, pitch=0, steps=DEFAULT_STEPS,
-                  cfg=DEFAULT_CFG, skip_dereverb=True, repo_dir=DEFAULT_REPO_DIR):
+                  cfg=DEFAULT_CFG, skip_dereverb=False, repo_dir=DEFAULT_REPO_DIR):
     """供 Colab 常驻 Jupyter kernel 直接调用，复用显存模型（0s 加载）。"""
     argv = [
         "--source", source, "--ref", ref, "--output", output,

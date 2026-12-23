@@ -123,6 +123,43 @@ def _rank_songs(songs, query, artist_key="artist"):
     return [s for _, s in sorted(enumerate(songs), key=_key)]
 
 
+# 粘连歌词行拆句：在常见句首连接词前切开（如「心已麻假如说钢铁磨成针」）
+_GLUED_CLAUSE_RE = re.compile(
+    r"(?<=[\u4e00-\u9fff])(?=(?:假如说|只要|可惜|要是|就算|如果|于是|因为|虽然|哪怕|无论))"
+)
+
+
+def _split_glued_lyric_line(line):
+    """清洗粘连的 LRC 行：拆开挤在同一行里的多个乐句，保持一行一句便于阅读。"""
+    s = re.sub(r"\s+", " ", str(line or "")).strip()
+    if not s:
+        return []
+    pieces = []
+    # 先按长行里的自然空格拆句（不破坏英文短语）
+    if re.search(r"[\u4e00-\u9fff]", s) and len(s) > 16 and " " in s:
+        space_parts = [p.strip() for p in s.split(" ") if p.strip()]
+        if len(space_parts) >= 2 and all(len(p) >= 2 for p in space_parts):
+            pieces.extend(space_parts)
+        else:
+            pieces.append(s)
+    else:
+        pieces.append(s)
+    out = []
+    for piece in pieces:
+        start = 0
+        for m in _GLUED_CLAUSE_RE.finditer(piece):
+            pos = m.start()
+            if pos - start >= 3:
+                part = piece[start:pos].strip()
+                if part:
+                    out.append(part)
+                start = pos
+        tail = piece[start:].strip()
+        if tail:
+            out.append(tail)
+    return out
+
+
 def _clean_lrc(lrc_text):
     """LRC -> 纯歌词行（去时间轴、去元信息、去空行）。"""
     if not lrc_text:
@@ -150,7 +187,7 @@ def _clean_lrc(lrc_text):
         # 版权/声明行
         if re.match(r"^[（(]?未经许可", line) or "不得翻唱" in line:
             continue
-        out.append(line)
+        out.extend(_split_glued_lyric_line(line))
     return out
 
 

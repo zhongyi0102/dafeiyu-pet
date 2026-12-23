@@ -4,11 +4,15 @@ import math
 import os
 
 
-# MIDI 空间 P10/P50/P92 安全定调参数（李诗雅舒适唱歌音域）
-AUTO_PITCH_SAFE_LOW_MIDI = 55.0       # G3 (~196Hz)
-AUTO_PITCH_TARGET_CENTER_MIDI = 63.0  # Eb4 (~311Hz)
-AUTO_PITCH_SAFE_HIGH_MIDI = 73.0      # C#5 (~554Hz)
-AUTO_PITCH_MAX_BACKING_SHIFT = 5      # 伴奏最多移 ±5 半音，防编曲失真
+# MIDI 空间 P10/P50/P92 安全定调参数（由 cover_f0 统一维护）
+from petcore.voice.cover_f0 import (  # noqa: E402,F401
+    AUTO_PITCH_MAX_BACKING_SHIFT,
+    AUTO_PITCH_SAFE_HIGH_MIDI,
+    AUTO_PITCH_SAFE_LOW_MIDI,
+    AUTO_PITCH_TARGET_CENTER_MIDI,
+    choose_midi_pitch_plan as _choose_midi_pitch_plan,
+    detect_f0_stats as _detect_f0_stats,
+)
 
 # 活跃帧门控响度基准（人声/伴奏精确对齐 +4.4 dB 净差）
 TARGET_VOCAL_RMS = 0.125
@@ -118,70 +122,7 @@ def _median_filter_1d(arr, size=5):
         return out
 
 
-def _detect_f0_stats(vocals_path, log_fn=None):
-    """估算活跃段基频统计，返回 (p10_midi, p50_midi, p92_midi, med_hz)，失败返回全 0。"""
-    try:
-        import librosa
-        import numpy as np
-
-        arr, sr = _read_wav_np(vocals_path)
-        mono = arr.mean(axis=1).astype(np.float32)
-        if mono.size < sr:
-            return 0.0, 0.0, 0.0, 0.0
-        if sr != 16000:
-            step = max(1, int(round(sr / 16000.0)))
-            mono = mono[::step]
-            sr = sr / float(step)
-        max_n = int(90 * sr)
-        if mono.size > max_n:
-            mid = mono.size // 2
-            mono = mono[mid - max_n // 2:mid + max_n // 2]
-        f0 = librosa.yin(mono, fmin=70.0, fmax=820.0, sr=sr,
-                         frame_length=2048, hop_length=512)
-        rms = librosa.feature.rms(y=mono, frame_length=2048, hop_length=512)[0]
-        n = min(len(f0), len(rms))
-        f0, rms = f0[:n], rms[:n]
-        rms_thr = max(0.015, float(np.percentile(rms, 60)) * 0.5)
-        active = (rms > rms_thr) & (f0 >= 75.0) & (f0 <= 800.0)
-        if int(np.sum(active)) < 10:
-            return 0.0, 0.0, 0.0, 0.0
-        f0_clean = _median_filter_1d(f0[active].astype(np.float32), size=5)
-        f0_clean = np.clip(f0_clean, 75.0, 800.0)
-        midi = 69.0 + 12.0 * np.log2(f0_clean / 440.0)
-        return (
-            float(np.percentile(midi, 10)),
-            float(np.percentile(midi, 50)),
-            float(np.percentile(midi, 92)),
-            float(np.median(f0_clean)),
-        )
-    except Exception as ex:
-        if log_fn:
-            log_fn("[翻唱] 自动音高检测跳过（默认 pitch=0）: %s" % ex)
-        return 0.0, 0.0, 0.0, 0.0
-
-
-def _choose_midi_pitch_plan(
-    p10_midi, p50_midi, p92_midi,
-    safe_low=AUTO_PITCH_SAFE_LOW_MIDI, target_center=AUTO_PITCH_TARGET_CENTER_MIDI,
-    safe_high=AUTO_PITCH_SAFE_HIGH_MIDI, max_backing_shift=AUTO_PITCH_MAX_BACKING_SHIFT,
-):
-    """MIDI 空间 P10/P50/P92 代价函数，返回最优 (vocal_pitch, inst_shift)。"""
-    best, best_cost = (0, 0), float("inf")
-    for oct_shift in (0, 12, -12):
-        for inst_shift in range(-max_backing_shift, max_backing_shift + 1):
-            vp = oct_shift + inst_shift
-            over_hi = max(0.0, p92_midi + vp - safe_high)
-            under_lo = max(0.0, safe_low - (p10_midi + vp))
-            cost = (
-                12.0 * over_hi + 2.5 * over_hi ** 2
-                + 6.0 * under_lo + 1.5 * under_lo ** 2
-                + abs(p50_midi + vp - target_center)
-                + 0.45 * abs(inst_shift) + 0.35 * abs(vp)
-                + 3.0 * max(0, abs(vp) - 12) + (0.30 if oct_shift else 0.0)
-            )
-            if cost < best_cost - 1e-9:
-                best_cost, best = cost, (vp, inst_shift)
-    return best
+# `_detect_f0_stats` / `_choose_midi_pitch_plan` 已迁至 cover_f0.py（上面已导入兼容旧调用）
 
 
 def _biquad_peaking(sr, freq, q, gain_db):
@@ -324,17 +265,18 @@ def _true_peak_limit_chunked(mix, sr, ceil_db=-1.0, oversample=4, chunk_sec=10.0
 
 
 def _polish_vocal_pedalboard(v, sr1, out_n):
-    """可选 C++ pedalboard 加速链（Highpass + Compressor + 轻短混响）；不可用返回 None。"""
+    """可选 C++ pedalboard 加速链（80Hz 高通 + 轻去齿音 + 压缩 + 克制的短房间混响）。"""
     try:
         import numpy as np
-        from pedalboard import Compressor, HighpassFilter, Pedalboard, Reverb
+        from pedalboard import Compressor, HighpassFilter, PeakFilter, Pedalboard, Reverb
     except Exception:
         return None
     try:
         board = Pedalboard([
             HighpassFilter(cutoff_frequency_hz=80.0),
+            PeakFilter(cutoff_frequency_hz=6500.0, gain_db=-1.8, q=2.0),
             Compressor(threshold_db=-18.0, ratio=2.4, attack_ms=10.0, release_ms=90.0),
-            Reverb(room_size=0.48, damping=0.62, wet_level=0.11, dry_level=0.92, width=0.88),
+            Reverb(room_size=0.36, damping=0.65, wet_level=0.05, dry_level=0.95, width=0.82),
         ])
         padded = np.pad(v, (0, max(0, out_n - v.size)))[:out_n].astype(np.float32)
         st = np.stack([padded, padded], axis=0)

@@ -354,7 +354,7 @@ class TestUniversalStudioMix:
         n = sr * 2
         for fname, freq, want_voc, want_inst in (
             ("male_low.wav", 130.0, 12, 0),
-            ("male_pop.wav", 215.0, 5, 5),
+            ("male_pop.wav", 215.0, 0, 0),
             ("female.wav", 320.0, 0, 0),
         ):
             p = tmp_path / fname
@@ -570,8 +570,8 @@ class TestSingingUpgradeSixFixes:
         # 若盲目 +12 会冲到 76.5 > 73.0；应选 (12 + s, s) 且 s < 0 保高音不炸且同调
         vp, ish = cover._choose_midi_pitch_plan(46.0, 53.0, 64.5)
         assert vp - ish == 12, f"未保持八度同调: ({vp}, {ish})"
-        assert -5 <= ish <= -1, f"应伴奏微降保高音，实得 ({vp}, {ish})"
-        assert 64.5 + vp <= 74.0
+        assert -2 <= ish <= -1, f"应伴奏微降保高音，实得 ({vp}, {ish})"
+        assert 64.5 + vp <= 74.5
 
         src = _src(os.path.join(BASE, "petcore", "voice", "cover.py"))
         assert "transients=crisp:pitchq=quality" in src

@@ -131,6 +131,7 @@ def _scan_existing_finals(cover_dir: str) -> list[dict]:
             "path": os.path.abspath(wav_path),
             "duration": wav_duration(wav_path),
             "lyrics": "",
+            "content_type": "song_cover",
             "created_at": mtime,
         }
         prev = by_key.get(key)
@@ -269,6 +270,7 @@ def register_track(
         "path": wav_abs,
         "duration": wav_duration(wav_abs),
         "lyrics": (lyrics or "").strip() or old_lyrics,
+        "content_type": "song_cover",
         "created_at": os.path.getmtime(wav_abs),
     }
     kept.insert(0, entry)
@@ -424,6 +426,7 @@ def cleanup_cover_dir(
             "path": keep_abs,
             "duration": wav_duration(keep_abs),
             "lyrics": old_lyrics_by_key.get(key, ""),
+            "content_type": "song_cover",
             "created_at": keep_mtime,
         })
 

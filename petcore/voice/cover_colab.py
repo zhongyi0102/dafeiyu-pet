@@ -271,7 +271,12 @@ def convert_via_colab(vocals, ref_path, out_path, pitch=0, steps=DEFAULT_STEPS,
             return err
 
         qs = shlex.quote(session)
-        skip_dr = (os.environ.get("DFY_COLAB_DEREVERB") or "").strip().lower() not in ("1", "true", "yes")
+        # 翻唱默认开启去混响（恢复 Mel-Band-Roformer 干声）；显式设 DFY_COLAB_DEREVERB=0 或 DFY_COLAB_SKIP_DEREVERB=1 才跳过
+        dr_env = (os.environ.get("DFY_COLAB_DEREVERB") or "").strip().lower()
+        skip_dr = (
+            dr_env in ("0", "false", "no", "off", "skip")
+            or (os.environ.get("DFY_COLAB_SKIP_DEREVERB") or "").strip() == "1"
+        )
         py_runner = (
             "import sys,importlib;"
             'sys.path.insert(0,"%s");'
