@@ -81,10 +81,8 @@ class ChatRequestDomain:
         if _ct.dispatch_slash_command(self, text):
             return
 
-        self.messages.append({"role": "user", "content": text, "ts": self._chat_runtime['time'].time()})
-        self._maybe_auto_title(text)
-        self._turn_user_bubble = self.render_message("user", text)
-        self._turn_user_text = text
+        from petcore.chat.quote_reply_bar import record_user_turn_with_quote
+        record_user_turn_with_quote(self, text)
         self.save_history()
         # 自动记忆与好感度
         self._mem_after_user_message(text)

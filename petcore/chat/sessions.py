@@ -601,7 +601,9 @@ class ChatSessionDomain:
                                      ts=m.get("ts"),
                                      attachments=m.get("attachments"),
                                      msg_ref=m,
-                                     traces=m.get("traces"))
+                                     traces=m.get("traces"),
+                                     quote=m.get("quote"),
+                                     sticker=m.get("sticker"))
             if _pro_label and _role == "assistant" and _b is not None:
                 try:
                     _b.set_head_tag(_pro_label)

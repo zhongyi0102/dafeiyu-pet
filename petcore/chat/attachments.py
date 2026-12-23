@@ -464,6 +464,10 @@ class ChatAttachmentDomain:
     def _refresh_attach_bar(self):
         """重绘附件缩略条。"""
         try:
+            from petcore.chat.attachment_chip import refresh_compact_attach_bar
+            if refresh_compact_attach_bar(self):
+                self.attach_bar.hide()
+                return
             from petcore.chat import attach as CA
             lay = self.attach_bar.layout()
             while lay.count():

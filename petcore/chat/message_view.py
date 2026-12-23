@@ -88,6 +88,8 @@ def _on_done(self, full, usage):
                 msg_ref["traces"] = traces
                 attach_traces_to_bubble(bubble, traces)
                 self.save_history()
+        from petcore.chat.quick_chips_bar import update_window_quick_chips
+        update_window_quick_chips(self, full, traces=traces)
     except Exception:
         pass
     return res
@@ -105,7 +107,14 @@ def _finalize_stop(self):
 
 def _add_bubble(self, role, text, image_path=None, voice_path=None,
                 voice_sec=0.0, ts=None, voice_text="", attachments=None,
-                msg_ref=None, traces=None):
+                msg_ref=None, traces=None, quote=None, sticker=None):
+    from petcore.chat.quick_chips_bar import extract_sticker_tag, hide_window_quick_chips
+    if role == "user":
+        hide_window_quick_chips(self)
+    if not sticker and role == "assistant":
+        text, _tag = extract_sticker_tag(text or "")
+        if _tag:
+            sticker = _tag
     b = ChatBubble(role, text, image_path=image_path,
                    voice_path=voice_path, voice_sec=voice_sec, ts=ts,
                    voice_text=voice_text, attachments=attachments)
@@ -117,6 +126,14 @@ def _add_bubble(self, role, text, image_path=None, voice_path=None,
     bind_bubble_actions(self, b, msg_ref=msg_ref)
     if traces:
         b.set_tool_traces(traces)
+    q_data = quote or (msg_ref.get("quote") if isinstance(msg_ref, dict) else None)
+    if q_data:
+        from petcore.chat.quote_reply_bar import scroll_to_quoted_message
+        b.set_quote_block(q_data)
+        b.quote_block.clicked.connect(lambda q, w=self: scroll_to_quoted_message(w, q))
+    st_key = sticker or (msg_ref.get("sticker") if isinstance(msg_ref, dict) else None)
+    if st_key:
+        b.set_sticker(st_key)
     if getattr(b, "music_card", None) is not None:
         from petcore.chat.music_card import bind_music_card_to_window
         bind_music_card_to_window(self, b.music_card)
@@ -201,12 +218,13 @@ def _remove_bubble(self, b):
 
 def render_message(self, role, text, image_path=None, voice_path=None,
                    voice_sec=0.0, ts=None, voice_text="", attachments=None,
-                   msg_ref=None, traces=None):
+                   msg_ref=None, traces=None, quote=None, sticker=None):
     return self._add_bubble(role, text, image_path=image_path,
                             voice_path=voice_path, voice_sec=voice_sec,
                             ts=ts, voice_text=voice_text,
                             attachments=attachments,
-                            msg_ref=msg_ref, traces=traces)
+                            msg_ref=msg_ref, traces=traces,
+                            quote=quote, sticker=sticker)
 
 
 def append_external(self, role, text, notice=None, image_path=None,

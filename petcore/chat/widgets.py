@@ -230,9 +230,15 @@ class ChatBubble(VoiceCardMixin, QFrame):
         lay.setContentsMargins(*CHAT_BUBBLE_PAD)
         lay.setSpacing(0)
         self._build_head(lay)
+        from petcore.chat.quote_reply_bar import BubbleQuoteBlock
+        self.quote_block = BubbleQuoteBlock(None, self)
+        lay.addWidget(self.quote_block)
         from petcore.chat.tool_trace_pill import ToolTracePill
         self.trace_pill = ToolTracePill([], self)
         lay.addWidget(self.trace_pill)
+        from petcore.chat.quick_chips_bar import StickerBubbleWidget
+        self.sticker_widget = StickerBubbleWidget("", parent=self)
+        lay.addWidget(self.sticker_widget)
         self._build_attachment_strip(lay)
         self._build_image(image_path, lay)
         self._build_voice_card(voice_path, voice_sec, voice_text, lay)
@@ -592,6 +598,14 @@ class ChatBubble(VoiceCardMixin, QFrame):
     def set_tool_traces(self, traces):
         if getattr(self, "trace_pill", None) is not None:
             self.trace_pill.set_traces(traces)
+
+    def set_quote_block(self, quote):
+        if getattr(self, "quote_block", None) is not None:
+            self.quote_block.set_quote(quote)
+
+    def set_sticker(self, sticker_key, assets_dir=""):
+        if getattr(self, "sticker_widget", None) is not None:
+            self.sticker_widget.set_sticker(sticker_key, assets_dir=assets_dir)
 
     def _md_enabled(self):
         """是否对这个气泡做 Markdown 渲染。

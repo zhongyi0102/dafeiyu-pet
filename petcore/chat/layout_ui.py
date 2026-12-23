@@ -289,6 +289,13 @@ def _build_input_card(self, right, rlay):
     self.skill_bar.skill_triggered.connect(lambda sid: on_skill_triggered(self, sid))
     rlay.addWidget(self.skill_bar)
 
+    from petcore.chat.quick_chips_bar import QuickChipsBar
+    self.quick_chips_bar = QuickChipsBar(right)
+    self.quick_chips_bar.chip_clicked.connect(
+        lambda txt: (self.input.setPlainText(txt), self.send_message())
+    )
+    rlay.addWidget(self.quick_chips_bar)
+
     self.input_card = QFrame()
     self.input_card.setObjectName("InputCard")
     self.input_card.setProperty("focused", "false")   # 默认灰边，聚焦才蓝
@@ -297,6 +304,12 @@ def _build_input_card(self, right, rlay):
     _card.setContentsMargins(SPACE[3], SPACE[2], SPACE[2] + SPACE[0.5],
                              SPACE[1] + SPACE[0.5])
     _card.setSpacing(SPACE[1])
+    from petcore.chat.quote_reply_bar import attach_quote_bar_to_window
+    attach_quote_bar_to_window(self, right, _card)
+    from petcore.chat.attachment_chip import AttachmentChipBar
+    self.attach_chip_bar = AttachmentChipBar(self.input_card)
+    self.attach_chip_bar.remove_requested.connect(self._remove_attachment)
+    _card.addWidget(self.attach_chip_bar)
     _card.addWidget(self.attach_bar)
     _card.addLayout(self._inrow)
     _card.addLayout(self._botrow)
