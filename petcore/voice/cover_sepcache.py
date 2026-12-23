@@ -37,7 +37,8 @@ def _strict_norm(text):
 def params_fingerprint(script_path=""):
     h = hashlib.sha1()
     h.update(CACHE_VERSION.encode())
-    for k in ("DFY_UVR_MODEL", "DFY_UVR_SEGMENT"):
+    for k in ("DFY_UVR_MODEL", "DFY_UVR_SEGMENT", "DFY_VOCAL_SEP_ENGINE",
+              "DFY_VOCAL_SEP_MODEL", "DFY_VOCAL_SEP_OVERLAP"):
         h.update(("%s=%s;" % (k, os.environ.get(k, ""))).encode())
     try:
         with open(script_path, "rb") as f:
