@@ -340,7 +340,7 @@ def _search_baike(
         r = getter(
             "https://baike.baidu.com/api/openapi/BaikeLemmaCardApi",
             params={"scope": 103, "format": "json", "appid": 379020, "bk_key": term, "bk_length": 300},
-            headers={"User-Agent": "Mozilla/5.0"},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
             timeout=t_sec,
         )
         r.raise_for_status()
@@ -359,6 +359,43 @@ def _search_baike(
             }
     except Exception:
         br.record_failure("baike")
+    return None
+
+
+def _search_zh_wiki(
+    q: str, limit: int, t_sec: float, br: CircuitBreaker, getter: Callable[..., Any],
+) -> Dict[str, Any] | None:
+    if br.is_open("zh_wiki"):
+        return None
+    term = re.sub(r"(?:是什么|是什么意思|是谁|介绍一下|简介|百科|[？?！!。]+)", "", q).strip()
+    if not term or len(term) > 30:
+        return None
+    try:
+        r = getter(
+            "https://zh.wikipedia.org/w/api.php",
+            params={"action": "query", "list": "search", "srsearch": term, "format": "json", "utf8": 1, "srlimit": limit},
+            headers={"User-Agent": "DaFeiYuPet/1.0 (https://localhost)"},
+            timeout=t_sec,
+        )
+        r.raise_for_status()
+        hits = ((r.json() if hasattr(r, "json") else {}).get("query") or {}).get("search") or []
+        items = [
+            {
+                "title": _clean_snippet(str(h.get("title") or ""), 60),
+                "snippet": _clean_snippet(re.sub(r"<[^>]+>", "", str(h.get("snippet") or "")), 160),
+                "url": f"https://zh.wikipedia.org/wiki/{urllib.parse.quote(str(h.get('title') or ''))}",
+            }
+            for h in hits[:limit]
+            if h.get("title")
+        ]
+        if items:
+            br.record_success("zh_wiki")
+            return {
+                "status": "ok", "source": "zh_wiki", "query": q,
+                "results": items, "summary": _build_compact_summary(items, max_chars=600),
+            }
+    except Exception:
+        br.record_failure("zh_wiki")
     return None
 
 
@@ -451,6 +488,10 @@ def fetch_web_search(
     baike_res = _search_baike(q, t_sec, br, getter)
     if baike_res is not None:
         return baike_res
+
+    wiki_res = _search_zh_wiki(q, limit, t_sec, br, getter)
+    if wiki_res is not None:
+        return wiki_res
 
     payload = br.unavailable_payload("web_search", reason="search_sources_failed")
     payload.update({"query": q, "results": [], "summary": ""})
