@@ -30,15 +30,19 @@ def _ptt_qss():
         border: 1px solid #f2a6a6;
     }
     QPushButton#MicBtn {
-        background: #f5f6f7; color: #2f3237;
-        border: none; border-radius: 15px;
-        font-size: 14px; padding: 0;
+        background: transparent; color: #64748B;
+        border: none; border-radius: 8px;
+        padding: 0;
     }
-    QPushButton#MicBtn:hover { background: #e8eefc; color: #3a6df0; }
+    QPushButton#MicBtn:hover { background: rgba(15, 23, 42, 0.06); }
+    QPushButton#MicBtn:pressed { background: rgba(15, 23, 42, 0.10); }
     QPushButton#MicBtn[recording="true"] {
-        background: #e85d5d; color: #ffffff;
+        background: rgba(239, 68, 68, 0.14);
+        border: 1px solid rgba(239, 68, 68, 0.35);
     }
-    QPushButton#MicBtn[recording="true"]:hover { background: #d64b4b; }
+    QPushButton#MicBtn[recording="true"]:hover {
+        background: rgba(239, 68, 68, 0.22);
+    }
     QLabel#PttDot { color: #e85d5d; font-size: 12px; background: transparent; }
     QLabel#PttHint { color: #7a4242; font-size: 12px; background: transparent; }
     QPushButton#PttCancelBtn {
@@ -47,11 +51,13 @@ def _ptt_qss():
     }
     QPushButton#PttCancelBtn:hover { background: #f2cfcf; }
     QPushButton#CallModeBtn {
-        background: #eef4ff; color: #2b5ce6;
-        border: 1px solid #cddcfb; border-radius: 13px;
-        font-size: 11.5px; font-weight: 600; padding: 0 10px;
+        background: rgba(79, 125, 243, 0.10); color: #4F7DF3;
+        border: 1px solid rgba(79, 125, 243, 0.22); border-radius: 10px;
+        font-size: 12px; font-weight: 600; padding: 0 11px;
     }
-    QPushButton#CallModeBtn:hover { background: #dde9ff; }
+    QPushButton#CallModeBtn:hover {
+        background: rgba(79, 125, 243, 0.16); border-color: rgba(79, 125, 243, 0.35);
+    }
     QPushButton#CallModeBtn[calling="true"] {
         background: #14b8a6; color: #ffffff; border-color: #14b8a6;
     }
@@ -90,11 +96,13 @@ def _plan_b_qss(t):
     QLabel#TopBarDot[state="loading"] { color: #f59e0b; }
     QLabel#TopBarDot[state="offline"] { color: #ef4444; }
     QPushButton#TopBarMoreBtn {
-        background: transparent; color: %(sub)s;
-        border: 1px solid %(border)s; border-radius: 13px;
-        font-size: 14px; font-weight: 700; padding: 0;
+        background: transparent; color: #64748B;
+        border: 1px solid rgba(15, 23, 42, 0.08); border-radius: 8px;
+        padding: 0;
     }
-    QPushButton#TopBarMoreBtn:hover { background: %(btn_bg)s; color: %(fg)s; }
+    QPushButton#TopBarMoreBtn:hover {
+        background: rgba(15, 23, 42, 0.06); border-color: rgba(15, 23, 42, 0.12);
+    }
     QFrame#TaskBanner {
         background: #f4f7ff; border-bottom: 1px solid #dbe5fb;
     }
@@ -139,12 +147,13 @@ def _plan_b_qss(t):
         border-radius: 10px; font-size: 10.5px; padding: 0 7px;
     }
     QPushButton#SkillCapsuleBtn {
-        background: %(btn_bg)s; color: %(fg)s;
-        border: 1px solid %(border)s; border-radius: 12px;
-        font-size: 11.5px; padding: 0 10px;
+        background: #FFFFFF; color: #1E293B;
+        border: 1px solid rgba(15, 23, 42, 0.08); border-radius: 10px;
+        font-size: 12px; font-weight: 500; padding: 0 11px;
     }
     QPushButton#SkillCapsuleBtn:hover {
-        background: %(accent)s; color: %(accent_fg)s; border-color: %(accent)s;
+        background: rgba(79, 125, 243, 0.10); color: #4F7DF3;
+        border-color: rgba(79, 125, 243, 0.35);
     }
     QFrame#SlashCommandPopup {
         background: %(menu_bg)s; border: 1px solid %(menu_border)s;
@@ -285,32 +294,30 @@ def chat_qss(t):
     c = _consts()
     return """
     QWidget#ChatRoot { background: %(window)s; }
-    /* 输入卡片：极浅灰底、无边框，聚焦才显淡蓝边 */
+    /* 柔润双层输入卡片：纯白底 + 微描边，聚焦显品牌蓝边 */
     QFrame#InputCard {
-        background: #fafbfc;
-        border: 1px solid #eef0f3;
-        border-radius: 20px;
+        background: #FFFFFF;
+        border: 1px solid rgba(15, 23, 42, 0.09);
+        border-radius: 16px;
     }
     QFrame#InputCard[focused="true"] {
-        background: #ffffff;
-        border: 1px solid #c5d5f5;
+        background: #FFFFFF;
+        border: 1px solid #4F7DF3;
     }
     QScrollArea { border: none; background: transparent; }
     QWidget#ChatBody { background: transparent; }
     QTextEdit#ChatInput {
         background: transparent; color: %(fg)s;
         border: none; border-radius: 0;
-        padding: 0 2px; font-family: '%(font)s'; font-size: %(fs)dpx;
+        padding: 0; font-family: '%(font)s'; font-size: %(fs)dpx;
     }
-    /* 输入区加号：极浅灰圆底 + 深灰细笔画（参考 DSH 风格） */
+    /* 输入区左侧工具按钮（+）：透明底 + 8px 圆角 + 线性 SVG */
     QPushButton#PlusBtn {
-        background: #f5f6f7; color: #2f3237;
-        border: none; border-radius: 15px;
-        font-size: 17px; font-weight: 300; padding: 0;
-        font-family: 'Segoe UI Symbol', 'Microsoft YaHei UI';
+        background: transparent; color: #64748B;
+        border: none; border-radius: 8px; padding: 0;
     }
-    QPushButton#PlusBtn:hover { background: #eceef0; color: #1f2226; }
-    QPushButton#PlusBtn:pressed { background: #e2e5e8; }
+    QPushButton#PlusBtn:hover { background: rgba(15, 23, 42, 0.06); }
+    QPushButton#PlusBtn:pressed { background: rgba(15, 23, 42, 0.10); }
     QPushButton {
         background: %(btn_bg)s; color: %(btn_fg)s;
         border: 1px solid %(btn_border)s; border-radius: 9px;
@@ -333,15 +340,17 @@ def chat_qss(t):
         color: %(sub)s; font-size: 11.5px; font-family: '%(font)s';
         background: transparent; padding: 0 2px;
     }
-    /* 底部工具行的模型按钮：透明底，hover 才显浅灰 */
+    /* 底部工具行的模型按钮：柔润浅灰胶囊 + 右侧线性下箭头 */
     QPushButton#ModelBtn {
-        background: transparent; color: %(sub)s;
-        border: none; border-radius: 8px;
-        font-size: 11.5px; font-family: '%(font)s';
-        padding: 2px 6px; text-align: left;
+        background: rgba(15, 23, 42, 0.045); color: #64748B;
+        border: none; border-radius: 9px;
+        font-size: 12px; font-family: '%(font)s';
+        padding: 0 10px;
     }
-    QPushButton#ModelBtn:hover { background: %(btn_bg)s; color: %(fg)s; }
-    QPushButton#ModelBtn:pressed { background: %(btn_border)s; }
+    QPushButton#ModelBtn:hover {
+        background: rgba(15, 23, 42, 0.08); color: #1E293B;
+    }
+    QPushButton#ModelBtn:pressed { background: rgba(15, 23, 42, 0.12); }
     QLabel#UsageLabel {
         color: %(sub)s; font-size: %(usage)dpx; font-family: '%(font)s';
         padding: 2px 2px 0 2px;

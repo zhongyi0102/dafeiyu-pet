@@ -189,7 +189,7 @@ def _refresh_model_label(self):
             name = "%s · %s" % (name, label)
         _btn = getattr(self, "model_btn", None)
         if _btn is not None:
-            _btn.setText(name + "  ⌄")
+            _btn.setText(name)
             _btn.setToolTip("点击切换模型 / 推理等级")
     except Exception:
         pass

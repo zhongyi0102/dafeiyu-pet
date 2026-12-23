@@ -447,8 +447,23 @@ def attach_ptt_to_chat(win) -> VoicePttController:
                 win.ptt_bar.set_mode(state, hint)
                 win.ptt_bar.setVisible(active)
             if hasattr(win, "mic_btn"):
+                from PySide6.QtCore import QSize as _QSize
+                from petcore.chat.svg_icons import render_svg_icon
+                from petcore.chat.ui_tokens import (
+                    ICON_DEFAULT, ICON_STOP, ICON_TOOL, RECORDING_ICON,
+                )
                 win.mic_btn.setProperty("recording", "true" if rec else "false")
-                win.mic_btn.setText("⏹" if rec else "🎤")
+                win.mic_btn.setText("")
+                if rec:
+                    win.mic_btn.setIcon(
+                        render_svg_icon("square", color=RECORDING_ICON, size=ICON_STOP)
+                    )
+                    win.mic_btn.setIconSize(_QSize(ICON_STOP, ICON_STOP))
+                else:
+                    win.mic_btn.setIcon(
+                        render_svg_icon("mic", color=ICON_DEFAULT, size=ICON_TOOL)
+                    )
+                    win.mic_btn.setIconSize(_QSize(ICON_TOOL, ICON_TOOL))
                 win.mic_btn.setToolTip(
                     "点击结束并发送（Esc 取消）" if rec
                     else "语音输入（点击开关，或按 Alt+Space 说话）")

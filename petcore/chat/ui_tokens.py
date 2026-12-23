@@ -1,0 +1,55 @@
+# -*- coding: utf-8 -*-
+"""ui_tokens.py — 聊天窗「柔润轻伴侣风」统一视觉 Design Tokens（纯逻辑层，零 Qt 依赖）。"""
+from __future__ import annotations
+
+# 圆角（px）
+RADIUS_CARD = 16
+RADIUS_BUBBLE = 14
+RADIUS_PILL = 10
+RADIUS_MODEL_PILL = 9
+RADIUS_BTN = 8
+RADIUS_ACTION_BTN = 7
+
+# 配色
+ACCENT = "#4F7DF3"
+ACCENT_HOVER = "#3B6AE8"
+ACCENT_SOFT = "rgba(79, 125, 243, 0.10)"
+ACCENT_BORDER = "rgba(79, 125, 243, 0.35)"
+
+BORDER_SUBTLE = "rgba(15, 23, 42, 0.08)"
+BORDER_CARD = "rgba(15, 23, 42, 0.09)"
+SURFACE_CARD = "#FFFFFF"
+SURFACE_MUTED = "rgba(15, 23, 42, 0.04)"
+SURFACE_PILL = "rgba(15, 23, 42, 0.045)"
+SURFACE_HOVER = "rgba(15, 23, 42, 0.06)"
+
+ICON_DEFAULT = "#64748B"
+ICON_HOVER = "#334155"
+ICON_ON_ACCENT = "#FFFFFF"
+
+TEXT_PRIMARY = "#1E293B"
+TEXT_SECONDARY = "#64748B"
+
+RECORDING_BG = "rgba(239, 68, 68, 0.14)"
+RECORDING_BORDER = "rgba(239, 68, 68, 0.35)"
+RECORDING_ICON = "#DC2626"
+
+# 尺寸（px）
+BTN_TOOL = 30
+BTN_SEND = 32
+BTN_ACTION = 26
+PILL_HEIGHT = 28
+
+# 间距（px）
+SKILL_BAR_GAP = 8
+ACTION_BAR_GAP = 4
+TOOL_BTN_GAP = 6
+
+# 图标尺寸（px）
+ICON_TOOL = 18
+ICON_SEND = 16
+ICON_STOP = 14
+ICON_ACTION = 15
+ICON_PILL = 14
+ICON_CHEVRON = 12
+ICON_TOPBAR = 16

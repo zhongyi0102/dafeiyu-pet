@@ -6,7 +6,7 @@ import os
 import time
 from typing import Any, Sequence
 
-from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -380,23 +380,34 @@ def send_user_sticker(win, spec: dict[str, Any]) -> bool:
 
 
 def attach_sticker_drawer_to_chat(win) -> None:
-    """在聊天输入框工具行加一个低调小巧的 `😊` 按钮并绑定悬浮表情抽屉。"""
+    """在聊天输入框左侧工具行挂载线性 SVG 表情按钮并绑定悬浮表情抽屉。"""
     botrow = getattr(win, "_botrow", None)
     if botrow is None:
         return
-    btn = QPushButton("😊")
+    from petcore.chat.svg_icons import render_svg_icon
+    from petcore.chat.ui_tokens import (
+        BTN_TOOL, ICON_DEFAULT, ICON_TOOL, RADIUS_BTN, SURFACE_HOVER,
+    )
+    btn = QPushButton("")
     btn.setObjectName("StickerDrawerBtn")
-    btn.setFixedSize(30, 30)
+    btn.setFixedSize(BTN_TOOL, BTN_TOOL)
+    btn.setIcon(render_svg_icon("smile", color=ICON_DEFAULT, size=ICON_TOOL))
+    btn.setIconSize(QSize(ICON_TOOL, ICON_TOOL))
     btn.setToolTip("发送表情（大肥鱼 / 我的收藏 / 最近使用）")
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
     btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     btn.setStyleSheet(
         "QPushButton#StickerDrawerBtn{"
-        "background:transparent;border:none;border-radius:15px;font-size:15px;}"
-        "QPushButton#StickerDrawerBtn:hover{background:rgba(91,141,239,0.12);}"
+        "background:transparent;border:none;border-radius:%dpx;padding:0;}"
+        "QPushButton#StickerDrawerBtn:hover{background:%s;}"
+        "QPushButton#StickerDrawerBtn:pressed{background:rgba(15,23,42,0.10);}"
+        % (RADIUS_BTN, SURFACE_HOVER)
     )
-    # 放在 attach_btn（index 0）右侧，不占主布局高度
-    botrow.insertWidget(1, btn, 0)
+    left_tools = getattr(win, "_left_tools", None)
+    if left_tools is not None:
+        left_tools.addWidget(btn, 0)
+    else:
+        botrow.insertWidget(1, btn, 0)
     win.sticker_btn = btn
 
     app_dir = _resolve_app_dir(getattr(win, "_chat_runtime", {}).get("APP_DIR", ""))

@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QFrame,
@@ -25,6 +25,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from petcore.chat.svg_icons import render_svg_icon
+from petcore.chat.ui_tokens import (
+    ACTION_BAR_GAP,
+    BTN_ACTION,
+    ICON_ACTION,
+    ICON_DEFAULT,
+    RADIUS_ACTION_BTN,
+    SURFACE_HOVER,
+)
 from petcore.consts import log
 
 
@@ -102,40 +111,45 @@ class BubbleActionBar(QFrame):
         super().__init__(parent)
         self.role = role
         self.setObjectName("BubbleActionBar")
-        self.setFixedHeight(24)
+        self.setFixedHeight(BTN_ACTION + 2)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(4, 1, 4, 1)
+        lay.setContentsMargins(0, 1, 0, 1)
         lay.setSpacing(2)
 
         self.buttons: dict[str, QPushButton] = {}
-        self._add_btn("quote", "↩", "引用回复", self.quote_requested.emit, lay)
+        self._add_btn("quote", "reply", "引用回复", self.quote_requested.emit, lay)
         if role == "assistant":
-            self._add_btn("regenerate", "↻", "换一版（重新生成）", self.regenerate_requested.emit, lay)
-            self._add_btn("speak", "🔊", "朗读这条消息", self.speak_requested.emit, lay)
+            self._add_btn("regenerate", "refresh-cw", "换一版（重新生成）", self.regenerate_requested.emit, lay)
+            self._add_btn("speak", "volume-2", "朗读这条消息", self.speak_requested.emit, lay)
         elif role == "user":
-            self._add_btn("edit", "✎", "编辑并重发", self.edit_requested.emit, lay)
-        self._add_btn("copy", "⧉", "复制", self.copy_requested.emit, lay)
-        self._add_btn("delete", "🗑", "删除这条消息", self.delete_requested.emit, lay)
+            self._add_btn("edit", "pencil", "编辑并重发", self.edit_requested.emit, lay)
+        self._add_btn("copy", "copy", "复制", self.copy_requested.emit, lay)
+        self._add_btn("delete", "trash-2", "删除这条消息", self.delete_requested.emit, lay)
 
         self.setStyleSheet(
             "QFrame#BubbleActionBar{"
-            "background:rgba(255,255,255,0.92);border:1px solid #dce2ee;"
-            "border-radius:8px;}"
+            "background:transparent;border:none;}"
             "QPushButton#BubbleActBtn{"
-            "background:transparent;border:none;border-radius:4px;"
-            "color:#5a657d;font-size:11px;padding:0 4px;min-width:20px;height:20px;}"
+            "background:transparent;border:none;border-radius:%dpx;padding:0;}"
             "QPushButton#BubbleActBtn:hover{"
-            "background:#eef2fa;color:#263044;}"
+            "background:%s;}"
+            "QPushButton#BubbleActBtn:pressed{"
+            "background:rgba(15, 23, 42, 0.10);}"
+            % (RADIUS_ACTION_BTN, SURFACE_HOVER)
         )
         self.hide()
 
-    def _add_btn(self, key: str, glyph: str, tip: str, cb, lay: QHBoxLayout):
-        btn = QPushButton(glyph, self)
+    def _add_btn(self, key: str, icon_name: str, tip: str, cb, lay: QHBoxLayout):
+        btn = QPushButton("", self)
         btn.setObjectName("BubbleActBtn")
+        btn.setFixedSize(BTN_ACTION, BTN_ACTION)
+        btn.setIcon(render_svg_icon(icon_name, color=ICON_DEFAULT, size=ICON_ACTION))
+        btn.setIconSize(QSize(ICON_ACTION, ICON_ACTION))
         btn.setToolTip(tip)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         btn.clicked.connect(cb)
         lay.addWidget(btn)
         self.buttons[key] = btn
@@ -225,35 +239,24 @@ class VariantSwitcherWidget(QWidget):
 
 
 class _BubbleHoverFilter(QObject):
-    """给气泡安装 Hover 监听，仅在悬停时定位并展示 BubbleActionBar。"""
+    """给气泡外层纵向容器安装 Hover 监听，悬停时在气泡下方外侧展示 BubbleActionBar。"""
 
-    def __init__(self, bubble, bar: BubbleActionBar):
-        super().__init__(bubble)
-        self._bubble = bubble
+    def __init__(self, target: QWidget, bar: BubbleActionBar):
+        super().__init__(target)
+        self._target = target
         self._bar = bar
 
     def eventFilter(self, obj, event):
         et = event.type()
         if et == QEvent.Type.Enter:
-            self._position_bar()
             self._bar.show()
-            self._bar.raise_()
         elif et == QEvent.Type.Leave:
             self._bar.hide()
-        elif et == QEvent.Type.Resize and self._bar.isVisible():
-            self._position_bar()
         return False
-
-    def _position_bar(self):
-        self._bar.adjustSize()
-        bw = self._bubble.width()
-        aw = self._bar.sizeHint().width()
-        x = max(2, bw - aw - 4)
-        self._bar.move(x, 2)
 
 
 def attach_bubble_controls(bubble) -> None:
-    """给 ChatBubble 挂载 Hover 微操作条与候选回复切换器（零常驻高度）。"""
+    """给 ChatBubble 挂载 Hover 微操作条与候选回复切换器（物理外置，绝不遮挡正文）。"""
     if getattr(bubble, "role", "") not in ("user", "assistant"):
         return
     bar = BubbleActionBar(bubble.role, bubble)
@@ -268,6 +271,36 @@ def attach_bubble_controls(bubble) -> None:
         lay = bubble.layout()
         if lay is not None:
             lay.addWidget(sw, 0, Qt.AlignmentFlag.AlignRight)
+
+
+def mount_bubble_with_action_bar(bubble, parent: QWidget | None = None) -> QWidget:
+    """将 ChatBubble 与其 BubbleActionBar 装入纵向包装容器（气泡在上、操作条在正下方外侧）。"""
+    col = QWidget(parent)
+    col.setObjectName("BubbleActionColumn")
+    vlay = QVBoxLayout(col)
+    vlay.setContentsMargins(0, 0, 0, 0)
+    vlay.setSpacing(ACTION_BAR_GAP)
+
+    align = (
+        Qt.AlignmentFlag.AlignRight
+        if getattr(bubble, "role", "") == "user"
+        else Qt.AlignmentFlag.AlignLeft
+    )
+    vlay.addWidget(bubble, 0, align)
+
+    bar = getattr(bubble, "action_bar", None)
+    if bar is not None:
+        old_flt = getattr(bubble, "_hover_filter", None)
+        if old_flt is not None:
+            bubble.removeEventFilter(old_flt)
+        bar.setParent(col)
+        vlay.addWidget(bar, 0, align)
+        flt = _BubbleHoverFilter(col, bar)
+        bubble._hover_filter = flt
+        col.installEventFilter(flt)
+
+    bubble._action_col = col
+    return col
 
 
 def populate_bubble_context_menu(bubble, menu) -> None:

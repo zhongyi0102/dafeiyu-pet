@@ -1,14 +1,19 @@
 # -*- coding: utf-8 -*-
 """layout_ui.py — ChatWindow 侧栏、顶栏、消息区与输入卡布局构造（原 chat/ui_mixin.py 拆出）。"""
 import logging
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QWidget, QMenu, QLineEdit, QVBoxLayout, QHBoxLayout, QPushButton,
     QFrame, QLabel, QScrollArea, QStackedWidget, QTextEdit, QListWidget, QSizePolicy,
 )
 from petcore.consts import *  # noqa: F401,F403
 from petcore.consts import log
+from petcore.chat.svg_icons import render_svg_icon
 from petcore.chat.topbar import ChatTopBar
+from petcore.chat.ui_tokens import (
+    BTN_TOOL, ICON_CHEVRON, ICON_DEFAULT, ICON_TOOL,
+    PILL_HEIGHT, SKILL_BAR_GAP, TOOL_BTN_GAP,
+)
 from petcore.chat.widgets import SendButton, SidebarDragHandle
 
 def _build_layout(self):
@@ -297,15 +302,16 @@ def _build_input_card(self, right, rlay):
         lambda txt: (self.input.setPlainText(txt), self.send_message())
     )
     rlay.addWidget(self.quick_chips_bar)
+    # 技能胶囊与下方双层输入卡片之间保留 8px 呼吸间距
+    rlay.addSpacing(SKILL_BAR_GAP)
 
     self.input_card = QFrame()
     self.input_card.setObjectName("InputCard")
     self.input_card.setProperty("focused", "false")   # 默认灰边，聚焦才蓝
     _card = QVBoxLayout(self.input_card)
-    # P1-3：内边距用 SPACE Token（12 / 8 / 10 / 6，与原值一致）
-    _card.setContentsMargins(SPACE[3], SPACE[2], SPACE[2] + SPACE[0.5],
-                             SPACE[1] + SPACE[0.5])
-    _card.setSpacing(SPACE[1])
+    # 柔润双层卡片内边距：顶部 10px、左右 14px、底部 8px，留足呼吸感
+    _card.setContentsMargins(14, 10, 14, 8)
+    _card.setSpacing(6)
     from petcore.chat.quote_reply_bar import attach_quote_bar_to_window
     attach_quote_bar_to_window(self, right, _card)
     from petcore.chat.attachment_chip import AttachmentChipBar
@@ -315,7 +321,11 @@ def _build_input_card(self, right, rlay):
     _card.addWidget(self.attach_bar)
     _card.addLayout(self._inrow)
     _card.addLayout(self._botrow)
-    rlay.addWidget(self.input_card)
+    _card_wrap = QHBoxLayout()
+    _card_wrap.setContentsMargins(10, 0, 10, 0)
+    _card_wrap.setSpacing(0)
+    _card_wrap.addWidget(self.input_card, 1)
+    rlay.addLayout(_card_wrap)
     self.slash_popup = SlashCommandPopup(self)
     self.slash_popup.command_selected.connect(
         lambda c, f, a: apply_slash_selection(self, c, f, a))
@@ -329,20 +339,23 @@ def _build_input_card(self, right, rlay):
     attach_sticker_drawer_to_chat(self)
 
 def _build_input_tool_row(self):
-    """输入区工具行：加号 / 模型信息 / 发送。"""
-    # 输入区卡片：附件条 + [加号 | 输入框 | 发送] 一行
-    # 方案 A：加号嵌进输入框左侧，不再单独占一行
-    self.attach_btn = QPushButton("+")
+    """输入区工具行：左侧（+ / 表情）+ 右侧（模型胶囊 / 麦克风 / 发送）。"""
+    self.attach_btn = QPushButton("")
     self.attach_btn.setObjectName("PlusBtn")
-    self.attach_btn.setFixedSize(30, 30)   # radius 15 = 真圆
+    self.attach_btn.setFixedSize(BTN_TOOL, BTN_TOOL)
+    self.attach_btn.setIcon(render_svg_icon("plus", color=ICON_DEFAULT, size=ICON_TOOL))
+    self.attach_btn.setIconSize(QSize(ICON_TOOL, ICON_TOOL))
     self.attach_btn.setToolTip("添加图片或文本文件")
     self.attach_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    self.attach_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     self.attach_btn.clicked.connect(self._show_attach_menu)
 
-    self.mic_btn = QPushButton("🎤")
+    self.mic_btn = QPushButton("")
     self.mic_btn.setObjectName("MicBtn")
     self.mic_btn.setProperty("recording", "false")
-    self.mic_btn.setFixedSize(30, 30)
+    self.mic_btn.setFixedSize(BTN_TOOL, BTN_TOOL)
+    self.mic_btn.setIcon(render_svg_icon("mic", color=ICON_DEFAULT, size=ICON_TOOL))
+    self.mic_btn.setIconSize(QSize(ICON_TOOL, ICON_TOOL))
     self.mic_btn.setToolTip("语音输入（点击开关，或按 Alt+Space 说话）")
     self.mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
     self.mic_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -359,21 +372,32 @@ def _build_input_tool_row(self):
     self.ptt_bar.hide()
     self._inrow = QHBoxLayout()
     self._inrow.setSpacing(0)
-    self._inrow.setContentsMargins(2, 0, 2, 0)
+    self._inrow.setContentsMargins(0, 0, 0, 4)
     self._inrow.addWidget(self.input, 1)
     self._inrow.addWidget(self.ptt_bar, 1)
 
-    # ---- 第二行：加号 + 模型名 + 麦克风 + 发送 ----
+    # ---- 第二行：左（+ / 表情） + 右（模型胶囊 / 麦克风 / 发送） ----
+    self._left_tools = QHBoxLayout()
+    self._left_tools.setContentsMargins(0, 0, 0, 0)
+    self._left_tools.setSpacing(TOOL_BTN_GAP)
+    self._left_tools.addWidget(self.attach_btn, 0)
+
     self._botrow = QHBoxLayout()
-    self._botrow.setSpacing(8)
+    self._botrow.setSpacing(TOOL_BTN_GAP)
     self._botrow.setContentsMargins(0, 0, 0, 0)
-    self._botrow.addWidget(self.attach_btn, 0)
+    self._botrow.addLayout(self._left_tools)
     self._botrow.addStretch(1)
-    # 模型信息按钮：点击弹菜单切换模型 / 推理等级
+    # 模型信息按钮：柔润胶囊 + 右侧 12px 线性下箭头 SVG
     self.model_btn = QPushButton("")
     self.model_btn.setObjectName("ModelBtn")
+    self.model_btn.setFixedHeight(PILL_HEIGHT)
+    self.model_btn.setIcon(
+        render_svg_icon("chevron-down", color=ICON_DEFAULT, size=ICON_CHEVRON)
+    )
+    self.model_btn.setIconSize(QSize(ICON_CHEVRON, ICON_CHEVRON))
+    self.model_btn.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
     self.model_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-    self.model_btn.setFlat(True)
+    self.model_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     self.model_btn.clicked.connect(self._show_model_menu)
     self._botrow.addWidget(self.model_btn, 0)
     self._botrow.addWidget(self.mic_btn, 0)

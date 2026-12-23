@@ -2,18 +2,28 @@
 """composer_tools.py — 复合输入区技能胶囊栏（≤4 外显）与 `/` 指令浮层。"""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPoint, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QListWidget, QListWidgetItem,
     QPushButton, QVBoxLayout, QWidget,
 )
 
+from petcore.chat.svg_icons import render_svg_icon
+from petcore.chat.ui_tokens import ICON_DEFAULT, ICON_PILL, PILL_HEIGHT
+
 SKILL_CAPSULES = (
-    ("sing", "🎵 点歌", "点一首歌让大肥鱼翻唱（支持全曲 / 20s 速唱）"),
-    ("look", "👀 看屏", "让大肥鱼看一眼你当前屏幕"),
-    ("songs", "💿 曲库", "打开已翻唱曲库，随时点播与管理"),
-    ("todo", "⏰ 提醒", "快速添加日程或倒计时提醒"),
+    ("sing", "点歌", "点一首歌让大肥鱼翻唱（支持全曲 / 20s 速唱）"),
+    ("look", "看屏", "让大肥鱼看一眼你当前屏幕"),
+    ("songs", "曲库", "打开已翻唱曲库，随时点播与管理"),
+    ("todo", "提醒", "快速添加日程或倒计时提醒"),
 )
+
+SKILL_ICON_MAP: dict[str, str] = {
+    "sing": "music",
+    "look": "eye",
+    "songs": "disc",
+    "todo": "bell",
+}
 
 # (命令, 显示标签, 说明, 补全前缀, 无参直接执行)
 SLASH_COMMANDS = (
@@ -34,15 +44,19 @@ class SkillCapsuleBar(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("SkillCapsuleBar")
-        self.setFixedHeight(30)
+        self.setFixedHeight(PILL_HEIGHT + 2)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 2, 10, 2)
+        lay.setContentsMargins(12, 1, 12, 1)
         lay.setSpacing(6)
         self.buttons: dict[str, QPushButton] = {}
         for sid, label, tip in SKILL_CAPSULES:
             btn = QPushButton(label, self)
             btn.setObjectName("SkillCapsuleBtn")
-            btn.setFixedHeight(24)
+            btn.setFixedHeight(PILL_HEIGHT)
+            icon_name = SKILL_ICON_MAP.get(sid, "")
+            if icon_name:
+                btn.setIcon(render_svg_icon(icon_name, color=ICON_DEFAULT, size=ICON_PILL))
+                btn.setIconSize(QSize(ICON_PILL, ICON_PILL))
             btn.setToolTip(tip)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)

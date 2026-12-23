@@ -147,9 +147,10 @@ def _add_bubble(self, role, text, image_path=None, voice_path=None,
     h = QHBoxLayout(wrap)
     h.setContentsMargins(0, 0, 0, 0)
     h.setSpacing(8)
+    from petcore.chat.bubble_actions import mount_bubble_with_action_bar
     if role == "user":
         h.addStretch(1)
-        h.addWidget(b)
+        h.addWidget(mount_bubble_with_action_bar(b, wrap))
     elif role == "assistant":
         # 消息合并：连续同发送者且 5 分钟内，不重复显示头像（占位留白）
         # 参考 workadventure #5682 的 5-minute threshold
@@ -160,7 +161,7 @@ def _add_bubble(self, role, text, image_path=None, voice_path=None,
         av.setFixedSize(CHAT_AVATAR_SIZE, CHAT_AVATAR_SIZE)
         av.setAlignment(Qt.AlignmentFlag.AlignTop)
         h.addWidget(av, 0, Qt.AlignmentFlag.AlignTop)
-        h.addWidget(b)
+        h.addWidget(mount_bubble_with_action_bar(b, wrap))
         h.addStretch(1)
     else:
         h.addSpacing(CHAT_AVATAR_SIZE + 8)

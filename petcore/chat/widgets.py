@@ -26,21 +26,13 @@ from petcore.chat.format import (
 
 
 class SendButton(QPushButton):
-    """发送按钮：圆形底 + 手绘几何箭头。
-
-    用 QPainter 画箭头而不是「↑」字符，原因是字符笔画太细
-    且受字体影响；几何图形可以精确控制粗细和大小。
-    busy 状态画一个实心方块（停止生成）。
-
-    配色（P1-2）：从 _CHAT_THEME 读取，支持 Light / Dark 双主题。
-      常态 = accent、悬停 = accent_hover、按下 = 更深一档、
-      禁用 = bg_disabled + fg_disabled。
-    """
+    """发送/停止按钮：32px 品牌蓝实心圆 + 白色 Lucide 线性 SVG 图标。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        from petcore.chat.ui_tokens import BTN_SEND
         self.setObjectName("SendBtn")
-        self.setFixedSize(30, 30)
+        self.setFixedSize(BTN_SEND, BTN_SEND)
         self._busy = False
 
     def set_busy(self, busy):
@@ -59,69 +51,42 @@ class SendButton(QPushButton):
             return QColor(hex_color)
 
     def paintEvent(self, e):
-        from PySide6.QtGui import QPainter, QPainterPath, QBrush
+        from PySide6.QtGui import QPainter, QBrush
         from PySide6.QtCore import Qt as _Qt, QRectF
+        from petcore.chat.svg_icons import render_svg_icon
+        from petcore.chat.ui_tokens import (
+            ACCENT, ACCENT_HOVER, ICON_ON_ACCENT, ICON_SEND, ICON_STOP,
+        )
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         r = QRectF(0, 0, self.width(), self.height())
-        cx = self.width() / 2.0
-        cy = self.height() / 2.0
 
-        # 主题取色（_CHAT_THEME 由 ChatWindow 初始化时按系统深浅色赋值）
         t = _CHAT_THEME or {}
-        accent = t.get("accent", "#5686fe")
-        accent_hover = t.get("accent_hover", accent)
-        accent_fg = t.get("accent_fg", "#ffffff")
-        bg_disabled = t.get("bg_disabled", t.get("secondary_bg", "#f2f4f8"))
-        fg_disabled = t.get("fg_disabled", t.get("sub", "#c0c4cc"))
+        accent = ACCENT
+        accent_hover = ACCENT_HOVER
+        bg_disabled = t.get("bg_disabled", t.get("secondary_bg", "#e2e8f0"))
+        fg_disabled = t.get("fg_disabled", t.get("sub", "#94a3b8"))
 
-        # 圆形底：四态
         if not self.isEnabled():
             bg = QColor(bg_disabled)
         elif self.isDown():
-            bg = self._darken(accent_hover)      # 按下最深
+            bg = self._darken(accent_hover)
         elif self.underMouse():
-            bg = QColor(accent_hover)            # 悬停
+            bg = QColor(accent_hover)
         else:
-            bg = QColor(accent)                  # 常态
+            bg = QColor(accent)
         p.setPen(_Qt.PenStyle.NoPen)
         p.setBrush(QBrush(bg))
         p.drawEllipse(r)
 
-        # 前景色
-        fg = QColor(fg_disabled) if not self.isEnabled() else QColor(accent_fg)
-
-        if self._busy:
-            # 停止：实心圆角方块
-            s = 7.0
-            box = QRectF(cx - s / 2, cy - s / 2, s, s)
-            p.setBrush(QBrush(fg))
-            p.drawRoundedRect(box, 1.5, 1.5)
-        else:
-            # 发送：锥形箭头（实心填充，比线条更粗更有力）
-            p.setPen(_Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(fg))
-            top = cy - 6.5
-            bottom = cy + 6.5
-            head_h = 6.0          # 箭头三角高度
-            head_w = 5.2          # 箭头三角半宽
-            shaft_w = 1.5         # 竖杆半宽
-            head_bottom = top + head_h
-
-            tri = QPainterPath()
-            tri.moveTo(cx, top)
-            tri.lineTo(cx + head_w, head_bottom)
-            tri.lineTo(cx - head_w, head_bottom)
-            tri.closeSubpath()
-            p.drawPath(tri)
-
-            shaft = QPainterPath()
-            shaft.moveTo(cx - shaft_w, head_bottom - 0.8)
-            shaft.lineTo(cx + shaft_w, head_bottom - 0.8)
-            shaft.lineTo(cx + shaft_w, bottom)
-            shaft.lineTo(cx - shaft_w, bottom)
-            shaft.closeSubpath()
-            p.drawPath(shaft)
+        icon_color = fg_disabled if not self.isEnabled() else ICON_ON_ACCENT
+        icon_name = "square" if self._busy else "arrow-up"
+        icon_sz = ICON_STOP if self._busy else ICON_SEND
+        pm = render_svg_icon(icon_name, color=icon_color, size=icon_sz).pixmap(icon_sz, icon_sz)
+        x = (self.width() - icon_sz) // 2
+        y = (self.height() - icon_sz) // 2
+        p.drawPixmap(x, y, pm)
         p.end()
 
 
