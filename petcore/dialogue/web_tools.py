@@ -249,6 +249,76 @@ def _build_compact_summary(items: List[Dict[str, str]], max_chars: int = 600) ->
     return "\n".join(lines)
 
 
+def _search_tavily(
+    q: str, limit: int, t_sec: float, br: CircuitBreaker, poster: Callable[..., Any],
+) -> Dict[str, Any] | None:
+    tavily_key = (os.environ.get("TAVILY_API_KEY") or "").strip()
+    if not tavily_key or br.is_open("tavily"):
+        return None
+    try:
+        r = poster(
+            "https://api.tavily.com/search",
+            json={"api_key": tavily_key, "query": q, "max_results": limit},
+            timeout=t_sec,
+        )
+        r.raise_for_status()
+        items = [
+            {
+                "title": _clean_snippet(str(it.get("title") or ""), 60),
+                "snippet": _clean_snippet(str(it.get("content") or ""), 140),
+                "url": str(it.get("url") or ""),
+            }
+            for it in (r.json().get("results") or [])[:limit]
+        ]
+        if items:
+            br.record_success("tavily")
+            return {
+                "status": "ok", "source": "tavily", "query": q,
+                "results": items, "summary": _build_compact_summary(items, max_chars=600),
+            }
+    except Exception:
+        br.record_failure("tavily")
+    return None
+
+
+def _search_exa(
+    q: str, limit: int, t_sec: float, br: CircuitBreaker, poster: Callable[..., Any],
+) -> Dict[str, Any] | None:
+    exa_key = (os.environ.get("EXA_API_KEY") or "").strip()
+    if not exa_key or br.is_open("exa"):
+        return None
+    try:
+        r = poster(
+            "https://api.exa.ai/search",
+            headers={"x-api-key": exa_key, "Content-Type": "application/json"},
+            json={
+                "query": q,
+                "numResults": limit,
+                "contents": {"highlights": {"numSentences": 2}},
+            },
+            timeout=t_sec,
+        )
+        r.raise_for_status()
+        raw_list = r.json().get("results") or []
+        items = []
+        for it in raw_list[:limit]:
+            hl = it.get("highlights") or []
+            snippet = " ".join(str(x) for x in hl if x) if isinstance(hl, list) else str(it.get("text") or "")
+            title = _clean_snippet(str(it.get("title") or ""), 60)
+            snip = _clean_snippet(snippet, 150)
+            if title or snip:
+                items.append({"title": title, "snippet": snip, "url": str(it.get("url") or "")})
+        if items:
+            br.record_success("exa")
+            return {
+                "status": "ok", "source": "exa", "query": q,
+                "results": items, "summary": _build_compact_summary(items, max_chars=600),
+            }
+    except Exception:
+        br.record_failure("exa")
+    return None
+
+
 def _search_bocha(
     q: str, limit: int, t_sec: float, br: CircuitBreaker, poster: Callable[..., Any],
 ) -> Dict[str, Any] | None:
@@ -419,34 +489,13 @@ def fetch_web_search(
     t_sec = LYRICS_SEARCH if timeout is None else float(timeout)
     limit = max(1, min(6, int(max_results)))
 
-    tavily_key = (os.environ.get("TAVILY_API_KEY") or "").strip()
-    if tavily_key and not br.is_open("tavily"):
-        try:
-            r = poster(
-                "https://api.tavily.com/search",
-                json={"api_key": tavily_key, "query": q, "max_results": limit},
-                timeout=t_sec,
-            )
-            r.raise_for_status()
-            data = r.json()
-            items = [
-                {
-                    "title": _clean_snippet(str(it.get("title") or ""), 60),
-                    "snippet": _clean_snippet(str(it.get("content") or ""), 140),
-                    "url": str(it.get("url") or ""),
-                }
-                for it in (data.get("results") or [])[:limit]
-            ]
-            br.record_success("tavily")
-            return {
-                "status": "ok",
-                "source": "tavily",
-                "query": q,
-                "results": items,
-                "summary": _build_compact_summary(items, max_chars=600),
-            }
-        except Exception:
-            br.record_failure("tavily")
+    tavily_res = _search_tavily(q, limit, t_sec, br, poster)
+    if tavily_res is not None:
+        return tavily_res
+
+    exa_res = _search_exa(q, limit, t_sec, br, poster)
+    if exa_res is not None:
+        return exa_res
 
     bocha_res = _search_bocha(q, limit, t_sec, br, poster)
     if bocha_res is not None:
