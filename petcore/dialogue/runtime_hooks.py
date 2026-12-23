@@ -26,6 +26,8 @@ from petcore.dialogue.topic_spine import TopicSpineTracker
 from petcore.memory.fact_extractor import AsyncFactExtractor
 from petcore.memory.fact_ledger import FactLedger
 from petcore.memory.recall_router import RecallRouter
+from petcore.memory.relationship_stage import RelationshipStageEngine
+from petcore.vision.event_timeline import VisualEventTimeline
 
 _MOOD_RE = re.compile(r"mood=([a-z]+)")
 
@@ -44,6 +46,8 @@ class _AppRuntimeBundle:
     esm: ESMStateMachine
     topic_spine: TopicSpineTracker
     style_db_path: str
+    relationship: RelationshipStageEngine
+    visual_timeline: VisualEventTimeline
 
 
 _BUNDLE_LOCK = threading.Lock()
@@ -64,6 +68,8 @@ def _get_bundle(app_dir: str) -> _AppRuntimeBundle:
         esm = ESMStateMachine(os.path.join(mem_dir, "esm_state.json"))
         spine = TopicSpineTracker()
         style_db = os.path.join(mem_dir, "style_bank.sqlite3")
+        relationship = RelationshipStageEngine(key)
+        visual_timeline = VisualEventTimeline(key)
         bundle = _AppRuntimeBundle(
             app_dir=key,
             ledger=ledger,
@@ -72,9 +78,21 @@ def _get_bundle(app_dir: str) -> _AppRuntimeBundle:
             esm=esm,
             topic_spine=spine,
             style_db_path=style_db,
+            relationship=relationship,
+            visual_timeline=visual_timeline,
         )
         _BUNDLES[key] = bundle
         return bundle
+
+
+def get_runtime_relationship_engine(app_dir: str) -> RelationshipStageEngine:
+    """获取当前 app_dir 绑定的关系阶梯引擎（纯 Python，零 Qt）。"""
+    return _get_bundle(app_dir).relationship
+
+
+def get_runtime_visual_timeline(app_dir: str) -> VisualEventTimeline:
+    """获取当前 app_dir 绑定的轻视觉时间线（纯 Python，零 Qt）。"""
+    return _get_bundle(app_dir).visual_timeline
 
 
 def flush_runtime_hooks(app_dir: str = "") -> int:
@@ -124,6 +142,22 @@ def _extract_mood_from_tag(esm_tag: str) -> str:
     return m.group(1) if m else "steady"
 
 
+def _collect_companion_tags(b: _AppRuntimeBundle) -> tuple[str, str]:
+    partner_stage_tag = ""
+    visual_context = ""
+    if _env_flag("DFY_PARTNER_STAGE_HOOK", True):
+        try:
+            partner_stage_tag = b.relationship.format_runtime_tag()
+        except Exception:
+            partner_stage_tag = ""
+    if _env_flag("DFY_VISUAL_TIMELINE_HOOK", True):
+        try:
+            visual_context = b.visual_timeline.format_recent_context(minutes=30, limit=5)
+        except Exception:
+            visual_context = ""
+    return partner_stage_tag, visual_context
+
+
 def build_turn_runtime_context(
     app_dir: str,
     session_id: str,
@@ -140,6 +174,8 @@ def build_turn_runtime_context(
         "esm_tag": "",
         "topic_spine": "",
         "style_hint": "",
+        "partner_stage_tag": "",
+        "visual_context": "",
         "elapsed_ms": 0.0,
     }
     if not _env_flag("DFY_RUNTIME_HOOKS", True):
@@ -149,6 +185,8 @@ def build_turn_runtime_context(
     esm_tag = ""
     topic_spine = ""
     style_hint = ""
+    partner_stage_tag = ""
+    visual_context = ""
     try:
         b = _get_bundle(app_dir)
         # 1) 双时间线有效事实（<5ms 只读 valid_until IS NULL）
@@ -185,7 +223,14 @@ def build_turn_runtime_context(
                 pass
         style_hint = "\n".join(p for p in style_parts if p).strip()
 
-        env_parts = [p.strip() for p in (topic_spine, extra_context) if p and p.strip()]
+        # 5) 动态关系阶段标签与近期轻视觉时间线摘要（仅尾段注入，不污染静态 system 前缀）
+        partner_stage_tag, visual_context = _collect_companion_tags(b)
+
+        env_parts = [
+            p.strip()
+            for p in (partner_stage_tag, visual_context, topic_spine, extra_context)
+            if p and p.strip()
+        ]
         runtime_ctx = build_runtime_context(
             env_text="\n\n".join(env_parts),
             facts_text=facts_text,
@@ -201,6 +246,8 @@ def build_turn_runtime_context(
         "esm_tag": esm_tag,
         "topic_spine": topic_spine,
         "style_hint": style_hint,
+        "partner_stage_tag": partner_stage_tag,
+        "visual_context": visual_context,
         "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
     }
 

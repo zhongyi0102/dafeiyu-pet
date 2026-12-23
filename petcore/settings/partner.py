@@ -54,6 +54,9 @@ class PartnerSettingsPage:
         from petcore.settings.partner_insights import build_partner_insights_section
 
         build_partner_insights_section(self, ilay)
+        from petcore.settings.partner_memory_panel import build_partner_memory_panel
+
+        build_partner_memory_panel(self, ilay)
         self._build_pt_footer(outer, ilay)
 
     def _build_pt_identity(self, ilay):
