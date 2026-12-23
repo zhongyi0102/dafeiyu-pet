@@ -83,9 +83,9 @@ def _build_pydantic_history(prior: Sequence[tuple[str, str]]) -> list:
     return out
 
 
-def _usage_to_dict(usage_fn) -> Dict[str, int]:
+def _usage_to_dict(usage_obj) -> Dict[str, int]:
     try:
-        u = usage_fn() if callable(usage_fn) else usage_fn
+        u = usage_obj
         if u is None:
             return {}
         inp = int(getattr(u, "input_tokens", 0) or 0)

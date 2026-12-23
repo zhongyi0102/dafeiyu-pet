@@ -7,6 +7,7 @@
   - context_builder: 3 段式上下文组装（Block A 静态 / Block B 稳定历史 / Block C 尾部 <runtime_context>）
 """
 
+from petcore.dialogue.circuit_breaker import CircuitBreaker, get_default_breaker
 from petcore.dialogue.context_builder import (
     V2_STATIC_RULES,
     assemble_messages,
@@ -14,27 +15,65 @@ from petcore.dialogue.context_builder import (
     build_static_system,
     is_v2_context_enabled,
 )
+from petcore.dialogue.esm_state import ESMStateMachine
 from petcore.dialogue.obs_masker import (
     compute_mask_epoch_boundary,
     fold_tool_observation,
     mask_history_by_epoch,
+)
+from petcore.dialogue.runner import (
+    UnifiedTurnResult,
+    build_unified_agent,
+    is_unified_runner_enabled,
+    run_unified_turn,
 )
 from petcore.dialogue.schema_sort import (
     canonical_json,
     prefix_fingerprint,
     sort_tool_schemas,
 )
+from petcore.dialogue.stream_gate import StreamTTSGate
+from petcore.dialogue.style_router import ANTI_AI_SLOP_RULES, detect_ai_slop, route_style_hint
+from petcore.dialogue.telemetry import DialogueTelemetry, TurnTelemetry, compute_cache_hit_ratio
+from petcore.dialogue.tools_registry import (
+    TOOL_NAMES,
+    DialogueToolDeps,
+    ToolAction,
+    format_todos_programmatic,
+    get_sorted_tool_schemas,
+    register_dialogue_tools,
+)
 
 __all__ = [
+    "ANTI_AI_SLOP_RULES",
+    "CircuitBreaker",
+    "DialogueTelemetry",
+    "DialogueToolDeps",
+    "ESMStateMachine",
+    "StreamTTSGate",
+    "TOOL_NAMES",
+    "ToolAction",
+    "TurnTelemetry",
+    "UnifiedTurnResult",
     "V2_STATIC_RULES",
     "assemble_messages",
     "build_runtime_context",
     "build_static_system",
+    "build_unified_agent",
     "canonical_json",
+    "compute_cache_hit_ratio",
     "compute_mask_epoch_boundary",
+    "detect_ai_slop",
     "fold_tool_observation",
+    "format_todos_programmatic",
+    "get_default_breaker",
+    "get_sorted_tool_schemas",
+    "is_unified_runner_enabled",
     "is_v2_context_enabled",
     "mask_history_by_epoch",
     "prefix_fingerprint",
+    "register_dialogue_tools",
+    "route_style_hint",
+    "run_unified_turn",
     "sort_tool_schemas",
 ]

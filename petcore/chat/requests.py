@@ -231,17 +231,7 @@ class ChatRequestDomain:
         self._add_notice("⚠️ 摘要失败，将发送完整历史")
         self._start_chat_stream()
 
-    # ---------- 打字节奏：按字数算等待，避免回复瞬间蹦出来 ----------
-    #
-    # 流程（方案一：在首个 chunk 之前插入等待，只发生一次）：
-    #   请求发出 → _show_typing()（现有点动画继续）
-    #   首 chunk 到达 → 不渲染，累计到 _pace_pending，按当前字数重算展示截止时刻
-    #   截止时刻到 → 一次性把攒下的文本放进气泡
-    #   之后的 chunk 正常逐字追加（流式体验不受影响）
-    #
-    # 截止时刻 = max(now + extra_wait_ms(已累计文本, 已耗时))：
-    # 文本越长目标时长越长，截止时刻随之顺延；短回复（模型本来就慢）不会被额外拖住。
-    # 配置键 typing_pace.enabled（consts.py 不在本模块写作用域，用 .get 兜底，缺失即开启）。
+    # ---------- 打字节奏：按字数延迟首段展示，由 typing_pace.enabled 控制 ----------
 
     def _pace_enabled(self):
         """读 typing_pace.enabled；配置缺失或键不存在时默认开启。"""
