@@ -223,14 +223,10 @@ def build_turn_runtime_context(
                 pass
         style_hint = "\n".join(p for p in style_parts if p).strip()
 
-        # 5) 动态关系阶段标签与近期轻视觉时间线摘要（仅尾段注入，不污染静态 system 前缀）
+        # 5) 关系阶段、懂你上下文与轻视觉时间线（仅尾段注入，不污染静态 system 前缀）
         partner_stage_tag, visual_context = _collect_companion_tags(b)
-
-        env_parts = [
-            p.strip()
-            for p in (partner_stage_tag, visual_context, topic_spine, extra_context)
-            if p and p.strip()
-        ]
+        know_me_ctx = _collect_know_me_ctx(b.app_dir, user_query, _extract_mood_from_tag(esm_tag))
+        env_parts = [p.strip() for p in (partner_stage_tag, know_me_ctx, visual_context, topic_spine, extra_context) if p and p.strip()]
         runtime_ctx = build_runtime_context(
             env_text="\n\n".join(env_parts),
             facts_text=facts_text,
@@ -250,6 +246,16 @@ def build_turn_runtime_context(
         "visual_context": visual_context,
         "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
     }
+
+
+def _collect_know_me_ctx(app_dir: str, user_query: str, mood: str) -> str:
+    if not _env_flag("DFY_KNOW_ME_HOOK", True):
+        return ""
+    try:
+        from petcore.memory.know_me_bridge import build_know_me_context
+        return build_know_me_context(app_dir, user_query, mood=mood) or ""
+    except Exception:
+        return ""
 
 
 def _record_style_bg(
@@ -311,11 +317,20 @@ def on_turn_completed_async(
             except Exception:
                 pass
 
-        # 3) 零阻塞入队双时间线事实抽取
+        # 3) 零阻塞入队双时间线事实抽取 + 共同回忆/关怀线索沉淀
         try:
             b.extractor.enqueue_turn(u, a)
         except Exception:
             pass
+        if _env_flag("DFY_KNOW_ME_HOOK", True):
+            try:
+                from petcore.memory.know_me_bridge import record_know_me_turn
+                threading.Thread(
+                    target=record_know_me_turn, args=(b.app_dir, u, a),
+                    daemon=True, name="dfy-knowme-bg",
+                ).start()
+            except Exception:
+                pass
 
         # 4) 后台静默沉淀风格样本（显式反馈或高质量无 AI 味回复）
         if _env_flag("DFY_STYLE_BANK", True) and u and (
