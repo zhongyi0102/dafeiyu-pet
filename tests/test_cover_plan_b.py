@@ -44,7 +44,7 @@ class TestPitchPlanTighten:
         assert choose_midi_pitch_plan(54.0, 61.1, 67.9) == (-3, -3)
         assert choose_midi_pitch_plan(55.0, 57.4, 65.0) == (0, 0)
 
-    def test_极端高音伴奏移调上限锁死2半音(self):
+    def test_极端高音伴奏移调上限锁死3半音(self):
         from petcore.voice.cover_f0 import AUTO_PITCH_MAX_BACKING_SHIFT, choose_midi_pitch_plan
 
         assert AUTO_PITCH_MAX_BACKING_SHIFT == 3
@@ -55,11 +55,13 @@ class TestPitchPlanTighten:
 
 
 class TestF0Detection:
-    def test_优先pyin防八度跳变与台阶音(self):
+    def test_优先RMVPE并保留pyin_yin兜底(self):
         src = _src("petcore/voice/cover_f0.py")
+        assert "RMVPE" in src
+        assert "rmvpe.pt" in src
         assert "librosa.pyin" in src
         assert "voiced_flag" in src
-        assert "librosa.yin" in src  # 兜底仍保留
+        assert "librosa.yin" in src
 
     def test_合成纯音能准确估出中位基频(self, tmp_path):
         pytest.importorskip("librosa")
@@ -70,6 +72,18 @@ class TestF0Detection:
         p10, p50, p92, med = detect_f0_stats(str(p))
         assert 212.0 <= med <= 228.0, f"220Hz 估测异常: {med}"
         assert 56.0 <= p50 <= 59.0, f"MIDI 中位异常: {p50}"
+        assert p10 <= p50 <= p92
+
+    def test_真实歌唱参考RMVPE检频落在李诗雅音域(self):
+        pytest.importorskip("torch")
+        from petcore.voice.cover_f0 import detect_f0_stats
+
+        ref = os.path.join(BASE, "voice-server", "models", "seedvc", "lisy_sing_bright_8s.wav")
+        if not os.path.isfile(ref):
+            pytest.skip("缺少歌唱参考样本")
+        p10, p50, p92, med = detect_f0_stats(ref)
+        assert 205.0 <= med <= 235.0, f"真实歌声 F0 异常: {med}"
+        assert 55.5 <= p50 <= 59.0, f"李诗雅歌唱 MIDI 中位异常: {p50}"
         assert p10 <= p50 <= p92
 
 
