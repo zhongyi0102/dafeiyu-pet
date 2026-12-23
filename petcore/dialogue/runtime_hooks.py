@@ -223,10 +223,11 @@ def build_turn_runtime_context(
                 pass
         style_hint = "\n".join(p for p in style_parts if p).strip()
 
-        # 5) 关系阶段、懂你上下文与轻视觉时间线（仅尾段注入，不污染静态 system 前缀）
+        # 5) 关系阶段、懂你上下文、真实生活快照与轻视觉时间线（仅尾段注入，不污染静态 system 前缀）
         partner_stage_tag, visual_context = _collect_companion_tags(b)
         know_me_ctx = _collect_know_me_ctx(b.app_dir, user_query, _extract_mood_from_tag(esm_tag))
-        env_parts = [p.strip() for p in (partner_stage_tag, know_me_ctx, visual_context, topic_spine, extra_context) if p and p.strip()]
+        life_ctx = _collect_life_ctx(b.app_dir)
+        env_parts = [p.strip() for p in (partner_stage_tag, know_me_ctx, life_ctx, visual_context, topic_spine, extra_context) if p and p.strip()]
         runtime_ctx = build_runtime_context(
             env_text="\n\n".join(env_parts),
             facts_text=facts_text,
@@ -254,6 +255,16 @@ def _collect_know_me_ctx(app_dir: str, user_query: str, mood: str) -> str:
     try:
         from petcore.memory.know_me_bridge import build_know_me_context
         return build_know_me_context(app_dir, user_query, mood=mood) or ""
+    except Exception:
+        return ""
+
+
+def _collect_life_ctx(app_dir: str) -> str:
+    if not _env_flag("DFY_LIVING_LIFE_HOOK", True):
+        return ""
+    try:
+        from petcore.life.life_scheduler import build_life_runtime_context
+        return build_life_runtime_context(app_dir) or ""
     except Exception:
         return ""
 
