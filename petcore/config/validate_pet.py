@@ -263,10 +263,12 @@ def _migrate_ui_prefs(ctx):
     # voice：语音服务配置（逐字段校验，缺失的用默认值补齐）
     _vc = raw.get("voice")
     if isinstance(_vc, dict):
+        _old_fid = _vc.get("fish_reference_id")
         cfg["voice"] = _migrate_voice_cfg(_vc, cfg["voice"])
+        if _old_fid == "fcc5270a1f3140ff95ced0fab202d01e" and cfg["voice"].get("fish_reference_id") != _old_fid:
+            ctx.changed = True
     elif _vc is not None:
         issues.append("voice")
-
 
 def _migrate_voice_cfg(_vc, _vd):
     if isinstance(_vc.get("enabled"), bool):
@@ -292,6 +294,20 @@ def _migrate_voice_cfg(_vc, _vd):
                "fish_api_key", "fish_model", "fish_reference_id"):
         if isinstance(_vc.get(_k), str):
             _vd[_k] = _vc[_k].strip()
+    # 旧默认 6wav 音色号升级为经盲听验证的 v5 纯聚类高还原音色
+    if _vd.get("fish_reference_id") == "fcc5270a1f3140ff95ced0fab202d01e":
+        _vd["fish_reference_id"] = "dc318044099545bd9ecae1f6d592bb90"
+    for _fk, _flo, _fhi in (("fish_temperature", 0.1, 1.0), ("fish_top_p", 0.1, 1.0)):
+        if _vc.get(_fk) is not None:
+            try:
+                _vd[_fk] = round(max(_flo, min(_fhi, float(_vc[_fk]))), 2)
+            except Exception:
+                pass
+    if _vc.get("fish_chunk_length") is not None:
+        try:
+            _vd["fish_chunk_length"] = max(100, min(300, int(_vc["fish_chunk_length"])))
+        except Exception:
+            pass
     try:
         if _vc.get("indextts_emo_alpha") is not None:
             _vd["indextts_emo_alpha"] = round(
@@ -306,6 +322,9 @@ def _migrate_voice_cfg(_vc, _vd):
         "wake_word_enabled",
         "speaker_lock_enabled",
         "tts_mastering",
+        "fish_prosody_prep",
+        "tts_real_breath",
+        "tts_segmented_prosody",
     ):
         if isinstance(_vc.get(_bk), bool):
             _vd[_bk] = _vc[_bk]

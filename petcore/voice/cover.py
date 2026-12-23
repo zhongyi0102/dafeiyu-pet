@@ -490,9 +490,9 @@ def _rvc_model_path():
     return ""
 
 
-# 通用翻唱参数（index_rate=0 杜绝 Windows CPU 下 158MB FAISS 索引触发 0xC0000005 崩溃）
-RVC_PROTECT = "0.45"
-RVC_INDEX_RATE = "0"
+# 通用翻唱参数（0.75 索引提炼音色，异常自动回退无索引）
+RVC_PROTECT = "0.33"
+RVC_INDEX_RATE = "0.75"
 SEEDVC_CFG_RATE = "0.68"
 
 
@@ -761,6 +761,17 @@ def _convert(vocals, out_path, pitch_override=None, med_f0=None,
              "--pitch", str(pitch), "--protect", RVC_PROTECT,
              "--index-rate", RVC_INDEX_RATE, "--chunk", "12"],
             _stage_timeout(COVER_MIX, deadline), env=env, cancel_event=cancel_event)
+        if r.returncode != 0 and float(RVC_INDEX_RATE or 0) > 0:
+            log("[翻唱] RVC 索引异常 rc=%s，回退无索引" % r.returncode, logging.WARNING)
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
+            r = _run_cancellable(
+                [_python(), "-u", script, vocals, out_path,
+                 "--pitch", str(pitch), "--protect", RVC_PROTECT,
+                 "--index-rate", "0", "--chunk", "12"],
+                _stage_timeout(COVER_MIX, deadline), env=env, cancel_event=cancel_event)
     except CoverCancelled:
         return CANCEL_MSG
     except subprocess.TimeoutExpired:

@@ -146,9 +146,15 @@ def _default_voice_cfg():
         "minimax_voice_id": "lisy_pet_v1",
         "fish_url": "https://api.fish.audio/v1/tts",
         "fish_api_key": "",
-        "fish_model": "s3-pro-free",
+        "fish_model": "s2.1-pro-free",
         "fish_reference_id": "",
+        "fish_temperature": 0.72,
+        "fish_top_p": 0.82,
+        "fish_chunk_length": 260,
+        "fish_prosody_prep": True,
         "tts_mastering": True,
+        "tts_real_breath": True,
+        "tts_segmented_prosody": True,
     }
 
 

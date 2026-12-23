@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import numpy as np
 
-# 李诗雅舒适唱歌音域（MIDI）：G3(55) ~ C#5(73)，中心贴近真人歌唱中位音高 A#3(58)~C#4(61)
-AUTO_PITCH_SAFE_LOW_MIDI = 55.0
-AUTO_PITCH_TARGET_CENTER_MIDI = 61.0
+# 李诗雅真实歌唱参考基频约 222-233Hz（MIDI 57.4~58），以此为中心避免高调到失真区
+AUTO_PITCH_SAFE_LOW_MIDI = 52.0
+AUTO_PITCH_TARGET_CENTER_MIDI = 58.0
 AUTO_PITCH_SAFE_HIGH_MIDI = 73.0
-AUTO_PITCH_MAX_BACKING_SHIFT = 2
+AUTO_PITCH_MAX_BACKING_SHIFT = 3
 
 
 def detect_f0_stats(vocals_path, log_fn=None):
@@ -96,21 +96,31 @@ def choose_midi_pitch_plan(
       1. 原始音域已落在安全区间内 → 严格 (0, 0)，绝不强推升调/移调；
       2. 超音域时优先八度平移(vocal_pitch ± 12, inst_shift=0)，仅极端高音炸顶时才小幅动伴奏(≤ ±2)。
     """
-    if float(p10_midi) >= float(safe_low) - 1.0 and float(p92_midi) <= float(safe_high):
+    p10, p50, p92 = float(p10_midi), float(p50_midi), float(p92_midi)
+    max_b = max(0, min(3, int(max_backing_shift)))
+    tgt = float(target_center)
+    # 1) 音域在安全区间且中位贴目标中音（Li Shiya 唱歌锚点 58 MIDI）→ 不升降调
+    if float(safe_low) <= p10 and p92 <= float(safe_high) and abs(p50 - tgt) <= 1.5:
         return 0, 0
+    # 2) 音域本身安全，但明显偏高/偏低（如高音副歌 270-320Hz）→ 优先小幅整体升降调贴回目标中音
+    if float(safe_low) <= p10 and p92 <= float(safe_high):
+        delta = int(round(p50 - tgt))
+        ish = max(-max_b, min(max_b, -delta))
+        return ish, ish
 
-    max_b = max(0, min(2, int(max_backing_shift)))
+    # 3) 极端超音域：优先八度平移保同调，仅高音炸顶/低音沉底时配合小幅伴奏移调(≤ max_b)
     best, best_cost = (0, 0), float("inf")
     for oct_shift in (0, 12, -12):
+        inst_pen = 1.5 if oct_shift else 0.25
         for inst_shift in range(-max_b, max_b + 1):
             vp = oct_shift + inst_shift
-            over_hi = max(0.0, float(p92_midi) + vp - float(safe_high))
-            under_lo = max(0.0, float(safe_low) - (float(p10_midi) + vp))
+            over_hi = max(0.0, p92 + vp - float(safe_high))
+            under_lo = max(0.0, float(safe_low) - (p10 + vp))
             cost = (
                 14.0 * over_hi + 3.0 * over_hi ** 2
                 + 8.0 * under_lo + 2.0 * under_lo ** 2
-                + 0.35 * abs(float(p50_midi) + vp - float(target_center))
-                + 2.5 * abs(inst_shift)
+                + 0.35 * abs(p50 + vp - tgt)
+                + inst_pen * abs(inst_shift)
                 + 0.25 * abs(oct_shift)
                 + 6.0 * max(0, abs(vp) - 12)
             )

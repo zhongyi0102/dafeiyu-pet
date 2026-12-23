@@ -37,21 +37,21 @@ def _make_sine_wav(path, freq: float, sr: int = 16000, sec: float = 2.0) -> None
 
 
 class TestPitchPlanTighten:
-    def test_同花顺中高位音域不再强制升调(self):
+    def test_同花顺偏高副歌向李诗雅声线锚点小幅回落(self):
         from petcore.voice.cover_f0 import choose_midi_pitch_plan
 
-        # 同花顺实测 P10=54.0 P50=61.1 P92=67.9 → 命中安全区间，必须维持 0 移调
-        assert choose_midi_pitch_plan(54.0, 61.1, 67.9) == (0, 0)
+        # 同花顺实测 P10=54.0 P50=61.1 P92=67.9，高于李诗雅唱歌锚点 58 MIDI（~222-233Hz）→ 降 -3 半音更贴近本音
+        assert choose_midi_pitch_plan(54.0, 61.1, 67.9) == (-3, -3)
         assert choose_midi_pitch_plan(55.0, 57.4, 65.0) == (0, 0)
 
     def test_极端高音伴奏移调上限锁死2半音(self):
         from petcore.voice.cover_f0 import AUTO_PITCH_MAX_BACKING_SHIFT, choose_midi_pitch_plan
 
-        assert AUTO_PITCH_MAX_BACKING_SHIFT == 2
+        assert AUTO_PITCH_MAX_BACKING_SHIFT == 3
         vp, ish = choose_midi_pitch_plan(46.0, 53.0, 64.5, max_backing_shift=5)
         assert vp - ish == 12
-        assert -2 <= ish <= -1
-        assert 64.5 + vp <= 74.5
+        assert -3 <= ish <= -1
+        assert 64.5 + vp <= 74.0
 
 
 class TestF0Detection:
@@ -194,3 +194,23 @@ class TestLyricsCleanAndContentType:
         assert tracks[0].get("content_type") == "song_cover"
         assert "心已麻假如说" not in tracks[0]["lyrics"]
         assert "假如说钢铁磨成针" in tracks[0]["lyrics"]
+
+
+class TestVoiceConfigMigration:
+    def test_旧默认音色ID自动升级且新字段保留(self):
+        from petcore.config import validate as V
+
+        raw = {"voice": {
+            "engine": "fish", "fish_model": "s2.1-pro-free",
+            "fish_reference_id": "fcc5270a1f3140ff95ced0fab202d01e",
+            "fish_temperature": 0.66, "fish_top_p": 0.78, "fish_chunk_length": 240,
+            "fish_prosody_prep": True, "tts_real_breath": True, "tts_segmented_prosody": True,
+        }}
+        out, changed, _issues = V.migrate_and_validate(raw)
+        v = out["voice"]
+        assert changed is True
+        assert v["fish_reference_id"] == "dc318044099545bd9ecae1f6d592bb90"
+        assert abs(float(v["fish_temperature"]) - 0.66) < 1e-6
+        assert abs(float(v["fish_top_p"]) - 0.78) < 1e-6
+        assert int(v["fish_chunk_length"]) == 240
+        assert v["fish_prosody_prep"] is True and v["tts_real_breath"] is True
