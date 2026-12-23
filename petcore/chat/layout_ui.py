@@ -4,7 +4,7 @@ import logging
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QWidget, QMenu, QLineEdit, QVBoxLayout, QHBoxLayout, QPushButton,
-    QFrame, QLabel, QScrollArea, QTextEdit, QListWidget, QSizePolicy,
+    QFrame, QLabel, QScrollArea, QStackedWidget, QTextEdit, QListWidget, QSizePolicy,
 )
 from petcore.consts import *  # noqa: F401,F403
 from petcore.consts import log
@@ -168,8 +168,21 @@ def _build_right_pane(self):
     self.task_banner = TaskBannerWidget(right)
     self.task_hub = CoverTaskHub(self.task_banner, self)
     self.task_banner.cancel_requested.connect(lambda: self.cancel_cover_task(notify=True))
+    self.task_banner.retry_local_requested.connect(
+        lambda q, quick: self._start_cover_task(q, quick=quick, force_local=True))
+    self.task_banner.queue_remove_requested.connect(
+        lambda idx: self.task_hub.remove_queued(idx))
     rlay.addWidget(self.task_banner)
     _body = self._build_message_area(right, rlay)
+    from petcore.chat.song_library_view import SongLibraryOverlay, bind_song_library_to_window
+    self.song_library_overlay = SongLibraryOverlay(right)
+    self.body_stack = QStackedWidget(right)
+    rlay.removeWidget(_body)
+    self.body_stack.addWidget(_body)
+    self.body_stack.addWidget(self.song_library_overlay)
+    rlay.addWidget(self.body_stack, 1)
+    bind_song_library_to_window(self, self.song_library_overlay)
+    self.open_sing_dialog = lambda: _open_sing_dialog(self)
     from petcore.chat.music_player import MiniPlayerBar
     self.mini_player = MiniPlayerBar(right)
     self.audio_arbiter = self.mini_player.arbiter
@@ -407,4 +420,16 @@ def _refresh_settings_menu(self):
                 getattr(self, "clear_action", None)):
         if act is not None:
             act.setEnabled(not busy)
+
+
+def _open_sing_dialog(win):
+    """打开点歌整合弹窗（全曲 / 20s 速唱 + 音色参考 + 预估耗时）。"""
+    try:
+        from petcore.chat.sing_dialog import SingRequestDialog
+        base = getattr(getattr(win, "pet", None), "base_dir", "") or ""
+        dlg = SingRequestDialog(win, base_dir=base)
+        if dlg.exec() and dlg.query_text():
+            win._start_cover_task(dlg.query_text(), quick=dlg.is_quick())
+    except Exception as ex:
+        log("[聊天] 打开点歌弹窗失败: %s: %s" % (type(ex).__name__, ex), logging.WARNING)
 

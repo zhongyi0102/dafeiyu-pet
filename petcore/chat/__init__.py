@@ -11,8 +11,9 @@ _SUBMODULES = frozenset({
     "call_fast_tools", "composer_tools", "cover_cancel", "dialogs", "format",
     "history", "layout_ui", "memory", "message_view", "model_picker",
     "music_card", "music_player", "prompt_builder", "qss", "requests",
-    "scroll_theme", "search_export", "sessions", "stream_handler",
-    "task_hub", "topbar", "voice_card", "widgets", "window", "workers",
+    "scroll_theme", "search_export", "sessions", "sing_dialog",
+    "song_library_view", "stream_handler", "task_hub", "topbar",
+    "voice_card", "widgets", "window", "workers",
 })
 
 

@@ -333,10 +333,17 @@ class ChatAudioDomain:
         # _close_cover_status 会把 _cover_session_id 清成 None（标记任务结束），
         # 顺序反了就取不到发起会话，结果会写错地方。
         origin_sid = getattr(self, "_cover_session_id", None)
+        failed_query = getattr(self, "_cover_query", "") or name or ""
+        failed_quick = bool(getattr(self, "_cover_quick", False))
+        was_local = bool(getattr(self, "_cover_force_local", False))
         user_sid = self.current_id          # 用户当前所在会话
         need_switch_back = bool(origin_sid) and origin_sid != user_sid
 
         self._close_cover_status()
+        if (err or not path) and not was_local:
+            hub = getattr(self, "task_hub", None)
+            if hub is not None and failed_query:
+                hub.fail_task(failed_query, err or "云端处理超时", quick=failed_quick)
         pending = getattr(self, "_pending_voice_text", "")
         self._pending_voice_text = ""
         self._pending_voice_usage = None
@@ -413,6 +420,8 @@ class ChatAudioDomain:
                         self._chat_runtime['logging'].ERROR)
         else:
             _write_to_origin()
+        from petcore.chat import cover_cancel as _cc
+        _cc.launch_next_queued_cover(self)
 
     def _on_voice_ready(self, path, sec, err, text):
         """语音文件就绪（主线程）：先插语音条，再按模式补文字并同步自动播报态。"""

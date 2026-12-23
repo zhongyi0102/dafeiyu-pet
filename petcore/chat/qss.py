@@ -233,6 +233,53 @@ def _phase2_qss(t):
     }
 
 
+def _phase3_qss(t):
+    """方案 B Phase 3：轻曲库覆盖层与点歌弹窗样式。"""
+    return """
+    QFrame#SongLibraryOverlay { background: %(window)s; }
+    QLabel#LibTitle { color: %(fg)s; font-size: 13.5px; font-weight: 600; background: transparent; }
+    QLabel#LibCount, QLabel#LibEmptyLabel { color: %(sub)s; font-size: 12px; background: transparent; }
+    QPushButton#LibBackBtn, QPushButton#LibPlayAllBtn, QPushButton#LibActionBtn {
+        background: %(btn_bg)s; color: %(fg)s;
+        border: 1px solid %(border)s; border-radius: 12px;
+        font-size: 11.5px; padding: 0 10px;
+    }
+    QPushButton#LibBackBtn:hover, QPushButton#LibPlayAllBtn:hover, QPushButton#LibActionBtn:hover {
+        background: %(accent)s; color: %(accent_fg)s; border-color: %(accent)s;
+    }
+    QPushButton#LibDeleteBtn {
+        background: transparent; color: %(danger_fg)s;
+        border: 1px solid %(border)s; border-radius: 12px;
+        font-size: 11.5px; padding: 0 10px;
+    }
+    QPushButton#LibDeleteBtn:hover { background: #fee2e2; border-color: #fca5a5; }
+    QLineEdit#LibSearchInput, QLineEdit#SingQueryInput {
+        background: %(input_bg)s; color: %(fg)s;
+        border: 1px solid %(input_border)s; border-radius: 9px;
+        padding: 0 10px; font-size: 12px;
+    }
+    QListWidget#LibTrackList {
+        background: %(card)s; color: %(fg)s;
+        border: 1px solid %(border)s; border-radius: 10px;
+        outline: none; font-size: 12.5px;
+    }
+    QListWidget#LibTrackList::item { padding: 7px 10px; border-radius: 6px; }
+    QListWidget#LibTrackList::item:selected { background: %(sidebar_sel)s; color: %(accent)s; }
+    QLabel#SingDialogHeading { color: %(fg)s; font-size: 14px; font-weight: 600; }
+    QLabel#SingEtaHint { color: %(sub)s; font-size: 11.5px; }
+    QPushButton#SingSubmitBtn {
+        background: %(accent)s; color: %(accent_fg)s; border: none;
+        border-radius: 9px; padding: 6px 14px; font-weight: 600;
+    }
+    """ % {
+        "window": t["window"], "fg": t["fg"], "sub": t["sub"],
+        "btn_bg": t["btn_bg"], "border": t["border"], "card": t["card"],
+        "accent": t["accent"], "accent_fg": t["accent_fg"],
+        "danger_fg": t["danger_fg"], "input_bg": t["input_bg"],
+        "input_border": t["input_border"], "sidebar_sel": t["sidebar_sel"],
+    }
+
+
 def chat_qss(t):
     """聊天窗口整体样式表（颜色/字体集中在这里）"""
     c = _consts()
@@ -533,4 +580,4 @@ def chat_qss(t):
         "menu_sep": t["menu_sep"], "menu_danger_fg": t["menu_danger_fg"],
         "menu_danger_hover": t["menu_danger_hover"], "focus_bg": t["focus_bg"],
         "vc_error_fg": t["vc_error_fg"],
-    } + _ptt_qss() + _plan_b_qss(t) + _phase2_qss(t)
+    } + _ptt_qss() + _plan_b_qss(t) + _phase2_qss(t) + _phase3_qss(t)
