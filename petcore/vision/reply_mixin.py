@@ -61,6 +61,7 @@ class VisionReplyMixin(object):
             if not bool((self.cfg.get("context_inject") or {}).get(
                     "lookback_write", True)):
                 return
+            self._log_visual_timeline_summary(desc, text)
             save_desc = bool((self.cfg.get("look_screen") or {}).get("save_desc", False))
             save_shot = bool((self.cfg.get("look_screen") or {}).get("save_shot", False))
             if not save_shot:
@@ -261,11 +262,52 @@ class VisionReplyMixin(object):
         self.say_main(text)
         self._look_screen_to_chat("(框选)", text, ok=True, desc=ctx["desc"],
                                   shot_path=ctx["shot_path"])
+        self._log_visual_timeline_summary(
+            ctx.get("desc", ""),
+            text,
+            scene=ctx.get("scene", ""),
+            state=ctx.get("state", ""),
+        )
         try:
             ctx["mem"].save(ctx["scene"], ctx["state"], text)
         except Exception as ex:
             self._app_runtime['log']("[看看屏幕] 保存看屏记忆失败: %s: %s"
                 % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
+
+    def _log_visual_timeline_summary(self, desc, text, *, scene="", state=""):
+        """阅后即焚：把 1 句纯文本紧凑摘要写入 VisualEventTimeline，绝不常驻原图。"""
+        try:
+            if not bool((self.cfg.get("context_inject") or {}).get(
+                    "lookback_write", True)):
+                return
+            from petcore.vision.privacy_guard import is_privacy_blocked_now
+            if is_privacy_blocked_now():
+                return
+            raw = str(state or "").strip() or str(desc or "").strip() or str(text or "").strip()
+            if not raw:
+                return
+            compact = " ".join(raw.splitlines()).strip()[:96]
+            app_dir = str(self._app_runtime.get("APP_DIR") or "")
+            if not app_dir:
+                return
+            fg = getattr(self, "_look_fg_info", None)
+            app_name = ""
+            win_title = ""
+            if isinstance(fg, dict):
+                app_name = str(fg.get("proc") or fg.get("app") or "")
+                win_title = str(fg.get("title") or "")
+            elif isinstance(fg, (tuple, list)) and len(fg) >= 2:
+                win_title = str(fg[0] or "")
+                app_name = str(fg[1] or "")
+            from petcore.dialogue.runtime_hooks import get_runtime_visual_timeline
+            get_runtime_visual_timeline(app_dir).log_event(
+                compact,
+                app_name=app_name,
+                window_title=win_title,
+                category=str(scene or ""),
+            )
+        except Exception:
+            pass
 
     def _look_fallback(self, desc, why="", request=None, pil=None):
         """聊天模型不可用时：把视觉描述用人设口吻显示（不写历史）。"""

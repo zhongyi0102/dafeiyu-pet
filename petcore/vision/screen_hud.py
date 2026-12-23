@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from typing import Any
@@ -17,6 +18,11 @@ from typing import Any
 from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QWidget
+
+from petcore.vision.privacy_guard import (
+    exclude_window_from_capture,
+    resolve_widget_hwnd,
+)
 
 # 匹配 [HUD:x1,y1,x2,y2] 或 [HUD:x1,y1,x2,y2,label]，兼容全角冒号/逗号
 _HUD_TAG_RE = re.compile(
@@ -98,9 +104,38 @@ class ScreenHighlightHud(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
 
         self._regions: list[dict[str, Any]] = []
+        self._pulse_phase: float = 0.0
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self.hide_hud)
+
+        self._pulse_timer = QTimer(self)
+        self._pulse_timer.setInterval(40)
+        self._pulse_timer.timeout.connect(self._on_pulse_tick)
+
+        self._apply_capture_exclusion()
+
+    def _apply_capture_exclusion(self, *, allow_in_test_mode: bool = False) -> bool:
+        """确保 HUD 呼吸光圈不会被下一帧截屏自己捕获。"""
+        return exclude_window_from_capture(
+            resolve_widget_hwnd(self),
+            allow_in_test_mode=allow_in_test_mode,
+        )
+
+    @property
+    def is_pulsing(self) -> bool:
+        """呼吸光圈动画定时器当前是否处于激活状态。"""
+        return bool(self._pulse_timer.isActive())
+
+    @property
+    def pulse_alpha_factor(self) -> float:
+        """当前呼吸脉冲透明度倍率（0.55..1.0）。"""
+        return 0.775 + 0.225 * math.sin(self._pulse_phase)
+
+    def _on_pulse_tick(self) -> None:
+        self._pulse_phase = (self._pulse_phase + 0.22) % (2.0 * math.pi)
+        if self.isVisible():
+            self.update()
 
     @property
     def active_regions(self) -> list[dict[str, Any]]:
@@ -138,18 +173,34 @@ class ScreenHighlightHud(QWidget):
             self.setGeometry(target_screen.geometry())
 
         self._hide_timer.stop()
+        self._pulse_timer.stop()
+        self._pulse_phase = 0.0
+        self._apply_capture_exclusion(allow_in_test_mode=allow_in_test_mode)
         self.show()
         self.raise_()
         self.update()
+        self._pulse_timer.start()
         self._hide_timer.start(max(200, int(duration_ms)))
         return True
 
     def hide_hud(self) -> None:
-        """立即隐藏高亮浮层并清空区域。"""
+        """立即隐藏高亮浮层并清空区域，自动停表避免泄漏。"""
         self._hide_timer.stop()
+        self._pulse_timer.stop()
+        self._pulse_phase = 0.0
         self._regions = []
         if self.isVisible():
             self.hide()
+
+    def hideEvent(self, event: Any) -> None:
+        self._hide_timer.stop()
+        self._pulse_timer.stop()
+        super().hideEvent(event)
+
+    def closeEvent(self, event: Any) -> None:
+        self._hide_timer.stop()
+        self._pulse_timer.stop()
+        super().closeEvent(event)
 
     def _draw_region(self, painter: QPainter, region: dict[str, Any]) -> None:
         w = float(max(1, self.width()))
@@ -161,8 +212,10 @@ class ScreenHighlightHud(QWidget):
         rect = QRectF(x1, y1, max(4.0, x2 - x1), max(4.0, y2 - y1))
         radius = 10.0
 
-        # 多层柔和珊瑚色外发光
-        for width, alpha in ((10.0, 28), (6.0, 62), (2.5, 225)):
+        # 多层柔和珊瑚色外发光（随呼吸光圈脉冲调节 alpha）
+        pulse = self.pulse_alpha_factor
+        for width, base_alpha in ((10.0, 28), (6.0, 62), (2.5, 225)):
+            alpha = max(8, min(255, int(round(base_alpha * pulse))))
             pen = QPen(QColor(255, 107, 107, alpha), width)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
@@ -170,7 +223,8 @@ class ScreenHighlightHud(QWidget):
             painter.drawRoundedRect(rect, radius, radius)
 
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 107, 107, 24))
+        fill_alpha = max(6, min(255, int(round(24 * pulse))))
+        painter.setBrush(QColor(255, 107, 107, fill_alpha))
         painter.drawRoundedRect(rect, radius, radius)
 
         label = str(region.get("label") or "").strip()

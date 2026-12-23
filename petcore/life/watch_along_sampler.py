@@ -189,6 +189,53 @@ class WatchAlongSampler:
         )
         return SampleDecision(True, "scene_shift_accepted", dhash, dist, spoiler_safe_context=ctx)
 
+    def score_frame(
+        self,
+        frame: Any,
+        *,
+        media_snap: Optional[MediaSnapshot] = None,
+        prev_media_snap: Optional[MediaSnapshot] = None,
+        just_paused: bool = False,
+        episode_changed: bool = False,
+        signals: Any = None,
+        now: Optional[float] = None,
+        candidate_timestamp_sec: Optional[float] = None,
+        spoiler_hit: bool = False,
+    ) -> Any:
+        """衔接 `compute_speak_score`：结合当前帧 dHash/暗场与媒体/打扰信号计算陪伴开口分。"""
+        from petcore.vision.companion_score import SpeakDecision, compute_speak_score
+
+        if not self.enabled:
+            return SpeakDecision(score=0.0, action="silent", reason="watch_along_disabled")
+
+        ts = time.time() if now is None else float(now)
+        is_dark = is_low_contrast_or_dark(frame)
+        dist = 0
+        if not is_dark:
+            dhash = compute_dhash_64(frame)
+            if self._last_dhash is not None:
+                dist = hamming_distance(self._last_dhash, dhash)
+            self._last_dhash = dhash
+        self._last_sample_ts = ts
+
+        since_last = (ts - self._last_emit_ts) if self._last_emit_ts is not None else None
+        decision = compute_speak_score(
+            media_snap=media_snap,
+            prev_media_snap=prev_media_snap,
+            just_paused=just_paused,
+            episode_changed=episode_changed,
+            hamming_dist=dist,
+            is_dark_or_low_contrast=is_dark,
+            signals=signals,
+            since_last_speak_sec=since_last,
+            spoiler_hit=spoiler_hit,
+            candidate_timestamp_sec=candidate_timestamp_sec,
+            spoiler_guard=self.spoiler_guard,
+        )
+        if decision.action == "speak":
+            self._last_emit_ts = ts
+        return decision
+
 
 @dataclass(frozen=True)
 class IslandLifeBadge:

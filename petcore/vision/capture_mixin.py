@@ -35,12 +35,33 @@ class VisionCaptureMixin:
         try:
             if screen is None:
                 return None, 1.0
+            from petcore.vision.call_screen import (
+                get_foreground_window_info,
+                is_private_window,
+            )
+            from petcore.vision.privacy_guard import (
+                is_privacy_blocked_now,
+                resolve_widget_hwnd,
+                transient_capture_hide,
+            )
+            if is_privacy_blocked_now():
+                self._app_runtime['log']("[看看屏幕] 当前处于隐私避嫌态，已阻断截屏")
+                return None, 1.0
+            fg_title, fg_proc, _fg_box = get_foreground_window_info()
+            if is_private_window(fg_title, fg_proc):
+                self._app_runtime['log']("[看看屏幕] 前台命中隐私窗口黑名单，已阻断截屏")
+                return None, 1.0
+
             geo = screen.geometry()          # 逻辑像素
             dpr = float(screen.devicePixelRatio() or 1.0)
             # 按物理尺寸截，避免高 DPI 模糊
             pw = int(round(geo.width() * dpr))
             ph = int(round(geo.height() * dpr))
-            shot = screen.grabWindow(0, 0, 0, pw, ph)
+            pet_hwnd = resolve_widget_hwnd(
+                getattr(self, "pet_win", None) or getattr(self, "win", None)
+            )
+            with transient_capture_hide(pet_hwnd):
+                shot = screen.grabWindow(0, 0, 0, pw, ph)
             if shot is None or shot.isNull():
                 return None, dpr
             return shot, dpr

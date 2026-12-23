@@ -142,7 +142,11 @@ def _extract_mood_from_tag(esm_tag: str) -> str:
     return m.group(1) if m else "steady"
 
 
-def _collect_companion_tags(b: _AppRuntimeBundle) -> tuple[str, str]:
+def _collect_companion_tags(
+    b: _AppRuntimeBundle,
+    *,
+    privacy_blocked: bool | None = None,
+) -> tuple[str, str]:
     partner_stage_tag = ""
     visual_context = ""
     if _env_flag("DFY_PARTNER_STAGE_HOOK", True):
@@ -152,7 +156,10 @@ def _collect_companion_tags(b: _AppRuntimeBundle) -> tuple[str, str]:
             partner_stage_tag = ""
     if _env_flag("DFY_VISUAL_TIMELINE_HOOK", True):
         try:
-            visual_context = b.visual_timeline.format_recent_context(minutes=30, limit=5)
+            from petcore.vision.privacy_guard import is_privacy_blocked_now
+            blocked = is_privacy_blocked_now() if privacy_blocked is None else bool(privacy_blocked)
+            if not blocked:
+                visual_context = b.visual_timeline.format_recent_context(minutes=30, limit=4)
         except Exception:
             visual_context = ""
     return partner_stage_tag, visual_context
@@ -165,6 +172,7 @@ def build_turn_runtime_context(
     extra_context: str = "",
     *,
     mode: str = "text",
+    privacy_blocked: bool | None = None,
 ) -> Dict[str, Any]:
     """<15ms 汇总有效事实、ESM 标签、话题脉络与动态口吻样本，生成 `<runtime_context>`。"""
     t0 = time.monotonic()
@@ -224,7 +232,9 @@ def build_turn_runtime_context(
         style_hint = "\n".join(p for p in style_parts if p).strip()
 
         # 5) 关系阶段、懂你上下文、真实生活快照与轻视觉时间线（仅尾段注入，不污染静态 system 前缀）
-        partner_stage_tag, visual_context = _collect_companion_tags(b)
+        partner_stage_tag, visual_context = _collect_companion_tags(
+            b, privacy_blocked=privacy_blocked,
+        )
         know_me_ctx = _collect_know_me_ctx(b.app_dir, user_query, _extract_mood_from_tag(esm_tag))
         life_ctx = _collect_life_ctx(b.app_dir)
         env_parts = [p.strip() for p in (partner_stage_tag, know_me_ctx, life_ctx, visual_context, topic_spine, extra_context) if p and p.strip()]

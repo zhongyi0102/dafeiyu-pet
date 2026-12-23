@@ -308,13 +308,24 @@ def capture_dual_view(
     out_dir: str | None = None,
     *,
     allow_in_test_mode: bool = False,
+    exclude_hwnd: int = 0,
 ) -> list[str]:
     """双视角截屏：前台窗口全貌（<=1280px）+ 光标 480x480 局部高清特写。
 
     - ``DFY_TEST_MODE == "1"`` 时默认直接返回 ``[]``（不触碰真实屏幕）。
     - 前台窗口命中隐私黑名单时直接返回 ``[]``。
+    - 传入 ``exclude_hwnd`` 时在截屏瞬间启用 ``WDA_EXCLUDEFROMCAPTURE`` 并在 ``finally`` 立刻恢复。
     """
     if os.environ.get("DFY_TEST_MODE") == "1" and not allow_in_test_mode:
+        return []
+
+    from petcore.vision.privacy_guard import (
+        is_privacy_blocked_now,
+        transient_capture_hide,
+    )
+
+    if is_privacy_blocked_now():
+        log.info("[call_screen] 处于隐私避嫌态，跳过截屏")
         return []
 
     title, proc, fg_rect = get_foreground_window_info()
@@ -332,20 +343,21 @@ def capture_dual_view(
         and (fg_rect[2] - fg_rect[0]) >= 80
         and (fg_rect[3] - fg_rect[1]) >= 80
     )
-    fg_img = _grab_region(fg_rect if valid_fg else None)
-    if fg_img is None and valid_fg:
-        fg_img = _grab_region(None)
-    if fg_img is not None:
-        fg_resized = _resize_max_side(fg_img, FG_MAX_SIDE)
-        fg_path = os.path.join(target_dir, f"call_fg_{stamp}.jpg")
-        fg_resized.save(fg_path, format="JPEG", quality=85)
-        saved.append(fg_path)
+    with transient_capture_hide(exclude_hwnd, allow_in_test_mode=allow_in_test_mode):
+        fg_img = _grab_region(fg_rect if valid_fg else None)
+        if fg_img is None and valid_fg:
+            fg_img = _grab_region(None)
+        if fg_img is not None:
+            fg_resized = _resize_max_side(fg_img, FG_MAX_SIDE)
+            fg_path = os.path.join(target_dir, f"call_fg_{stamp}.jpg")
+            fg_resized.save(fg_path, format="JPEG", quality=85)
+            saved.append(fg_path)
 
-    cursor_img = _capture_cursor_crop(_get_cursor_pos(), CURSOR_CROP_SIZE)
-    if cursor_img is not None:
-        cur_path = os.path.join(target_dir, f"call_cursor_{stamp}.jpg")
-        cursor_img.save(cur_path, format="JPEG", quality=88)
-        saved.append(cur_path)
+        cursor_img = _capture_cursor_crop(_get_cursor_pos(), CURSOR_CROP_SIZE)
+        if cursor_img is not None:
+            cur_path = os.path.join(target_dir, f"call_cursor_{stamp}.jpg")
+            cursor_img.save(cur_path, format="JPEG", quality=88)
+            saved.append(cur_path)
 
     return saved
 

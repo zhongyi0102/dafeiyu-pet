@@ -34,9 +34,10 @@ def build_call_turn_hint(
 
 
 def show_screen_hud_regions(win, regions, duration_ms: int = 3500) -> bool:
-    """懒创建并显示屏幕高亮 HUD（DFY_TEST_MODE=1 时安全不弹窗）。"""
+    """懒创建并显示屏幕高亮 HUD（DFY_TEST_MODE=1 时安全不弹窗），并同步计算桌宠指物朝向。"""
     if not regions:
         return False
+    _sync_pet_hud_reaction(win, regions[0])
     try:
         hud = getattr(win, "_screen_hud", None)
         if hud is None:
@@ -49,6 +50,30 @@ def show_screen_hud_regions(win, regions, duration_ms: int = 3500) -> bool:
     except Exception as ex:
         log("[看屏HUD] 显示高亮失败: %s" % ex, logging.WARNING)
         return False
+
+
+def _sync_pet_hud_reaction(win, target_region) -> None:
+    """根据 HUD 目标区域同步触发桌宠转头/小跳朝向联动（纯计算兜底，绝不阻塞主流程）。"""
+    try:
+        if not isinstance(target_region, dict):
+            return
+        pet = getattr(win, "pet", None)
+        pet_win = getattr(pet, "pet_win", None) or getattr(pet, "win", None) or pet
+        geo_fn = getattr(pet_win, "geometry", None)
+        if not callable(geo_fn):
+            return
+        geo = geo_fn()
+        pet_rect = (geo.x(), geo.y(), geo.width(), geo.height())
+        scr = QGuiApplication.primaryScreen()
+        sw, sh = (scr.geometry().width(), scr.geometry().height()) if scr is not None else (1920, 1080)
+        from petcore.vision.point_and_talk import compute_pet_look_reaction
+        reaction = compute_pet_look_reaction(pet_rect, target_region, (sw, sh))
+        win._last_hud_pet_reaction = reaction
+        apply_fn = getattr(pet_win, "apply_look_reaction", None) or getattr(pet, "apply_look_reaction", None)
+        if callable(apply_fn):
+            apply_fn(reaction)
+    except Exception:
+        pass
 
 
 def resolve_asr_backend(owner) -> str:
