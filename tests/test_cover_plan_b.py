@@ -173,3 +173,24 @@ class TestLyricsCleanAndContentType:
         res = cl.cleanup_cover_dir(str(cover_dir))
         assert res["kept"] == 1
         assert res["tracks"][0].get("content_type") == "song_cover"
+
+    def test_load_library自动清洗旧粘连歌词并补标记(self, tmp_path):
+        from petcore.voice import cover_library as cl
+
+        cover_dir = tmp_path / "cover"
+        wav = cover_dir / "song" / "同花顺 林倛玉_翻唱.wav"
+        wav.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(wav), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(b"\x00\x00" * 1600)
+        cl.save_library(str(cover_dir), [{
+            "id": "x", "title": "同花顺", "artist": "林倛玉",
+            "path": str(wav), "duration": 0.1,
+            "lyrics": "你不会嘴边无火花静静观察 人世浮华 心已麻假如说钢铁磨成针 只要愿意等",
+        }])
+        tracks = cl.load_library(str(cover_dir))
+        assert tracks[0].get("content_type") == "song_cover"
+        assert "心已麻假如说" not in tracks[0]["lyrics"]
+        assert "假如说钢铁磨成针" in tracks[0]["lyrics"]

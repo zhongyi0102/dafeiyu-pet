@@ -170,6 +170,24 @@ def load_library(cover_dir: str) -> list[dict]:
             t = dict(t)
             t["duration"] = wav_duration(p)
             changed = True
+        if t.get("content_type") != "song_cover":
+            t = dict(t)
+            t["content_type"] = "song_cover"
+            changed = True
+        raw_lyr = t.get("lyrics") or ""
+        if raw_lyr:
+            try:
+                from petcore.island.lyrics import _split_glued_lyric_line
+                cleaned = "\n".join(
+                    ln for line in raw_lyr.splitlines()
+                    for ln in _split_glued_lyric_line(line)
+                )
+                if cleaned and cleaned != raw_lyr:
+                    t = dict(t)
+                    t["lyrics"] = cleaned
+                    changed = True
+            except Exception:
+                pass
         valid.append(t)
     if changed:
         save_library(cover_dir, valid)
