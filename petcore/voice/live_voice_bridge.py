@@ -90,11 +90,11 @@ class LiveVoiceSession:
         self._thinker_stop.set()
 
     # ------------------------------------------------------------------ 轮次
-    def begin_turn(self, voice_enabled: bool) -> int:
+    def begin_turn(self, voice_enabled: bool, *, enable_think_filler: bool = True) -> int:
         """开始新一轮：先 80ms 淡出打断上一轮，返回递增 turn_id。
 
-        voice_enabled=True 时启动 1.2s 思考垫词定时器；到点仍未收到首句，
-        则播放 1 条 think 微反应并标记 pending_breath（下句正文前插 150ms 气口）。
+        voice_enabled=True 且 enable_think_filler=True 时才启动 1.2s 思考垫词定时器；
+        普通聊天模式关闭垫词，避免回答前莫名其妙先说一句过渡话。
         """
         with self._lock:
             # 先打断上一轮：generation++ / 清队列 / 80ms 淡出
@@ -111,7 +111,7 @@ class LiveVoiceSession:
             ev = threading.Event()
             self._thinker_stop = ev
             self._thinker.start_turn(gen)
-        if self._voice_enabled:
+        if self._voice_enabled and enable_think_filler:
             threading.Thread(
                 target=self._thinker_run, args=(gen, ev),
                 name="dfy-voice-thinker", daemon=True).start()

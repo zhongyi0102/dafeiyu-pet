@@ -436,13 +436,17 @@ class ChatRequestDomain:
             return
         self._pace_begin()
         self._set_usage_label("本次　生成中…")
+        _call_fast = bool(getattr(getattr(self, "call_engine", None), "active", False)) and not getattr(self, "_turn_is_sing", False)
+        _think_filler = _call_fast and bool(self.pet.cfg.get("voice_think_filler", False))
         try:
             _lb = getattr(getattr(self.pet, "_voice_coordinator", None), "live_bridge", None)
-            self._live_turn_id = _lb.begin_turn(self._is_voice_reply_mode()) if _lb else None
+            self._live_turn_id = (
+                _lb.begin_turn(self._is_voice_reply_mode(), enable_think_filler=_think_filler)
+                if _lb else None
+            )
         except Exception:
             self._live_turn_id = None
         _base, _key2, _model = self.pet._chat_cfg()
-        _call_fast = bool(getattr(getattr(self, "call_engine", None), "active", False)) and not getattr(self, "_turn_is_sing", False)
         _mode = "voice" if _call_fast else "text"
         _lb_mr = getattr(getattr(self.pet, "_voice_coordinator", None), "live_bridge", None)
         self.worker = self._chat_runtime['ChatWorker'](
@@ -456,7 +460,7 @@ class ChatRequestDomain:
             cfg=self.pet.cfg,
             enable_agent=bool(self.pet.cfg.get("agent_brain_enabled", True)),
             dialogue_mode=_mode,
-            on_micro_reaction=(getattr(_lb_mr, "play_micro_reaction", None) if _mode == "voice" else None))
+            on_micro_reaction=(getattr(_lb_mr, "play_micro_reaction", None) if _think_filler else None))
         self.pet.set_work_state("thinking")
         self.worker.chunk.connect(self._on_chunk)
         self.worker.done.connect(self._on_done)
