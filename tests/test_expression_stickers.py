@@ -49,18 +49,23 @@ from petcore.chat.stickers_manifest import (  # noqa: E402
     scan_anim_frames,
 )
 
-# 1x1 合法透明 PNG 字节（用于测试导入与渲染，不碰真实数据）
-_PNG_1X1 = (
-    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc`\x00\x01"
-    b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
-)
-
-
 def _make_png(path: str, extra: bytes = b"") -> str:
+    import struct
+    import zlib
+
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    color = (extra[0] if extra else 120) % 256
+    raw_scanline = b"\x00" + bytes([color, 180, 255, 255])
+    idat = zlib.compress(raw_scanline)
+
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
     with open(path, "wb") as f:
-        f.write(_PNG_1X1 + extra)
+        f.write(png_bytes)
     return path
 
 
@@ -191,3 +196,133 @@ def test_sticker_gate_four_guards():
         if st and st["id"] == "eat_hotpot":
             hotpot_hits += 1
     assert hotpot_hits >= 1
+
+
+def _ensure_qapp():
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+def test_sprite_sticker_widget_render_pause_and_collect():
+    app = _ensure_qapp()
+    from petcore.chat.quick_chips_bar import StickerBubbleWidget
+    from petcore.chat.sprite_sticker import SHARED_CLOCK, SpriteStickerWidget
+
+    app_dir = os.path.join(TESTDIR, "widget_case")
+    shutil.rmtree(app_dir, ignore_errors=True)
+    fake_assets = os.path.join(TESTDIR, "widget_anim")
+    _make_png(os.path.join(fake_assets, "happy_jump", "001.png"), b"a")
+    _make_png(os.path.join(fake_assets, "happy_jump", "002.png"), b"b")
+
+    w = SpriteStickerWidget("happy_jump", assets_dir=fake_assets, app_dir=app_dir)
+    w.show()
+    app.processEvents()
+    assert w.is_animating() is True
+    assert SHARED_CLOCK.active_count() >= 1
+    assert not w.visual_label.pixmap().isNull()
+
+    # 隐藏时自动注销共享时钟
+    w.hide()
+    app.processEvents()
+    assert w.is_animating() is False
+
+    # 加入我的收藏
+    collected = w._collect_to_vault()
+    assert collected is not None
+    assert get_custom_sticker(app_dir, collected["id"]) is not None
+
+    # StickerBubbleWidget 委托与缺失素材优雅降级兼容
+    sb = StickerBubbleWidget("sleepy", assets_dir=os.path.join(TESTDIR, "nonexistent_xyz"))
+    assert not sb.isHidden()
+    assert sb.visual_label.text() == "😴💤"
+    assert sb.sticker_spec()["emoji"] == "😴💤"
+
+
+def test_sticker_drawer_tabs_import_and_select():
+    app = _ensure_qapp()
+    from petcore.chat.sticker_drawer import StickerDrawerPopup
+
+    app_dir = os.path.join(TESTDIR, "drawer_case")
+    shutil.rmtree(app_dir, ignore_errors=True)
+    fake_assets = os.path.join(TESTDIR, "drawer_anim")
+    _make_png(os.path.join(fake_assets, "wave", "001.png"), b"w1")
+
+    drawer = StickerDrawerPopup(app_dir=app_dir, assets_dir=fake_assets)
+    assert drawer.tabs.count() == 3
+    assert [drawer.tabs.tabText(i) for i in range(3)] == ["大肥鱼", "我的收藏", "最近使用"]
+
+    # 导入自定义表情
+    img = _make_png(os.path.join(TESTDIR, "src", "my_fav.png"), b"fav")
+    added = drawer.import_files([img])
+    assert len(added) == 1
+    assert len(drawer.refresh_favorites()) == 1
+
+    # 点选触发 sticker_selected 并自动隐藏
+    picked = []
+    drawer.sticker_selected.connect(picked.append)
+    drawer.show()
+    app.processEvents()
+    drawer._on_tile_picked({"id": "wave", "kind": "builtin", "caption": "挥手打招呼"})
+    assert len(picked) == 1 and picked[0]["id"] == "wave"
+    assert drawer.isHidden()
+
+    # 最近使用记录刷新
+    record_recent(app_dir, "wave")
+    recents = drawer.refresh_recent()
+    assert any(r["id"] == "wave" for r in recents)
+
+
+def test_tri_sync_and_delayed_delivery():
+    app = _ensure_qapp()
+    from petcore.chat.sticker_delivery import dispatch_tri_sync_and_sticker
+    from petcore.chat.widgets import ChatBubble
+
+    reset_gate_state("sess_tri")
+    saved = []
+    played = []
+
+    class _FakeMainPet:
+        _idle_stage = "normal"
+
+        def _start_chain_action(self, act):
+            played.append(act)
+
+    class _FakePet:
+        _work_state = "idle"
+        _esm_state = "happy"
+        _app_runtime = {"ACTIONS": {"happy_jump": {}, "idle_dance": {}}}
+        main_pet = _FakeMainPet()
+
+    class _FakeWin:
+        pet = _FakePet()
+        cur_sid = "sess_tri"
+        _chat_runtime = {"APP_DIR": os.path.join(TESTDIR, "tri_case")}
+
+        def save_history(self):
+            saved.append(True)
+
+    bubble = ChatBubble("assistant", "好耶，今天太开心啦！")
+    msg_ref = {"role": "assistant", "content": "好耶，今天太开心啦！"}
+    win = _FakeWin()
+
+    spec = dispatch_tri_sync_and_sticker(
+        win,
+        "今天太开心了！",
+        "好耶，今天太开心啦！",
+        emotion="happy",
+        msg_ref=msg_ref,
+        bubble=bubble,
+        delay_ms=10,
+        force_prob=1.0,
+    )
+    assert spec is not None
+    assert played == ["happy_jump"]
+    # 等待延迟投递触发
+    deadline = time.time() + 1.0
+    while "sticker" not in msg_ref and time.time() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    assert "sticker" in msg_ref and msg_ref["sticker"]["id"] == spec["id"]
+    assert saved
+    assert not bubble.sticker_widget.isHidden()
+

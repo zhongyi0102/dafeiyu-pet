@@ -194,6 +194,14 @@ class ChatAttachmentDomain:
                     att = CA2.store_image(self._chat_runtime['APP_DIR'], sid, a["src"], ts, i,
                                           max_side=side, quality=qual)
                     stored.append(att)
+                    try:
+                        from petcore.chat.sticker_vault import steal_and_tag_sticker_async
+                        steal_and_tag_sticker_async(
+                            self._chat_runtime['APP_DIR'], att["path"],
+                            cfg=self.pet.cfg, hint_text=text, source="chat_image",
+                        )
+                    except Exception:
+                        pass
                     d, e = self._vision_describe(att["path"])
                     if e:
                         err = e

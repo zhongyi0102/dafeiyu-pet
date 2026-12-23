@@ -90,6 +90,12 @@ def _on_done(self, full, usage):
                 self.save_history()
         from petcore.chat.quick_chips_bar import update_window_quick_chips
         update_window_quick_chips(self, full, traces=traces)
+        from petcore.chat.sticker_delivery import dispatch_tri_sync_and_sticker
+        _msg_ref = self.messages[-1] if (self.messages and self.messages[-1].get("role") == "assistant") else None
+        dispatch_tri_sync_and_sticker(
+            self, getattr(self, "_last_turn_user_text", ""), full or "",
+            emotion=getattr(self, "_last_turn_emotion", ""), msg_ref=_msg_ref, bubble=bubble,
+        )
     except Exception:
         pass
     return res

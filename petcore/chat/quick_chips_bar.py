@@ -13,11 +13,9 @@ import re
 from typing import Any, Sequence
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
-    QLabel,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -123,58 +121,40 @@ def resolve_sticker_spec(key: str, assets_dir: str = "") -> dict[str, str]:
 
 
 class StickerBubbleWidget(QFrame):
-    """轻量桌宠表情贴纸控件（优先本地素材，缺失时降级为大号表情气泡）。"""
+    """轻量桌宠表情贴纸控件（委托给 SpriteStickerWidget，支持动态透明底序列帧与优雅降级）。"""
 
-    def __init__(self, sticker_key: str = "", assets_dir: str = "", parent: QWidget | None = None):
+    def __init__(self, sticker_key: Any = "", assets_dir: str = "", parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("StickerBubble")
-        self._spec: dict[str, str] = {}
+        self._spec: dict[str, Any] = {}
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 6, 10, 6)
-        lay.setSpacing(2)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(0)
 
-        self.visual_label = QLabel("", self)
-        self.visual_label.setObjectName("StickerVisual")
-        self.visual_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(self.visual_label)
-
-        self.caption_label = QLabel("", self)
-        self.caption_label.setObjectName("StickerCaption")
-        self.caption_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(self.caption_label)
-
-        self.setStyleSheet(
-            "QFrame#StickerBubble{"
-            "background:rgba(91,141,239,0.08);border:1px solid rgba(91,141,239,0.20);"
-            "border-radius:12px;}"
-            "QLabel#StickerVisual{font-size:36px;background:transparent;border:none;}"
-            "QLabel#StickerCaption{color:#667085;font-size:11px;background:transparent;border:none;}"
+        from petcore.chat.sprite_sticker import SpriteStickerWidget
+        self.sprite_widget = SpriteStickerWidget(
+            "", assets_dir=assets_dir, show_caption=True, parent=self
         )
+        self.visual_label = self.sprite_widget.visual_label
+        self.caption_label = self.sprite_widget.caption_label
+        lay.addWidget(self.sprite_widget)
+
+        self.setStyleSheet("QFrame#StickerBubble{background:transparent;border:none;}")
         self.set_sticker(sticker_key, assets_dir=assets_dir)
 
-    def set_sticker(self, sticker_key: str, assets_dir: str = ""):
-        if not (sticker_key or "").strip():
+    def set_sticker(self, sticker_key: Any, assets_dir: str = ""):
+        if not sticker_key or (isinstance(sticker_key, str) and not sticker_key.strip()):
             self._spec = {}
+            self.sprite_widget.set_sticker("")
             self.hide()
             return
-        self._spec = resolve_sticker_spec(sticker_key, assets_dir=assets_dir)
-        img = self._spec.get("image_path") or ""
-        pm = QPixmap(img) if img else QPixmap()
-        if not pm.isNull():
-            self.visual_label.setPixmap(
-                pm.scaled(72, 72, Qt.AspectRatioMode.KeepAspectRatio,
-                          Qt.TransformationMode.SmoothTransformation)
-            )
-            self.visual_label.setText("")
-        else:
-            self.visual_label.setPixmap(QPixmap())
-            self.visual_label.setText(self._spec["emoji"])
-        self.caption_label.setText(self._spec["caption"])
+        self.sprite_widget.set_sticker(sticker_key, assets_dir=assets_dir)
+        self._spec = self.sprite_widget.sticker_spec()
         self.show()
 
-    def sticker_spec(self) -> dict[str, str]:
+    def sticker_spec(self) -> dict[str, Any]:
         return dict(self._spec)
 
 

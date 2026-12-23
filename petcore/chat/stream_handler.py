@@ -231,6 +231,8 @@ def _on_done(self, full, usage):
     prepared = self._done_prepare_text(full, _turn_user)
     full = prepared["full"]
     turn_emotion = prepared["emotion"]
+    self._last_turn_emotion = turn_emotion
+    self._last_turn_user_text = _turn_user
     is_sing = prepared["is_sing"]
     voice_reply_mode = prepared["voice_reply_mode"]
     hud_regions = prepared.get("hud_regions") or []

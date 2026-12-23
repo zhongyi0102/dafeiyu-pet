@@ -325,6 +325,8 @@ def _build_input_card(self, right, rlay):
     attach_ptt_to_chat(self)
     from petcore.chat.voice_call import attach_voice_call_to_chat
     attach_voice_call_to_chat(self)
+    from petcore.chat.sticker_drawer import attach_sticker_drawer_to_chat
+    attach_sticker_drawer_to_chat(self)
 
 def _build_input_tool_row(self):
     """输入区工具行：加号 / 模型信息 / 发送。"""
