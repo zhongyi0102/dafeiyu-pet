@@ -14,6 +14,7 @@ r"""rvc_convert_cli.py — 用官方 RVC 把一段音频换成目标音色（命
 切段边界做了 0.1 秒交叉淡化，避免接缝处出现爆音。
 """
 import argparse
+import math
 import os
 import sys
 
@@ -41,6 +42,7 @@ DEFAULT_CHUNK_SEC = 18
 XFADE_SEC = 0.1
 # 每段前向语境填充（秒）：避免段首在长音中间起头导致 Hubert/RMVPE 断音破音
 CTX_SEC = 0.35
+_ENHANCE_MOD = None
 
 
 def log(msg):
@@ -130,33 +132,56 @@ def _split(audio, sr, chunk_sec):
     return spans
 
 
-def _install_f0_smoother(vc, filter_radius=3):
-    """给 RVC pipeline.get_f0 加上中值滤波（filter_radius=3），抑制 RMVPE 高音单帧跳变破音。"""
+def _install_f0_smoother(vc, filter_radius=3, autotune_strength=0.0):
+    """给 RVC pipeline.get_f0 加上中值滤波（filter_radius=3）及可选温和 autotune。"""
     pipe = getattr(vc, "pipeline", None)
     orig = getattr(pipe, "get_f0", None)
-    if pipe is None or not callable(orig) or filter_radius < 3:
+    if pipe is None or not callable(orig):
+        return
+    at_strength = float(autotune_strength or 0.0)
+    do_med = filter_radius >= 3
+    if not do_med and at_strength <= 0.0:
         return
     try:
         import numpy as np
         from scipy import signal
     except Exception:
         return
+    enhance = None
+    if at_strength > 0.0:
+        enhance = _load_enhance_module()
+        if enhance is None:
+            log("警告: rvc_enhance 模块不可用，已跳过 F0 autotune")
+            at_strength = 0.0
+            if not do_med:
+                return
 
     f0_mel_min = 1127.0 * np.log(1.0 + 50.0 / 700.0)
     f0_mel_max = 1127.0 * np.log(1.0 + 1100.0 / 700.0)
 
+    def _to_coarse(f0_s):
+        f0_mel = 1127.0 * np.log(1.0 + np.maximum(f0_s, 0.0) / 700.0)
+        f0_mel[f0_mel > 0] = (
+            (f0_mel[f0_mel > 0] - f0_mel_min) * 254.0 / (f0_mel_max - f0_mel_min) + 1.0
+        )
+        f0_mel[f0_mel <= 1] = 1
+        f0_mel[f0_mel > 255] = 255
+        return np.rint(f0_mel).astype(np.int32)
+
     def _smoothed_get_f0(*a, **kw):
         f0_coarse, f0bak = orig(*a, **kw)
-        if f0bak is not None and len(f0bak) >= filter_radius:
-            f0_s = signal.medfilt(np.asarray(f0bak, dtype=np.float64), filter_radius)
-            f0_mel = 1127.0 * np.log(1.0 + np.maximum(f0_s, 0.0) / 700.0)
-            f0_mel[f0_mel > 0] = (
-                (f0_mel[f0_mel > 0] - f0_mel_min) * 254.0 / (f0_mel_max - f0_mel_min) + 1.0
+        if f0bak is None:
+            return f0_coarse, f0bak
+        use_med = do_med and len(f0bak) >= filter_radius
+        if not use_med and at_strength <= 0.0:
+            return f0_coarse, f0bak
+        f0_arr = np.asarray(f0bak, dtype=np.float64)
+        f0_s = signal.medfilt(f0_arr, filter_radius) if use_med else f0_arr.copy()
+        if at_strength > 0.0 and enhance is not None:
+            f0_s = np.asarray(
+                enhance.autotune_f0(f0_s, at_strength), dtype=np.float64
             )
-            f0_mel[f0_mel <= 1] = 1
-            f0_mel[f0_mel > 255] = 255
-            return np.rint(f0_mel).astype(np.int32), f0_s.astype(f0bak.dtype)
-        return f0_coarse, f0bak
+        return _to_coarse(f0_s), f0_s.astype(f0bak.dtype)
 
     pipe.get_f0 = _smoothed_get_f0
 
@@ -185,6 +210,56 @@ def _find_index(model_path):
     return cands[0]
 
 
+def _load_enhance_module():
+    """按文件路径加载 petcore/voice/rvc_enhance.py（避免触发 petcore.voice 包的 Qt 依赖）。"""
+    global _ENHANCE_MOD
+    if _ENHANCE_MOD is not None:
+        return _ENHANCE_MOD
+    path = os.path.join(_BASE, "petcore", "voice", "rvc_enhance.py")
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_dfy_rvc_enhance", path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _ENHANCE_MOD = mod
+        return mod
+    except Exception:
+        return None
+
+
+def _post_enhance(audio, sr, formant_shift=0.0, cleanup_mode="off"):
+    """合并后处理：可选轻降噪与共振峰移调；默认参数严格 no-op。"""
+    out = audio
+    if cleanup_mode and cleanup_mode != "off":
+        enh = _load_enhance_module()
+        if enh is None:
+            log("警告: rvc_enhance 模块不可用，已跳过 cleanup=%s" % cleanup_mode)
+        else:
+            out, warn = enh.cleanup_audio(
+                out, sr, cleanup_mode,
+                work_dir=os.environ.get("RVC_TMP_DIR") or None,
+            )
+            if warn:
+                log("警告: %s" % warn)
+            else:
+                log("轻降噪完成: cleanup-mode=%s" % cleanup_mode)
+    shift = float(formant_shift or 0.0)
+    if abs(shift) > 1e-9:
+        enh = _load_enhance_module()
+        if enh is None:
+            log("警告: rvc_enhance 模块不可用，已跳过 formant-shift=%.2f" % shift)
+        else:
+            try:
+                out = enh.formant_shift_audio(out, sr, shift)
+                log("共振峰移调完成: %+.2f 半音" % shift)
+            except Exception as ex:
+                log("警告: formant-shift 失败，已跳过: %s: %s"
+                    % (type(ex).__name__, ex))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input", help="输入音频文件")
@@ -201,7 +276,19 @@ def main():
                     help="FAISS 特征索引路径（默认自动按模型名找）")
     ap.add_argument("--index-rate", type=float, default=0.75,
                     help="索引混合比例 0-1（默认 0.75，越高越像训练集音色）")
+    ap.add_argument("--autotune-strength", type=float, default=0.0,
+                    help="F0 温和自动修音强度 0~1（默认 0=关闭；建议 0.15~0.3，过高会削平颤音/滑音）")
+    ap.add_argument("--formant-shift", type=float, default=0.0,
+                    help="共振峰移调半音数（默认 0=关闭/无操作；正偏亮，负偏厚，范围 -12~12）")
+    ap.add_argument("--cleanup-mode", default="off", choices=["off", "light"],
+                    help="输出轻降噪模式（默认 off；light=FFmpeg afftdn 12dB，不可用时警告跳过；不提供 speech）")
     args = ap.parse_args()
+    auto_strength = float(args.autotune_strength or 0.0)
+    if not math.isfinite(auto_strength) or not (0.0 <= auto_strength <= 1.0):
+        ap.error("--autotune-strength 必须是 0~1 之间的有限数")
+    formant_shift = float(args.formant_shift or 0.0)
+    if not math.isfinite(formant_shift) or not (-12.0 <= formant_shift <= 12.0):
+        ap.error("--formant-shift 必须是 -12~12 之间的有限数（半音）")
 
     if not os.path.exists(args.input):
         log("找不到输入: %s" % args.input)
@@ -255,7 +342,9 @@ def main():
     log("音色模型: %s（weight_root=%s）"
         % (model_name, os.environ["weight_root"]))
     vc.get_vc(model_name)
-    _install_f0_smoother(vc, filter_radius=3)
+    _install_f0_smoother(vc, filter_radius=3, autotune_strength=auto_strength)
+    if auto_strength > 0.0:
+        log("F0 温和修音: strength=%.2f" % auto_strength)
 
     # ---- 特征索引（FAISS）----
     # index_rate <= 0 时跳过加载索引，避免 Windows CPU 下超大 FAISS 索引触发 0xC0000005 崩溃。
@@ -359,6 +448,9 @@ def main():
                     merged[dst0:dst0 + want] = seg_out
             else:
                 merged[dst0:dst0 + want] = seg_out
+
+    if abs(formant_shift) > 1e-9 or args.cleanup_mode != "off":
+        merged = _post_enhance(merged, final_sr, formant_shift, args.cleanup_mode)
 
     out = _write_wav(args.output, merged, out_sr or sr)
     log("✓ 完成: %s（%d Hz, %.1f 秒，%d 段）"
