@@ -284,6 +284,15 @@ def _search_bocha(
     return None
 
 
+def _is_relevant_zh(query: str, items: List[Dict[str, str]]) -> bool:
+    """若查询含中文字符，过滤掉完全无关的英文/错位垃圾结果（如 Bing RSS 搜偏返回微软文档）。"""
+    zh_chars = set(re.findall(r"[\u4e00-\u9fff]", query or ""))
+    if len(zh_chars) < 2:
+        return bool(items)
+    blob = " ".join((it.get("title") or "") + " " + (it.get("snippet") or "") for it in items)
+    return sum(1 for ch in zh_chars if ch in blob) >= min(2, len(zh_chars))
+
+
 def _search_ddgs(
     q: str, limit: int, t_sec: float, br: CircuitBreaker,
     ddgs_fn: Callable[..., Any] | None = None,
@@ -295,7 +304,10 @@ def _search_ddgs(
             raw_list = list(ddgs_fn(q, limit, t_sec) or [])
         else:
             from ddgs import DDGS
-            raw_list = list(DDGS(timeout=int(max(3, t_sec))).text(q, region="cn-zh", max_results=limit) or [])
+            client = DDGS(timeout=int(max(5, t_sec)))
+            raw_list = list(client.text(q, region="cn-zh", max_results=limit) or [])
+            if not raw_list:
+                raw_list = list(client.text(q, region="wt-wt", max_results=limit) or [])
         items = [
             {
                 "title": _clean_snippet(str(it.get("title") or ""), 60),
@@ -424,7 +436,7 @@ def fetch_web_search(
                 link = (node.findtext("link") or "").strip()
                 if title or desc:
                     items.append({"title": title, "snippet": desc, "url": link})
-            if items:
+            if items and (http_get is not None or _is_relevant_zh(q, items)):
                 br.record_success("bing_rss")
                 return {
                     "status": "ok",
