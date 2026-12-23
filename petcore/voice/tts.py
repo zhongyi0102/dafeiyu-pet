@@ -1136,15 +1136,46 @@ class VoicePlayer:
         self.last_fallback_engine = ""
         self.last_fallback_ts = 0.0
 
+    def _effective_volume(self, volume=None, cfg=None):
+        from petcore.voice.night_mode import effective_voice_volume
+        c = self._cfg_getter() if cfg is None else cfg
+        raw = c.get("volume", 80) if volume is None else volume
+        return effective_voice_volume(raw, c)
+
     def _get_live_player(self):
         if self._live_player is None:
             try:
                 from petcore.voice.live_playback import LiveAudioPlayer
                 self._live_player = LiveAudioPlayer(
-                    volume_getter=lambda: self._cfg_getter().get("volume", 80))
+                    volume_getter=lambda: self._effective_volume())
             except Exception:
                 self._live_player = False
         return self._live_player or None
+
+    def _get_audio_bus(self):
+        if getattr(self, "_audio_bus", None) is None:
+            try:
+                from petcore.voice.audio_bus import get_audio_bus
+                self._audio_bus = get_audio_bus()
+            except Exception:
+                self._audio_bus = False
+        return self._audio_bus or None
+
+    def _maybe_polish_wav(self, wav_bytes, cfg=None):
+        if not wav_bytes or str(os.environ.get("DFY_VOICE_POLISH", "1")).strip() == "0":
+            return wav_bytes
+        try:
+            from petcore.voice.night_mode import select_polish_preset
+            from petcore.voice.voice_polish import (
+                DAY_PRESET,
+                NIGHT_WHISPER_PRESET,
+                polish_dialogue_wav_bytes,
+            )
+            c = self._cfg_getter() if cfg is None else cfg
+            preset = NIGHT_WHISPER_PRESET if select_polish_preset(c) == "night_whisper" else DAY_PRESET
+            return polish_dialogue_wav_bytes(wav_bytes, preset=preset)
+        except Exception:
+            return wav_bytes
 
     def play_file(self, path, volume=80):
         lp = self._get_live_player()
@@ -1202,22 +1233,7 @@ class VoicePlayer:
         return bool(found), "; ".join(parts)
 
     def _ensure_player(self):
-        if self._player is not None:
-            return self._player
-        try:
-            from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
-            self._player = QMediaPlayer()
-            self._audio = QAudioOutput()
-            self._player.setAudioOutput(self._audio)
-            ok, desc = self.backend_info()
-            log("[语音] 播放后端自检: %s%s"
-                % (desc, "" if ok else "（缺少后端插件，语音将无法播放）"),
-                logging.INFO if ok else logging.WARNING)
-        except Exception as ex:
-            log("[语音] QtMultimedia 不可用: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
-            self._player = False      # False = 明确不可用，不再尝试
-        return self._player
+        return self._get_audio_bus() or False
 
     # ---- 对外 ----
     def speak(self, text, emotion=""):
@@ -1260,30 +1276,24 @@ class VoicePlayer:
                 log("[语音] 生成失败（静默）：%s" % err)
                 return
             self._last_ok_ts = time.time()
-            self._play_bytes(wav, cfg.get("volume", 80))
+            self._play_bytes(wav, cfg.get("volume", 80), cfg=cfg)
 
         threading.Thread(target=work, daemon=True).start()
         return True
 
-    def _play_bytes(self, wav_bytes, volume):
-        """主线程播放（由信号切回）。"""
+    def _play_bytes(self, wav_bytes, volume, cfg=None):
+        """通过内存统一音频总线播放（零临时文件、零后台线程操作 QMediaPlayer）。"""
         try:
-            player = self._ensure_player()
-            if not player:
+            c = self._cfg_getter() if cfg is None else cfg
+            polished = self._maybe_polish_wav(wav_bytes, cfg=c)
+            eff_vol = self._effective_volume(volume, cfg=c)
+            bus = self._get_audio_bus()
+            if bus is not None:
+                bus.play_wav_bytes(polished, volume=eff_vol, cfg={"night_whisper_auto": False})
                 return
-            import os as _os
-            tmp = _os.path.join(tempfile.gettempdir(), "dfy_voice.wav")
-            with open(tmp, "wb") as f:
-                f.write(wav_bytes)
-            try:
-                vol = max(0, min(100, int(volume))) / 100.0
-                self._audio.setVolume(vol)
-            except Exception:
-                pass
-            from PySide6.QtCore import QUrl
-            player.setSource(QUrl.fromLocalFile(tmp))
-            player.play()
-            self._cur_source = tmp
+            lp = self._get_live_player()
+            if lp is not None:
+                lp.play({"wav_bytes": polished, "volume": eff_vol})
         except Exception as ex:
             log("[语音] 播放失败: %s: %s" % (type(ex).__name__, ex),
                 logging.WARNING)
@@ -1291,33 +1301,30 @@ class VoicePlayer:
     # ---- 播放控制（暂停 / 继续 / 停止）----
     def state(self):
         """当前播放状态：'playing' / 'paused' / 'stopped' / 'unavailable'。"""
-        try:
-            player = self._ensure_player()
-            if not player:
-                return "unavailable"
-            st = player.playbackState().name
-            if st == "PlayingState":
-                return "playing"
-            if st == "PausedState":
-                return "paused"
-            return "stopped"
-        except Exception:
-            return "unavailable"
+        bus = getattr(self, "_audio_bus", None) or None
+        if bus is not None:
+            st = bus.state()
+            if st in ("playing", "paused"):
+                return st
+        lp = self._live_player or None
+        if lp is not None and lp.is_playing():
+            return "playing"
+        return "stopped"
 
     def is_playing(self):
+        bus = getattr(self, "_audio_bus", None) or None
+        if bus is not None and bus.is_playing():
+            return True
         lp = self._live_player or None
         return True if (lp and lp.is_playing()) else (self.state() == "playing")
 
     def played_ratio(self):
+        bus = getattr(self, "_audio_bus", None) or None
+        if bus is not None and (bus.is_playing() or bus.played_ratio() > 0.0):
+            return float(bus.played_ratio())
         lp = self._live_player or None
         if lp and (lp.is_playing() or lp.played_ratio() > 0.0):
             return float(lp.played_ratio())
-        try:
-            p = self._player
-            if p and p.duration() > 0 and p.position() >= 0:
-                return max(0.0, min(1.0, p.position() / float(p.duration())))
-        except Exception:
-            pass
         return 0.0
 
     def is_paused(self):
@@ -1325,50 +1332,35 @@ class VoicePlayer:
 
     def pause(self):
         """暂停当前播放。返回 True 表示真的暂停了。"""
-        try:
-            player = self._ensure_player()
-            if not player:
-                return False
-            if player.playbackState().name == "PlayingState":
-                player.pause()
-                log("[语音] 已暂停")
-                return True
-        except Exception as ex:
-            log("[语音] 暂停失败: %s: %s" % (type(ex).__name__, ex),
-                logging.WARNING)
+        bus = getattr(self, "_audio_bus", None) or None
+        if bus is not None and bus.pause():
+            log("[语音] 已暂停")
+            return True
         return False
 
     def resume(self):
         """从暂停处继续。返回 True 表示真的继续了。"""
-        try:
-            player = self._ensure_player()
-            if not player:
-                return False
-            if player.playbackState().name == "PausedState":
-                player.play()
-                log("[语音] 继续播放")
-                return True
-        except Exception as ex:
-            log("[语音] 继续失败: %s: %s" % (type(ex).__name__, ex),
-                logging.WARNING)
+        bus = getattr(self, "_audio_bus", None) or None
+        if bus is not None and bus.resume():
+            log("[语音] 继续播放")
+            return True
         return False
 
     def stop(self, fade_ms=80.0):
         self._stop_stream_feeder()
-        lp = self._live_player or None
         ok = False
-        if lp:
+        bus = getattr(self, "_audio_bus", None) or None
+        if bus is not None:
             try:
-                ok = bool(lp.stop(fade_ms=fade_ms))
+                ok = bool(bus.stop(fade_ms=fade_ms)) or ok
             except Exception:
                 pass
-        try:
-            p = self._ensure_player()
-            if p:
-                p.stop()
-                return True
-        except Exception:
-            pass
+        lp = self._live_player or None
+        if lp:
+            try:
+                ok = bool(lp.stop(fade_ms=fade_ms)) or ok
+            except Exception:
+                pass
         return ok
 
     def position_ms(self):

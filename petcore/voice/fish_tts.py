@@ -12,6 +12,7 @@ import io
 import os
 import re
 import struct
+import threading
 import wave
 
 from petcore.timeouts import LOOK_VISION
@@ -19,6 +20,37 @@ from petcore.timeouts import LOOK_VISION
 DEFAULT_FISH_URL = "https://api.fish.audio/v1/tts"
 DEFAULT_FISH_MODEL = "s2.1-pro-free"
 DEFAULT_FISH_SAMPLE_RATE = 44100
+
+_SESSION_LOCK = threading.Lock()
+_FISH_SESSION = None
+
+
+def _get_fish_session():
+    """模块级线程安全 requests.Session（复用 HTTP Keep-Alive 连接池，消除每句 TLS 握手）。"""
+    global _FISH_SESSION
+    with _SESSION_LOCK:
+        if _FISH_SESSION is None:
+            import requests
+            from requests.adapters import HTTPAdapter
+
+            sess = requests.Session()
+            adapter = HTTPAdapter(pool_connections=8, pool_maxsize=8)
+            sess.mount("https://", adapter)
+            sess.mount("http://", adapter)
+            _FISH_SESSION = sess
+        return _FISH_SESSION
+
+
+def _http_post(url: str, *, headers: dict, json: dict, timeout: float, stream: bool = False):
+    """通过模块级 Session 发 POST；若单测 monkeypatch 了 requests.post 则自动兼容。"""
+    import requests
+    import requests.api as _req_api
+
+    if getattr(requests, "post", None) is not _req_api.post:
+        return requests.post(url, headers=headers, json=json, timeout=timeout, stream=stream)
+    return _get_fish_session().post(
+        url, headers=headers, json=json, timeout=timeout, stream=stream,
+    )
 
 _EMO_TO_TAG = {
     "sad": "[sad] [soft tone]",
@@ -165,20 +197,56 @@ def _build_fish_request(
     return {"url": url, "headers": headers, "payload": payload}, ""
 
 
-def _strip_wav_header_prefix(buf: bytearray) -> tuple[bytes, bool]:
-    """剥离流式 WAV 响应头，返回 (待输出 PCM 字节, 头是否已判定完成)。"""
+def _parse_wav_header_prefix(buf: bytearray) -> tuple[bytes, bool, dict | None]:
+    """剥离流式 WAV 响应头并解析真实 fmt 参数，返回 (PCM 字节, 头判定完成, wav_meta|None)。"""
     if len(buf) < 4:
-        return b"", False
+        return b"", False, None
     if buf[:4] != b"RIFF":
         out = bytes(buf)
         buf.clear()
-        return out, True
-    idx = buf.find(b"data")
-    if idx == -1 or idx + 8 > len(buf):
-        return b"", False
-    out = bytes(buf[idx + 8:])
+        return out, True, None
+    if len(buf) < 12:
+        return b"", False, None
+
+    meta: dict | None = None
+    pos = 12
+    data_start = -1
+    while pos + 8 <= len(buf):
+        chunk_id = bytes(buf[pos:pos + 4])
+        chunk_size = struct.unpack_from("<I", buf, pos + 4)[0]
+        if chunk_id == b"fmt ":
+            if pos + 8 + 16 > len(buf):
+                return b"", False, None
+            _fmt_tag, ch, sr, _br, _ba, bits = struct.unpack_from("<HHIIHH", buf, pos + 8)
+            meta = {
+                "sample_rate": int(sr) if sr > 0 else DEFAULT_FISH_SAMPLE_RATE,
+                "channels": max(1, int(ch or 1)),
+                "sample_width": max(1, int(bits or 16) // 8),
+            }
+            step = chunk_size + (chunk_size & 1)
+            if pos + 8 + step > len(buf):
+                return b"", False, None
+            pos += 8 + step
+        elif chunk_id == b"data":
+            data_start = pos + 8
+            break
+        else:
+            step = chunk_size + (chunk_size & 1)
+            if pos + 8 + step > len(buf):
+                return b"", False, None
+            pos += 8 + step
+
+    if data_start == -1:
+        return b"", False, None
+    out = bytes(buf[data_start:])
     buf.clear()
-    return out, True
+    return out, True, meta
+
+
+def _strip_wav_header_prefix(buf: bytearray) -> tuple[bytes, bool]:
+    """剥离流式 WAV 响应头，返回 (待输出 PCM 字节, 头是否已判定完成)。"""
+    out, done, _meta = _parse_wav_header_prefix(buf)
+    return out, done
 
 
 def _close_response(resp) -> None:
@@ -199,8 +267,6 @@ def fish_tts(
     timeout: float = LOOK_VISION,
 ) -> tuple[bytes | None, str]:
     """调用 Fish Audio /v1/tts 合成 WAV，返回 (wav_bytes, err)。"""
-    import requests
-
     req, err = _build_fish_request(
         cfg, text, emotion=emotion, instruct=instruct, speed=speed, fmt="wav",
     )
@@ -208,7 +274,7 @@ def fish_tts(
         return None, err
 
     try:
-        r = requests.post(
+        r = _http_post(
             req["url"], headers=req["headers"], json=req["payload"], timeout=timeout,
         )
     except Exception as ex:
@@ -222,6 +288,41 @@ def fish_tts(
     if len(wav) < 100:
         return None, "Fish Audio 返回空音频"
     return wav, ""
+
+
+def _open_fish_stream_response(
+    cfg: dict, text: str, *, emotion: str, instruct: str, speed: float | None,
+    timeout: float, sr: int, use_fmt: str,
+):
+    req, err = _build_fish_request(
+        cfg, text, emotion=emotion, instruct=instruct, speed=speed,
+        fmt=use_fmt, sample_rate=sr if use_fmt == "pcm" else None, latency="balanced",
+    )
+    if err or req is None:
+        return None, err
+    try:
+        r = _http_post(
+            req["url"], headers=req["headers"], json=req["payload"],
+            timeout=timeout, stream=True,
+        )
+    except Exception as ex:
+        return None, "Fish Audio 请求异常: %s" % ex
+    if r.status_code in (400, 422) and use_fmt == "pcm":
+        _close_response(r)
+        req_wav, err_wav = _build_fish_request(
+            cfg, text, emotion=emotion, instruct=instruct, speed=speed,
+            fmt="wav", latency="balanced",
+        )
+        if err_wav or req_wav is None:
+            return None, err_wav
+        try:
+            r = _http_post(
+                req_wav["url"], headers=req_wav["headers"], json=req_wav["payload"],
+                timeout=timeout, stream=True,
+            )
+        except Exception as ex:
+            return None, "Fish Audio 请求异常: %s" % ex
+    return r, ""
 
 
 def fish_tts_stream(
@@ -239,41 +340,16 @@ def fish_tts_stream(
     should_stop=None,
 ) -> tuple[bytes | None, str]:
     """流式调用 Fish Audio /v1/tts（默认 PCM，400/422 自动回退 WAV），边收边回调 PCM 并在结束时封装 WAV。"""
-    import requests
-
     sr = max(8000, int(sample_rate or DEFAULT_FISH_SAMPLE_RATE))
     use_fmt = "wav" if str(fmt or "").strip().lower() == "wav" else "pcm"
-    req, err = _build_fish_request(
+    r, err = _open_fish_stream_response(
         cfg, text, emotion=emotion, instruct=instruct, speed=speed,
-        fmt=use_fmt, sample_rate=sr if use_fmt == "pcm" else None, latency="balanced",
+        timeout=timeout, sr=sr, use_fmt=use_fmt,
     )
-    if err or req is None:
+    if err or r is None:
         return None, err
 
-    try:
-        r = requests.post(
-            req["url"], headers=req["headers"], json=req["payload"],
-            timeout=timeout, stream=True,
-        )
-    except Exception as ex:
-        return None, "Fish Audio 请求异常: %s" % ex
-
-    if r.status_code in (400, 422) and use_fmt == "pcm":
-        _close_response(r)
-        req_wav, err_wav = _build_fish_request(
-            cfg, text, emotion=emotion, instruct=instruct, speed=speed,
-            fmt="wav", latency="balanced",
-        )
-        if err_wav or req_wav is None:
-            return None, err_wav
-        try:
-            r = requests.post(
-                req_wav["url"], headers=req_wav["headers"], json=req_wav["payload"],
-                timeout=timeout, stream=True,
-            )
-        except Exception as ex:
-            return None, "Fish Audio 请求异常: %s" % ex
-
+    actual_sr, actual_ch, actual_sw = sr, 1, 2
     try:
         if r.status_code != 200:
             detail = (r.text or "")[:180].replace("\n", " ")
@@ -291,17 +367,21 @@ def fish_tts_stream(
                 continue
             if not header_done:
                 head_buf.extend(raw)
-                data, header_done = _strip_wav_header_prefix(head_buf)
+                data, header_done, wav_meta = _parse_wav_header_prefix(head_buf)
+                if wav_meta is not None:
+                    actual_sr = int(wav_meta.get("sample_rate") or sr)
+                    actual_ch = max(1, int(wav_meta.get("channels") or 1))
+                    actual_sw = max(1, int(wav_meta.get("sample_width") or 2))
                 if not header_done or not data:
                     continue
             else:
                 data = bytes(raw)
+            frame_bytes = max(1, actual_ch * actual_sw)
             if carry:
-                data = carry + data
-                carry = b""
-            if len(data) & 1:
-                carry = data[-1:]
-                data = data[:-1]
+                data, carry = carry + data, b""
+            rem = len(data) % frame_bytes
+            if rem:
+                carry, data = data[-rem:], data[:-rem]
             if not data:
                 continue
             pcm_parts.append(data)
@@ -315,5 +395,4 @@ def fish_tts_stream(
     pcm_raw = b"".join(pcm_parts)
     if len(pcm_raw) < 100:
         return None, "Fish Audio 返回空音频"
-    wav_bytes = pcm_to_wav(pcm_raw, sample_rate=sr, channels=1, sample_width=2)
-    return wav_bytes, ""
+    return pcm_to_wav(pcm_raw, sample_rate=actual_sr, channels=actual_ch, sample_width=actual_sw), ""

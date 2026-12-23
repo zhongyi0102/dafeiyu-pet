@@ -5,7 +5,7 @@
   - 桌面近场早反射：4-10ms 多抽头（干湿 <= 10%，200Hz-6kHz 带通防浑浊）
   - 偶次谐波微温暖：轻度非对称软饱和（驱动 <= 1.5dB，防高频毛刺）
   - 轻动态去齿音：5.5-8.5kHz 零相位减法互补（最大压减 <= 3.5dB，防大舌头）
-  - 深夜近讲模式（23:00-07:00 或低声对话）：+1.5dB @ 150Hz (Q=1.2) + -2.0dB @ 3.5kHz
+  - 深夜近讲模式（22:30-07:00，复用 night_mode 统一时段，或低声对话）：+1.5dB @ 150Hz (Q=1.2) + -2.0dB @ 3.5kHz
     + 3:1 柔压（25ms 慢启动保字头气感）+ 整体音量微降 + 建议语速系数 0.95
 """
 from __future__ import annotations
@@ -17,6 +17,12 @@ import wave
 from dataclasses import dataclass
 
 import numpy as np
+
+from petcore.voice.night_mode import (
+    NIGHT_END_HM,
+    NIGHT_START_HM,
+    is_night_whisper_time,
+)
 
 
 @dataclass(frozen=True)
@@ -78,13 +84,23 @@ NIGHT_WHISPER_PRESET = VoicePolishPreset(
 def select_voice_preset(
     hour: int | None = None,
     user_rms: float | None = None,
-    night_start: int = 23,
-    night_end: int = 7,
+    night_start: int | None = None,
+    night_end: int | None = None,
     whisper_rms_thr: float = 0.045,
+    *,
+    minute: int = 0,
+    now: datetime.datetime | datetime.time | None = None,
 ) -> VoicePolishPreset:
-    """按当前时段或用户说话音量自动选择白天清晰 / 深夜近讲预设。"""
-    h = datetime.datetime.now().hour if hour is None else int(hour) % 24
-    is_night = (h >= night_start) or (h < night_end)
+    """按当前时段（复用 night_mode 统一 22:30-07:00）或用户说话音量自动选择预设。"""
+    start_hm = NIGHT_START_HM if night_start is None else (int(night_start) % 24, 0)
+    end_hm = NIGHT_END_HM if night_end is None else (int(night_end) % 24, 0)
+    if now is not None:
+        check_dt = now
+    elif hour is not None:
+        check_dt = datetime.time(int(hour) % 24, int(minute) % 60)
+    else:
+        check_dt = None
+    is_night = is_night_whisper_time(check_dt, start_hm=start_hm, end_hm=end_hm)
     is_whisper = user_rms is not None and 0.0 < float(user_rms) <= float(whisper_rms_thr)
     if is_night or is_whisper:
         return NIGHT_WHISPER_PRESET

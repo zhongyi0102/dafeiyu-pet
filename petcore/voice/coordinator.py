@@ -206,9 +206,38 @@ class VoiceCoordinator:
             return False
         return self.app.cfg["voice"]
 
-    def _try_stream_to_wav(self, cfg, text, emotion="", speed=None, segments=None):
-        """GPT-SoVITS 流式边合成边播放，并返回完整 WAV 字节供落盘回放。"""
-        if cfg.get("engine") != "yin1" or not cfg.get("stream", True):
+    def _try_stream_fish_to_wav(self, cfg, text, emotion="", instruct="", speed=None):
+        """Fish Audio 流式边收 PCM 边播放，并返回完整 WAV 字节供落盘回放。"""
+        try:
+            from petcore.voice.fish_tts import DEFAULT_FISH_SAMPLE_RATE, fish_tts_stream
+            from petcore.voice.live_playback import stream_fish_to_player
+        except Exception:
+            return None, ""
+        lp = self._get_live_player()
+        volume = self._effective_volume(cfg)
+        eff_sp = speed if (speed is not None and float(speed or 0) > 0) else cfg.get("speed")
+        if lp is not None:
+            return stream_fish_to_player(
+                lp, cfg, text,
+                emotion=emotion, instruct=instruct, speed=eff_sp,
+                volume=volume, sample_rate=DEFAULT_FISH_SAMPLE_RATE,
+                fish_stream_fn=fish_tts_stream,
+            )
+        return fish_tts_stream(
+            cfg, text, emotion=emotion, instruct=instruct, speed=eff_sp,
+            sample_rate=DEFAULT_FISH_SAMPLE_RATE,
+        )
+
+    def _try_stream_to_wav(self, cfg, text, emotion="", speed=None, segments=None, instruct=""):
+        """GPT-SoVITS / Fish Audio 流式边合成边播放，并返回完整 WAV 字节供落盘回放。"""
+        eng = cfg.get("engine")
+        if not cfg.get("stream", True):
+            return None, ""
+        if eng == "fish":
+            return self._try_stream_fish_to_wav(
+                cfg, text, emotion=emotion, instruct=instruct, speed=speed,
+            )
+        if eng != "yin1":
             return None, ""
         stream_fn = getattr(self.voice, "gptsovits_tts_stream", None)
         if not callable(stream_fn):
@@ -337,9 +366,9 @@ class VoiceCoordinator:
                 cfg, t, emotion, instruct, speed, segments)
             wav, err = None, ""
             streamed = False
-            if stream_play and (cfg.get("engine") == "yin1" or (not instruct and speed is None)):
+            if stream_play and (cfg.get("engine") in ("yin1", "fish") or (not instruct and speed is None)):
                 wav, err = self._try_stream_to_wav(
-                    cfg, t, emotion=emotion, speed=speed, segments=eff_segments)
+                    cfg, t, emotion=emotion, speed=speed, segments=eff_segments, instruct=instruct)
                 if wav and not err:
                     streamed = True
             if not wav:
