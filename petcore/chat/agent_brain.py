@@ -443,6 +443,43 @@ async def _run_agent_turn_async(
         )
 
 
+def _convert_unified_result(ures) -> AgentTurnResult:
+    """将 V2 UnifiedTurnResult 无损转换为 AgentTurnResult（向后兼容）。"""
+    acts = [
+        AgentAction(
+            kind=a.kind,
+            text=a.text,
+            emotion=a.emotion,
+            reply_prefix=a.reply_prefix,
+            target=a.target,
+            instruct=a.instruct,
+            speed=a.speed,
+            segments=list(a.segments),
+        )
+        for a in (ures.actions or ())
+    ]
+    return AgentTurnResult(
+        reply_text=ures.reply_text or "",
+        actions=acts,
+        usage=dict(ures.usage or {}),
+        used_agent=bool(ures.used_agent),
+        fallback_reason=ures.fallback_reason or "",
+    )
+
+
+def _build_legacy_openai_model(base_url: str, api_key: str, model_name: str, timeout_sec: float):
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    prov_kw = {"base_url": base_url, "api_key": api_key}
+    try:
+        import httpx
+        prov_kw["http_client"] = httpx.AsyncClient(timeout=timeout_sec)
+    except ImportError:
+        pass
+    return OpenAIChatModel(model_name, provider=OpenAIProvider(**prov_kw))
+
+
 def run_agent_turn(
     messages: list[dict],
     *,
@@ -452,34 +489,40 @@ def run_agent_turn(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
-    timeout: float = 60.0,
+    timeout: float | None = None,
     on_chunk: Callable[[str], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
     model_override=None,
+    mode: str = "text",
+    cfg: dict | None = None,
+    on_micro_reaction: Callable[[str], None] | None = None,
 ) -> AgentTurnResult:
-    """同步入口：在后台线程执行一次 pydantic-ai 意图理解与流式生成。
+    """同步入口：默认路由至 V2 统一多步 Runner（支持 `UNIFIED_RUNNER=0` 回退旧逻辑）。"""
+    from petcore.timeouts import CHAT_STREAM
 
-    若环境缺少 pydantic-ai、消息含多模态图片、或上游不支持 tools（且未吐出任何 chunk），
-    返回 used_agent=False 交由调用方无缝回退原有链路。
-    """
+    t_sec = CHAT_STREAM if timeout is None else float(timeout)
     extracted = extract_prompt_and_history(messages)
     if extracted is None:
         return AgentTurnResult(used_agent=False, fallback_reason="non_text_or_empty")
     system_prompt, prior, user_text = extracted
 
-    # 明确无歧义的原样朗读指令（如「<正文>。读这段话」）直接确定性命中，
-    # 彻底免疫思考模型 OutputTokenLimitExceeded、上游 503 与模型忽略工具。
     if model_override is None:
         direct_act = try_direct_read_aloud(user_text)
         if direct_act is not None:
             log("[Agent] 确定性直通原样朗读: len=%d emotion=%r"
                 % (len(direct_act.text), direct_act.emotion))
-            return AgentTurnResult(
-                reply_text="",
-                actions=[direct_act],
-                usage={},
-                used_agent=True,
+            return AgentTurnResult(reply_text="", actions=[direct_act], usage={}, used_agent=True)
+
+        from petcore.dialogue.runner import is_unified_runner_enabled, run_unified_turn
+
+        if is_unified_runner_enabled():
+            ures = run_unified_turn(
+                messages, api_key=api_key, base_url=base_url, model_name=model_name,
+                mode=mode, cfg=cfg, max_tokens=max_tokens, temperature=temperature,
+                top_p=top_p, timeout=t_sec, on_chunk=on_chunk,
+                on_micro_reaction=on_micro_reaction, should_stop=should_stop,
             )
+            return _convert_unified_result(ures)
 
     emitted_any = False
 
@@ -490,35 +533,20 @@ def run_agent_turn(
             on_chunk(delta)
 
     try:
-        if model_override is not None:
-            model = model_override
-        else:
-            from pydantic_ai.models.openai import OpenAIChatModel
-            from pydantic_ai.providers.openai import OpenAIProvider
-
-            prov_kw = {"base_url": base_url, "api_key": api_key}
-            try:
-                import httpx
-                prov_kw["http_client"] = httpx.AsyncClient(timeout=timeout)
-            except ImportError:
-                pass
-            provider = OpenAIProvider(**prov_kw)
-            model = OpenAIChatModel(model_name, provider=provider)
-
+        model = (
+            model_override if model_override is not None
+            else _build_legacy_openai_model(base_url, api_key, model_name, t_sec)
+        )
         agent = build_chat_agent(model, system_prompt)
         settings = {}
         if max_tokens:
-            # 思考模型在规划工具调用时会消耗内部推理 token，保底 >=2048 防止 OutputTokenLimitExceeded
             settings["max_tokens"] = max(int(max_tokens), 2048)
         if temperature is not None:
             settings["temperature"] = float(temperature)
         if top_p is not None:
             settings["top_p"] = float(top_p)
-
         return asyncio.run(
-            _run_agent_turn_async(
-                agent, user_text, prior, settings, _wrapped_chunk, should_stop,
-            )
+            _run_agent_turn_async(agent, user_text, prior, settings, _wrapped_chunk, should_stop)
         )
     except Exception as ex:
         if emitted_any:

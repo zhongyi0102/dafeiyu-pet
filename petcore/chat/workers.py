@@ -24,7 +24,8 @@ class ChatWorker(QThread):
 
     def __init__(self, messages, api_key, max_tokens=None, base_url=None,
                  model=None, temperature=None, top_p=None, stream=True,
-                 reasoning_effort=None, cfg=None, enable_agent=True):
+                 reasoning_effort=None, cfg=None, enable_agent=True,
+                 dialogue_mode="text", on_micro_reaction=None):
         self.base_url = (base_url or DS_BASE_URL).rstrip("/")
         self.model = model or DS_MODEL
         super().__init__()
@@ -38,6 +39,8 @@ class ChatWorker(QThread):
         # 采样去退化读这个配置（None = 只看环境变量）
         self.cfg = cfg if isinstance(cfg, dict) else None
         self.enable_agent = bool(enable_agent)
+        self.dialogue_mode = "voice" if dialogue_mode == "voice" else "text"
+        self.on_micro_reaction = on_micro_reaction
         self._stop = False
 
     def request_stop(self):
@@ -114,6 +117,9 @@ class ChatWorker(QThread):
             timeout=CHAT_STREAM,
             on_chunk=lambda d: self.chunk.emit(d) if not self._stop else None,
             should_stop=lambda: self._stop,
+            mode=self.dialogue_mode,
+            cfg=self.cfg,
+            on_micro_reaction=self.on_micro_reaction,
         )
         if self._stop:
             return True

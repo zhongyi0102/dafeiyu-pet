@@ -429,14 +429,12 @@ class ChatRequestDomain:
         self._launch_chat_stream(messages, key)
 
     def _launch_chat_stream(self, messages, key):
-        # 命中「她的歌单」已翻唱曲目：直接秒播，不调模型、不重跑翻唱
         if getattr(self, "_cached_cover_track", None):
             _tr = self._cached_cover_track
             self._cached_cover_track = None
             self._pace_open = True
             self._deliver_cached_cover(_tr)
             return
-        # 搜到真实歌词：直接走翻唱/语音分支，不走打字节奏等待（否则会先弹一段纯文字歌词气泡）
         if getattr(self, "_sing_lyrics", None):
             _lyr = self._sing_lyrics
             self._sing_lyrics = None
@@ -457,6 +455,8 @@ class ChatRequestDomain:
             self._live_turn_id = None
         _base, _key2, _model = self.pet._chat_cfg()
         _call_fast = bool(getattr(getattr(self, "call_engine", None), "active", False)) and not getattr(self, "_turn_is_sing", False)
+        _mode = "voice" if _call_fast else "text"
+        _lb_mr = getattr(getattr(self.pet, "_voice_coordinator", None), "live_bridge", None)
         self.worker = self._chat_runtime['ChatWorker'](
             messages, key,
             max_tokens=self.pet.cfg.get("max_tokens", self._chat_runtime['MAX_TOKENS_DEFAULT']),
@@ -466,7 +466,9 @@ class ChatRequestDomain:
             stream=bool(self.pet.cfg.get("stream_output", True)),
             reasoning_effort=self.pet.cfg.get("reasoning_effort") or None,
             cfg=self.pet.cfg,
-            enable_agent=(False if _call_fast else bool(self.pet.cfg.get("agent_brain_enabled", True))))
+            enable_agent=bool(self.pet.cfg.get("agent_brain_enabled", True)),
+            dialogue_mode=_mode,
+            on_micro_reaction=(getattr(_lb_mr, "play_micro_reaction", None) if _mode == "voice" else None))
         self.pet.set_work_state("thinking")
         self.worker.chunk.connect(self._on_chunk)
         self.worker.done.connect(self._on_done)
