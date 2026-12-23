@@ -103,7 +103,7 @@ def test_config启动校验保留fish配置():
     assert out["fish_url"] == "https://api.fish.audio/v1/tts"
     assert out["fish_api_key"] == "sk-fish-demo"
     assert out["fish_model"] == "s2.1-pro-free"
-    assert out["fish_reference_id"] == "fcc5270a1f3140ff95ced0fab202d01e"
+    assert out["fish_reference_id"] == "b47c9202f6dd46c19554bc1df84384d6"
 
 
 def test_无Qt依赖且体积受控():

@@ -15,7 +15,7 @@ class TestCoverEnv:
         m = _mod()
         monkeypatch.delenv("DFY_RVC_AUTOTUNE_STRENGTH", raising=False)
         m.configure_cover_env()
-        assert os.environ["DFY_RVC_AUTOTUNE_STRENGTH"] == "0.2"
+        assert os.environ["DFY_RVC_AUTOTUNE_STRENGTH"] == "0"
         monkeypatch.setenv("DFY_RVC_AUTOTUNE_STRENGTH", "0.0")
         m.configure_cover_env()
         assert os.environ["DFY_RVC_AUTOTUNE_STRENGTH"] == "0.0"
@@ -23,7 +23,7 @@ class TestCoverEnv:
     def test_resolve_preset_modes(self, monkeypatch):
         m = _mod()
         monkeypatch.delenv("DFY_SINGING_ENHANCE", raising=False)
-        assert m._resolve_preset() == "balanced"
+        assert m._resolve_preset() == ""
         for v in ("off", "0", "false", "none", "skip"):
             monkeypatch.setenv("DFY_SINGING_ENHANCE", v)
             assert m._resolve_preset() == ""
@@ -32,7 +32,7 @@ class TestCoverEnv:
         monkeypatch.setenv("DFY_SINGING_ENHANCE", "1")
         assert m._resolve_preset() == "balanced"
         monkeypatch.setenv("DFY_SINGING_ENHANCE", "bogus")
-        assert m._resolve_preset() == "balanced"
+        assert m._resolve_preset() == ""
 
 
 class TestMaybeEnhance:

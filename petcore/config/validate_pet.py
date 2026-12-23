@@ -28,6 +28,12 @@ def _consts():
 
 CONFIG_VERSION = _CD.CONFIG_VERSION
 VALID_MODES = _CD.VALID_MODES
+_TRUE_FISH_ID = "b47c9202f6dd46c19554bc1df84384d6"
+_LEGACY_FISH_IDS = (
+    "fcc5270a1f3140ff95ced0fab202d01e",
+    "dc318044099545bd9ecae1f6d592bb90",
+    "f4483b407e5a4e4ca56c8af6d2f1db52",
+)
 
 
 
@@ -265,7 +271,13 @@ def _migrate_ui_prefs(ctx):
     if isinstance(_vc, dict):
         _old_fid = _vc.get("fish_reference_id")
         cfg["voice"] = _migrate_voice_cfg(_vc, cfg["voice"])
-        if _old_fid == "fcc5270a1f3140ff95ced0fab202d01e" and cfg["voice"].get("fish_reference_id") != _old_fid:
+        _old_sp = str(_vc.get("sovits_path") or "")
+        _old_gp = str(_vc.get("gpt_path") or "")
+        if (
+            (_old_fid in _LEGACY_FISH_IDS and cfg["voice"].get("fish_reference_id") != _old_fid)
+            or ("lisy_v4" in _old_sp and "lisy_v3" in str(cfg["voice"].get("sovits_path") or ""))
+            or ("lisy_v4" in _old_gp and "lisy_v3" in str(cfg["voice"].get("gpt_path") or ""))
+        ):
             ctx.changed = True
     elif _vc is not None:
         issues.append("voice")
@@ -294,9 +306,17 @@ def _migrate_voice_cfg(_vc, _vd):
                "fish_api_key", "fish_model", "fish_reference_id"):
         if isinstance(_vc.get(_k), str):
             _vd[_k] = _vc[_k].strip()
-    # 旧默认 6wav 音色号升级为经盲听验证的 v5 纯聚类高还原音色
-    if _vd.get("fish_reference_id") == "fcc5270a1f3140ff95ced0fab202d01e":
-        _vd["fish_reference_id"] = "dc318044099545bd9ecae1f6d592bb90"
+    # 旧音色号（含串声包 v3/v5/v6）统一升级到纯李诗雅真声 v7
+    if _vd.get("fish_reference_id") in _LEGACY_FISH_IDS:
+        _vd["fish_reference_id"] = _TRUE_FISH_ID
+    # 本地兜底权重从串声 lisy_v4/v5_s1 切回真声 lisy_v3
+    for _k, _old, _new in (
+        ("sovits_path", r"lisy_v4\s2\lisy_v4_e60_s2940.pth", r"lisy_v3\s2\lisy_v3_e60_s2820.pth"),
+        ("gpt_path", r"lisy_v4\s1\lisy_v5_s1-e12.ckpt", r"lisy_v3\s1\lisy_v3_s1-e15.ckpt"),
+    ):
+        _p = _vd.get(_k) or ""
+        if _old in _p:
+            _vd[_k] = _p.replace(_old, _new)
     for _fk, _flo, _fhi in (("fish_temperature", 0.1, 1.0), ("fish_top_p", 0.1, 1.0)):
         if _vc.get(_fk) is not None:
             try:

@@ -611,26 +611,26 @@ def _select_seedvc_ref(vocals_path, mdir):
 
     order = {
         "calm": (
-            "lisy_sing_calm_8s.wav", "lisy_ref_calm.wav",
-            "lisy_sing_bright_8s.wav", "lisy_ref_bright.wav",
-            "lisy_sing_energetic_8s.wav", "lisy_ref_energetic.wav",
+            "lisy_ref_true_calm_8s.wav", "lisy_ref_calm.wav",
+            "lisy_ref_true_bright_8s.wav", "lisy_ref_bright.wav",
+            "lisy_ref_true_energetic_8s.wav", "lisy_ref_energetic.wav",
         ),
         "bright": (
-            "lisy_sing_bright_8s.wav", "lisy_ref_bright.wav",
-            "lisy_sing_calm_8s.wav", "lisy_ref_calm.wav",
-            "lisy_sing_energetic_8s.wav", "lisy_ref_energetic.wav",
+            "lisy_ref_true_bright_8s.wav", "lisy_ref_bright.wav",
+            "lisy_ref_true_calm_8s.wav", "lisy_ref_calm.wav",
+            "lisy_ref_true_energetic_8s.wav", "lisy_ref_energetic.wav",
         ),
         "energetic": (
-            "lisy_sing_energetic_8s.wav", "lisy_ref_energetic.wav",
-            "lisy_sing_bright_8s.wav", "lisy_ref_bright.wav",
-            "lisy_sing_calm_8s.wav", "lisy_ref_calm.wav",
+            "lisy_ref_true_energetic_8s.wav", "lisy_ref_energetic.wav",
+            "lisy_ref_true_bright_8s.wav", "lisy_ref_bright.wav",
+            "lisy_ref_true_calm_8s.wav", "lisy_ref_calm.wav",
         ),
     }[tier]
     for fname in order:
         p = os.path.join(mdir, fname)
         if os.path.exists(p):
             return p
-    return os.path.join(mdir, "lisy_sing_calm_8s.wav")
+    return os.path.join(mdir, "lisy_ref_true_calm_8s.wav")
 
 
 def _seedvc_ready(vocals_path=None):

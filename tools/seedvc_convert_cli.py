@@ -26,7 +26,7 @@ DEFAULT_CFG = os.environ.get(
 )
 DEFAULT_REF = os.environ.get(
     "SEEDVC_REF",
-    os.path.join(SEEDVC_MODELS, "lisy_ref_calm.wav"),
+    os.path.join(SEEDVC_MODELS, "lisy_ref_true_calm_8s.wav"),
 )
 DEFAULT_CFG_RATE = 0.68
 

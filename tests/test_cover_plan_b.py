@@ -78,7 +78,7 @@ class TestF0Detection:
         pytest.importorskip("torch")
         from petcore.voice.cover_f0 import detect_f0_stats
 
-        ref = os.path.join(BASE, "voice-server", "models", "seedvc", "lisy_sing_bright_8s.wav")
+        ref = os.path.join(BASE, "voice-server", "refs", "refs", "lisy", "lisy_ref8s.wav")
         if not os.path.isfile(ref):
             pytest.skip("缺少歌唱参考样本")
         p10, p50, p92, med = detect_f0_stats(ref)
@@ -223,7 +223,7 @@ class TestVoiceConfigMigration:
         out, changed, _issues = V.migrate_and_validate(raw)
         v = out["voice"]
         assert changed is True
-        assert v["fish_reference_id"] == "dc318044099545bd9ecae1f6d592bb90"
+        assert v["fish_reference_id"] == "b47c9202f6dd46c19554bc1df84384d6"
         assert abs(float(v["fish_temperature"]) - 0.66) < 1e-6
         assert abs(float(v["fish_top_p"]) - 0.78) < 1e-6
         assert int(v["fish_chunk_length"]) == 240

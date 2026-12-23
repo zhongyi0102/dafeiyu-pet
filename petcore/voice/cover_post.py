@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""cover_post.py — 翻唱转换后人声增强接线（WORLD 后处理 + RVC 环境默认值，纯逻辑零 Qt）。"""
+"""cover_post.py — 翻唱转换后人声增强接线（默认关闭保音色，按需开启，纯逻辑零 Qt）。"""
 from __future__ import annotations
 
 import logging
@@ -11,19 +11,19 @@ _OFF = {"", "0", "off", "false", "no", "none", "disable", "disabled", "skip"}
 
 def configure_cover_env():
     """为翻唱子进程设置保守增强默认值（已有环境变量优先，可覆盖为 0 关闭）。"""
-    os.environ.setdefault("DFY_RVC_AUTOTUNE_STRENGTH", "0.2")
+    os.environ.setdefault("DFY_RVC_AUTOTUNE_STRENGTH", "0")
 
 
 def _resolve_preset():
-    raw = (os.environ.get("DFY_SINGING_ENHANCE", "balanced") or "").strip().lower()
+    raw = (os.environ.get("DFY_SINGING_ENHANCE", "off") or "").strip().lower()
     if raw in _OFF:
         return ""
     from petcore.voice.singing_enhance import PRESETS
     if raw in ("1", "on", "true", "yes", "auto"):
         raw = "balanced"
     if raw not in PRESETS:
-        _logger.warning("[翻唱] 未知 DFY_SINGING_ENHANCE=%s，回退 balanced", raw)
-        raw = "balanced"
+        _logger.warning("[翻唱] 未知 DFY_SINGING_ENHANCE=%s，回退 off", raw)
+        return ""
     return raw
 
 

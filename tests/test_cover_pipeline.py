@@ -538,8 +538,10 @@ class TestSingingUpgradeSixFixes:
                 w.setsampwidth(2)
                 w.setframerate(sr)
                 w.writeframes(arr.tobytes())
-        assert os.path.basename(cover._select_seedvc_ref(str(p_q), mdir)) == "lisy_sing_calm_8s.wav"
-        assert os.path.basename(cover._select_seedvc_ref(str(p_l), mdir)) == "lisy_sing_energetic_8s.wav"
+        for fname in ("lisy_ref_true_calm_8s.wav", "lisy_ref_true_bright_8s.wav", "lisy_ref_true_energetic_8s.wav"):
+            assert os.path.isfile(os.path.join(mdir, fname)), f"缺少真声参考: {fname}"
+        assert os.path.basename(cover._select_seedvc_ref(str(p_q), mdir)) == "lisy_ref_true_calm_8s.wav"
+        assert os.path.basename(cover._select_seedvc_ref(str(p_l), mdir)) == "lisy_ref_true_energetic_8s.wav"
 
         # 仅存在旧版 lisy_ref_*.wav 时自动兼容回退
         legacy_dir = tmp_path / "legacy_refs"
