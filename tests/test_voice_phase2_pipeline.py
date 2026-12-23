@@ -180,6 +180,34 @@ def test_live_turn_worker_prefetches_next_sentence_during_playback():
 # 3. stream_fish_to_player 走 effective_voice_volume + StreamingAudioAssembler
 # ---------------------------------------------------------------------------
 
+def test_stream_fish_to_player_no_chunk_duplication(monkeypatch):
+    """回归防线：20 块连续 PCM 流式喂入，播放总字节数必须严格等于原始总字节数（绝不 O(N^2) 重复）。"""
+    monkeypatch.setenv("DFY_TEST_MODE", "0")
+    received: list[bytes] = []
+
+    class _CapturePlayer(LiveAudioPlayer):
+        def play_pcm_stream(self, pcm_iter, *, sample_rate=44100, volume=None, **kw):
+            del sample_rate, volume, kw
+            received.extend(pcm_iter)
+            return len(received) > 0
+
+    chunk = _pcm16(1024, amp=2500)
+    n_chunks = 20
+
+    def fake_fish(cfg, text, **kw):
+        del cfg, text
+        cb = kw.get("on_pcm_chunk")
+        for _ in range(n_chunks):
+            cb(chunk)
+        return pcm_to_wav(chunk * n_chunks, sample_rate=44100), ""
+
+    wav, err, played = stream_fish_to_player(
+        {"volume": 80}, "测试连续流", _CapturePlayer(), fish_stream_fn=fake_fish,
+    )
+    assert err == "" and wav is not None and played is True
+    assert len(b"".join(received)) == len(chunk) * n_chunks
+
+
 def test_stream_fish_to_player_applies_night_volume_and_assembler(monkeypatch):
     monkeypatch.setenv("DFY_TEST_MODE", "0")
     monkeypatch.setattr("petcore.voice.night_mode.is_night_whisper_time", lambda *_a, **_k: True)

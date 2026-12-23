@@ -322,6 +322,7 @@ class ChatBubble(VoiceCardMixin, QFrame):
             self._voice_sec = sec
             self.music_card = None
             from petcore.chat.music_player import is_cover_audio_message
+            self._voice_card_max = 340
             if is_cover_audio_message(self._raw_text, voice_path, sec):
                 from petcore.chat.music_card import MusicCardWidget
                 self.music_card = MusicCardWidget(
@@ -600,7 +601,7 @@ class ChatBubble(VoiceCardMixin, QFrame):
             if getattr(self, "voice_ctrl", None) is not None:
                 # 语音卡片：宽度由卡片自己决定，绝不能用文字宽度卡死
                 # （否则右侧倍速/图标会被挤掉）
-                self.label.setMaximumWidth(self._voice_card_max)
+                self.label.setMaximumWidth(getattr(self, "_voice_card_max", 340))
                 self.setMinimumWidth(0)
                 self.setMaximumWidth(16777215)   # QWIDGETSIZE_MAX
                 # 正文就是「🎵 歌名」时不再重复显示（歌名行已有）

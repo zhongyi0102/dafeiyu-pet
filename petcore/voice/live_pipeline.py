@@ -25,19 +25,23 @@ def stream_fish_to_player(
     if stop_cb():
         return None, "stale", False
     if fish_stream_fn is None:
-        from petcore.voice.fish_tts import fish_tts_stream
-        fish_stream_fn = fish_tts_stream
+        from petcore.voice.fish_ws_client import fish_dual_track_stream
+        fish_stream_fn = fish_dual_track_stream
+    from petcore.voice.audio_bus import apply_fade_pcm16
     from petcore.voice.night_mode import effective_voice_volume
-    from petcore.voice.stream_audio import StreamingAudioAssembler
 
     sr = max(8000, int(sample_rate or 44100))
     eff_vol = effective_voice_volume(cfg.get("volume", 80) if volume is None else volume, cfg)
-    assembler = StreamingAudioAssembler(sample_rate=sr)
     pcm_q: queue.Queue[Optional[bytes]] = queue.Queue()
-    play_done, played = threading.Event(), [False]
+    play_done, played, first_chunk = threading.Event(), [False], [True]
 
     def _on_chunk(raw_pcm: bytes) -> None:
-        cooked = assembler.push_chunk(raw_pcm)
+        if not raw_pcm:
+            return
+        cooked = raw_pcm
+        if first_chunk[0]:
+            first_chunk[0] = False
+            cooked = apply_fade_pcm16(raw_pcm, sr, 1, fade_in_ms=15.0)
         if cooked:
             pcm_q.put(cooked)
 
@@ -78,9 +82,6 @@ def stream_fish_to_player(
     except Exception as ex:
         wav, err = None, "Fish Audio 流式异常: %s" % ex
     finally:
-        tail = assembler.flush()
-        if tail:
-            pcm_q.put(tail)
         pcm_q.put(None)
     while not play_done.wait(timeout=PORT_CHECK * 0.05):
         if stop_cb():
@@ -102,12 +103,14 @@ class LiveTurnSynthWorker:
         self, turn_id: int, live_bridge,
         synth_fn: Callable[[str], tuple[Optional[bytes], str]],
         stream_synth_fn: Optional[Callable[[str, Callable[[], bool]], tuple[Optional[bytes], str, bool]]] = None,
-        *, prefetch_size: int = 2,
+        *, prefetch_size: int = 2, stream_first_only: bool = False,
     ) -> None:
         self.turn_id = int(turn_id)
         self._lb = live_bridge
         self._synth_fn = synth_fn
         self._stream_synth_fn = stream_synth_fn
+        self._stream_first_only = bool(stream_first_only)
+        self._first_done_ev = threading.Event()
         self._q: queue.Queue = queue.Queue()
         self._ready_q: queue.Queue = queue.Queue(maxsize=max(1, int(prefetch_size)))
         self._lock = threading.Lock()
@@ -122,9 +125,11 @@ class LiveTurnSynthWorker:
         if self._started:
             return
         self._started = True
-        if callable(self._stream_synth_fn):
+        if callable(self._stream_synth_fn) and not self._stream_first_only:
             threading.Thread(target=self._run_stream_mode, name="dfy-live-synth", daemon=True).start()
         else:
+            if not callable(self._stream_synth_fn):
+                self._first_done_ev.set()
             threading.Thread(target=self._run_producer, name="dfy-live-prefetch", daemon=True).start()
             threading.Thread(target=self._run_consumer, name="dfy-live-play", daemon=True).start()
 
@@ -174,8 +179,45 @@ class LiveTurnSynthWorker:
                 continue
         return False
 
+    def _stream_first_sentence(self, item: str) -> None:
+        """首句走流式直通播放，播放期间后台预取线程已同步合成第 2 句。"""
+        try:
+            if self._lb.is_stale(self.turn_id):
+                self._mark_failed()
+                return
+            wav, err, played = None, "", False
+            try:
+                res = self._stream_synth_fn(item, lambda: bool(self._lb.is_stale(self.turn_id)))
+                if isinstance(res, tuple) and len(res) >= 3:
+                    wav, err = res[0], str(res[1] or "")
+                    played = bool(res[2]) and not err and bool(wav)
+            except Exception:
+                wav, err, played = None, "stream_synth_error", False
+            if self._lb.is_stale(self.turn_id):
+                self._mark_failed()
+                return
+            if not played and (err or not wav):
+                try:
+                    wav, err = self._synth_fn(item)
+                except Exception:
+                    wav, err = None, "synth_error"
+            if self._lb.is_stale(self.turn_id) or err or not wav:
+                self._mark_failed()
+                return
+            wb = bytes(wav)
+            with self._lock:
+                self._wavs.insert(0, wb)
+            if not played:
+                try:
+                    self._lb.submit_synthesized_wav(self.turn_id, wb)
+                except Exception:
+                    pass
+        finally:
+            self._first_done_ev.set()
+
     def _run_producer(self) -> None:
-        """后台预取线程：在当前句播放的同时并发合成下一句，填入有界预取队列。"""
+        """后台预取线程：首句流式直通的同时并发预取后续句子，填入有界预取队列。"""
+        first_dispatched = False
         try:
             while True:
                 item = self._q.get()
@@ -184,6 +226,13 @@ class LiveTurnSynthWorker:
                 if self._lb.is_stale(self.turn_id):
                     self._mark_failed()
                     break
+                if not first_dispatched and self._stream_first_only and callable(self._stream_synth_fn):
+                    first_dispatched = True
+                    threading.Thread(
+                        target=self._stream_first_sentence, args=(item,),
+                        name="dfy-live-first", daemon=True,
+                    ).start()
+                    continue
                 try:
                     wav, err = self._synth_fn(item)
                 except Exception:
@@ -198,14 +247,17 @@ class LiveTurnSynthWorker:
                     self._mark_failed()
                     break
         finally:
+            if not first_dispatched:
+                self._first_done_ev.set()
             try:
                 self._ready_q.put(None, timeout=PORT_CHECK)
             except queue.Full:
                 pass
 
     def _run_consumer(self) -> None:
-        """播放消费线程：从预取队列零等待取出已合成 WAV 送入 live_bridge。"""
+        """播放消费线程：等首句流式结束后，从预取队列零等待取出后续已合成 WAV 送入 live_bridge。"""
         try:
+            self._first_done_ev.wait()
             while True:
                 wav_bytes = self._ready_q.get()
                 if wav_bytes is None:

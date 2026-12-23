@@ -47,7 +47,9 @@ def _ensure_live_synth_worker(self, turn_id):
         player = getter() if callable(getter) else None
         return stream_fish_to_player(cfg, sent, player, stop) if player is not None else (None, "", False)
 
-    worker = LiveTurnSynthWorker(turn_id, lb, _synth, stream_synth_fn=_stream)
+    worker = LiveTurnSynthWorker(
+        turn_id, lb, _synth, stream_synth_fn=_stream, stream_first_only=True,
+    )
     self._live_synth_worker = worker
     return worker
 
