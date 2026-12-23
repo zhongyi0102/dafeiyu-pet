@@ -222,6 +222,7 @@ class ChatBubble(VoiceCardMixin, QFrame):
                  voice_sec=0.0, ts=None, voice_text="", attachments=None):
         super().__init__()
         self.role = role
+        self._raw_text = text or ""
         self.attachments = list(attachments or [])
         self.setObjectName("Bubble")
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Minimum)
@@ -319,6 +320,20 @@ class ChatBubble(VoiceCardMixin, QFrame):
                 except Exception:
                     sec = 1.0
             self._voice_sec = sec
+            self.music_card = None
+            from petcore.chat.music_player import is_cover_audio_message
+            if is_cover_audio_message(self._raw_text, voice_path, sec):
+                from petcore.chat.music_card import MusicCardWidget
+                self.music_card = MusicCardWidget(
+                    voice_path, title=self._raw_text,
+                    duration_sec=sec, lyrics=self._voice_text, parent=self,
+                )
+                self.voice_btn = self.music_card.play_btn
+                self.voice_ctrl = self.music_card
+                self._playing_now = False
+                self._paused_now = False
+                lay.addWidget(self.music_card)
+                return
             self._build_voice_row(voice_path, sec, QPushButton, lay)
             # ===== 第二行：歌名（13px，单行省略号，悬停看全名）=====
             self.voice_song_label = None

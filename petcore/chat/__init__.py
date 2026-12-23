@@ -7,12 +7,12 @@
 import importlib
 
 _SUBMODULES = frozenset({
-    "agent_brain", "attach", "attachments", "audio", "call_fast_tools",
-    "composer_tools", "cover_cancel", "dialogs", "format", "history",
-    "layout_ui", "memory", "message_view", "model_picker", "prompt_builder",
-    "qss", "requests", "scroll_theme", "search_export", "sessions",
-    "stream_handler", "task_hub", "topbar", "voice_card", "widgets",
-    "window", "workers",
+    "agent_brain", "attach", "attachments", "audio", "audio_arbiter",
+    "call_fast_tools", "composer_tools", "cover_cancel", "dialogs", "format",
+    "history", "layout_ui", "memory", "message_view", "model_picker",
+    "music_card", "music_player", "prompt_builder", "qss", "requests",
+    "scroll_theme", "search_export", "sessions", "stream_handler",
+    "task_hub", "topbar", "voice_card", "widgets", "window", "workers",
 })
 
 

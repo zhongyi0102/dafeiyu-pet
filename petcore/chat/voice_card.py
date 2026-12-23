@@ -154,6 +154,16 @@ class VoiceCardMixin:
             log("[语音] 复位其他卡片失败: %s: %s"
                 % (type(ex).__name__, ex), logging.DEBUG)
 
+    def _audio_arbiter(self):
+        """查找宿主 ChatWindow 的 AudioArbiter（短语音播放时自动降音/仲裁翻唱音乐）。"""
+        w = self.parentWidget()
+        while w is not None:
+            arb = getattr(w, "audio_arbiter", None)
+            if arb is not None:
+                return arb
+            w = w.parentWidget()
+        return None
+
     def _voice_player(self):
         """找到全局 VoicePlayer（气泡本身没有 pet，往上找 ChatWindow）。"""
         try:
@@ -381,6 +391,9 @@ class VoiceCardMixin:
             player._cooldown = 0.0
             player._last_ok_ts = 0.0
             try:
+                arb = self._audio_arbiter()
+                if arb is not None:
+                    arb.on_tts_start()
                 player._play_bytes(data, player._cfg_getter().get("volume", 80))
             finally:
                 player._cooldown = old_cd
@@ -532,6 +545,9 @@ class VoiceCardMixin:
             player.stop()
         self._playing_now = False
         self._paused_now = False
+        arb = self._audio_arbiter()
+        if arb is not None:
+            arb.on_tts_end()
         try:
             self.voice_time.setText(self._fmt_pos(0, self._voice_sec))
             if getattr(self, "wave_bar", None) is not None:
@@ -578,6 +594,9 @@ class VoiceCardMixin:
                 pass
             self._playing_now = False
             self._paused_now = False
+            arb = self._audio_arbiter()
+            if arb is not None:
+                arb.on_tts_end()
             try:
                 self.voice_time.setText(
                     self._fmt_pos(0, self._voice_sec))

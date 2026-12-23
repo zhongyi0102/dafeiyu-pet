@@ -168,6 +168,71 @@ def _plan_b_qss(t):
     }
 
 
+def _phase2_qss(t):
+    """方案 B Phase 2：MiniPlayerBar 与翻唱 MusicCard 样式。"""
+    return """
+    QFrame#MiniPlayerBar {
+        background: %(card)s; border-top: 1px solid %(border)s;
+        border-bottom: 1px solid %(border)s;
+    }
+    QPushButton#MiniPlayBtn {
+        background: %(accent)s; color: %(accent_fg)s;
+        border: none; border-radius: 14px; font-size: 12px; padding: 0;
+    }
+    QLabel#MiniPlayerTitle {
+        color: %(fg)s; font-size: 12px; font-weight: 600; background: transparent;
+    }
+    QLabel#MiniPlayerTime {
+        color: %(sub)s; font-size: 11px; background: transparent;
+    }
+    QPushButton#MiniLoopBtn, QPushButton#MiniCloseBtn {
+        background: transparent; color: %(sub)s;
+        border: 1px solid transparent; border-radius: 12px; padding: 0; font-size: 12px;
+    }
+    QPushButton#MiniLoopBtn:hover, QPushButton#MiniCloseBtn:hover {
+        background: %(btn_bg)s; color: %(fg)s;
+    }
+    QPushButton#MiniLoopBtn[active="true"] {
+        background: #eef4ff; color: #2b5ce6; border-color: #cddcfb;
+    }
+    QFrame#MusicCard {
+        background: %(card)s; border: 1px solid %(border)s;
+        border-radius: 14px;
+    }
+    QLabel#MusicCardTitle {
+        color: %(fg)s; font-size: 13px; font-weight: 600; background: transparent;
+    }
+    QLabel#MusicEngineBadge {
+        background: #ede9fe; color: #6d28d9;
+        border-radius: 8px; padding: 1px 6px; font-size: 10px; font-weight: 600;
+    }
+    QLabel#MusicCardDur {
+        color: %(sub)s; font-size: 11px; background: transparent;
+    }
+    QPushButton#MusicPlayBtn {
+        background: %(accent)s; color: %(accent_fg)s;
+        border: none; border-radius: 13px; font-size: 12px; padding: 0;
+    }
+    QPushButton#MusicActionBtn {
+        background: transparent; color: %(sub)s;
+        border: 1px solid %(border)s; border-radius: 12px; padding: 0; font-size: 12px;
+    }
+    QPushButton#MusicActionBtn:hover {
+        background: %(btn_bg)s; color: %(fg)s;
+    }
+    QPushButton#MusicActionBtn[active="true"] {
+        background: #eef4ff; color: #2b5ce6; border-color: #cddcfb;
+    }
+    QLabel#MusicLyricsLabel {
+        color: %(sub)s; font-size: 11.5px; padding-top: 4px; background: transparent;
+    }
+    """ % {
+        "card": t["card"], "border": t["border"], "fg": t["fg"],
+        "sub": t["sub"], "btn_bg": t["btn_bg"],
+        "accent": t["accent"], "accent_fg": t["accent_fg"],
+    }
+
+
 def chat_qss(t):
     """聊天窗口整体样式表（颜色/字体集中在这里）"""
     c = _consts()
@@ -468,4 +533,4 @@ def chat_qss(t):
         "menu_sep": t["menu_sep"], "menu_danger_fg": t["menu_danger_fg"],
         "menu_danger_hover": t["menu_danger_hover"], "focus_bg": t["focus_bg"],
         "vc_error_fg": t["vc_error_fg"],
-    } + _ptt_qss() + _plan_b_qss(t)
+    } + _ptt_qss() + _plan_b_qss(t) + _phase2_qss(t)

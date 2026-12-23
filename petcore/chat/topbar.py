@@ -20,6 +20,7 @@ class ChatTopBar(QWidget):
     autoplay_changed = Signal(bool)     # 聊天语音自动播放切换：True=自动播 False=静音手动播
     voice_status_clicked = Signal()     # 顶栏语音未启动提示被点击（触发一键拉起）
     call_toggled = Signal()             # 顶栏「📞 通话」全双工语音通话开关
+    call_active_changed = Signal(bool)  # 通话态变化通知（联动 AudioArbiter）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -153,6 +154,7 @@ class ChatTopBar(QWidget):
             self.call_btn.setText("📞 通话中" if active else "📞 通话")
             self.call_btn.style().unpolish(self.call_btn)
             self.call_btn.style().polish(self.call_btn)
+            self.call_active_changed.emit(bool(active))
         except Exception:
             pass
 

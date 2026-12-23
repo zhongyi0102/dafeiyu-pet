@@ -90,6 +90,9 @@ def _add_bubble(self, role, text, image_path=None, voice_path=None,
     b = ChatBubble(role, text, image_path=image_path,
                    voice_path=voice_path, voice_sec=voice_sec, ts=ts,
                    voice_text=voice_text, attachments=attachments)
+    if getattr(b, "music_card", None) is not None:
+        from petcore.chat.music_card import bind_music_card_to_window
+        bind_music_card_to_window(self, b.music_card)
     wrap = QWidget()
     h = QHBoxLayout(wrap)
     h.setContentsMargins(0, 0, 0, 0)

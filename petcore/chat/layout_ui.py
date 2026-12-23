@@ -170,6 +170,17 @@ def _build_right_pane(self):
     self.task_banner.cancel_requested.connect(lambda: self.cancel_cover_task(notify=True))
     rlay.addWidget(self.task_banner)
     _body = self._build_message_area(right, rlay)
+    from petcore.chat.music_player import MiniPlayerBar
+    self.mini_player = MiniPlayerBar(right)
+    self.audio_arbiter = self.mini_player.arbiter
+    if hasattr(self.top_bar, "call_active_changed"):
+        self.top_bar.call_active_changed.connect(
+            lambda active: (
+                self.audio_arbiter.on_call_start()
+                if active else self.audio_arbiter.on_call_end()
+            )
+        )
+    rlay.addWidget(self.mini_player)
     self._build_input_card(right, rlay)
     # 允许拖拽文件进窗口
     self.setAcceptDrops(True)
