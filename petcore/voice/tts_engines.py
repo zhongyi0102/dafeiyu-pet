@@ -311,9 +311,14 @@ def _fallback_gptsovits(cfg, text, emotion="", speed=None, segments=None):
 
 
 def _maybe_master_wav(cfg, wav, err):
-    if wav and not err and bool((cfg or {}).get("tts_mastering", True)):
+    c = cfg or {}
+    if wav and not err and bool(c.get("tts_mastering", True)):
         from petcore.voice.tts_mastering import master_tts_wav
-        return master_tts_wav(wav, enabled=True), ""
+        return master_tts_wav(
+            wav,
+            enabled=True,
+            enable_breath=bool(c.get("tts_real_breath", True)),
+        ), ""
     return wav, err
 
 

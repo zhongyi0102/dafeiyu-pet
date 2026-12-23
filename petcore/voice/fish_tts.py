@@ -16,6 +16,7 @@ import threading
 import wave
 
 from petcore.timeouts import LOOK_VISION
+from petcore.voice.prosody_prep import prepare_fish_prosody
 from petcore.voice.fish_policy import (
     DEFAULT_FISH_MODEL,  # noqa: F401
     DEFAULT_FISH_SAMPLE_RATE,
@@ -164,12 +165,19 @@ def _build_fish_request(
     model = str(model_override).strip() if model_override else resolve_fish_model(c)[0]
     url = (c.get("fish_url") or DEFAULT_FISH_URL).strip()
 
+    streaming = latency == "balanced"
     tagged = inject_fish_emotion_tags(text, emotion=emotion, instruct=instruct)
     if not tagged:
         return None, "空文本"
+    if bool(c.get("fish_prosody_prep", True)):
+        tagged = prepare_fish_prosody(
+            tagged, emotion=emotion, enabled=True, streaming=streaming,
+        )
+        if not tagged:
+            return None, "空文本"
 
     temp, tp, cl = resolve_fish_sampling(
-        c, streaming=(latency == "balanced"),
+        c, streaming=streaming,
         temperature=temperature, top_p=top_p, chunk_length=chunk_length,
     )
     payload: dict = {

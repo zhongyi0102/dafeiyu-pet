@@ -178,19 +178,19 @@ def test_ws_model_fallback_on_server_error():
 def test_sampling_params_chat_vs_stream_and_clamping():
     chat_req, err1 = _build_fish_request({"fish_api_key": "sk-t"}, "聊天语音条", latency="normal")
     assert err1 == "" and chat_req is not None
-    assert chat_req["payload"]["temperature"] == 0.55
-    assert chat_req["payload"]["top_p"] == 0.65
+    assert chat_req["payload"]["temperature"] == 0.72
+    assert chat_req["payload"]["top_p"] == 0.82
     assert chat_req["payload"]["chunk_length"] == 260
 
     stream_req, err2 = _build_fish_request({"fish_api_key": "sk-t"}, "流式通话", latency="balanced")
     assert err2 == "" and stream_req is not None
-    assert stream_req["payload"]["temperature"] == 0.58
-    assert stream_req["payload"]["top_p"] == 0.68
+    assert stream_req["payload"]["temperature"] == 0.62
+    assert stream_req["payload"]["top_p"] == 0.72
     assert stream_req["payload"]["chunk_length"] == 150
 
     ws_start = _build_ws_start_payload({}, sample_rate=44100)
-    assert ws_start["request"]["temperature"] == 0.58
-    assert ws_start["request"]["top_p"] == 0.68
+    assert ws_start["request"]["temperature"] == 0.62
+    assert ws_start["request"]["top_p"] == 0.72
     assert ws_start["request"]["chunk_length"] == 150
 
     # cfg 覆盖 + 范围安全钳制
