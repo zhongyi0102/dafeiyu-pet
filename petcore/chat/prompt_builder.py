@@ -279,7 +279,9 @@ def _trim_history_window(self):
         limit = self._chat_runtime['HISTORY_MSG_LIMIT']
     limit = max(self._chat_runtime['HISTORY_MSG_MIN'],
                 min(self._chat_runtime['HISTORY_MSG_MAX'], limit))
-    hist = self.messages[self.summarized_upto:]
+    cut = getattr(self, "_regen_history_cut", None)
+    base_msgs = self.messages[:cut] if isinstance(cut, int) and cut >= 0 else self.messages
+    hist = base_msgs[self.summarized_upto:]
     if len(hist) > limit:
         keep = limit if limit % 2 == 0 else limit - 1
         keep = max(self._chat_runtime['HISTORY_MSG_MIN'], keep)

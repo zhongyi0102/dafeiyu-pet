@@ -72,7 +72,25 @@ def _on_done(self, full, usage):
     # 收尾必须立即 flush：不能等 60ms，也不能把残留缓冲留给下一轮
     self._flush_stream()
     self._stream_throttle_reset()
-    return ChatRequestDomain._on_done(self, full, usage)
+    from petcore.chat.bubble_actions import apply_regenerated_reply
+    if apply_regenerated_reply(self, full):
+        return None
+    res = ChatRequestDomain._on_done(self, full, usage)
+    try:
+        from petcore.chat.tool_trace_pill import attach_traces_to_bubble, extract_turn_tool_traces
+        traces = extract_turn_tool_traces(self, usage)
+        bubble = getattr(self, "current_bubble", None)
+        if self.messages and self.messages[-1].get("role") == "assistant":
+            msg_ref = self.messages[-1]
+            if bubble is not None:
+                bubble._msg_ref = msg_ref
+            if traces:
+                msg_ref["traces"] = traces
+                attach_traces_to_bubble(bubble, traces)
+                self.save_history()
+    except Exception:
+        pass
+    return res
 
 def _on_failed(self, msg):
     self._flush_stream()
@@ -86,10 +104,19 @@ def _finalize_stop(self):
     return ChatRequestDomain._finalize_stop(self)
 
 def _add_bubble(self, role, text, image_path=None, voice_path=None,
-                voice_sec=0.0, ts=None, voice_text="", attachments=None):
+                voice_sec=0.0, ts=None, voice_text="", attachments=None,
+                msg_ref=None, traces=None):
     b = ChatBubble(role, text, image_path=image_path,
                    voice_path=voice_path, voice_sec=voice_sec, ts=ts,
                    voice_text=voice_text, attachments=attachments)
+    if msg_ref is None and getattr(self, "messages", None):
+        last_m = self.messages[-1]
+        if last_m.get("role") == role and str(last_m.get("content") or "") == str(text or ""):
+            msg_ref = last_m
+    from petcore.chat.bubble_actions import bind_bubble_actions
+    bind_bubble_actions(self, b, msg_ref=msg_ref)
+    if traces:
+        b.set_tool_traces(traces)
     if getattr(b, "music_card", None) is not None:
         from petcore.chat.music_card import bind_music_card_to_window
         bind_music_card_to_window(self, b.music_card)
@@ -173,11 +200,13 @@ def _remove_bubble(self, b):
             logging.WARNING)
 
 def render_message(self, role, text, image_path=None, voice_path=None,
-                   voice_sec=0.0, ts=None, voice_text="", attachments=None):
+                   voice_sec=0.0, ts=None, voice_text="", attachments=None,
+                   msg_ref=None, traces=None):
     return self._add_bubble(role, text, image_path=image_path,
                             voice_path=voice_path, voice_sec=voice_sec,
                             ts=ts, voice_text=voice_text,
-                            attachments=attachments)
+                            attachments=attachments,
+                            msg_ref=msg_ref, traces=traces)
 
 
 def append_external(self, role, text, notice=None, image_path=None,

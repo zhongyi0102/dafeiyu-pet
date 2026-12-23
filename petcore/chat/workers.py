@@ -41,6 +41,7 @@ class ChatWorker(QThread):
         self.enable_agent = bool(enable_agent)
         self.dialogue_mode = "voice" if dialogue_mode == "voice" else "text"
         self.on_micro_reaction = on_micro_reaction
+        self.last_tool_traces = []
         self._stop = False
 
     def request_stop(self):
@@ -125,6 +126,7 @@ class ChatWorker(QThread):
             return True
         if not res.used_agent:
             return False
+        self.last_tool_traces = list(getattr(res, "tool_traces", None) or [])
         if res.actions:
             self.action_ready.emit(res.reply_text or "", res.actions[0].to_dict(), res.usage or {})
         else:

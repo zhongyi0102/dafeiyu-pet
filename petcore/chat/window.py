@@ -569,8 +569,8 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
     def _finalize_stop(self):
         return message_view._finalize_stop(self)
 
-    def _add_bubble(self, role, text, image_path=None, voice_path=None, voice_sec=0.0, ts=None, voice_text='', attachments=None):
-        return message_view._add_bubble(self, role, text, image_path, voice_path, voice_sec, ts, voice_text, attachments)
+    def _add_bubble(self, role, text, image_path=None, voice_path=None, voice_sec=0.0, ts=None, voice_text='', attachments=None, **kwargs):
+        return message_view._add_bubble(self, role, text, image_path, voice_path, voice_sec, ts, voice_text, attachments, **kwargs)
 
     def _is_grouped_with_prev(self, role, ts):
         return message_view._is_grouped_with_prev(self, role, ts)
@@ -578,8 +578,8 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
     def _remove_bubble(self, b):
         return message_view._remove_bubble(self, b)
 
-    def render_message(self, role, text, image_path=None, voice_path=None, voice_sec=0.0, ts=None, voice_text='', attachments=None):
-        return message_view.render_message(self, role, text, image_path, voice_path, voice_sec, ts, voice_text, attachments)
+    def render_message(self, role, text, image_path=None, voice_path=None, voice_sec=0.0, ts=None, voice_text='', attachments=None, **kwargs):
+        return message_view.render_message(self, role, text, image_path, voice_path, voice_sec, ts, voice_text, attachments, **kwargs)
 
     def append_external(self, role, text, notice=None, image_path=None, voice_path=None, voice_sec=0.0, ts=None, voice_text=''):
         return message_view.append_external(self, role, text, notice, image_path, voice_path, voice_sec, ts, voice_text)

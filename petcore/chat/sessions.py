@@ -599,7 +599,9 @@ class ChatSessionDomain:
                                      voice_sec=m.get("voice_sec") or 0.0,
                                      voice_text=m.get("voice_text") or "",
                                      ts=m.get("ts"),
-                                     attachments=m.get("attachments"))
+                                     attachments=m.get("attachments"),
+                                     msg_ref=m,
+                                     traces=m.get("traces"))
             if _pro_label and _role == "assistant" and _b is not None:
                 try:
                     _b.set_head_tag(_pro_label)

@@ -75,6 +75,7 @@ class AgentTurnResult:
     usage: dict = field(default_factory=dict)
     used_agent: bool = False
     fallback_reason: str = ""
+    tool_traces: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -464,6 +465,7 @@ def _convert_unified_result(ures) -> AgentTurnResult:
         usage=dict(ures.usage or {}),
         used_agent=bool(ures.used_agent),
         fallback_reason=ures.fallback_reason or "",
+        tool_traces=list(getattr(ures, "tool_calls", None) or []),
     )
 
 

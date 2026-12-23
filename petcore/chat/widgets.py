@@ -230,6 +230,9 @@ class ChatBubble(VoiceCardMixin, QFrame):
         lay.setContentsMargins(*CHAT_BUBBLE_PAD)
         lay.setSpacing(0)
         self._build_head(lay)
+        from petcore.chat.tool_trace_pill import ToolTracePill
+        self.trace_pill = ToolTracePill([], self)
+        lay.addWidget(self.trace_pill)
         self._build_attachment_strip(lay)
         self._build_image(image_path, lay)
         self._build_voice_card(voice_path, voice_sec, voice_text, lay)
@@ -238,6 +241,8 @@ class ChatBubble(VoiceCardMixin, QFrame):
         self._plain = ""
         self._style()
         self.set_text(text)
+        from petcore.chat.bubble_actions import attach_bubble_controls
+        attach_bubble_controls(self)
 
     def _build_head(self, lay):
         """顶部小灰标签（主动搭话等），默认隐藏。
@@ -584,6 +589,10 @@ class ChatBubble(VoiceCardMixin, QFrame):
         except Exception:
             pass
 
+    def set_tool_traces(self, traces):
+        if getattr(self, "trace_pill", None) is not None:
+            self.trace_pill.set_traces(traces)
+
     def _md_enabled(self):
         """是否对这个气泡做 Markdown 渲染。
 
@@ -624,6 +633,10 @@ class ChatBubble(VoiceCardMixin, QFrame):
                 # 气泡宽度上限（与 chat_text_width 内部同一条规则）。
                 # 用超长串喂进去必然饱和到上限，等于直接取到那个 cap。
                 cap = chat_text_width("W" * 100, self.label.font())
+                from petcore.chat.code_block_widget import render_bubble_with_code_blocks
+                if render_bubble_with_code_blocks(self, self._plain, _CHAT_THEME, cap):
+                    self._refresh_song_label()
+                    return
                 if ideal > 0:
                     # 表格/列表的真实排版宽度比按字符估算的更准，
                     # 取较大值免得把表格挤成竖条；但绝不能突破气泡上限。
@@ -778,6 +791,8 @@ class ChatBubble(VoiceCardMixin, QFrame):
             menu.addAction("播放 / 暂停", self._play_voice)
             menu.addAction("停止", self._stop_voice)
             menu.addAction("显示文字内容", self._toggle_voice_text)
+        from petcore.chat.bubble_actions import populate_bubble_context_menu
+        populate_bubble_context_menu(self, menu)
         if menu.actions():
             menu.exec(QCursor.pos())
 
