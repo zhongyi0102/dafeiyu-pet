@@ -186,3 +186,29 @@ def test_corrupted_chats_json_recovers_gracefully(tmp_path):
     data = _read_chats(str(tmp_path))
     assert data["current"] == ""
     assert any(s["id"] == GROWTH_SESSION_ID for s in data["sessions"])
+
+
+def test_digest_and_weekly_accept_habits_ledger_schema(tmp_path):
+    journal = GrowthJournal(str(tmp_path))
+    daily_md = journal.post_daily_digest(
+        new_habits=[],
+        pending_questions=[
+            {
+                "id": "hab_1",
+                "rule": "晚上十点提醒早睡",
+                "confirm_question": "以后我按「晚上十点提醒早睡」来相处，这样可以吗？",
+            }
+        ],
+        wishlist_items=[],
+        date_str="2026-12-24",
+    )
+    assert "以后我按「晚上十点提醒早睡」来相处，这样可以吗？" in daily_md
+    assert "{'id':" not in daily_md
+
+    weekly_md = journal.post_weekly_report(
+        active_habits=[{"id": "hab_2", "rule": "回复尽量简短"}],
+        wishlist_items=[],
+        week_label="2026-W52",
+    )
+    assert "- [ ] 回复尽量简短" in weekly_md
+    assert "{'id':" not in weekly_md

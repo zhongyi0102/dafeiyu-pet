@@ -178,3 +178,16 @@ def test_analyze_daily_signals_repeated_chat_requests_and_no_side_effects():
     assert proposals[0]["category"] == "capability"
     assert proposals[0]["count"] == 2
     assert "自动整理桌面截图" in proposals[0]["title"]
+
+
+def test_analyze_daily_signals_dedup_leading_verb_variants():
+    result = analyze_daily_signals(
+        failures=[],
+        ignored_topics=[],
+        chat_requests=["要是你能加个番茄钟就好了", "能不能加个番茄钟"],
+        now=2300.0,
+    )
+    proposals = result["wishlist_proposals"]
+    assert len(proposals) == 1
+    assert proposals[0]["count"] == 2
+    assert proposals[0]["title"] == "支持番茄钟"

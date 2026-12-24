@@ -32,6 +32,7 @@ _WISH_REQUEST_RE = re.compile(
     r"(?:要是你能|如果能|希望能|能不能加个|能不能加上|能不能加|能不能支持|可不可以加个|怎么没有|为什么没有|要是能)"
     r"\s*([^，。！？?!\r\n]{2,40})"
 )
+_LEAD_VERB_RE = re.compile(r"^(?:加一个|加个|加上|加入|加|支持|新增一个|新增|增加一个|增加|有个|有)+")
 _TAIL_FILLER_RE = re.compile(r"(?:就好了|就好|就太好了|呀|啊|呢|吗|吧|嘛|哦|喔)+$")
 
 
@@ -307,6 +308,7 @@ def _analyze_chat_requests(chat_requests: list[str]) -> list[dict[str, Any]]:
         if not match:
             continue
         phrase = _TAIL_FILLER_RE.sub("", match.group(1).strip()).strip()
+        phrase = _LEAD_VERB_RE.sub("", phrase).strip()
         if len(phrase) < 2:
             continue
         norm = _normalize_title(phrase)

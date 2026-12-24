@@ -201,7 +201,13 @@ class GrowthJournal:
         lines.extend(["", "## 待确认问题"])
         if pending_questions:
             for item in pending_questions:
-                q_text = item.get("question") or item.get("title") or str(item)
+                q_text = (
+                    item.get("question")
+                    or item.get("confirm_question")
+                    or item.get("title")
+                    or item.get("rule")
+                    or str(item)
+                )
                 lines.append(f"- {_redact_text(str(q_text))}")
         else:
             lines.append("- 暂无待确认问题")
@@ -237,7 +243,7 @@ class GrowthJournal:
         lines.append("## 活跃习惯复盘")
         if active_habits:
             for habit in active_habits:
-                name = habit.get("name") or habit.get("title") or str(habit)
+                name = habit.get("name") or habit.get("title") or habit.get("rule") or str(habit)
                 count = habit.get("count")
                 suffix = f"（本周 {count} 次）" if count is not None else ""
                 lines.append(f"- [ ] {_redact_text(str(name))}{suffix}")
