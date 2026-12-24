@@ -465,13 +465,17 @@ class MemoryStore:
         与 relevant_items 的区别：这个走向量，能命中「换个说法」的内容。
         两者都不排除 core（由调用方去重）。
         """
+        _t0 = time.monotonic()
         try:
             from petcore.memory import vector as MV
             if not MV.available(cfg):
+                log("[语义检索] 跳过：向量检索不可用")
                 return []
             cands = self._candidates_with_vec(cfg, ensure=True)
             if not cands:
+                log("[语义检索] 跳过：无候选记忆")
                 return []
+            log("[语义检索] 开始：候选 %d 条" % len(cands))
             ranked = MV.rank_by_similarity(cfg, query, cands)
             out = []
             for mid, score in ranked:
@@ -482,6 +486,8 @@ class MemoryStore:
                     out.append(m)
                 if len(out) >= limit:
                     break
+            log("[语义检索] 完成：命中 %d 条，耗时 %.0fms"
+                % (len(out), (time.monotonic() - _t0) * 1000.0))
             return out
         except Exception as ex:
             log("[记忆] 语义检索失败: %s: %s"

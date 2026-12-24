@@ -125,19 +125,20 @@ class SelfDomain:
                         who = "主人" if m.get("role") == "user" else "我"
                         lines.append("%s：%s" % (who, txt[:80]))
             if not lines:
-                _log.debug("[自省] 没有对话，跳过")
+                _log.info("[自省] 跳过：没有对话")
                 return
 
             # 取聊天模型配置
             ready, base, key, model = self._proactive_chat_ready()
             if not ready:
-                _log.debug("[自省] 没有可用模型，跳过")
+                _log.info("[自省] 跳过：没有可用模型")
                 return
 
             w = SelfReflectWorker(lines, (base, key, model))
             w.done.connect(self._self_on_done)
             w.failed.connect(self._self_on_fail)
             self._self_worker = w
+            self._self_t0 = time.monotonic()
             w.start()
             _log.info("[自省] 开始反思（%d 条对话）", len(lines))
         except Exception as ex:
@@ -148,13 +149,14 @@ class SelfDomain:
         try:
             self._self_worker = None
             if not candidates:
-                _log.info("[自省] 本轮无新发现")
+                _log.info("[自省] 完成：本轮无新发现，耗时 %.1fs", self._self_dt())
                 return
             from petcore import self_model as SM
             adopted, st = SM.observe(self._app_runtime['APP_DIR'], candidates)
             if adopted:
-                _log.info("[自省] 采信 %d 条新认识: %s",
-                          len(adopted), "；".join(x[:20] for x in adopted))
+                _log.info("[自省] 完成：采信 %d 条，耗时 %.1fs",
+                          len(adopted), self._self_dt())
+                _log.info("[自省] 采信新认识: %s", "；".join(x[:20] for x in adopted))
                 # 同步进 partner.self_model（让 prompt 立刻生效）
                 try:
                     self.cfg.setdefault("partner", {})["self_model"] = \
@@ -163,10 +165,13 @@ class SelfDomain:
                 except Exception:
                     pass
             else:
-                _log.info("[自省] %d 条候选待确认（首次观察不采信）",
-                          len(candidates))
+                _log.info("[自省] 完成：%d 条候选待确认（首次观察不采信），耗时 %.1fs",
+                          len(candidates), self._self_dt())
         except Exception as ex:
             _log.warning("[自省] 处理结果失败: %s: %s", type(ex).__name__, ex)
+
+    def _self_dt(self):
+        return time.monotonic() - float(getattr(self, "_self_t0", 0.0) or time.monotonic())
 
     def _self_on_fail(self, msg):
         self._self_worker = None

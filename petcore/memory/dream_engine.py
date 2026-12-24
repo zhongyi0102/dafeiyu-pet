@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -19,6 +20,8 @@ from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, Sequence
 
 from petcore.events import EVT_PARTNER_DREAM_WRITTEN, PetEvent, PetEventBus, get_event_bus
+
+_log = logging.getLogger(__name__)
 
 _TRIVIAL_RE = re.compile(r"^(嗯+|哦+|好[的呀啊]?|ok|hi|hello|哈+|[。，！？!?.~～\s]+)$", re.I)
 _WS_RE = re.compile(r"\s+")
@@ -294,9 +297,18 @@ class DreamConsolidationEngine:
         now_ts: float | None = None,
     ) -> Dict[str, Any]:
         """一键串联 Light -> REM -> Deep 三阶段梦境整合。"""
-        light = self.light_sleep(episodes, candidate_facts=candidate_facts, now_ts=now_ts)
-        rem = self.rem_sleep(light, now_ts=now_ts)
-        diary = self.deep_sleep(rem, date_str=date_str, now_ts=now_ts)
+        t0 = time.monotonic()
+        _log.info("[整合] 开始：片段 %d 条", len(episodes or ()))
+        try:
+            light = self.light_sleep(episodes, candidate_facts=candidate_facts, now_ts=now_ts)
+            rem = self.rem_sleep(light, now_ts=now_ts)
+            diary = self.deep_sleep(rem, date_str=date_str, now_ts=now_ts)
+        except Exception as ex:
+            _log.info("[整合] 失败: %s: %s", type(ex).__name__, ex)
+            raise
+        _log.info("[整合] 完成：事实 %d 条、冲突 %d 条、洞察 %d 条，耗时 %.0fms",
+                  len(rem.get("resolved_facts") or ()), len(rem.get("conflicts") or ()),
+                  len(rem.get("insights") or ()), (time.monotonic() - t0) * 1000.0)
         return {"light": light, "rem": rem, "diary": diary}
 
     def load_diaries(self, limit: int = 30) -> List[Dict[str, Any]]:
