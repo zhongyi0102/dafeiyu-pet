@@ -206,7 +206,7 @@ def _is_snippet(item):
     return bool(_SNIPPET_RE.search(str((item or {}).get("name") or "")))
 
 
-def search(keyword, limit=5, timeout=LYRICS_SEARCH):
+def search(keyword, limit=5, timeout=LYRICS_SEARCH, _retry=True):
     """用音源搜歌。返回 [{"name","singer","songmid","source","raw",...}]。
 
     依次尝试每个音源，取第一个含完整版的结果；某音源只有片段时继续换下一个，
@@ -242,6 +242,20 @@ def search(keyword, limit=5, timeout=LYRICS_SEARCH):
         log("[音源] %s 只搜到片段，换下一个音源" % os.path.basename(path))
         if not snippet_fallback:
             snippet_fallback = out
+    # 带歌手名的关键词常只命中片段版：去掉歌手只用歌名重搜一次
+    if snippet_fallback and _retry and " " in keyword:
+        title = keyword.split()[0]
+        log("[音源] 仅片段，改用歌名「%s」重搜" % title)
+        again = search(title, limit=limit, timeout=timeout, _retry=False)
+        if again and not all(_is_snippet(it) for it in again):
+            artist = keyword[len(title):].strip().lower()
+
+            def _same_artist(it):
+                s = str(it.get("singer") or "").lower()
+                return bool(artist and s and (artist in s or s in artist))
+            again = [it for it in again if not _is_snippet(it)]
+            again.sort(key=lambda it: 0 if _same_artist(it) else 1)  # 稳定排序
+            return again
     return snippet_fallback
 
 
