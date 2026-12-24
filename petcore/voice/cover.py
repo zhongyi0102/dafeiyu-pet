@@ -71,9 +71,12 @@ from petcore.voice.cover_proc import (  # noqa: F401
     CANCEL_MSG,
     CoverCancelled,
     CoverStalled,
+    _err_summary,
     _kill_tree,
     _run_cancellable,
+    _rvc_step_timeout,
     _rvc_timeout_cap,
+    _safe_float,
     _seedvc_timeout_cap,
     _select_seedvc_ref,
     _stage_timeout,
@@ -620,12 +623,13 @@ def _convert_rvc(vocals, out_path, pitch, med_f0, deadline, cancel_event):
         env["RVC_MODEL"] = model
         log("[翻唱] RVC 换音色: %s (pitch=%+d, f0=%.1fHz, index_rate=%s, protect=%s)"
             % (os.path.basename(model), pitch, med_f0, RVC_INDEX_RATE, RVC_PROTECT))
+        idx_rate = _safe_float(os.environ.get("DFY_RVC_INDEX_RATE", RVC_INDEX_RATE), 0.75)
         r = _run_cancellable(
             [_python(), "-u", script, vocals, out_path,
              "--pitch", str(pitch), "--protect", RVC_PROTECT,
-             "--index-rate", RVC_INDEX_RATE, "--chunk", "12"],
-            _stage_timeout(_rvc_timeout_cap(), deadline), env=env, cancel_event=cancel_event)
-        if r.returncode != 0 and float(RVC_INDEX_RATE or 0) > 0:
+             "--index-rate", str(idx_rate), "--chunk", "12"],
+            _rvc_step_timeout(deadline), env=env, cancel_event=cancel_event)
+        if r.returncode != 0 and idx_rate > 0:
             log("[翻唱] RVC 索引异常 rc=%s，回退无索引" % r.returncode, logging.WARNING)
             try:
                 os.remove(out_path)
@@ -635,7 +639,7 @@ def _convert_rvc(vocals, out_path, pitch, med_f0, deadline, cancel_event):
                 [_python(), "-u", script, vocals, out_path,
                  "--pitch", str(pitch), "--protect", RVC_PROTECT,
                  "--index-rate", "0", "--chunk", "12"],
-                _stage_timeout(_rvc_timeout_cap(), deadline), env=env, cancel_event=cancel_event)
+                _rvc_step_timeout(deadline), env=env, cancel_event=cancel_event)
     except CoverCancelled:
         return "cancel", CANCEL_MSG
     except subprocess.TimeoutExpired:
@@ -651,7 +655,7 @@ def _convert_rvc(vocals, out_path, pitch, med_f0, deadline, cancel_event):
     if r is not None:
         log("[翻唱] RVC 失败（rc=%s，%.1fs）: %s"
             % (r.returncode, time.monotonic() - t0, _tail(r)), logging.ERROR)
-        return "fallback", (r.stderr or r.stdout or "")[-300:] or ("RVC rc=%s" % r.returncode)
+        return "fallback", _err_summary(r, "RVC rc=%s" % r.returncode)
     return "fallback", "RVC 转换没产出文件"
 
 
@@ -697,7 +701,7 @@ def _convert_seedvc(vocals, out_path, pitch, med_f0, deadline, cancel_event):
             % (r.returncode, _tail(r)), logging.WARNING)
         if cancel_event is not None and cancel_event.is_set():
             return "cancel", CANCEL_MSG
-        return "fallback", (r.stderr or r.stdout or "")[-300:] or ("Seed-VC rc=%s" % r.returncode)
+        return "fallback", _err_summary(r, "Seed-VC rc=%s" % r.returncode)
     if cancel_event is not None and cancel_event.is_set():
         return "cancel", CANCEL_MSG
     return "fallback", "Seed-VC 转换没产出文件"

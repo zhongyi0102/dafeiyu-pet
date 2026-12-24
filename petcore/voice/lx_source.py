@@ -219,7 +219,7 @@ def search(keyword, limit=5, timeout=LYRICS_SEARCH, _retry=True):
     if not srcs:
         return []
     snippet_fallback = []
-    for path, _score in srcs[:6]:          # 最多试 6 个，避免太慢
+    for path, _score in (srcs[:6] if _retry else srcs[:3]):  # 重试仅试前 3 个
         d = _run([path, "search", keyword], timeout)
         if not d.get("ok"):
             log("[音源] %s 搜索失败: %s"
@@ -243,8 +243,8 @@ def search(keyword, limit=5, timeout=LYRICS_SEARCH, _retry=True):
         if not snippet_fallback:
             snippet_fallback = out
     # 带歌手名的关键词常只命中片段版：去掉歌手只用歌名重搜一次
-    if snippet_fallback and _retry and " " in keyword:
-        title = keyword.split()[0]
+    if snippet_fallback and _retry and len(keyword.split()) >= 2:
+        title = keyword.rsplit(" ", 1)[0].strip()
         log("[音源] 仅片段，改用歌名「%s」重搜" % title)
         again = search(title, limit=limit, timeout=timeout, _retry=False)
         if again and not all(_is_snippet(it) for it in again):

@@ -135,11 +135,42 @@ def _tail(r, n=2000):
     return (r.stderr or r.stdout or "")[-n:]
 
 
+def _rvc_step_timeout(deadline):
+    """限制单次 RVC 超时不超过剩余总预算的一半，给 Seed-VC 兜底留出时间。"""
+    cap = _rvc_timeout_cap()
+    if deadline is None:
+        return cap
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        return 0.0
+    return min(cap, max(60.0, float(int(rem * 0.5))))
+
+
+def _safe_float(val, default=0.0):
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _err_summary(r, fallback):
+    """取子进程最后一行关键报错，去路径敏感片段并截断至 120 字。"""
+    import re
+    raw = (r.stderr or r.stdout or "").strip()
+    if not raw:
+        return fallback
+    line = next((ln.strip() for ln in reversed(raw.splitlines()) if ln.strip()), raw)
+    line = re.sub(r'[A-Za-z]:\\[^\s"\']+|/(?:[\w.-]+/)+[\w.-]+', '<path>', line)
+    return line[-120:] or fallback
+
+
 def _select_seedvc_ref(vocals_path, mdir):
     """按人声活跃段能量自动锁定 1 条干净棚录参考音频（calm / bright / energetic）。"""
-    env_ref = (os.environ.get("SEEDVC_REF") or "").strip()
-    if env_ref and os.path.exists(env_ref):
-        return env_ref
+    env_ref = (os.environ.get("DFY_SEEDVC_REF") or os.environ.get("SEEDVC_REF") or "").strip()
+    if env_ref:
+        abs_ref = os.path.abspath(env_ref)
+        if abs_ref.lower().endswith(".wav") and os.path.isfile(abs_ref):
+            return abs_ref
 
     tier = "bright"
     if vocals_path and os.path.exists(vocals_path):
