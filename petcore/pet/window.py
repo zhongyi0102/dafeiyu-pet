@@ -235,10 +235,21 @@ class PetWindow(PetRemindBubbleMixin, ActionPlayback, ActionScheduler, PetIntera
         self._fx = None
         self.bubble_text = ""
         self.bubble_until = 0
+        self.proactive_unread_count = 0
+        self.proactive_unread_preview = ""
+        self._unread_badge_rect = None
         # 短回话锁：到点之前其他来源不许覆盖气泡（提醒确认用）
         self._short_line_lock_until = 0.0
         # 回位期间禁止转身台词，避免盖掉短回话
         self._suppress_turn_lines = False
+
+    def mark_proactive_unread(self, preview: str = ""):
+        from petcore.pet.unread_badge import mark_proactive_unread as _mark
+        _mark(self, preview)
+
+    def clear_proactive_unread(self):
+        from petcore.pet.unread_badge import clear_proactive_unread as _clear
+        _clear(self)
 
     def _init_remind_state(self):
         """提醒气泡 + 提醒走动 + 出现/淡出动画状态。"""
@@ -719,6 +730,9 @@ class PetWindow(PetRemindBubbleMixin, ActionPlayback, ActionScheduler, PetIntera
 
     def _in_bubble_area(self, pt):
         return input_events._in_bubble_area(self, pt)
+
+    def _hit_unread_badge(self, pt):
+        return input_events._hit_unread_badge(self, pt)
 
     def keyPressEvent(self, e):
         return input_events.keyPressEvent(self, e)

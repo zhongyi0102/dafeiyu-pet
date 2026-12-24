@@ -116,6 +116,20 @@ def _in_bubble_area(self, pt):
     except Exception:
         return False
 
+
+def _hit_unread_badge(self, pt):
+    """命中主动搭话未读留痕角标（气泡收起且存在未读时有效）。"""
+    try:
+        if int(getattr(self, "proactive_unread_count", 0) or 0) <= 0:
+            return False
+        rect = getattr(self, "_unread_badge_rect", None)
+        if rect is None:
+            return False
+        return bool(rect.contains(QPointF(pt)))
+    except Exception as ex:
+        log("[主动] 未读角标命中检测失败: %s" % ex, logging.DEBUG)
+        return False
+
 def keyPressEvent(self, e):
     """提醒气泡期间的键盘操作：Enter = 知道了，Esc = 稍后。"""
     try:
@@ -151,14 +165,15 @@ def _ack_via_keyboard(self, which):
             % (type(ex).__name__, ex), logging.WARNING)
 
 def mousePressEvent(self, e):
-    # 主动搭话气泡：点一下 → 进聊天页并把这句话带进上下文
+    # 主动搭话气泡或未读留痕角标：点一下 → 进聊天页并把这句话带进上下文
+    pt = e.position().toPoint()
     if (e.button() == Qt.MouseButton.LeftButton
-            and self._in_bubble_area(e.position().toPoint())):
+            and (self._in_bubble_area(pt) or self._hit_unread_badge(pt))):
         try:
             if self.app._on_proactive_clicked():
                 return      # 已处理，不再触发拖拽/戳脸
-        except Exception:
-            pass
+        except Exception as ex:
+            log("[主动] 点击气泡或留痕失败: %s" % ex, logging.DEBUG)
     # 提醒中被拖拽 → 取消回位，以用户拖到的位置为准
     if self.remind_origin is not None and e.button() == Qt.MouseButton.LeftButton:
         self.remind_user_moved = True
@@ -332,7 +347,14 @@ def mouseDoubleClickEvent(self, e):
         self.food_panel.popup_at(self.x() + self.width() / 2, self.y() + BUBBLE_H)
 
 def _on_single_click(self):
-    """单击：随机一个回应动作（代码变换 + 专属台词），不连续重复，结束时 Q 弹挤压"""
+    """单击：有未读主动搭话时直接接续聊天；否则随机回应动作。"""
+    if int(getattr(self, "proactive_unread_count", 0) or 0) > 0:
+        try:
+            if self.app._on_proactive_clicked():
+                self.app.chat_paused = False
+                return
+        except Exception as ex:
+            log("[主动] 单击宠物接续主动搭话失败: %s" % ex, logging.DEBUG)
     log("[触摸] 单击")
     self.mark_interact()
     self._interrupt_combo()

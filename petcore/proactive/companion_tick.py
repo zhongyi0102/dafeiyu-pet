@@ -146,6 +146,80 @@ def build_companion_signals(
     }
 
 
+def clear_pet_proactive_unread(host: Any) -> None:
+    """清零主桌宠上的主动搭话未读留痕。"""
+    pet = getattr(host, "main_pet", None)
+    clear_fn = getattr(pet, "clear_proactive_unread", None)
+    if callable(clear_fn):
+        clear_fn()
+
+
+def apply_proactive_quick_options(host: Any, options: Any) -> bool:
+    """将主动搭话附带的短选项填充到聊天窗 quick_chips_bar。"""
+    opts = [str(x).strip() for x in (options or []) if str(x).strip()]
+    if not opts:
+        return False
+    cw = getattr(host, "chat_window", None)
+    bar = getattr(cw, "quick_chips_bar", None) if cw is not None else None
+    set_chips = getattr(bar, "set_chips", None)
+    if callable(set_chips):
+        set_chips(opts)
+        return True
+    return False
+
+
+def sync_proactive_unread_on_chat_open(host: Any) -> None:
+    """主动打开聊天窗时消痕，并一次性带出未消费的待接话短选项。"""
+    clear_pet_proactive_unread(host)
+    pend = getattr(host, "_pro_pending", None)
+    if isinstance(pend, dict) and pend.get("quick_options"):
+        opts = pend.pop("quick_options", None)
+        try:
+            apply_proactive_quick_options(host, opts)
+        except Exception as exc:
+            LOG.debug("[companion_tick] 打开聊天窗同步短选项失败: %s", exc)
+
+
+def handle_proactive_clicked(host: Any) -> bool:
+    """用户点击主动搭话气泡/留痕：消痕、记录采纳、打开聊天窗并填充短选项。"""
+    pend = getattr(host, "_pro_pending", None)
+    if not pend:
+        return False
+    clear_pet_proactive_unread(host)
+    try:
+        host._pro_state.mark_clicked()
+        host._pro_state.mark_adopted()
+    except Exception as exc:
+        LOG.debug("[companion_tick] 记录主动采纳统计失败: %s", exc)
+    try:
+        notify_companion_reaction(host, True)
+    except Exception as exc:
+        host._app_runtime["log"](
+            "[主动] 透传互动反馈失败: %s" % exc,
+            host._app_runtime["logging"].DEBUG,
+        )
+    quick_options = list(pend.get("quick_options") or [])
+    host._pro_pending = None
+    try:
+        open_fn = getattr(host, "_open_chat", None) or getattr(host, "open_chat", None)
+        if callable(open_fn):
+            open_fn()
+        cw = getattr(host, "chat_window", None)
+        if cw is not None:
+            info = pend.get("info") or {}
+            extra = "（刚才在看 %s）" % info.get("proc") if info.get("proc") else ""
+            cw.append_external("user", "[宠物主动搭话] " + pend.get("line", ""))
+            cw.append_external("assistant", pend.get("line", ""))
+            apply_proactive_quick_options(host, quick_options)
+            host._app_runtime["log"]("[主动] 已带入聊天上下文%s" % extra)
+    except Exception as exc:
+        host._app_runtime["log"](
+            "[主动] 带入聊天失败: %s: %s" % (type(exc).__name__, exc),
+            host._app_runtime["logging"].WARNING,
+        )
+    return True
+
+
 def deliver_companion_item(host: Any, item: dict[str, Any]) -> bool:
     """通过既有 _on_proactive_say 播报轻消息，并透传 quick_options 到芯片栏。"""
     msg = str(item.get("message") or "").strip()
@@ -168,11 +242,15 @@ def deliver_companion_item(host: Any, item: dict[str, Any]) -> bool:
 
     quick_options = item.get("quick_options")
     if isinstance(quick_options, (list, tuple)) and quick_options:
+        opts = [str(x).strip() for x in quick_options if str(x).strip()]
+        pend = getattr(host, "_pro_pending", None)
+        if isinstance(pend, dict) and opts:
+            pend["quick_options"] = opts
         try:
             cw = getattr(host, "chat_window", None)
             bar = getattr(cw, "quick_chips_bar", None) if cw is not None else None
-            if bar is not None and callable(getattr(bar, "set_chips", None)):
-                bar.set_chips(list(quick_options))
+            if bar is not None and callable(getattr(bar, "set_chips", None)) and opts:
+                bar.set_chips(opts)
         except Exception as exc:
             LOG.debug("[companion_tick] 更新 quick_chips_bar 失败: %s", exc)
     return True

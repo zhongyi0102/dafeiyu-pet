@@ -19,6 +19,7 @@ from petcore.consts import (
     TURN_DIRS,
     log,
 )
+from petcore.pet.unread_badge import paint_unread_badge
 from petcore.text_layout import wrap_plain_text
 
 
@@ -135,6 +136,10 @@ class PetRenderer:
             p.restore()
         self.paint_character(p)
         w._paint_emotion_particles(p)
+        try:
+            paint_unread_badge(w, p, now)
+        except Exception as _ex:
+            log("未读留痕角标绘制失败: %s" % _ex, logging.DEBUG)
         try:
             w._paint_remind_bubble(p)
         except Exception as _ex:

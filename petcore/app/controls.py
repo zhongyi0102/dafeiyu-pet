@@ -687,12 +687,13 @@ class ControlsDomain:
         return capture_guard._capture_overlay_active(self, allow_generic)
 
     def _open_chat(self):
-        if self.chat_window is None:
-            self.chat_window = self._app_runtime['ChatWindow'](self)
-        self.chat_window.show_window()
-        # 打开聊天窗口 = 在等用户说话
+        cw = self.chat_window or self._app_runtime['ChatWindow'](self)
+        self.chat_window = cw
+        cw.show_window()
         if self._work_state in ("idle", "success", "error"):
             self.set_work_state("waiting")
+        if fn := getattr(self, "_on_chat_open", 0):
+            fn()
 
     def refresh_memory_dialog(self):
         """记忆内容变化后刷新对话框（若已打开）。"""

@@ -857,14 +857,21 @@ class ProactiveDomain:
         except Exception:
             pass
 
-    def _on_proactive_say(self, line, welcome):
-        """主线程：显示气泡 + 记录。"""
+    def _on_chat_open(self):
+        from petcore.proactive.companion_tick import sync_proactive_unread_on_chat_open
+        sync_proactive_unread_on_chat_open(self)
+
+    def _on_proactive_say(self, line, welcome, quick_options=None):
+        """主线程：显示气泡（15s）+ 留痕 + 记录。"""
         pet = self.main_pet
         if pet is None:
             return
         try:
             pet.say(line)
-            pet.bubble_until = pet.t * self._app_runtime['TICK'] / 1000.0 + 8.0   # 8 秒
+            pet.bubble_until = pet.t * self._app_runtime['TICK'] / 1000.0 + 15.0
+            mark_fn = getattr(pet, "mark_proactive_unread", None)
+            if callable(mark_fn):
+                mark_fn(line)
             pet.update()
         except Exception as ex:
             self._app_runtime['log']("[主动] 显示失败: %s: %s" % (type(ex).__name__, ex),
@@ -872,13 +879,14 @@ class ProactiveDomain:
             return
         st = self._pro_state
         st.mark_fire(line)
-        # 采纳统计：这条真的显示出来了（准确率的分母）
         try:
             st.mark_shown()
         except Exception:
             pass
+        opts = [str(x).strip() for x in (quick_options or []) if str(x).strip()]
         self._pro_pending = {"line": line, "info": self._pro_last_info,
-                             "ts": self._app_runtime['time'].time(), "welcome": welcome}
+                             "ts": self._app_runtime['time'].time(), "welcome": welcome,
+                             "quick_options": opts}
         # 写入聊天（与「看看屏幕」一致：聊天窗口开着就实时追加，否则写文件）
         try:
             label = "[主动打招呼]" if welcome else "[主动搭话]"
@@ -916,36 +924,6 @@ class ProactiveDomain:
                                      self._app_runtime['logging'].DEBUG)
 
     def _on_proactive_clicked(self):
-        """用户点了主动搭话的气泡：进聊天页并带上上下文。"""
-        pend = getattr(self, "_pro_pending", None)
-        if not pend:
-            return False
-        try:
-            self._pro_state.mark_clicked()
-            # 采纳统计：主人点开了（准确率的分子）
-            self._pro_state.mark_adopted()
-        except Exception:
-            pass
-        try:
-            from petcore.proactive.companion_tick import notify_companion_reaction
-            notify_companion_reaction(self, True)
-        except Exception as ex:
-            self._app_runtime['log']("[主动] 透传互动反馈失败: %s" % ex,
-                self._app_runtime['logging'].DEBUG)
-        self._pro_pending = None
-        # 带进聊天上下文
-        try:
-            self.open_chat()
-            cw = self.chat_window
-            if cw is not None:
-                info = pend.get("info") or {}
-                extra = ""
-                if info.get("proc"):
-                    extra = "（刚才在看 %s）" % info.get("proc")
-                cw.append_external("user", "[宠物主动搭话] " + pend.get("line", ""))
-                cw.append_external("assistant", pend.get("line", ""))
-                self._app_runtime['log']("[主动] 已带入聊天上下文%s" % extra)
-        except Exception as ex:
-            self._app_runtime['log']("[主动] 带入聊天失败: %s: %s" % (type(ex).__name__, ex),
-                self._app_runtime['logging'].WARNING)
-        return True
+        """用户点了主动搭话气泡/留痕：消痕、进聊天页并带入短选项。"""
+        from petcore.proactive.companion_tick import handle_proactive_clicked
+        return handle_proactive_clicked(self)
