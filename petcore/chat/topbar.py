@@ -26,6 +26,7 @@ class ChatTopBar(QWidget):
     call_toggled = Signal()             # 顶栏「📞 通话」全双工语音通话开关
     call_active_changed = Signal(bool)  # 通话态变化通知（联动 AudioArbiter）
     search_requested = Signal()         # 顶栏 ⋯ 菜单「搜索本会话」
+    growth_journal_requested = Signal()  # 顶栏 ⋯ 菜单「大肥鱼成长日志」
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -113,6 +114,8 @@ class ChatTopBar(QWidget):
         self.more_menu.addSeparator()
         self.search_session_action = self.more_menu.addAction("搜索本会话 (Ctrl+F)")
         self.search_session_action.triggered.connect(self.search_requested.emit)
+        self.growth_journal_action = self.more_menu.addAction("大肥鱼成长日志")
+        self.growth_journal_action.triggered.connect(self.growth_journal_requested.emit)
 
         self.more_menu.addSeparator()
         self.voice_status_action = self.more_menu.addAction("语音状态：在线")

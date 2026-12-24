@@ -186,12 +186,24 @@ class ProactiveDomain:
             return
         if not self._pro_tick_gate(cfg):
             return
+        if self._run_companion_bridge_tick(cfg):
+            return
         state, idle_sec, info = self._pro_tick_track(cfg)
         if state is None:
             return
         if not self._pro_tick_decide(cfg, state, info):
             return
         self._pro_tick_fire(cfg, info, idle_sec, state)
+
+    def _run_companion_bridge_tick(self, cfg):
+        """过门禁后尝试触发 CompanionProactiveBridge；命中返回 True 避免同 tick 双发。"""
+        try:
+            from petcore.proactive.companion_tick import run_companion_tick
+            return bool(run_companion_tick(self, cfg, info=getattr(self, "_pro_last_info", None)))
+        except Exception as exc:
+            self._app_runtime['log']("[主动] companion_bridge 跳过: %s: %s" % (type(exc).__name__, exc),
+                self._app_runtime['logging'].DEBUG)
+            return False
 
     def _pro_tick_gate(self, cfg):
         """⓪①② 门控：启动宽限 / 时间段 / 暂停条件 / 宠物可见。
@@ -914,6 +926,12 @@ class ProactiveDomain:
             self._pro_state.mark_adopted()
         except Exception:
             pass
+        try:
+            from petcore.proactive.companion_tick import notify_companion_reaction
+            notify_companion_reaction(self, True)
+        except Exception as ex:
+            self._app_runtime['log']("[主动] 透传互动反馈失败: %s" % ex,
+                self._app_runtime['logging'].DEBUG)
         self._pro_pending = None
         # 带进聊天上下文
         try:

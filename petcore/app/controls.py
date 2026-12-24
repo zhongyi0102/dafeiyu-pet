@@ -745,6 +745,9 @@ class ControlsDomain:
     def build_tray_menu(self):
         return menus.build_tray_menu(self)
 
+    def open_growth_journal(self):
+        return menus.open_growth_journal(self)
+
     def set_passthrough(self, on):
         if not self.save_settings_changes({"passthrough": bool(on)}):
             return False

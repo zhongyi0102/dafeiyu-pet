@@ -401,6 +401,39 @@ class ChatSessionDomain:
         self._refresh_combo()
         self._update_busy_ui()
 
+    def open_growth_journal(self):
+        """确保「大肥鱼成长日志」会话存在并切换到该会话（不破坏其他会话）。"""
+        if getattr(self, "busy", False):
+            return None
+        from petcore.memory.growth_journal import GROWTH_SESSION_ID, GrowthJournal
+
+        rt = getattr(self, "_chat_runtime", None) or {}
+        app_dir = rt.get("APP_DIR") or getattr(getattr(self, "pet", None), "_app_runtime", {}).get("APP_DIR")
+        if not app_dir:
+            from petcore.consts import APP_DIR as _APP_DIR
+            app_dir = _APP_DIR
+        self._sync_session(touch=False)
+        disk_sess = GrowthJournal(app_dir).ensure_session()
+        norm = self._normalize_session(disk_sess)
+        if norm is None:
+            return None
+        existing = self._find_session(GROWTH_SESSION_ID)
+        if existing is None:
+            self.sessions.append(norm)
+        else:
+            existing["title"] = norm["title"]
+            if len(norm.get("messages") or []) >= len(existing.get("messages") or []):
+                existing["messages"] = norm["messages"]
+                existing["updated"] = norm.get("updated") or existing.get("updated")
+        if not self._activate_session(GROWTH_SESSION_ID):
+            return None
+        self._render_current_session()
+        self._set_usage_label("")
+        self._write_sessions()
+        self._refresh_combo()
+        self._update_busy_ui()
+        return self._current_session()
+
     def _trim_empty_sessions(self):
         """清理多余的空会话，只保留「最近一个」空会话。
 

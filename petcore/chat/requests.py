@@ -1,4 +1,4 @@
-from petcore.chat import call_fast_tools, cover_cancel, prompt_builder, stream_handler
+from petcore.chat import call_fast_tools, cover_cancel, growth_reply, prompt_builder, stream_handler
 # -*- coding: utf-8 -*-
 """现有ChatWindow领域方法；配置/窗口/运行状态仍由宿主持有。
 
@@ -84,6 +84,8 @@ class ChatRequestDomain:
         from petcore.chat.quote_reply_bar import record_user_turn_with_quote
         record_user_turn_with_quote(self, text)
         self.save_history()
+        if growth_reply.maybe_handle_growth_selection_reply(self, text):
+            return
         # 自动记忆与好感度
         self._mem_after_user_message(text)
         try:

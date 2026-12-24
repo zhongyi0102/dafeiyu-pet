@@ -221,6 +221,7 @@ def _build_top_bar(self, right, rlay):
     self.top_bar.reply_mode_changed.connect(self._on_reply_mode_changed)
     self.top_bar.autoplay_changed.connect(self._on_autoplay_changed)
     self.top_bar.voice_status_clicked.connect(self._on_voice_status_clicked)
+    self.top_bar.growth_journal_requested.connect(self.open_growth_journal)
     self._voice_srv_state.connect(self.top_bar.set_voice_service_state)
     self.sync_voice_ui()
     rlay.addWidget(self.top_bar)

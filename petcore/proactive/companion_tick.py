@@ -1,0 +1,206 @@
+# -*- coding: utf-8 -*-
+"""companion_tick.py — ProactiveDomain 与 CompanionProactiveBridge 的轻量桥接助手。
+
+纯逻辑模块：不导入 Qt 或上层 UI 模块，所有跨层访问均通过宿主 duck-typing 安全取值。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any
+
+from petcore.proactive.companion_bridge import CompanionProactiveBridge
+
+LOG = logging.getLogger(__name__)
+
+_WELCOME_CAPABILITIES = frozenset({
+    "morning_ritual",
+    "night_ritual",
+    "milestone_greeting",
+})
+
+
+def _resolve_app_dir(host: Any) -> str:
+    rt = getattr(host, "_app_runtime", None)
+    if isinstance(rt, dict) and rt.get("APP_DIR"):
+        return str(rt["APP_DIR"])
+    app_dir = getattr(host, "app_dir", "")
+    if app_dir:
+        return str(app_dir)
+    from petcore.consts import APP_DIR
+    return str(APP_DIR)
+
+
+def get_companion_bridge(host: Any) -> CompanionProactiveBridge | None:
+    """在宿主上懒初始化并返回 CompanionProactiveBridge（异常隔离，永不阻塞主流程）。"""
+    existing = getattr(host, "_companion_bridge", None)
+    if existing is not None:
+        return existing
+    try:
+        bridge = CompanionProactiveBridge(_resolve_app_dir(host))
+        host._companion_bridge = bridge
+        return bridge
+    except Exception as exc:
+        LOG.debug("[companion_tick] 初始化 CompanionProactiveBridge 失败: %s", exc)
+        return None
+
+
+def _safe_idle_sec(host: Any, explicit_idle: float | None) -> float:
+    if explicit_idle is not None:
+        try:
+            return max(0.0, float(explicit_idle))
+        except (TypeError, ValueError):
+            return 0.0
+    try:
+        rt = getattr(host, "_app_runtime", None)
+        pro = rt.get("PRO") if isinstance(rt, dict) else None
+        fn = getattr(pro, "input_idle_seconds", None)
+        if callable(fn):
+            return max(0.0, float(fn() or 0.0))
+    except Exception as exc:
+        LOG.debug("[companion_tick] 读取输入空闲时长失败: %s", exc)
+    return 0.0
+
+
+def _safe_recent_messages(host: Any) -> list[dict[str, Any]]:
+    try:
+        cw = getattr(host, "chat_window", None)
+        msgs = getattr(cw, "messages", None) if cw is not None else None
+        if isinstance(msgs, list):
+            return [m for m in msgs[-10:] if isinstance(m, dict)]
+    except Exception as exc:
+        LOG.debug("[companion_tick] 读取最近聊天消息失败: %s", exc)
+    return []
+
+
+def build_companion_signals(
+    host: Any,
+    cfg: dict[str, Any] | None = None,
+    *,
+    idle_sec: float | None = None,
+    info: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """安全构造 CompanionProactiveBridge.evaluate_proactive_tick 所需的轻量信号字典。"""
+    info_map = info if isinstance(info, dict) else (getattr(host, "_pro_last_info", None) or {})
+    if not isinstance(info_map, dict):
+        info_map = {}
+
+    in_dnd = False
+    try:
+        dnd_fn = getattr(host, "_in_dnd", None)
+        if callable(dnd_fn):
+            in_dnd = bool(dnd_fn())
+    except Exception as exc:
+        LOG.debug("[companion_tick] 读取免打扰状态失败: %s", exc)
+
+    is_voice_call = False
+    try:
+        cw = getattr(host, "chat_window", None)
+        is_voice_call = bool(getattr(getattr(cw, "call_engine", None), "active", False))
+    except Exception as exc:
+        LOG.debug("[companion_tick] 读取通话状态失败: %s", exc)
+
+    city = ""
+    try:
+        host_cfg = getattr(host, "cfg", None)
+        if isinstance(host_cfg, dict):
+            city = str(host_cfg.get("weather_city") or host_cfg.get("city") or "")
+    except Exception as exc:
+        LOG.debug("[companion_tick] 读取城市配置失败: %s", exc)
+
+    weather_snap = getattr(host, "_weather_snap", None) or getattr(host, "_last_weather_snap", None)
+    if not isinstance(weather_snap, dict):
+        weather_snap = None
+
+    proactive_ignored = False
+    try:
+        st = getattr(host, "_pro_state", None)
+        streak = int(getattr(st, "ignored_streak", 0) or 0)
+        proactive_ignored = streak >= 2
+    except Exception as exc:
+        LOG.debug("[companion_tick] 读取忽略连续次数失败: %s", exc)
+
+    rt = getattr(host, "_app_runtime", None)
+    time_mod = rt.get("time") if isinstance(rt, dict) and rt.get("time") is not None else time
+    try:
+        lt = time_mod.localtime()
+        hour, minute = int(lt.tm_hour), int(lt.tm_min)
+    except Exception:
+        lt = time.localtime()
+        hour, minute = int(lt.tm_hour), int(lt.tm_min)
+
+    return {
+        "is_fullscreen": bool(info_map.get("fullscreen", False)),
+        "is_voice_call": is_voice_call,
+        "is_focus_mode": bool(getattr(host, "chat_paused", False)),
+        "user_typing": bool(info_map.get("user_typing", False)),
+        "in_dnd": in_dnd,
+        "idle_sec": _safe_idle_sec(host, idle_sec),
+        "city": city,
+        "weather_snap": weather_snap,
+        "recent_messages": _safe_recent_messages(host),
+        "proactive_ignored": proactive_ignored,
+        "hour": hour,
+        "minute": minute,
+    }
+
+
+def deliver_companion_item(host: Any, item: dict[str, Any]) -> bool:
+    """通过既有 _on_proactive_say 播报轻消息，并透传 quick_options 到芯片栏。"""
+    msg = str(item.get("message") or "").strip()
+    if not msg:
+        return False
+    cap = str(item.get("capability") or item.get("kind") or "")
+    welcome = cap in _WELCOME_CAPABILITIES
+    host._on_proactive_say(msg, welcome)
+
+    quick_options = item.get("quick_options")
+    if isinstance(quick_options, (list, tuple)) and quick_options:
+        try:
+            cw = getattr(host, "chat_window", None)
+            bar = getattr(cw, "quick_chips_bar", None) if cw is not None else None
+            if bar is not None and callable(getattr(bar, "set_chips", None)):
+                bar.set_chips(list(quick_options))
+        except Exception as exc:
+            LOG.debug("[companion_tick] 更新 quick_chips_bar 失败: %s", exc)
+    return True
+
+
+def run_companion_tick(
+    host: Any,
+    cfg: dict[str, Any] | None = None,
+    *,
+    idle_sec: float | None = None,
+    info: dict[str, Any] | None = None,
+) -> bool:
+    """执行一次 CompanionProactiveBridge 评估与播报；命中返回 True。"""
+    if isinstance(cfg, dict) and cfg.get("companion_bridge_enabled") is False:
+        return False
+    bridge = get_companion_bridge(host)
+    if bridge is None:
+        return False
+    try:
+        signals = build_companion_signals(host, cfg, idle_sec=idle_sec, info=info)
+        items = bridge.evaluate_proactive_tick(signals)
+    except Exception as exc:
+        LOG.debug("[companion_tick] evaluate_proactive_tick 异常: %s", exc)
+        return False
+    if not items or not isinstance(items[0], dict):
+        return False
+    try:
+        return deliver_companion_item(host, items[0])
+    except Exception as exc:
+        LOG.debug("[companion_tick] 播报 companion 消息异常: %s", exc)
+        return False
+
+
+def notify_companion_reaction(host: Any, engaged: bool) -> None:
+    """将用户点击主动气泡等互动反馈安全透传给 CompanionProactiveBridge。"""
+    bridge = getattr(host, "_companion_bridge", None)
+    if bridge is None:
+        return
+    try:
+        bridge.record_user_reaction(bool(engaged))
+    except Exception as exc:
+        LOG.debug("[companion_tick] record_user_reaction 异常: %s", exc)

@@ -40,6 +40,7 @@ def build_menu(self, pet=None):
     side_menu.addAction("重置沿边位置", lambda p=pet: p.reset_perch_position())
 
     m.addAction("聊天", self._open_chat)
+    m.addAction("成长日志", self.open_growth_journal)
     self._build_action_menu(m, pet)
     self._build_outfit_menu(m, pet)
 
@@ -47,6 +48,15 @@ def build_menu(self, pet=None):
     m.addAction("设置…", lambda: self.open_settings())
     m.addAction("退出", self.quit_app)
     return m
+
+
+def open_growth_journal(self):
+    """打开聊天窗口并切换到「大肥鱼成长日志」会话。"""
+    self._open_chat()
+    cw = getattr(self, "chat_window", None)
+    if cw is not None and hasattr(cw, "open_growth_journal"):
+        return cw.open_growth_journal()
+    return None
 
 def _build_outfit_menu(self, menu, pet):
     """右键「换装与形态」子菜单：一键切换 Q 版↔成人版，按形态分组展示衣橱套装。"""
