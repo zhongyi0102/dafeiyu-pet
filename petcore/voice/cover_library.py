@@ -296,14 +296,23 @@ def register_track(
     return entry
 
 
+_SNIPPET_TITLE_RE = re.compile(r"片段|试听|\d+\s*秒")
+
+
+def _is_snippet_track(t: dict) -> bool:
+    """片段版翻唱（标题带「47秒/片段/试听」）不应被当成「已唱过」。"""
+    return bool(_SNIPPET_TITLE_RE.search(str(t.get("title") or "")))
+
+
 def find_track(cover_dir: str, query: str) -> dict | None:
-    """按歌名/歌手模糊查找已翻唱曲目；空 query 返回最新一首。"""
+    """按歌名/歌手模糊查找已翻唱曲目；空 query 返回最新一首。查找时跳过片段版。"""
     tracks = load_library(cover_dir)
     if not tracks:
         return None
     q_raw = (query or "").strip()
     if not q_raw:
         return tracks[0]
+    tracks = [t for t in tracks if not _is_snippet_track(t)]
     q_key = norm_song_key(q_raw)
     q_low = re.sub(r"\s+", "", q_raw).lower()
     for t in tracks:
