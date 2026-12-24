@@ -208,6 +208,10 @@ class VoiceCoordinator:
 
     def _try_stream_fish_to_wav(self, cfg, text, emotion="", instruct="", speed=None):
         """Fish Audio 流式边收 PCM 边播放，并返回完整 WAV 字节供落盘回放。"""
+        from petcore.voice import tts_engines
+        if tts_engines.fish_circuit_open():
+            log("[语音] Fish 熔断冷却中，跳过流式直走兜底", logging.WARNING)
+            return None, ""
         try:
             from petcore.voice.fish_tts import DEFAULT_FISH_SAMPLE_RATE, fish_tts_stream
             from petcore.voice.live_playback import stream_fish_to_player
@@ -216,6 +220,7 @@ class VoiceCoordinator:
         lp = self._get_live_player()
         volume = self._effective_volume(cfg)
         eff_sp = speed if (speed is not None and float(speed or 0) > 0) else cfg.get("speed")
+        t0 = time.monotonic()
         if lp is not None:
             wav, err, _played = stream_fish_to_player(
                 cfg, text, lp,
@@ -224,11 +229,18 @@ class VoiceCoordinator:
                 fish_stream_fn=fish_tts_stream,
             )
             if wav and not err:
+                tts_engines.record_fish_success()
                 return wav, ""
-        return fish_tts_stream(
+        wav, err = fish_tts_stream(
             cfg, text, emotion=emotion, instruct=instruct, speed=eff_sp,
             sample_rate=DEFAULT_FISH_SAMPLE_RATE,
         )
+        if wav and not err:
+            tts_engines.record_fish_success()
+            return wav, ""
+        tts_engines.record_fish_failure()
+        log("[语音] Fish 流式失败(%.2fs)，回退合成链路" % (time.monotonic() - t0), logging.WARNING)
+        return None, err
 
     def _try_stream_to_wav(self, cfg, text, emotion="", speed=None, segments=None, instruct=""):
         """GPT-SoVITS / Fish Audio 流式边合成边播放，并返回完整 WAV 字节供落盘回放。"""

@@ -6,6 +6,7 @@ import io
 import logging
 import os
 import sys
+import threading
 import time
 import wave
 
@@ -15,6 +16,78 @@ _logger = logging.getLogger("dafeiyu")
 
 last_fallback_engine = ""
 last_fallback_ts = 0.0
+
+# 引擎超时上限（秒）与 Fish 熔断参数
+FISH_TIMEOUT_MAX = 30
+GPT_TIMEOUT_MAX = 180
+GPT_LAZY_START_TIMEOUT = 75
+FISH_CB_THRESHOLD = 2
+FISH_CB_COOLDOWN_SEC = 120.0
+
+_FISH_CB_LOCK = threading.Lock()
+_FISH_CB_FAILS = 0
+_FISH_CB_OPEN_UNTIL = 0.0
+_GPT_START_LOCK = threading.Lock()
+
+
+def fish_circuit_open(now: float | None = None) -> bool:
+    """Fish 是否处于熔断冷却期内（冷却期直走本地 GPT-SoVITS）。"""
+    t = time.monotonic() if now is None else float(now)
+    with _FISH_CB_LOCK:
+        return t < _FISH_CB_OPEN_UNTIL
+
+
+def record_fish_success() -> None:
+    """记录 Fish 合成成功，重置连续失败计数与熔断状态。"""
+    global _FISH_CB_FAILS, _FISH_CB_OPEN_UNTIL
+    with _FISH_CB_LOCK:
+        _FISH_CB_FAILS = 0
+        _FISH_CB_OPEN_UNTIL = 0.0
+
+
+def record_fish_failure(now: float | None = None) -> bool:
+    """记录 Fish 失败；达到阈值时触发熔断并返回 True。"""
+    global _FISH_CB_FAILS, _FISH_CB_OPEN_UNTIL
+    t = time.monotonic() if now is None else float(now)
+    thresh = max(1, int(os.environ.get("DFY_FISH_CB_THRESHOLD") or FISH_CB_THRESHOLD))
+    cooldown = max(5.0, float(os.environ.get("DFY_FISH_CB_COOLDOWN") or FISH_CB_COOLDOWN_SEC))
+    with _FISH_CB_LOCK:
+        _FISH_CB_FAILS += 1
+        if _FISH_CB_FAILS >= thresh:
+            _FISH_CB_OPEN_UNTIL = t + cooldown
+            return True
+        return False
+
+
+def reset_fish_circuit() -> None:
+    """重置 Fish 熔断状态（供测试/手动恢复使用）。"""
+    record_fish_success()
+
+
+def _is_conn_error(err: str) -> bool:
+    s = str(err or "")
+    return any(k in s for k in ("ConnectionError", "refused", "10061", "Max retries", "RemoteDisconnected"))
+
+
+def _ensure_gpt_server_lazy(gpt_url: str, cfg: dict | None = None) -> tuple[bool, float]:
+    """首次兜底时按需懒启动本地 GPT-SoVITS 并等待健康检查（带超时上限）。"""
+    if not gpt_url:
+        return False, 0.0
+    from petcore.voice import tts_proc
+    if tts_proc.is_remote(gpt_url):
+        return False, 0.0
+    wait_sec = min(120, max(15, int((cfg or {}).get("gpt_start_timeout") or GPT_LAZY_START_TIMEOUT)))
+    t0 = time.monotonic()
+    with _GPT_START_LOCK:
+        if tts_proc.is_server_running(gpt_url, timeout=1.0):
+            return True, time.monotonic() - t0
+        ok, _msg = tts_proc.start_gpt_server(gpt_url, wait=wait_sec)
+        dt = time.monotonic() - t0
+        _log(
+            "[语音] 懒启动 GPT-SoVITS %s(%.2fs)" % ("就绪" if ok else "失败", dt),
+            logging.INFO if ok else logging.WARNING,
+        )
+        return ok, dt
 
 
 def _log(msg: str, level: int = logging.INFO) -> None:
@@ -298,16 +371,30 @@ def _facade_fn(name: str):
 
 
 def _fallback_gptsovits(cfg, text, emotion="", speed=None, segments=None):
-    base = max(180, int(cfg.get("timeout", 120) or 120) * 4)
-    eff_sp = speed if (speed is not None and float(speed or 0) > 0) else cfg.get("speed")
-    return _facade_fn("gptsovits_tts")(
-        cfg.get("gpt_url"),
+    gpt_url = (cfg or {}).get("gpt_url") or ""
+    req_to = min(max(45, 60 + len(text) * 4), GPT_TIMEOUT_MAX)
+    eff_sp = speed if (speed is not None and float(speed or 0) > 0) else (cfg or {}).get("speed")
+    fn = _facade_fn("gptsovits_tts")
+    wav, err = fn(
+        gpt_url,
         text,
-        timeout=max(base, 60 + len(text) * 4),
+        timeout=req_to,
         emotion=emotion,
         speed=eff_sp,
         segments=segments,
     )
+    if (not wav or err) and _is_conn_error(err) and gpt_url:
+        started, _ = _ensure_gpt_server_lazy(gpt_url, cfg)
+        if started:
+            wav, err = fn(
+                gpt_url,
+                text,
+                timeout=req_to,
+                emotion=emotion,
+                speed=eff_sp,
+                segments=segments,
+            )
+    return wav, err
 
 
 def _maybe_master_wav(cfg, wav, err):
@@ -332,30 +419,62 @@ def _synthesize_raw(cfg, text, emotion="", instruct="", speed=None, segments=Non
     eng = (cfg or {}).get("engine") or "edge"
     if eng == "fish":
         from petcore.voice.fish_tts import fish_tts, strip_fish_tags
+        gpt_url = (cfg or {}).get("gpt_url")
+        if fish_circuit_open():
+            if gpt_url:
+                _log("[语音] Fish 熔断冷却中，降级 GPT-SoVITS", logging.WARNING)
+                t_gpt = time.monotonic()
+                fwav, ferr = _fallback_gptsovits(
+                    cfg, strip_fish_tags(text), emotion=emotion, speed=speed, segments=segments,
+                )
+                gpt_dt = time.monotonic() - t_gpt
+                if fwav and not ferr:
+                    _log("[语音] GPT-SoVITS 降级成功(%.2fs)" % gpt_dt)
+                    _set_fallback_state("yin1", time.time())
+                    return fwav, ""
+                _log("[语音] GPT-SoVITS 降级失败(%.2fs)" % gpt_dt, logging.WARNING)
+                return None, ferr or "Fish 熔断且 GPT-SoVITS 不可用"
+            return None, "Fish 熔断冷却中"
+        fish_to = min(max(10, int((cfg or {}).get("fish_timeout") or (cfg or {}).get("timeout", 30) or 30)), FISH_TIMEOUT_MAX)
+        t_fish = time.monotonic()
         wav, err = fish_tts(
             cfg, text, emotion=emotion, instruct=instruct, speed=speed,
-            timeout=max(30, int(cfg.get("timeout", 45) or 45)),
+            timeout=fish_to,
         )
+        fish_dt = time.monotonic() - t_fish
         if wav and not err:
+            record_fish_success()
             _set_fallback_state("", 0.0)
             return wav, ""
-        if (cfg or {}).get("gpt_url"):
-            _log("[语音] Fish Audio 不可用（%s），自动回退本地 GPT-SoVITS" % err, logging.WARNING)
-            fwav, ferr = _fallback_gptsovits(cfg, strip_fish_tags(text), emotion=emotion, speed=speed, segments=segments)
+        tripped = record_fish_failure()
+        if gpt_url:
+            _log(
+                "[语音] Fish 失败(%.2fs)，降级 GPT-SoVITS%s"
+                % (fish_dt, "（已熔断）" if tripped else ""),
+                logging.WARNING,
+            )
+            t_gpt = time.monotonic()
+            fwav, ferr = _fallback_gptsovits(
+                cfg, strip_fish_tags(text), emotion=emotion, speed=speed, segments=segments,
+            )
+            gpt_dt = time.monotonic() - t_gpt
             if fwav and not ferr:
+                _log("[语音] GPT-SoVITS 降级成功(%.2fs)" % gpt_dt)
                 _set_fallback_state("yin1", time.time())
                 return fwav, ""
+            _log("[语音] GPT-SoVITS 降级失败(%.2fs)" % gpt_dt, logging.WARNING)
         return None, err
     if eng == "minimax":
         from petcore.voice.expressive import minimax_tts
+        t0 = time.monotonic()
         wav, err = minimax_tts(
             cfg, text, emotion=emotion, instruct=instruct, speed=speed,
-            timeout=max(30, int(cfg.get("timeout", 45) or 45)),
+            timeout=min(max(15, int(cfg.get("timeout", 30) or 30)), 45),
         )
         if wav and not err:
             return wav, ""
         if (cfg or {}).get("gpt_url"):
-            _log("[语音] MiniMax 不可用（%s），自动回退本地 GPT-SoVITS" % err, logging.WARNING)
+            _log("[语音] MiniMax 失败(%.2fs)，降级 GPT-SoVITS" % (time.monotonic() - t0), logging.WARNING)
             fwav, ferr = _fallback_gptsovits(cfg, text, emotion=emotion, speed=speed, segments=segments)
             if fwav and not ferr:
                 return fwav, ""
@@ -364,27 +483,27 @@ def _synthesize_raw(cfg, text, emotion="", instruct="", speed=None, segments=Non
         from petcore.voice.expressive import cosyvoice_tts
         return cosyvoice_tts(
             cfg, text, emotion=emotion, instruct=instruct, speed=speed,
-            timeout=max(45, int(cfg.get("timeout", 60) or 60)),
+            timeout=min(max(15, int(cfg.get("timeout", 45) or 45)), 45),
         )
     if eng == "indextts":
         from petcore.voice.expressive import indextts_tts
         return indextts_tts(
             cfg, text, emotion=emotion, instruct=instruct, speed=speed,
-            timeout=max(60, int(cfg.get("timeout", 90) or 90)),
+            timeout=min(max(20, int(cfg.get("timeout", 60) or 60)), 60),
         )
     if eng == "voxcpm":
         return _facade_fn("voxcpm_tts")(
             cfg.get("vox_url"), text,
             control=instruct or cfg.get("vox_control") or "",
             steps=cfg.get("vox_steps") or 0,
-            timeout=max(300, int(cfg.get("timeout", 120) or 120) * 5),
+            timeout=min(max(60, int(cfg.get("timeout", 120) or 120) * 3), 300),
         )
     if eng == "yin1":
         return _fallback_gptsovits(cfg, text, emotion=emotion, speed=speed, segments=segments)
     eff_sp = speed if (speed is not None and float(speed or 0) > 0) else (cfg.get("speed") or 1.0)
     return _facade_fn("tts_rvc")(
         cfg.get("url"), text,
-        timeout=max(120, int(cfg.get("timeout", 120) or 120)),
+        timeout=min(max(30, int(cfg.get("timeout", 120) or 120)), 120),
         speed=float(eff_sp),
     )
 
@@ -433,7 +552,10 @@ def synthesize(cfg, text, emotion="", instruct="", speed=None, segments=None):
 
 
 __all__ = [
-    "_detect_proxy", "edge_tts_wav", "gptsovits_tts", "gptsovits_tts_stream",
-    "last_fallback_engine", "last_fallback_ts", "pcm_to_wav", "rvc_convert",
-    "synthesize", "tts_rvc", "voxcpm_tts",
+    "FISH_CB_COOLDOWN_SEC", "FISH_CB_THRESHOLD", "FISH_TIMEOUT_MAX",
+    "GPT_LAZY_START_TIMEOUT", "GPT_TIMEOUT_MAX",
+    "_detect_proxy", "edge_tts_wav", "fish_circuit_open", "gptsovits_tts",
+    "gptsovits_tts_stream", "last_fallback_engine", "last_fallback_ts",
+    "pcm_to_wav", "record_fish_failure", "record_fish_success",
+    "reset_fish_circuit", "rvc_convert", "synthesize", "tts_rvc", "voxcpm_tts",
 ]

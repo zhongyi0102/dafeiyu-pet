@@ -199,11 +199,10 @@ def start_gpt_server(url: str = "http://127.0.0.1:9882", wait: int = 60) -> tupl
     ok, err = _spawn_service_process(GPT_PY, script, "gptsovits_server.log")
     if not ok:
         return False, err
-    t0 = time.time()
-    while time.time() - t0 < wait:
+    deadline = time.time() + max(5, int(wait or 60))
+    while time.time() < deadline:
         if is_server_running(url, timeout=PROBE_HTTP_SHORT):
-            t1 = time.time()
-            while time.time() - t1 < wait * 3:
+            while time.time() < deadline:
                 if is_server_running(url, want_loaded=True, timeout=PROBE_HTTP_SHORT):
                     return True, "GPT-SoVITS 服务已启动（模型已就绪）"
                 time.sleep(1.0)
