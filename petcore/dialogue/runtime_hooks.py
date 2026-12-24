@@ -249,7 +249,8 @@ def build_turn_runtime_context(
         )
         know_me_ctx = _collect_know_me_ctx(b.app_dir, user_query, _extract_mood_from_tag(esm_tag))
         life_ctx = _collect_life_ctx(b.app_dir)
-        env_parts = [p.strip() for p in (partner_stage_tag, know_me_ctx, life_ctx, visual_context, topic_spine, extra_context) if p and p.strip()]
+        habits_ctx = _collect_habits_ctx(b.app_dir)
+        env_parts = [p.strip() for p in (partner_stage_tag, know_me_ctx, life_ctx, habits_ctx, visual_context, topic_spine, extra_context) if p and p.strip()]
         runtime_ctx = build_runtime_context(
             env_text="\n\n".join(env_parts),
             facts_text=facts_text,
@@ -291,6 +292,35 @@ def _collect_life_ctx(app_dir: str) -> str:
         return build_life_runtime_context(app_dir) or ""
     except Exception:
         return ""
+
+
+def _collect_habits_ctx(app_dir: str) -> str:
+    if not _env_flag("DFY_HABITS_HOOK", True) or not app_dir:
+        return ""
+    try:
+        from petcore.memory.habits_ledger import HabitsLedger
+        mem_dir = os.path.join(app_dir, "data", "memory")
+        return HabitsLedger(mem_dir).format_runtime_block(max_chars=420) or ""
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).debug("habits_ctx skipped: %s", exc)
+        return ""
+
+
+def _record_habit_feedback_bg(app_dir: str, user_text: str) -> None:
+    if not _env_flag("DFY_HABITS_HOOK", True) or not app_dir or not user_text:
+        return
+    try:
+        from petcore.memory.habits_ledger import HabitsLedger, detect_habit_feedback
+        hit = detect_habit_feedback(user_text)
+        if not hit:
+            return
+        rule, confident = hit
+        mem_dir = os.path.join(app_dir, "data", "memory")
+        HabitsLedger(mem_dir).propose_habit(rule, source="chat", confident=confident)
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).debug("habit feedback skipped: %s", exc)
 
 
 def _record_style_bg(
@@ -352,11 +382,21 @@ def on_turn_completed_async(
             except Exception:
                 pass
 
-        # 3) 零阻塞入队双时间线事实抽取 + 共同回忆/关怀线索沉淀
+        # 3) 零阻塞入队双时间线事实抽取 + 共同回忆/关怀线索 + 习惯反馈沉淀
         try:
             b.extractor.enqueue_turn(u, a)
         except Exception:
             pass
+        if u and _env_flag("DFY_HABITS_HOOK", True):
+            try:
+                threading.Thread(
+                    target=_record_habit_feedback_bg,
+                    args=(b.app_dir, u),
+                    daemon=True,
+                ).start()
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).debug("habit thread skipped: %s", exc)
         if _env_flag("DFY_KNOW_ME_HOOK", True):
             try:
                 from petcore.memory.know_me_bridge import record_know_me_turn
