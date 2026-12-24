@@ -249,8 +249,9 @@ def build_turn_runtime_context(
         )
         know_me_ctx = _collect_know_me_ctx(b.app_dir, user_query, _extract_mood_from_tag(esm_tag))
         life_ctx = _collect_life_ctx(b.app_dir)
+        living_ctx = _collect_daily_living_ctx(b.app_dir, user_query)
         habits_ctx = _collect_habits_ctx(b.app_dir)
-        env_parts = [p.strip() for p in (partner_stage_tag, know_me_ctx, life_ctx, habits_ctx, visual_context, topic_spine, extra_context) if p and p.strip()]
+        env_parts = [p.strip() for p in (partner_stage_tag, know_me_ctx, life_ctx, living_ctx, habits_ctx, visual_context, topic_spine, extra_context) if p and p.strip()]
         runtime_ctx = build_runtime_context(
             env_text="\n\n".join(env_parts),
             facts_text=facts_text,
@@ -294,6 +295,18 @@ def _collect_life_ctx(app_dir: str) -> str:
         return ""
 
 
+def _collect_daily_living_ctx(app_dir: str, user_query: str) -> str:
+    if not _env_flag("DFY_DAILY_LIVING_HOOK", True) or not app_dir:
+        return ""
+    try:
+        from petcore.life.daily_living import build_living_context
+        return build_living_context(app_dir, user_query=user_query, max_chars=360) or ""
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).debug("daily_living_ctx skipped: %s", exc)
+        return ""
+
+
 def _collect_habits_ctx(app_dir: str) -> str:
     if not _env_flag("DFY_HABITS_HOOK", True) or not app_dir:
         return ""
@@ -313,11 +326,15 @@ def _record_habit_feedback_bg(app_dir: str, user_text: str) -> None:
     try:
         from petcore.memory.habits_ledger import HabitsLedger, detect_habit_feedback
         hit = detect_habit_feedback(user_text)
-        if not hit:
-            return
-        rule, confident = hit
         mem_dir = os.path.join(app_dir, "data", "memory")
-        HabitsLedger(mem_dir).propose_habit(rule, source="chat", confident=confident)
+        if hit:
+            rule, confident = hit
+            HabitsLedger(mem_dir).propose_habit(rule, source="chat", confident=confident)
+        from petcore.memory.idea_catcher import IdeaCatcher, detect_idea_capture
+        idea_hit = detect_idea_capture(user_text)
+        if idea_hit:
+            cat, content = idea_hit
+            IdeaCatcher(mem_dir).add_idea(content, category=cat)
     except Exception as exc:
         import logging
         logging.getLogger(__name__).debug("habit feedback skipped: %s", exc)
