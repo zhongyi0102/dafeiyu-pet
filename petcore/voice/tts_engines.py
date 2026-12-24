@@ -30,6 +30,40 @@ _FISH_CB_OPEN_UNTIL = 0.0
 _GPT_START_LOCK = threading.Lock()
 
 
+def _safe_int(val, default: int, lo: int | None = None, hi: int | None = None) -> int:
+    try:
+        out = int(val)
+    except (ValueError, TypeError):
+        out = default
+    if lo is not None:
+        out = max(lo, out)
+    if hi is not None:
+        out = min(hi, out)
+    return out
+
+
+def _safe_float(val, default: float, lo: float | None = None, hi: float | None = None) -> float:
+    try:
+        out = float(val)
+    except (ValueError, TypeError):
+        out = default
+    if lo is not None:
+        out = max(lo, out)
+    if hi is not None:
+        out = min(hi, out)
+    return out
+
+
+def _env_int(name: str, default: int, lo: int | None = None, hi: int | None = None) -> int:
+    raw = os.environ.get(name)
+    return _safe_int(raw if raw not in (None, "") else default, default, lo=lo, hi=hi)
+
+
+def _env_float(name: str, default: float, lo: float | None = None, hi: float | None = None) -> float:
+    raw = os.environ.get(name)
+    return _safe_float(raw if raw not in (None, "") else default, default, lo=lo, hi=hi)
+
+
 def fish_circuit_open(now: float | None = None) -> bool:
     """Fish 是否处于熔断冷却期内（冷却期直走本地 GPT-SoVITS）。"""
     t = time.monotonic() if now is None else float(now)
@@ -49,9 +83,11 @@ def record_fish_failure(now: float | None = None) -> bool:
     """记录 Fish 失败；达到阈值时触发熔断并返回 True。"""
     global _FISH_CB_FAILS, _FISH_CB_OPEN_UNTIL
     t = time.monotonic() if now is None else float(now)
-    thresh = max(1, int(os.environ.get("DFY_FISH_CB_THRESHOLD") or FISH_CB_THRESHOLD))
-    cooldown = max(5.0, float(os.environ.get("DFY_FISH_CB_COOLDOWN") or FISH_CB_COOLDOWN_SEC))
+    thresh = _env_int("DFY_FISH_CB_THRESHOLD", FISH_CB_THRESHOLD, lo=1)
+    cooldown = _env_float("DFY_FISH_CB_COOLDOWN", FISH_CB_COOLDOWN_SEC, lo=5.0)
     with _FISH_CB_LOCK:
+        if t < _FISH_CB_OPEN_UNTIL:
+            return True
         _FISH_CB_FAILS += 1
         if _FISH_CB_FAILS >= thresh:
             _FISH_CB_OPEN_UNTIL = t + cooldown
@@ -76,11 +112,15 @@ def _ensure_gpt_server_lazy(gpt_url: str, cfg: dict | None = None) -> tuple[bool
     from petcore.voice import tts_proc
     if tts_proc.is_remote(gpt_url):
         return False, 0.0
-    wait_sec = min(120, max(15, int((cfg or {}).get("gpt_start_timeout") or GPT_LAZY_START_TIMEOUT)))
     t0 = time.monotonic()
-    with _GPT_START_LOCK:
+    if tts_proc.is_server_running(gpt_url, timeout=1.0):
+        return True, time.monotonic() - t0
+    if not _GPT_START_LOCK.acquire(timeout=2.0):
+        return False, time.monotonic() - t0
+    try:
         if tts_proc.is_server_running(gpt_url, timeout=1.0):
             return True, time.monotonic() - t0
+        wait_sec = _safe_int((cfg or {}).get("gpt_start_timeout") or GPT_LAZY_START_TIMEOUT, GPT_LAZY_START_TIMEOUT, lo=15, hi=120)
         ok, _msg = tts_proc.start_gpt_server(gpt_url, wait=wait_sec)
         dt = time.monotonic() - t0
         _log(
@@ -88,6 +128,8 @@ def _ensure_gpt_server_lazy(gpt_url: str, cfg: dict | None = None) -> tuple[bool
             logging.INFO if ok else logging.WARNING,
         )
         return ok, dt
+    finally:
+        _GPT_START_LOCK.release()
 
 
 def _log(msg: str, level: int = logging.INFO) -> None:
@@ -373,7 +415,8 @@ def _facade_fn(name: str):
 def _fallback_gptsovits(cfg, text, emotion="", speed=None, segments=None):
     gpt_url = (cfg or {}).get("gpt_url") or ""
     req_to = min(max(45, 60 + len(text) * 4), GPT_TIMEOUT_MAX)
-    eff_sp = speed if (speed is not None and float(speed or 0) > 0) else (cfg or {}).get("speed")
+    raw_sp = _safe_float(speed, 0.0) if speed is not None else 0.0
+    eff_sp = raw_sp if raw_sp > 0 else (cfg or {}).get("speed")
     fn = _facade_fn("gptsovits_tts")
     wav, err = fn(
         gpt_url,
@@ -435,7 +478,7 @@ def _synthesize_raw(cfg, text, emotion="", instruct="", speed=None, segments=Non
                 _log("[语音] GPT-SoVITS 降级失败(%.2fs)" % gpt_dt, logging.WARNING)
                 return None, ferr or "Fish 熔断且 GPT-SoVITS 不可用"
             return None, "Fish 熔断冷却中"
-        fish_to = min(max(10, int((cfg or {}).get("fish_timeout") or (cfg or {}).get("timeout", 30) or 30)), FISH_TIMEOUT_MAX)
+        fish_to = _safe_int((cfg or {}).get("fish_timeout") or (cfg or {}).get("timeout", 30) or 30, 30, lo=10, hi=FISH_TIMEOUT_MAX)
         t_fish = time.monotonic()
         wav, err = fish_tts(
             cfg, text, emotion=emotion, instruct=instruct, speed=speed,
@@ -469,7 +512,7 @@ def _synthesize_raw(cfg, text, emotion="", instruct="", speed=None, segments=Non
         t0 = time.monotonic()
         wav, err = minimax_tts(
             cfg, text, emotion=emotion, instruct=instruct, speed=speed,
-            timeout=min(max(15, int(cfg.get("timeout", 30) or 30)), 45),
+            timeout=_safe_int(cfg.get("timeout", 30) or 30, 30, lo=15, hi=45),
         )
         if wav and not err:
             return wav, ""
@@ -483,28 +526,29 @@ def _synthesize_raw(cfg, text, emotion="", instruct="", speed=None, segments=Non
         from petcore.voice.expressive import cosyvoice_tts
         return cosyvoice_tts(
             cfg, text, emotion=emotion, instruct=instruct, speed=speed,
-            timeout=min(max(15, int(cfg.get("timeout", 45) or 45)), 45),
+            timeout=_safe_int(cfg.get("timeout", 45) or 45, 45, lo=15, hi=45),
         )
     if eng == "indextts":
         from petcore.voice.expressive import indextts_tts
         return indextts_tts(
             cfg, text, emotion=emotion, instruct=instruct, speed=speed,
-            timeout=min(max(20, int(cfg.get("timeout", 60) or 60)), 60),
+            timeout=_safe_int(cfg.get("timeout", 60) or 60, 60, lo=20, hi=60),
         )
     if eng == "voxcpm":
         return _facade_fn("voxcpm_tts")(
             cfg.get("vox_url"), text,
             control=instruct or cfg.get("vox_control") or "",
             steps=cfg.get("vox_steps") or 0,
-            timeout=min(max(60, int(cfg.get("timeout", 120) or 120) * 3), 300),
+            timeout=_safe_int(_safe_int(cfg.get("timeout", 120) or 120, 120) * 3, 300, lo=60, hi=300),
         )
     if eng == "yin1":
         return _fallback_gptsovits(cfg, text, emotion=emotion, speed=speed, segments=segments)
-    eff_sp = speed if (speed is not None and float(speed or 0) > 0) else (cfg.get("speed") or 1.0)
+    raw_sp = _safe_float(speed, 0.0) if speed is not None else 0.0
+    eff_sp = raw_sp if raw_sp > 0 else _safe_float(cfg.get("speed") or 1.0, 1.0, lo=0.5, hi=2.0)
     return _facade_fn("tts_rvc")(
         cfg.get("url"), text,
-        timeout=min(max(30, int(cfg.get("timeout", 120) or 120)), 120),
-        speed=float(eff_sp),
+        timeout=_safe_int(cfg.get("timeout", 120) or 120, 120, lo=30, hi=120),
+        speed=eff_sp,
     )
 
 

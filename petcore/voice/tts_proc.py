@@ -181,7 +181,7 @@ def start_vox_server(url: str = "http://127.0.0.1:9881", wait: int = 180) -> tup
     return False, "启动超时（%d 秒），看 tools/voxcpm_server.log" % wait
 
 
-def start_gpt_server(url: str = "http://127.0.0.1:9882", wait: int = 60) -> tuple[bool, str]:
+def start_gpt_server(url: str = "http://127.0.0.1:9882", wait: int = 75) -> tuple[bool, str]:
     """后台启动 GPT-SoVITS 服务（yin1 音色）。返回 (ok, msg)。"""
     if is_server_running(url):
         return True, "GPT-SoVITS 服务已在运行"
