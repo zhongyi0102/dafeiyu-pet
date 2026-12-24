@@ -16,6 +16,7 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from petcore.dialogue.topic_rescuer import build_rescue_topic, detect_awkward_silence
 from petcore.proactive.adaptive_pacer import AdaptivePacer
 from petcore.proactive.capability_router import (
     GUARD_KEYS,
@@ -36,6 +37,7 @@ CAP_MORNING_RITUAL = "morning_ritual"
 CAP_NIGHT_RITUAL = "night_ritual"
 CAP_CARE_FOLLOWUP = "care_followup"
 CAP_MILESTONE_GREETING = "milestone_greeting"
+CAP_TOPIC_RESCUE = "topic_rescue"
 
 _OPEN_CARE_STATUSES = frozenset(("", "open", "pending", "active"))
 _CARE_CATEGORY_PRIORITY = {"health": 0, "work": 1, "event": 2, "mood": 3}
@@ -246,7 +248,38 @@ class CompanionProactiveBridge:
         self.router = router if router is not None else CapabilityRouter(pacer=self.pacer)
         self.last_morning_date: str = ""
         self.last_night_date: str = ""
+        self._recent_rescue_topics: list[str] = []
         self._register_capabilities()
+
+    def _topic_rescue_handler(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """生成冷场救场轻话题及 2–3 个短点击选项，绝不抛异常。"""
+        try:
+            recent = list(self._recent_rescue_topics)
+            extra_recent = params.get("recent_topics")
+            if isinstance(extra_recent, (list, tuple)):
+                recent.extend(str(x) for x in extra_recent if x)
+            topic = build_rescue_topic(
+                self.app_dir,
+                weather_snap=params.get("weather_snap") if isinstance(params.get("weather_snap"), Mapping) else None,
+                signals=params.get("signals") if isinstance(params.get("signals"), Mapping) else None,
+                recent_topics=recent,
+                date_str=str(params.get("today_str") or ""),
+                hour=params.get("hour") if isinstance(params.get("hour"), int) else None,
+            )
+            return {
+                "kind": CAP_TOPIC_RESCUE,
+                "message": topic["prompt_line"],
+                "quick_options": list(topic["quick_options"]),
+                "source": topic["source"],
+                "topic_key": topic["topic_key"],
+            }
+        except Exception as exc:
+            LOG.debug("[companion_bridge] 生成冷场救场话题异常: %s", exc)
+            return {
+                "kind": CAP_TOPIC_RESCUE,
+                "message": "安安静静待着也挺舒服的，想聊点什么轻松的随时叫我呀～",
+                "quick_options": ["随便聊聊", "听首歌吧", "先歇会儿"],
+            }
 
     def _register_capabilities(self) -> None:
         """注册 4 个 Tier 1 主动陪伴能力（不覆盖调用方已预注册的同名自定义能力）。"""
@@ -282,6 +315,14 @@ class CompanionProactiveBridge:
                 handler=_build_milestone_message,
                 daily_limit=3,
                 cooldown_sec=300.0,
+            ),
+            CapabilitySpec(
+                name=CAP_TOPIC_RESCUE,
+                tier=TIER_DIRECT,
+                description="冷场救场与轻话题带节奏",
+                handler=self._topic_rescue_handler,
+                daily_limit=3,
+                cooldown_sec=1800.0,
             ),
         )
         for spec in specs:
@@ -325,6 +366,29 @@ class CompanionProactiveBridge:
         care_item = _pick_care_item(signals, self.app_dir, ts)
         if care_item is not None:
             candidates.append((CAP_CARE_FOLLOWUP, care_item, today_str))
+
+        if any(k in signals for k in ("recent_messages", "idle_sec", "proactive_ignored")):
+            rescue_check = detect_awkward_silence(
+                signals.get("recent_messages"),
+                idle_sec=_safe_float(signals.get("idle_sec"), 0.0),
+                idle_threshold_sec=_safe_float(signals.get("idle_threshold_sec"), 180.0),
+                proactive_ignored=bool(signals.get("proactive_ignored", False)),
+            )
+            if rescue_check.get("needed"):
+                candidates.append(
+                    (
+                        CAP_TOPIC_RESCUE,
+                        {
+                            "today_str": today_str,
+                            "hour": hour,
+                            "weather_snap": signals.get("weather_snap"),
+                            "signals": signals,
+                            "recent_topics": signals.get("recent_topics"),
+                            "rescue_reason": rescue_check.get("reason", ""),
+                        },
+                        today_str,
+                    )
+                )
         return candidates
 
     def evaluate_proactive_tick(
@@ -366,9 +430,16 @@ class CompanionProactiveBridge:
                     self.last_morning_date = today_str
                 elif cap_name == CAP_NIGHT_RITUAL:
                     self.last_night_date = today_str
+                elif cap_name == CAP_TOPIC_RESCUE and isinstance(decision.result, Mapping):
+                    t_key = str(decision.result.get("topic_key") or "").strip()
+                    if t_key:
+                        self._recent_rescue_topics = (self._recent_rescue_topics + [t_key])[-10:]
                 item = decision.to_dict()
-                if isinstance(decision.result, Mapping) and "message" in decision.result:
-                    item["message"] = decision.result["message"]
+                if isinstance(decision.result, Mapping):
+                    if "message" in decision.result:
+                        item["message"] = decision.result["message"]
+                    if "quick_options" in decision.result:
+                        item["quick_options"] = list(decision.result["quick_options"])
                 return [item]
         return []
 

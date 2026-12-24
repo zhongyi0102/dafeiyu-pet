@@ -363,10 +363,24 @@ class DreamConsolidationEngine:
                     wishlist_items=new_wishes,
                     date_str=date_str,
                 )
+            checkup_count = 0
+            try:
+                from petcore.memory.self_checkup import run_self_checkup
+
+                checkup_res = run_self_checkup(
+                    app_dir,
+                    signals={"messages": chats},
+                    date_str=date_str,
+                    now=now_ts,
+                )
+                checkup_count = len(checkup_res.get("suggestions") or ())
+            except Exception as checkup_exc:
+                _log.warning("[整合] 自我体检异常（已隔离）: %s: %s", type(checkup_exc).__name__, checkup_exc)
             return {
                 "new_habits": len(new_habits),
                 "pending_questions": len(pending_q),
                 "wishlist_proposals": len(new_wishes),
+                "self_checkup_suggestions": checkup_count,
             }
         except Exception as exc:
             _log.warning("[整合] 成长复盘异常（已隔离）: %s: %s", type(exc).__name__, exc)
