@@ -309,7 +309,74 @@ class DreamConsolidationEngine:
         _log.info("[整合] 完成：事实 %d 条、冲突 %d 条、洞察 %d 条，耗时 %.0fms",
                   len(rem.get("resolved_facts") or ()), len(rem.get("conflicts") or ()),
                   len(rem.get("insights") or ()), (time.monotonic() - t0) * 1000.0)
-        return {"light": light, "rem": rem, "diary": diary}
+        growth = self._run_growth_review_safe(episodes, date_str=date_str, now_ts=now_ts)
+        return {"light": light, "rem": rem, "diary": diary, "growth": growth}
+
+    def _run_growth_review_safe(
+        self,
+        episodes: Sequence[Dict[str, Any] | str],
+        *,
+        date_str: str = "",
+        now_ts: float | None = None,
+    ) -> Dict[str, Any]:
+        """解耦的夜间成长复盘：沉淀习惯与愿望提案并推送独立成长日志，出错绝不阻断主整合。"""
+        if str(os.environ.get("DFY_GROWTH_REVIEW_HOOK", "1")).strip().lower() in ("0", "false", "off"):
+            return {}
+        try:
+            from petcore.memory.feature_wishlist import FeatureWishlist, analyze_daily_signals
+            from petcore.memory.growth_journal import GrowthJournal
+            from petcore.memory.habits_ledger import HabitsLedger
+
+            app_dir = os.path.dirname(os.path.dirname(os.path.abspath(self.diary_path)))
+            mem_dir = os.path.join(app_dir, "data", "memory")
+            chats = [
+                (ep.get("text") or ep.get("content") or "") if isinstance(ep, dict) else str(ep)
+                for ep in (episodes or ())
+            ]
+            signals = analyze_daily_signals(
+                failures=[], ignored_topics=[], chat_requests=chats, now=now_ts,
+            )
+            hl = HabitsLedger(mem_dir)
+            hl.prune_and_promote(now=now_ts)
+            new_habits: List[str] = []
+            for hc in signals.get("habit_candidates") or ():
+                res = hl.propose_habit(
+                    str(hc.get("rule") or ""), source="dream",
+                    confident=bool(hc.get("confident")), now=now_ts,
+                )
+                if res.get("ok"):
+                    new_habits.append(str(hc.get("rule") or ""))
+            wl = FeatureWishlist(mem_dir)
+            new_wishes: List[Dict[str, Any]] = []
+            for wp in signals.get("wishlist_proposals") or ():
+                item = wl.add_or_bump(
+                    str(wp.get("title") or ""), str(wp.get("reason") or ""),
+                    category=str(wp.get("category") or "capability"),
+                    evidence=str(wp.get("evidence") or ""), now=now_ts,
+                )
+                new_wishes.append(item)
+            pending_q = hl.get_pending_questions()
+            if new_habits or pending_q or new_wishes:
+                GrowthJournal(app_dir).post_daily_digest(
+                    new_habits=new_habits,
+                    pending_questions=pending_q,
+                    wishlist_items=new_wishes,
+                    date_str=date_str,
+                )
+            return {
+                "new_habits": len(new_habits),
+                "pending_questions": len(pending_q),
+                "wishlist_proposals": len(new_wishes),
+            }
+        except Exception as exc:
+            _log.warning("[整合] 成长复盘异常（已隔离）: %s: %s", type(exc).__name__, exc)
+            try:
+                from petcore.memory.growth_journal import GrowthJournal
+                app_dir = os.path.dirname(os.path.dirname(os.path.abspath(self.diary_path)))
+                GrowthJournal(app_dir).post_fault_notice("dream_growth_review", f"{type(exc).__name__}: {exc}")
+            except Exception as inner:
+                _log.debug("[整合] 故障通知写入跳过: %s", inner)
+            return {"error": type(exc).__name__}
 
     def load_diaries(self, limit: int = 30) -> List[Dict[str, Any]]:
         if not os.path.isfile(self.diary_path):
