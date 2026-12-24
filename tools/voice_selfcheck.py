@@ -187,6 +187,7 @@ def probe_gptsovits(
     refs: list[str],
     *,
     temp_start: bool = False,
+    secrets: list[str] | tuple[str, ...] = (),
 ) -> EngineReport:
     from petcore.voice import tts_engines, tts_proc
 
@@ -225,7 +226,7 @@ def probe_gptsovits(
         if not was_online and temp_start and startable:
             t_start = time.perf_counter()
             ok, msg = tts_proc.start_gpt_server(gpt_url, wait=60)
-            rep.details.append(f"temp_start={ok} ({time.perf_counter() - t_start:.1f}s, {msg})")
+            rep.details.append(f"temp_start={ok} ({time.perf_counter() - t_start:.1f}s, {_redact(msg, secrets)})")
             if ok:
                 started_here = True
                 rep.online = True
@@ -245,11 +246,11 @@ def probe_gptsovits(
                 rep.details.append(f"wav_bytes={len(wav)}")
             else:
                 rep.status = "合成失败"
-                rep.details.append(f"error={err or 'empty'}")
+                rep.details.append(f"error={_redact(err or 'empty', secrets)}")
     finally:
         if started_here:
             stop_ok, stop_msg = tts_proc.stop_server(gpt_url)
-            rep.details.append(f"temp_stop={stop_ok} ({stop_msg})")
+            rep.details.append(f"temp_stop={stop_ok} ({_redact(stop_msg, secrets)})")
     return rep
 
 
@@ -383,7 +384,7 @@ def run_selfcheck(
     refs = _find_true_voice_refs(repo_root)
     reports = [
         probe_fish(vcfg, sample_text, refs, secrets),
-        probe_gptsovits(repo_root, vcfg, sample_text, refs, temp_start=temp_start_gpt),
+        probe_gptsovits(repo_root, vcfg, sample_text, refs, temp_start=temp_start_gpt, secrets=secrets),
         probe_rvc(repo_root, vcfg),
         probe_seedvc(repo_root),
         probe_voxcpm(vcfg),

@@ -154,9 +154,8 @@ class SelfDomain:
             from petcore import self_model as SM
             adopted, st = SM.observe(self._app_runtime['APP_DIR'], candidates)
             if adopted:
-                _log.info("[自省] 完成：采信 %d 条，耗时 %.1fs",
-                          len(adopted), self._self_dt())
-                _log.info("[自省] 采信新认识: %s", "；".join(x[:20] for x in adopted))
+                _log.info("[自省] 完成：采信 %d 条（候选 %d 条），耗时 %.1fs",
+                          len(adopted), len(candidates), self._self_dt())
                 # 同步进 partner.self_model（让 prompt 立刻生效）
                 try:
                     self.cfg.setdefault("partner", {})["self_model"] = \

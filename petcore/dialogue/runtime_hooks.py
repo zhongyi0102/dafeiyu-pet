@@ -169,7 +169,9 @@ def _safe_intent_hint(user_query: str) -> str:
     try:
         from petcore.dialogue.turn_intent import build_intent_hint
         return build_intent_hint(user_query)
-    except Exception:
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).debug("build_intent_hint failed: %s", exc)
         return ""
 
 
