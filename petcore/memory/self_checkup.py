@@ -27,6 +27,14 @@ from typing import Any
 from petcore.dialogue.topic_rescuer import _is_short_reply
 from petcore.memory.dev_card_export import export_approved_dev_cards
 from petcore.memory.feature_wishlist import FeatureWishlist
+from petcore.memory.field_feedback import (
+    attach_case_evidence_to_wishlist,
+    build_complaint_suggestions,
+    collect_before_after_comparisons,
+    collect_field_feedback,
+    find_case_context,
+    merge_field_feedback,
+)
 from petcore.memory.growth_journal import GROWTH_SESSION_ID, GrowthJournal
 
 LOG = logging.getLogger(__name__)
@@ -60,6 +68,12 @@ _FEATURE_LABELS = {
     "music": "歌单点播",
     "daily_arc": "跨天小剧场",
     "todo": "待办提醒",
+}
+_CASE_KIND_LABELS = {
+    "user_complaint": "用户吐槽",
+    "engine_error": "引擎报错",
+    "awkward_turn": "对话冷场",
+    "proactive_ignored": "主动忽略",
 }
 
 
@@ -276,7 +290,8 @@ def _detect_blank_scenarios(
 
 def _build_suggestions(metrics: Mapping[str, Any]) -> list[dict[str, Any]]:
     """基于体检指标生成 1–5 条带编号的可落地改进建议。"""
-    raw: list[dict[str, Any]] = []
+    top_cases = list(metrics.get("top_cases") or ())
+    raw: list[dict[str, Any]] = build_complaint_suggestions(top_cases)
     awk = float(metrics.get("awkward_rate", 0.0))
     short_r = float(metrics.get("short_reply_rate", 0.0))
     ign_r = float(metrics.get("proactive_ignore_rate", 0.0))
@@ -358,14 +373,17 @@ def _build_suggestions(metrics: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     suggestions: list[dict[str, Any]] = []
     for idx, item in enumerate(raw[:5], start=1):
+        cat = _redact_text(item["category"], 32) or "capability"
+        case_ctx = _redact_text(item.get("case_context") or find_case_context(cat, top_cases), 160)
         suggestions.append(
             {
                 "option_id": str(idx),
                 "title": _redact_text(item["title"], 80),
                 "reason": _redact_text(item["reason"], 160),
-                "category": _redact_text(item["category"], 32) or "capability",
+                "category": cat,
                 "priority": str(item.get("priority") or "P2"),
                 "evidence": _redact_text(item["evidence"], 120),
+                "case_context": case_ctx,
             }
         )
     return suggestions
@@ -375,6 +393,8 @@ def _format_checkup_markdown(
     day: str,
     metrics: Mapping[str, Any],
     suggestions: Sequence[Mapping[str, Any]],
+    *,
+    before_after: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     blanks = list(metrics.get("blank_scenarios") or ())
     blank_labels = [_SLOT_LABELS.get(b, _FEATURE_LABELS.get(b, str(b))) for b in blanks]
@@ -400,6 +420,26 @@ def _format_checkup_markdown(
         lines.append(
             f"- [ ] [{sug['option_id']}] {sug['title']} — {sug['reason']}（证据：{sug['evidence']}）"
         )
+
+    top_cases = list(metrics.get("top_cases") or ())
+    if top_cases:
+        lines.extend(["", "## 今日真实翻车现场"])
+        for case in top_cases[:3]:
+            kind_label = _CASE_KIND_LABELS.get(str(case.get("kind") or ""), "实战片段")
+            summary = _redact_text(case.get("summary") or "", 140)
+            ctx = _redact_text(case.get("context") or "", 200)
+            if ctx:
+                lines.append(f"- [{kind_label}] {summary}（现场：{ctx}）")
+            else:
+                lines.append(f"- [{kind_label}] {summary}")
+
+    if before_after:
+        lines.extend(["", "## 改后实战效果对比（Before vs After）"])
+        for comp in before_after:
+            line = _redact_text(comp.get("summary_line") or "", 220)
+            if line:
+                lines.append(f"- {line}")
+
     lines.extend(
         [
             "",
@@ -427,21 +467,27 @@ def run_self_checkup(
     sig = signals if isinstance(signals, Mapping) else {}
 
     metrics = _collect_metrics(root, sig)
+    field_summary = collect_field_feedback(root, ts)
+    merge_field_feedback(metrics, sig, field_summary)
     suggestions = _build_suggestions(metrics)
 
     mem_dir = os.path.join(root, "data", "memory")
     wishlist = FeatureWishlist(mem_dir)
     for sug in suggestions:
+        ev_text = sug["evidence"]
+        if sug.get("case_context"):
+            ev_text = f"{ev_text}｜现场：{sug['case_context']}"
         wish = wishlist.add_or_bump(
             sug["title"],
             sug["reason"],
             category=sug["category"],
-            evidence=sug["evidence"],
+            evidence=ev_text,
             now=ts,
         )
         sug["wishlist_id"] = str(wish.get("id") or "")
 
-    markdown = _format_checkup_markdown(day, metrics, suggestions)
+    before_after = collect_before_after_comparisons(root, wishlist, sig, ts)
+    markdown = _format_checkup_markdown(day, metrics, suggestions, before_after=before_after)
 
     archive_dir = os.path.join(mem_dir, "growth_journal")
     archive_path = os.path.join(archive_dir, f"checkup_{day}.md")
@@ -454,6 +500,7 @@ def run_self_checkup(
         "updated_at": ts,
         "metrics": metrics,
         "options": suggestions,
+        "before_after": before_after,
         "archive_path": archive_path,
     }
     _atomic_write_text(state_path, json.dumps(state_payload, ensure_ascii=False, indent=2))
@@ -467,6 +514,8 @@ def run_self_checkup(
         "date": day,
         "metrics": metrics,
         "suggestions": suggestions,
+        "field_feedback": field_summary,
+        "before_after": before_after,
         "markdown": markdown,
         "archive_path": archive_path,
         "state_path": state_path,
@@ -563,6 +612,8 @@ def apply_checkup_selections_and_export(
                 evidence=str(opt.get("evidence") or ""),
             )
             wish_id = str(wish.get("id") or "")
+        if wish_id:
+            attach_case_evidence_to_wishlist(wishlist, wish_id, opt)
         if wish_id and wishlist.set_status(wish_id, "approved"):
             approved_ids.append(wish_id)
 

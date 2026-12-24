@@ -154,6 +154,17 @@ def deliver_companion_item(host: Any, item: dict[str, Any]) -> bool:
     cap = str(item.get("capability") or item.get("kind") or "")
     welcome = cap in _WELCOME_CAPABILITIES
     host._on_proactive_say(msg, welcome)
+    host._last_companion_cap = cap or "companion"
+
+    try:
+        from petcore.memory.field_feedback import FieldFeedbackStore
+        FieldFeedbackStore(_resolve_app_dir(host)).record_proactive_outcome(
+            cap or "companion",
+            "shown",
+            message=msg,
+        )
+    except Exception as exc:
+        LOG.debug("[companion_tick] 记录 proactive shown 遥测失败: %s", exc)
 
     quick_options = item.get("quick_options")
     if isinstance(quick_options, (list, tuple)) and quick_options:
@@ -204,3 +215,10 @@ def notify_companion_reaction(host: Any, engaged: bool) -> None:
         bridge.record_user_reaction(bool(engaged))
     except Exception as exc:
         LOG.debug("[companion_tick] record_user_reaction 异常: %s", exc)
+    try:
+        from petcore.memory.field_feedback import FieldFeedbackStore
+        cap = str(getattr(host, "_last_companion_cap", "") or "companion")
+        outcome = "clicked" if bool(engaged) else "ignored"
+        FieldFeedbackStore(_resolve_app_dir(host)).record_proactive_outcome(cap, outcome)
+    except Exception as exc:
+        LOG.debug("[companion_tick] 记录 proactive reaction 遥测失败: %s", exc)

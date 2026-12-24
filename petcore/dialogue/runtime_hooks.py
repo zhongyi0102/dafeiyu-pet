@@ -359,6 +359,31 @@ def _record_style_bg(
         pass
 
 
+def _record_field_rhythm_bg(app_dir: str, user_text: str, assistant_text: str) -> None:
+    try:
+        from petcore.dialogue.topic_rescuer import _is_short_reply, detect_awkward_silence
+        from petcore.memory.field_feedback import FieldFeedbackStore
+
+        check = detect_awkward_silence(
+            [
+                {"role": "user", "content": user_text},
+                {"role": "assistant", "content": assistant_text},
+            ]
+        )
+        is_awkward = bool(check.get("needed")) or (
+            bool(user_text) and _is_short_reply(user_text) and len(assistant_text.strip()) <= 8
+        )
+        FieldFeedbackStore(app_dir).record_chat_rhythm(
+            user_text,
+            assistant_text,
+            is_awkward=is_awkward,
+            turn_depth=1,
+        )
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).debug("field rhythm record skipped: %s", exc)
+
+
 def on_turn_completed_async(
     app_dir: str,
     session_id: str,
@@ -434,5 +459,18 @@ def on_turn_completed_async(
                 daemon=True,
             )
             th.start()
+
+        # 5) 后台静默记录实战对话节奏遥测（冷场率统计）
+        if _env_flag("DFY_FIELD_FEEDBACK", True):
+            try:
+                threading.Thread(
+                    target=_record_field_rhythm_bg,
+                    args=(b.app_dir, u, a),
+                    daemon=True,
+                    name="dfy-field-rhythm-bg",
+                ).start()
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).debug("field rhythm thread skipped: %s", exc)
     except Exception:
         pass

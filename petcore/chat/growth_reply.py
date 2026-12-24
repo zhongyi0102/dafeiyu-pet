@@ -65,3 +65,86 @@ def maybe_handle_growth_selection_reply(win: Any, text: str) -> bool:
     except Exception as exc:
         LOG.debug("[growth_reply] 成长日志勾选导出异常: %s", exc)
         return False
+
+
+def _extract_recent_context(win: Any, cur: dict[str, Any] | None, current_text: str) -> list[dict[str, str]]:
+    """提取当前会话最近 2 轮（最多 4 条）脱敏消息，自动剔除刚落盘的吐槽消息自身。"""
+    raw_msgs: list[Any] = []
+    if isinstance(cur, dict) and isinstance(cur.get("messages"), list):
+        raw_msgs = list(cur["messages"])
+    elif isinstance(getattr(win, "messages", None), list):
+        raw_msgs = list(win.messages)
+    if not raw_msgs:
+        return []
+
+    stripped_cur = (current_text or "").strip()
+    if raw_msgs and isinstance(raw_msgs[-1], dict):
+        last_role = str(raw_msgs[-1].get("role") or "").strip().lower()
+        last_text = str(raw_msgs[-1].get("content") or raw_msgs[-1].get("text") or "").strip()
+        if last_role == "user" and last_text == stripped_cur:
+            raw_msgs = raw_msgs[:-1]
+
+    from petcore.memory.field_feedback import redact_text
+
+    result: list[dict[str, str]] = []
+    for item in raw_msgs[-4:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "user").strip().lower()
+        content = redact_text(item.get("content") or item.get("text") or "", max_len=140)
+        if content:
+            result.append({"role": role, "content": content})
+    return result
+
+
+def maybe_handle_explicit_complaint(win: Any, text: str) -> bool:
+    """任意会话命中一键轻吐槽（/吐槽、记个槽点：、槽点：）时本地记录并拦截 LLM 请求。"""
+    try:
+        from petcore.memory.field_feedback import FieldFeedbackStore, detect_explicit_complaint
+
+        note = detect_explicit_complaint(text)
+        if not note:
+            return False
+
+        cur = win._current_session() if hasattr(win, "_current_session") else None
+        cur_dict = cur if isinstance(cur, dict) else None
+        recent_context = _extract_recent_context(win, cur_dict, text)
+
+        app_dir = _resolve_app_dir(win)
+        FieldFeedbackStore(app_dir).record_user_complaint(
+            note,
+            recent_context=recent_context,
+            source="explicit",
+        )
+
+        try:
+            from petcore.memory.feature_wishlist import FeatureWishlist
+
+            ctx_preview = " | ".join(f"{m['role']}: {m['content']}" for m in recent_context[-2:])
+            evidence = f"现场吐槽：{note}" + (f"｜上下文：{ctx_preview}" if ctx_preview else "")
+            FeatureWishlist(os.path.join(app_dir, "data", "memory")).add_or_bump(
+                note[:60],
+                "用户实战一键轻吐槽",
+                category="field_feedback",
+                evidence=evidence,
+            )
+        except Exception as exc:
+            LOG.debug("[growth_reply] 槽点同步愿望清单失败: %s", exc)
+
+        reply = "已记下这条槽点，今晚复盘会带上现场上下文一起给你出选择题。"
+        sid = cur_dict.get("id") if cur_dict else None
+        if sid and hasattr(win, "append_external_to_session"):
+            win.append_external_to_session(sid, "assistant", reply)
+        elif hasattr(win, "append_external"):
+            win.append_external("assistant", reply)
+        if hasattr(win, "_finish_busy"):
+            win._finish_busy()
+        return True
+    except Exception as exc:
+        LOG.debug("[growth_reply] 轻吐槽处理异常: %s", exc)
+        return False
+
+
+def maybe_handle_local_reply(win: Any, text: str) -> bool:
+    """统一处理本地零 LLM 闭环回复（成长日志勾选导出 + 任意会话一键轻吐槽）。"""
+    return maybe_handle_growth_selection_reply(win, text) or maybe_handle_explicit_complaint(win, text)
