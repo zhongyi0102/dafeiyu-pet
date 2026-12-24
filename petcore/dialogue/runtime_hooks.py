@@ -165,6 +165,14 @@ def _collect_companion_tags(
     return partner_stage_tag, visual_context
 
 
+def _safe_intent_hint(user_query: str) -> str:
+    try:
+        from petcore.dialogue.turn_intent import build_intent_hint
+        return build_intent_hint(user_query)
+    except Exception:
+        return ""
+
+
 def build_turn_runtime_context(
     app_dir: str,
     session_id: str,
@@ -184,6 +192,7 @@ def build_turn_runtime_context(
         "style_hint": "",
         "partner_stage_tag": "",
         "visual_context": "",
+        "intent_hint": "",
         "elapsed_ms": 0.0,
     }
     if not _env_flag("DFY_RUNTIME_HOOKS", True):
@@ -195,6 +204,7 @@ def build_turn_runtime_context(
     style_hint = ""
     partner_stage_tag = ""
     visual_context = ""
+    intent_hint = _safe_intent_hint(user_query)
     try:
         b = _get_bundle(app_dir)
         # 1) 双时间线有效事实（<5ms 只读 valid_until IS NULL）
@@ -243,6 +253,7 @@ def build_turn_runtime_context(
             facts_text=facts_text,
             esm_tag=esm_tag,
             style_hint=style_hint,
+            intent_hint=intent_hint,
         )
     except Exception:
         runtime_ctx = ""
@@ -255,6 +266,7 @@ def build_turn_runtime_context(
         "style_hint": style_hint,
         "partner_stage_tag": partner_stage_tag,
         "visual_context": visual_context,
+        "intent_hint": intent_hint,
         "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
     }
 

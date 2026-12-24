@@ -53,6 +53,7 @@ def build_runtime_context(
     facts_text: str = "",
     esm_tag: str = "",
     style_hint: str = "",
+    intent_hint: str = "",
 ) -> str:
     """组装 Block C 末尾 `<runtime_context>` 文本块；全空时返回空字符串。"""
     sections: List[str] = []
@@ -66,6 +67,8 @@ def build_runtime_context(
         sections.append("【当前有效事实】\n" + facts_text.strip())
     if memory_text and memory_text.strip():
         sections.append(memory_text.strip())
+    if intent_hint and intent_hint.strip():
+        sections.append(intent_hint.strip())
     if not sections:
         return ""
     body = "\n\n".join(sections)

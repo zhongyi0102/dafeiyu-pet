@@ -241,6 +241,7 @@ def _collect_v2_runtime_context(self, weather):
     facts_text = ""
     esm_tag = ""
     style_hint = ""
+    intent_hint = ""
     try:
         from petcore.dialogue.runtime_hooks import build_turn_runtime_context
         _app_dir = self._chat_runtime.get("APP_DIR", "")
@@ -252,6 +253,7 @@ def _collect_v2_runtime_context(self, weather):
         facts_text = _rt.get("facts_text") or ""
         esm_tag = _rt.get("esm_tag") or ""
         style_hint = _rt.get("style_hint") or ""
+        intent_hint = _rt.get("intent_hint") or ""
         _spine = _rt.get("topic_spine") or ""
         if _spine:
             env_text = ("\n".join(x for x in (env_text, _spine) if x)).strip()
@@ -281,6 +283,7 @@ def _collect_v2_runtime_context(self, weather):
         facts_text=facts_text,
         esm_tag=esm_tag,
         style_hint=style_hint,
+        intent_hint=intent_hint,
     )
 
 
