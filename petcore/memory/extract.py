@@ -42,7 +42,7 @@ SYSTEM_PROMPT = """你是信息提取器。从「用户消息片段」中提取�
 【绝对不记】
 - 闲聊寒暄、情绪发泄
 - 点歌、歌词、翻唱相关
-- 助手自己说的话
+- 助手自己说的话（桌宠自述另见下方【桌宠自述】规则，只能用 SELF 输出）
 - 屏幕识别 / OCR 内容
 - 任何密码、API Key、证件号、银行卡、精确住址（住址只到地级市）
 - 猜测、推断出来的信息
@@ -68,6 +68,11 @@ SYSTEM_PROMPT = """你是信息提取器。从「用户消息片段」中提取�
   {"op":"ADD","text":"用户 11 月 3 日面试","event_date":"2026-11-03"}
   {"op":"ADD","text":"用户喜欢喝美式"}          ← 无日期，不填 event_date
 
+【桌宠自述】（仅当提示里给出「桌宠自述片段」时才处理）
+- 只收桌宠(assistant)明确声称的、自己的经历/状态，如「中午吃了小面」「在听某首歌」
+- 用 {"op":"SELF","attr":"英文小写短键如lunch/listening","text":"我中午吃了小面"} 输出
+- 不收建议、泛泛而谈、反问、对用户的描述、计划/假设；不确定就不输出
+
 【输出格式】严格 JSON，不要 markdown 代码块，不要多余解释：
 {"ops":[{"op":"ADD","text":"...","event_date":"YYYY-MM-DD"},
         {"op":"UPDATE","id":3,"text":"..."},
@@ -80,8 +85,8 @@ SYSTEM_PROMPT = """你是信息提取器。从「用户消息片段」中提取�
 - 一次最多输出 3 条"""
 
 
-def build_prompt(user_lines, existing, now_str):
-    """拼出完整的用户提示词。"""
+def build_prompt(user_lines, existing, now_str, self_lines=()):
+    """拼出完整的用户提示词。self_lines 为桌宠自述片段（可空）。"""
     parts = [SYSTEM_PROMPT, ""]
     parts.append("【当前时间】%s" % now_str)
     parts.append("")
@@ -95,10 +100,29 @@ def build_prompt(user_lines, existing, now_str):
     parts.append("")
     parts.append("【用户消息片段】")
     parts.extend(user_lines)
+    if self_lines:
+        parts.append("")
+        parts.append("【桌宠自述片段】")
+        parts.extend(self_lines)
     return "\n".join(parts)
 
 
 # ===== 解析 =====
+
+_SELF_BAD = ("?", "？", "建议", "你可以", "你应该", "你要", "要不要", "吗", "也许",
+             "可能", "如果", "想要", "打算", "希望")
+
+
+def _clean_self_op(op):
+    """校验桌宠自述 SELF op：保守，只收短陈述；不合格返回 None。"""
+    import re as _re
+    text = str(op.get("text") or "").strip()
+    attr = _re.sub(r"[^a-z0-9_]", "", str(op.get("attr") or "").strip().lower())[:24]
+    if not text or not attr or len(text) > 40:
+        return None
+    if any(w in text for w in _SELF_BAD):
+        return None
+    return {"op": "SELF", "attr": attr, "text": text}
 
 def _clean_event_date(v):
     """校验 event_date：必须是 YYYY-MM-DD 且日期合法。无效返回空串。"""
@@ -153,6 +177,11 @@ def parse_ops(raw_text, existing_ids_auto, existing_ids_manual):
         if not isinstance(op, dict):
             continue
         kind = str(op.get("op") or "").strip().upper()
+        if kind == "SELF":
+            item = _clean_self_op(op)
+            if item:
+                out.append(item)
+            continue
         if kind not in ("ADD", "UPDATE", "SKIP"):
             continue
         text = str(op.get("text") or "").strip()
@@ -199,8 +228,9 @@ class MemoryExtractWorker(QThread):
     failed = Signal(str, int, str)
 
     def __init__(self, session_id, upto, user_lines, existing, cfg,
-                 now_str=None):
+                 now_str=None, self_lines=()):
         super().__init__()
+        self.self_lines = list(self_lines or [])
         self.session_id = session_id
         self.upto = upto
         self.user_lines = list(user_lines or [])
@@ -223,7 +253,8 @@ class MemoryExtractWorker(QThread):
                         if m.get("source") == "auto"}
             manual_ids = {m.get("id") for m in self.existing
                           if m.get("source") != "auto"}
-            prompt = build_prompt(self.user_lines, self.existing, self.now_str)
+            prompt = build_prompt(self.user_lines, self.existing, self.now_str,
+                                  self.self_lines)
 
             from petcore import http_client
             url = (self.base_url or "").rstrip("/") + "/chat/completions"

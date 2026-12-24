@@ -95,6 +95,20 @@ class ChatMemoryDomain:
                 % (type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
             return [], len(self.messages)
 
+    def _mem_pending_self_lines(self):
+        """桌宠自述片段（assistant 回复，同一区间；仅随现有提取调用一并发送）。"""
+        try:
+            upto = max(0, min(int(getattr(self, "_mem_extracted_upto", 0) or 0),
+                              len(self.messages)))
+            out = []
+            for m in self.messages[upto:]:
+                c = (m.get("content") or "").strip() if m.get("role") == "assistant" else ""
+                if c and isinstance(m.get("content"), str) and not self._mem_is_sing_text(c):
+                    out.append("assistant: " + c[:120])
+            return out[-6:]
+        except Exception:
+            return []
+
     def _mem_maybe_extract(self, force=False):
         """检查是否需要提取。force=True 时忽略条数阈值（空闲触发）。"""
         if not self._mem_enabled():
@@ -118,7 +132,8 @@ class ChatMemoryDomain:
             from petcore.memory.extract import MemoryExtractWorker
             sid = self.current_id
             w = MemoryExtractWorker(sid, new_upto, lines, existing,
-                                    (_b, _k, _m))
+                                    (_b, _k, _m),
+                                    self_lines=self._mem_pending_self_lines())
             w.done.connect(self._mem_on_done)
             w.failed.connect(self._mem_on_failed)
             self._mem_worker = w
@@ -152,7 +167,26 @@ class ChatMemoryDomain:
                     continue
                 if mem.reinforce(mid, text):
                     updated += 1
+            elif kind == "SELF":
+                self._mem_store_self_fact(op.get("attr"), text)
         return added, updated
+
+    def _mem_store_self_fact(self, attr, text):
+        """桌宠自述事实写入 facts 账本（entity=self；失败只记日志）。"""
+        try:
+            import os
+            from petcore.memory.fact_ledger import FactLedger
+            db = os.path.join(self._chat_runtime['APP_DIR'], "memory",
+                              "facts_ledger.sqlite3")
+            ledger = FactLedger(db)
+            try:
+                ledger.upsert_fact("self", str(attr), text, confidence=0.6,
+                                   source="self_claim")
+            finally:
+                ledger.close()
+        except Exception as ex:
+            self._chat_runtime['log']("[记忆] 桌宠自述写入失败: %s: %s"
+                % (type(ex).__name__, ex), self._chat_runtime['logging'].WARNING)
 
     def _mem_on_done(self, session_id, upto, ops):
         """提取完成（主线程）：写记忆 + 推进索引。"""

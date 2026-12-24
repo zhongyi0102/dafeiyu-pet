@@ -130,7 +130,7 @@ def filter_ops(ops):
         kind = str(op.get("op") or "").strip().upper()
         if kind == "SKIP":
             continue
-        if kind not in ("ADD", "UPDATE"):
+        if kind not in ("ADD", "UPDATE", "SELF"):
             continue
         text = str(op.get("text") or "").strip()
         ok, rule = check_text(text)
