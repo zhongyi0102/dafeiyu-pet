@@ -73,7 +73,12 @@ from petcore.voice.cover_proc import (  # noqa: F401
     CoverStalled,
     _kill_tree,
     _run_cancellable,
+    _rvc_timeout_cap,
+    _seedvc_timeout_cap,
+    _select_seedvc_ref,
     _stage_timeout,
+    _tail,
+    _wav_dur,
 )
 
 _logger = logging.getLogger("dafeiyu")
@@ -577,62 +582,6 @@ def _pitch_shift_inst(inst_path, semitones, out_path, timeout=COVER_STAGE,
         return "%s: %s" % (type(ex).__name__, ex)
 
 
-def _select_seedvc_ref(vocals_path, mdir):
-    """按人声活跃段能量自动锁定 1 条干净棚录参考音频（calm / bright / energetic）。"""
-    env_ref = (os.environ.get("SEEDVC_REF") or "").strip()
-    if env_ref and os.path.exists(env_ref):
-        return env_ref
-
-    tier = "bright"
-    if vocals_path and os.path.exists(vocals_path):
-        try:
-            import numpy as np
-            arr, sr = _read_wav_np(vocals_path)
-            mono = arr.mean(axis=1).astype(np.float32)
-            if mono.size >= sr:
-                act_rms = _active_rms(mono, sr)
-                # 用活跃段 1-4kHz 亮度占比辅助区分抒情/流行/激昂
-                n_fft = min(mono.size, int(sr * 30))
-                mid = mono.size // 2
-                seg = mono[max(0, mid - n_fft // 2):min(mono.size, mid + n_fft // 2)]
-                spec = np.abs(np.fft.rfft(seg)) ** 2
-                freqs = np.fft.rfftfreq(seg.size, 1.0 / float(sr))
-                tot = float(np.sum(spec[freqs >= 80.0])) + 1e-12
-                bright_ratio = float(np.sum(spec[(freqs >= 1000.0) & (freqs <= 4500.0)])) / tot
-                score = act_rms * 4.5 + bright_ratio
-                if score < 0.55:
-                    tier = "calm"
-                elif score >= 0.95:
-                    tier = "energetic"
-                else:
-                    tier = "bright"
-        except Exception:
-            tier = "bright"
-
-    order = {
-        "calm": (
-            "lisy_ref_true_calm_8s.wav", "lisy_ref_calm.wav",
-            "lisy_ref_true_bright_8s.wav", "lisy_ref_bright.wav",
-            "lisy_ref_true_energetic_8s.wav", "lisy_ref_energetic.wav",
-        ),
-        "bright": (
-            "lisy_ref_true_bright_8s.wav", "lisy_ref_bright.wav",
-            "lisy_ref_true_calm_8s.wav", "lisy_ref_calm.wav",
-            "lisy_ref_true_energetic_8s.wav", "lisy_ref_energetic.wav",
-        ),
-        "energetic": (
-            "lisy_ref_true_energetic_8s.wav", "lisy_ref_energetic.wav",
-            "lisy_ref_true_bright_8s.wav", "lisy_ref_bright.wav",
-            "lisy_ref_true_calm_8s.wav", "lisy_ref_calm.wav",
-        ),
-    }[tier]
-    for fname in order:
-        p = os.path.join(mdir, fname)
-        if os.path.exists(p):
-            return p
-    return os.path.join(mdir, "lisy_ref_true_calm_8s.wav")
-
-
 def _seedvc_ready(vocals_path=None):
     """若本地 Seed-VC 微调模型与源码齐备（且未强制 COVER_ENGINE=rvc），返回 (ckpt, cfg, ref)。"""
     if os.environ.get("COVER_ENGINE", "").strip().lower() == "rvc":
@@ -648,41 +597,6 @@ def _seedvc_ready(vocals_path=None):
     if all(os.path.exists(p) for p in (src, ckpt, cfg, ref)):
         return ckpt, cfg, ref
     return None
-
-
-def _wav_dur(path):
-    """wav 时长（秒），读取失败返回 0。"""
-    try:
-        import wave
-        with wave.open(path, "rb") as w:
-            return w.getnframes() / float(w.getframerate() or 1)
-    except Exception:
-        return 0.0
-
-
-def _tail(r, n=2000):
-    return (r.stderr or r.stdout or "")[-n:]
-
-
-def _rvc_timeout_cap():
-    raw = (os.environ.get("DFY_COVER_RVC_TIMEOUT") or "").strip()
-    if raw:
-        try:
-            return max(30.0, float(raw))
-        except ValueError:
-            pass
-    return min(float(COVER_MIX), 300.0)
-
-
-def _seedvc_timeout_cap(dur_sec):
-    raw = (os.environ.get("DFY_COVER_SEEDVC_MAX") or "").strip()
-    cap = 1200.0
-    if raw:
-        try:
-            cap = max(60.0, float(raw))
-        except ValueError:
-            pass
-    return min(float(seedvc_timeout(dur_sec)), cap)
 
 
 def _convert_rvc(vocals, out_path, pitch, med_f0, deadline, cancel_event):
@@ -761,7 +675,7 @@ def _convert_seedvc(vocals, out_path, pitch, med_f0, deadline, cancel_event):
         r = _run_cancellable(
             [_python(), "-u", script, vocals, out_path,
              "--pitch", str(pitch), "--cfg", SEEDVC_CFG_RATE],
-            _stage_timeout(_seedvc_timeout_cap(_wav_dur(vocals)), deadline), env=env,
+            _stage_timeout(min(float(seedvc_timeout(_wav_dur(vocals))), _seedvc_timeout_cap()), deadline), env=env,
             cancel_event=cancel_event, idle_timeout=COVER_SEEDVC_IDLE)
         log("[翻唱] Seed-VC 耗时 %.1fs (rc=%s)" % (time.monotonic() - t0, r.returncode))
     except CoverCancelled:

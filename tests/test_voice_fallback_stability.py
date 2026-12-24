@@ -135,3 +135,20 @@ def test_start_gpt_server_respects_wait_deadline(monkeypatch):
     ok, _msg = tts_proc.start_gpt_server("http://127.0.0.1:9882", wait=12)
     assert ok is False
     assert clock[0] <= 15.0
+
+
+def test_validate_cleans_stale_indextts_tunnel_when_not_using_indextts():
+    """非 indextts 主引擎时，自动清理失效的 trycloudflare 隧道与 Colab Drive 路径。"""
+    from petcore.config.validate import migrate_and_validate
+
+    cfg, changed, _issues = migrate_and_validate({
+        "voice": {
+            "enabled": True,
+            "engine": "fish",
+            "indextts_url": "https://dead-tunnel.trycloudflare.com",
+            "indextts_ref_audio": "/content/drive/MyDrive/dafeiyu_indextts25/lisy_ref8s.wav",
+        },
+    })
+    assert changed is True
+    assert cfg["voice"]["indextts_url"] == ""
+    assert cfg["voice"]["indextts_ref_audio"] == ""

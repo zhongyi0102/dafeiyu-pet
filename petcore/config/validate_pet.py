@@ -273,10 +273,14 @@ def _migrate_ui_prefs(ctx):
         cfg["voice"] = _migrate_voice_cfg(_vc, cfg["voice"])
         _old_sp = str(_vc.get("sovits_path") or "")
         _old_gp = str(_vc.get("gpt_path") or "")
+        _old_iu = str(_vc.get("indextts_url") or "")
+        _old_ir = str(_vc.get("indextts_ref_audio") or "")
         if (
             (_old_fid in _LEGACY_FISH_IDS and cfg["voice"].get("fish_reference_id") != _old_fid)
             or ("lisy_v4" in _old_sp and "lisy_v3" in str(cfg["voice"].get("sovits_path") or ""))
             or ("lisy_v4" in _old_gp and "lisy_v3" in str(cfg["voice"].get("gpt_path") or ""))
+            or ("trycloudflare.com" in _old_iu and not str(cfg["voice"].get("indextts_url") or ""))
+            or (_old_ir.startswith("/content/drive/") and not str(cfg["voice"].get("indextts_ref_audio") or ""))
         ):
             ctx.changed = True
     elif _vc is not None:
@@ -317,6 +321,12 @@ def _migrate_voice_cfg(_vc, _vd):
         _p = _vd.get(_k) or ""
         if _old in _p:
             _vd[_k] = _p.replace(_old, _new)
+    # 非 indextts 模式下清理失效的 trycloudflare 临时隧道与 Colab Drive 参考路径
+    if _vd.get("engine") != "indextts":
+        if "trycloudflare.com" in str(_vd.get("indextts_url") or ""):
+            _vd["indextts_url"] = ""
+        if str(_vd.get("indextts_ref_audio") or "").startswith("/content/drive/"):
+            _vd["indextts_ref_audio"] = ""
     for _fk, _flo, _fhi in (("fish_temperature", 0.1, 1.0), ("fish_top_p", 0.1, 1.0)):
         if _vc.get(_fk) is not None:
             try:

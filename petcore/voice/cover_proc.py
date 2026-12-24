@@ -4,7 +4,8 @@ import os
 import subprocess
 import time
 
-from petcore.timeouts import COVER_KILL_WAIT
+from petcore.timeouts import COVER_KILL_WAIT, COVER_MIX, seedvc_timeout
+from petcore.voice.cover_dsp import _active_rms, _read_wav_np
 
 CANCEL_MSG = "已取消"
 
@@ -97,3 +98,93 @@ def _stage_timeout(stage, deadline):
     if deadline is None:
         return float(stage)
     return min(float(stage), deadline - time.monotonic())
+
+
+def _rvc_timeout_cap():
+    raw = (os.environ.get("DFY_COVER_RVC_TIMEOUT") or "").strip()
+    if raw:
+        try:
+            return max(30.0, float(raw))
+        except ValueError:
+            pass
+    return min(float(COVER_MIX), 300.0)
+
+
+def _seedvc_timeout_cap(dur_sec=None):
+    raw = (os.environ.get("DFY_COVER_SEEDVC_MAX") or "").strip()
+    cap = 1200.0
+    if raw:
+        try:
+            cap = max(60.0, float(raw))
+        except ValueError:
+            pass
+    return cap if dur_sec is None else min(float(seedvc_timeout(dur_sec)), cap)
+
+
+def _wav_dur(path):
+    """wav 时长（秒），读取失败返回 0。"""
+    try:
+        import wave
+        with wave.open(path, "rb") as w:
+            return w.getnframes() / float(w.getframerate() or 1)
+    except Exception:
+        return 0.0
+
+
+def _tail(r, n=2000):
+    return (r.stderr or r.stdout or "")[-n:]
+
+
+def _select_seedvc_ref(vocals_path, mdir):
+    """按人声活跃段能量自动锁定 1 条干净棚录参考音频（calm / bright / energetic）。"""
+    env_ref = (os.environ.get("SEEDVC_REF") or "").strip()
+    if env_ref and os.path.exists(env_ref):
+        return env_ref
+
+    tier = "bright"
+    if vocals_path and os.path.exists(vocals_path):
+        try:
+            import numpy as np
+            arr, sr = _read_wav_np(vocals_path)
+            mono = arr.mean(axis=1).astype(np.float32)
+            if mono.size >= sr:
+                act_rms = _active_rms(mono, sr)
+                n_fft = min(mono.size, int(sr * 30))
+                mid = mono.size // 2
+                seg = mono[max(0, mid - n_fft // 2):min(mono.size, mid + n_fft // 2)]
+                spec = np.abs(np.fft.rfft(seg)) ** 2
+                freqs = np.fft.rfftfreq(seg.size, 1.0 / float(sr))
+                tot = float(np.sum(spec[freqs >= 80.0])) + 1e-12
+                bright_ratio = float(np.sum(spec[(freqs >= 1000.0) & (freqs <= 4500.0)])) / tot
+                score = act_rms * 4.5 + bright_ratio
+                if score < 0.55:
+                    tier = "calm"
+                elif score >= 0.95:
+                    tier = "energetic"
+                else:
+                    tier = "bright"
+        except Exception:
+            tier = "bright"
+
+    order = {
+        "calm": (
+            "lisy_ref_true_calm_8s.wav", "lisy_ref_calm.wav",
+            "lisy_ref_true_bright_8s.wav", "lisy_ref_bright.wav",
+            "lisy_ref_true_energetic_8s.wav", "lisy_ref_energetic.wav",
+        ),
+        "bright": (
+            "lisy_ref_true_bright_8s.wav", "lisy_ref_bright.wav",
+            "lisy_ref_true_calm_8s.wav", "lisy_ref_calm.wav",
+            "lisy_ref_true_energetic_8s.wav", "lisy_ref_energetic.wav",
+        ),
+        "energetic": (
+            "lisy_ref_true_energetic_8s.wav", "lisy_ref_energetic.wav",
+            "lisy_ref_true_bright_8s.wav", "lisy_ref_bright.wav",
+            "lisy_ref_true_calm_8s.wav", "lisy_ref_calm.wav",
+        ),
+    }[tier]
+    for fname in order:
+        p = os.path.join(mdir, fname)
+        if os.path.exists(p):
+            return p
+    return os.path.join(mdir, "lisy_ref_true_calm_8s.wav")
