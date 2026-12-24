@@ -29,6 +29,7 @@
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -197,10 +198,19 @@ def _run(args, timeout):
     return {"ok": False, "err": "音源没有返回结果（exit=%s）%s" % (r.returncode, tail)}
 
 
+_SNIPPET_RE = re.compile(r"片段|试听|\d+\s*秒")
+
+
+def _is_snippet(item):
+    """歌名带「47秒」「片段」「试听」等字样的是短片段，不适合翻唱。"""
+    return bool(_SNIPPET_RE.search(str((item or {}).get("name") or "")))
+
+
 def search(keyword, limit=5, timeout=LYRICS_SEARCH):
     """用音源搜歌。返回 [{"name","singer","songmid","source","raw",...}]。
 
-    依次尝试每个音源，第一个有结果的就用。全失败返回 []。
+    依次尝试每个音源，取第一个含完整版的结果；某音源只有片段时继续换下一个，
+    全部音源都只有片段才退回片段。全失败返回 []。
     """
     keyword = (keyword or "").strip()
     if not keyword:
@@ -208,7 +218,8 @@ def search(keyword, limit=5, timeout=LYRICS_SEARCH):
     srcs = list_sources()
     if not srcs:
         return []
-    for path, _score in srcs[:4]:          # 最多试 4 个，避免太慢
+    snippet_fallback = []
+    for path, _score in srcs[:6]:          # 最多试 6 个，避免太慢
         d = _run([path, "search", keyword], timeout)
         if not d.get("ok"):
             log("[音源] %s 搜索失败: %s"
@@ -223,9 +234,15 @@ def search(keyword, limit=5, timeout=LYRICS_SEARCH):
             it = dict(it)
             it["_source_file"] = path
             out.append(it)
-        log("[音源] %s 搜到 %d 首" % (os.path.basename(path), len(out)))
-        return out
-    return []
+        full = [it for it in out if not _is_snippet(it)]
+        if full:
+            log("[音源] %s 搜到 %d 首（完整版 %d）"
+                % (os.path.basename(path), len(out), len(full)))
+            return full
+        log("[音源] %s 只搜到片段，换下一个音源" % os.path.basename(path))
+        if not snippet_fallback:
+            snippet_fallback = out
+    return snippet_fallback
 
 
 def music_url(song, quality="320k", timeout=LYRICS_FALLBACK):
