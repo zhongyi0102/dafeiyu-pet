@@ -20,12 +20,28 @@ def is_bitemporal_memory_enabled() -> bool:
     return raw not in ("0", "false", "off", "no")
 
 
+_SELF_ENTITIES = frozenset({"pet", "self", "assistant", "bot", "桌宠", "大肥鱼", "你", "ai"})
+
+
+def _entity_label(ent: str) -> str:
+    e = (ent or "user").strip().lower()
+    if e in _SELF_ENTITIES:
+        return "【关于你自己】"
+    if e == "user":
+        return "【关于用户】"
+    return ""
+
+
 def format_active_facts_yaml(
     facts: Sequence[Dict[str, Any]],
     *,
     max_chars: int = 800,
+    labeled: bool = False,
 ) -> str:
-    """将当前有效事实按 entity 分组格式化为紧凑 YAML 文本段。"""
+    """将当前有效事实按 entity 分组格式化为紧凑 YAML 文本段。
+
+    labeled=True 时为用户/桌宠自身两类分组前加【关于用户】/【关于你自己】标签（旧条目默认归用户）。
+    """
     if not facts:
         return ""
     grouped: "OrderedDict[str, List[tuple[str, str]]]" = OrderedDict()
@@ -43,6 +59,11 @@ def format_active_facts_yaml(
         header = f"{ent}:"
         if total + len(header) + 1 > max_chars:
             break
+        if labeled:
+            tag = _entity_label(ent)
+            if tag and tag not in lines:
+                lines.append(tag)
+                total += len(tag) + 1
         lines.append(header)
         total += len(header) + 1
         for att, val in pairs:
@@ -72,7 +93,7 @@ class RecallRouter:
             return self._legacy_recall(query) if self._legacy_recall else ""
         facts = self.ledger.query_active_facts(limit=limit)
         if facts:
-            return format_active_facts_yaml(facts)
+            return format_active_facts_yaml(facts, labeled=True)
         return self._legacy_recall(query) if self._legacy_recall else ""
 
     def recall_for_tool(self, query: str, *, limit: int = 12) -> str:
