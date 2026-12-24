@@ -664,14 +664,93 @@ def _tail(r, n=2000):
     return (r.stderr or r.stdout or "")[-n:]
 
 
+def _rvc_timeout_cap():
+    raw = (os.environ.get("DFY_COVER_RVC_TIMEOUT") or "").strip()
+    if raw:
+        try:
+            return max(30.0, float(raw))
+        except ValueError:
+            pass
+    return min(float(COVER_MIX), 300.0)
+
+
+def _seedvc_timeout_cap(dur_sec):
+    raw = (os.environ.get("DFY_COVER_SEEDVC_MAX") or "").strip()
+    cap = 1200.0
+    if raw:
+        try:
+            cap = max(60.0, float(raw))
+        except ValueError:
+            pass
+    return min(float(seedvc_timeout(dur_sec)), cap)
+
+
+def _convert_rvc(vocals, out_path, pitch, med_f0, deadline, cancel_event):
+    """尝试本地 RVC（默认真声 lisy.pth），返回 ('ok'|'cancel'|'fallback', msg)。"""
+    if deadline is not None and deadline - time.monotonic() <= 0:
+        return "fallback", "翻唱总时限已到"
+    script = _tools("rvc_convert_cli.py")
+    if not os.path.exists(script):
+        msg = "找不到 RVC 转换脚本: %s" % script
+        log("[翻唱] %s" % msg, logging.ERROR)
+        return "fallback", msg
+    model = _rvc_model_path()
+    if not model:
+        msg = "找不到 RVC 音色模型（models/rvc/*.pth）"
+        log("[翻唱] %s" % msg, logging.ERROR)
+        return "fallback", msg
+    t0 = time.monotonic()
+    r = None
+    try:
+        env = _child_env()
+        env["RVC_MODEL"] = model
+        log("[翻唱] RVC 换音色: %s (pitch=%+d, f0=%.1fHz, index_rate=%s, protect=%s)"
+            % (os.path.basename(model), pitch, med_f0, RVC_INDEX_RATE, RVC_PROTECT))
+        r = _run_cancellable(
+            [_python(), "-u", script, vocals, out_path,
+             "--pitch", str(pitch), "--protect", RVC_PROTECT,
+             "--index-rate", RVC_INDEX_RATE, "--chunk", "12"],
+            _stage_timeout(_rvc_timeout_cap(), deadline), env=env, cancel_event=cancel_event)
+        if r.returncode != 0 and float(RVC_INDEX_RATE or 0) > 0:
+            log("[翻唱] RVC 索引异常 rc=%s，回退无索引" % r.returncode, logging.WARNING)
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
+            r = _run_cancellable(
+                [_python(), "-u", script, vocals, out_path,
+                 "--pitch", str(pitch), "--protect", RVC_PROTECT,
+                 "--index-rate", "0", "--chunk", "12"],
+                _stage_timeout(_rvc_timeout_cap(), deadline), env=env, cancel_event=cancel_event)
+    except CoverCancelled:
+        return "cancel", CANCEL_MSG
+    except subprocess.TimeoutExpired:
+        log("[翻唱] RVC 换音色超时（已耗时 %.1fs）" % (time.monotonic() - t0), logging.WARNING)
+        return "fallback", "RVC 换音色超时"
+    except Exception as ex:
+        log("[翻唱] RVC 子进程异常（%.1fs）: %s: %s"
+            % (time.monotonic() - t0, type(ex).__name__, ex), logging.WARNING)
+        return "fallback", "%s: %s" % (type(ex).__name__, ex)
+    if r is not None and r.returncode == 0 and os.path.exists(out_path):
+        log("[翻唱] RVC 耗时 %.1fs (rc=0)" % (time.monotonic() - t0))
+        return "ok", ""
+    if r is not None:
+        log("[翻唱] RVC 失败（rc=%s，%.1fs）: %s"
+            % (r.returncode, time.monotonic() - t0, _tail(r)), logging.ERROR)
+        return "fallback", (r.stderr or r.stdout or "")[-300:] or ("RVC rc=%s" % r.returncode)
+    return "fallback", "RVC 转换没产出文件"
+
+
 def _convert_seedvc(vocals, out_path, pitch, med_f0, deadline, cancel_event):
-    """尝试本地 Seed-VC，返回 ('ok'|'cancel'|'err'|'fallback', msg)。"""
+    """尝试本地 Seed-VC，返回 ('ok'|'cancel'|'fallback', msg)。"""
+    if deadline is not None and deadline - time.monotonic() <= 0:
+        return "fallback", "翻唱总时限已到"
     seedvc = _seedvc_ready(vocals)
     if not seedvc:
-        return "fallback", ""
+        return "fallback", "Seed-VC 未就绪"
     script = _tools("seedvc_convert_cli.py")
     if not os.path.exists(script):
-        return "fallback", ""
+        return "fallback", "找不到 Seed-VC 转换脚本"
     ckpt, cfg, ref = seedvc
     r, t0 = None, time.monotonic()
     try:
@@ -682,34 +761,37 @@ def _convert_seedvc(vocals, out_path, pitch, med_f0, deadline, cancel_event):
         r = _run_cancellable(
             [_python(), "-u", script, vocals, out_path,
              "--pitch", str(pitch), "--cfg", SEEDVC_CFG_RATE],
-            _stage_timeout(seedvc_timeout(_wav_dur(vocals)), deadline), env=env,
+            _stage_timeout(_seedvc_timeout_cap(_wav_dur(vocals)), deadline), env=env,
             cancel_event=cancel_event, idle_timeout=COVER_SEEDVC_IDLE)
         log("[翻唱] Seed-VC 耗时 %.1fs (rc=%s)" % (time.monotonic() - t0, r.returncode))
     except CoverCancelled:
         return "cancel", CANCEL_MSG
     except subprocess.TimeoutExpired:
-        log("[翻唱] Seed-VC 超时（已耗时 %.1fs），质量优先不回退 RVC"
-            % (time.monotonic() - t0), logging.ERROR)
-        return "err", "换音色超时"
+        log("[翻唱] Seed-VC 超时（已耗时 %.1fs）" % (time.monotonic() - t0), logging.WARNING)
+        return "fallback", "Seed-VC 换音色超时"
     except CoverStalled as ex:
-        log("[翻唱] Seed-VC 卡死（%s，已耗时 %.1fs），自动回退 RVC"
-            % (ex, time.monotonic() - t0), logging.WARNING)
+        log("[翻唱] Seed-VC 卡死（%s，已耗时 %.1fs）" % (ex, time.monotonic() - t0), logging.WARNING)
+        return "fallback", "Seed-VC 卡死"
     except Exception as ex:
-        log("[翻唱] Seed-VC 子进程异常，自动回退 RVC: %s: %s"
-            % (type(ex).__name__, ex), logging.WARNING)
+        log("[翻唱] Seed-VC 子进程异常（%.1fs）: %s: %s"
+            % (time.monotonic() - t0, type(ex).__name__, ex), logging.WARNING)
+        return "fallback", "%s: %s" % (type(ex).__name__, ex)
     if r is not None and r.returncode == 0 and os.path.exists(out_path):
         return "ok", ""
     if r is not None:
-        log("[翻唱] Seed-VC 失败（rc=%s），自动回退 RVC: %s"
+        log("[翻唱] Seed-VC 失败（rc=%s）: %s"
             % (r.returncode, _tail(r)), logging.WARNING)
+        if cancel_event is not None and cancel_event.is_set():
+            return "cancel", CANCEL_MSG
+        return "fallback", (r.stderr or r.stdout or "")[-300:] or ("Seed-VC rc=%s" % r.returncode)
     if cancel_event is not None and cancel_event.is_set():
         return "cancel", CANCEL_MSG
-    return "fallback", ""
+    return "fallback", "Seed-VC 转换没产出文件"
 
 
 def _convert(vocals, out_path, pitch_override=None, med_f0=None,
              deadline=None, cancel_event=None):
-    """换音色：优先 Colab T4 YingMusic-SVC，不可用或失败时回退本地 Seed-VC / RVC。"""
+    """换音色：默认稳定本地链路（RVC 真声 lisy 优先 → 失败回退 Seed-VC）；Colab 默认关，显式开启时优先尝试。"""
     if pitch_override is None:
         pitch, med_f0 = _estimate_auto_pitch(vocals)
     else:
@@ -728,56 +810,28 @@ def _convert(vocals, out_path, pitch_override=None, med_f0=None,
     okpy, pyerr = _check_python()
     if not okpy:
         return pyerr
-    s_state, s_err = _convert_seedvc(
-        vocals, out_path, pitch, med_f0, deadline, cancel_event)
-    if s_state == "ok":
-        return ""
-    if s_state in ("cancel", "err"):
-        return s_err
 
-    if deadline is not None and deadline - time.monotonic() <= 0:
-        return "翻唱总时限已到"
-    script = _tools("rvc_convert_cli.py")
-    if not os.path.exists(script):
-        msg = "找不到 RVC 转换脚本: %s" % script
-        log("[翻唱] %s" % msg, logging.ERROR)
-        return msg
-    model = _rvc_model_path()
-    if not model:
-        return "找不到 RVC 音色模型（models/rvc/*.pth）"
-    try:
-        env = _child_env()
-        env["RVC_MODEL"] = model
-        log("[翻唱] 换音色模型: %s (pitch=%+d, f0=%.1fHz, index_rate=%s, protect=%s)"
-            % (os.path.basename(model), pitch, med_f0, RVC_INDEX_RATE, RVC_PROTECT))
-        r = _run_cancellable(
-            [_python(), "-u", script, vocals, out_path,
-             "--pitch", str(pitch), "--protect", RVC_PROTECT,
-             "--index-rate", RVC_INDEX_RATE, "--chunk", "12"],
-            _stage_timeout(COVER_MIX, deadline), env=env, cancel_event=cancel_event)
-        if r.returncode != 0 and float(RVC_INDEX_RATE or 0) > 0:
-            log("[翻唱] RVC 索引异常 rc=%s，回退无索引" % r.returncode, logging.WARNING)
-            try:
-                os.remove(out_path)
-            except OSError:
-                pass
-            r = _run_cancellable(
-                [_python(), "-u", script, vocals, out_path,
-                 "--pitch", str(pitch), "--protect", RVC_PROTECT,
-                 "--index-rate", "0", "--chunk", "12"],
-                _stage_timeout(COVER_MIX, deadline), env=env, cancel_event=cancel_event)
-    except CoverCancelled:
-        return CANCEL_MSG
-    except subprocess.TimeoutExpired:
-        log("[翻唱] RVC 换音色超时", logging.ERROR)
-        return "换音色超时"
-    except Exception as ex:
-        log("[翻唱] 换音色子进程异常: %s: %s" % (type(ex).__name__, ex), logging.ERROR)
-        return "%s: %s" % (type(ex).__name__, ex)
-    if r.returncode != 0:
-        log("[翻唱] RVC 失败（rc=%s）: %s" % (r.returncode, _tail(r)), logging.ERROR)
-        return (r.stderr or r.stdout or "")[-300:]
-    return "" if os.path.exists(out_path) else "转换没产出文件"
+    pref = (os.environ.get("COVER_ENGINE") or "").strip().lower()
+    if pref == "rvc":
+        chain = [("RVC", _convert_rvc)]
+    elif pref == "seedvc":
+        chain = [("Seed-VC", _convert_seedvc), ("RVC", _convert_rvc)]
+    else:
+        chain = [("RVC", _convert_rvc), ("Seed-VC", _convert_seedvc)]
+
+    last_err = ""
+    for idx, (name, fn) in enumerate(chain):
+        state, err = fn(vocals, out_path, pitch, med_f0, deadline, cancel_event)
+        if state == "ok":
+            return ""
+        if state == "cancel":
+            return err or CANCEL_MSG
+        if err:
+            last_err = err
+        if idx + 1 < len(chain):
+            next_name = chain[idx + 1][0]
+            log("[翻唱] %s 失败，自动切换 %s" % (name, next_name), logging.WARNING)
+    return (last_err or "换音色失败")[-300:]
 
 
 def _mix(converted, inst, out_path):

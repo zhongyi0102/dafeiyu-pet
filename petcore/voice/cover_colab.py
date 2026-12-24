@@ -100,13 +100,13 @@ def _check_wsl_colab():
 
 
 def is_available():
-    """未禁用且非强制本地引擎，且 WSL2 Ubuntu 已安装 colab-cli 时返回 True。"""
+    """默认关闭；仅显式设置 DFY_COLAB_ENABLE=1（且非强制本地引擎）且 WSL2 已装 colab-cli 时返回 True。"""
     engine = (os.environ.get("COVER_ENGINE") or "").strip().lower()
     if engine in ("rvc", "seedvc"):
         return False
     if (os.environ.get("DFY_COVER_FORCE_LOCAL") or "").strip() == "1":
         return False
-    if (os.environ.get("DFY_COLAB_ENABLE") or "").strip() == "0":
+    if (os.environ.get("DFY_COLAB_ENABLE") or "").strip() != "1":
         return False
     global _WSL_AVAIL_CACHE
     if _WSL_AVAIL_CACHE is None:

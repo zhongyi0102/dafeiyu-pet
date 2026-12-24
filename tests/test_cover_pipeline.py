@@ -858,19 +858,27 @@ class TestCoverRobustness:
         assert T.seedvc_timeout(600) == 600 * T.COVER_SEEDVC_PER_SEC
         assert T.COVER_TOTAL >= T.seedvc_timeout(240)
 
-    def test_convert_seedvc_slow_timeout_does_not_fallback(self, monkeypatch, tmp_path):
+    def test_convert_rvc_timeout_falls_back_to_seedvc(self, monkeypatch, tmp_path):
         import subprocess
 
+        seen = []
+
         def run(cmd, timeout, idle):
-            raise subprocess.TimeoutExpired(cmd, timeout)
+            seen.append("--cfg" in cmd)
+            if "--cfg" not in cmd:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            open(out, "wb").write(b"x")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
 
         cv, voc, out, calls = self._patch_convert_env(monkeypatch, tmp_path, run)
+        monkeypatch.delenv("COVER_ENGINE", raising=False)
         err = cv._convert(voc, out, pitch_override=0, med_f0=0)
-        assert "超时" in err and calls["rvc"] == 0
+        assert err == "" and calls["rvc"] == 1 and seen == [False, True]
 
     def test_convert_seedvc_stall_or_crash_falls_back_to_rvc(self, monkeypatch, tmp_path):
         import subprocess
 
+        monkeypatch.setenv("COVER_ENGINE", "seedvc")
         for mode in ("stall", "crash"):
             def run(cmd, timeout, idle, mode=mode):
                 if "--cfg" in cmd:
@@ -897,6 +905,7 @@ class TestCoverRobustness:
             return subprocess.CompletedProcess(cmd, 1, "", "R" * 5000)
 
         cv, voc, out, calls = self._patch_convert_env(monkeypatch, tmp_path, run)
+        monkeypatch.delenv("COVER_ENGINE", raising=False)
         monkeypatch.setattr(cv, "log", lambda m, lv=20: logs.append(m))
         err = cv._convert(voc, out, pitch_override=0, med_f0=0)
         assert len(err) <= 300
@@ -904,12 +913,16 @@ class TestCoverRobustness:
         assert any("R" * 2000 in m for m in logs)
 
     def test_convert_cancel_no_fallback(self, monkeypatch, tmp_path):
+        seen = []
+
         def run(cmd, timeout, idle):
+            seen.append(cmd)
             raise self._cv().CoverCancelled("x")
 
         cv, voc, out, calls = self._patch_convert_env(monkeypatch, tmp_path, run)
+        monkeypatch.delenv("COVER_ENGINE", raising=False)
         assert cv._convert(voc, out, pitch_override=0, med_f0=0) == cv.CANCEL_MSG
-        assert calls["rvc"] == 0
+        assert len(seen) == 1
 
     def test_separate_prefers_printed_names_then_fuzzy(self, monkeypatch, tmp_path):
         import subprocess

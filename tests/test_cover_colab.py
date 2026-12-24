@@ -31,12 +31,16 @@ class TestColabAvailabilityAndPaths:
         monkeypatch.setattr(cc, "_check_wsl_colab", lambda: True)
         monkeypatch.delenv("COVER_ENGINE", raising=False)
         monkeypatch.delenv("DFY_COLAB_ENABLE", raising=False)
+        # 默认关闭 Colab，需显式 DFY_COLAB_ENABLE=1 才开启
+        assert cc.is_available() is False
+
+        monkeypatch.setenv("DFY_COLAB_ENABLE", "1")
         assert cc.is_available() is True
 
         monkeypatch.setenv("DFY_COLAB_ENABLE", "0")
         assert cc.is_available() is False
-        monkeypatch.delenv("DFY_COLAB_ENABLE", raising=False)
 
+        monkeypatch.setenv("DFY_COLAB_ENABLE", "1")
         for eng in ("rvc", "seedvc"):
             monkeypatch.setenv("COVER_ENGINE", eng)
             assert cc.is_available() is False
