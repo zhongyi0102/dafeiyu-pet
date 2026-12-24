@@ -32,7 +32,12 @@ DEFAULT_CFG_RATE = 0.68
 
 
 def log(msg):
-    print("[seedvc-cli] %s" % msg, flush=True)
+    try:
+        print("[seedvc-cli] %s" % msg, flush=True)
+    except UnicodeEncodeError:
+        # GBK 控制台/管道遇到无法编码的字符时不能让整个转换失败
+        print(("[seedvc-cli] %s" % msg).encode("ascii", "replace").decode("ascii"),
+              flush=True)
 
 
 def _has_cuda():
@@ -150,7 +155,7 @@ def main():
 
         os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
         shutil.move(wavs[0], args.output)
-        log("✓ 完成: %s" % args.output)
+        log("完成: %s" % args.output)
         return 0
     finally:
         shutil.rmtree(tmp_out, ignore_errors=True)
