@@ -392,16 +392,17 @@ class FoliaStageClient:
         lim = max(1, int(limit or 5))
         body: dict[str, Any] = {"query": kw, "keyword": kw, "limit": lim}
         prov = str(provider or "").strip()
+        search_timeout = max(self.timeout_sec, 6.5)
         if prov:
             body["provider"] = prov
-        res = self._request("POST", "/stage/player/search", body)
+        res = self._request("POST", "/stage/player/search", body, timeout=search_timeout)
         if not res.get("ok") and not prov and "provider is not registered" in str(res.get("error") or "").lower():
-            # 自动探测当前激活音源（如洛雪 lxmusic）并重试
-            fallback_provs: list[str] = []
+            # 优先走本地聚合音源 lxmusic-hub，未启用再回退当前音源与 lxmusic
+            fallback_provs: list[str] = ["lxmusic-hub"]
             try:
                 st = self.player_status()
                 cur_src = str(st.get("source") or "").strip()
-                if cur_src:
+                if cur_src and cur_src not in fallback_provs:
                     fallback_provs.append(cur_src)
             except Exception as exc:
                 LOG.debug("[folia_client] 探测当前音源失败: %s", exc)
@@ -410,7 +411,7 @@ class FoliaStageClient:
                     fallback_provs.append(cand)
             for cand in fallback_provs:
                 retry_body = dict(body, provider=cand)
-                retry_res = self._request("POST", "/stage/player/search", retry_body)
+                retry_res = self._request("POST", "/stage/player/search", retry_body, timeout=search_timeout)
                 if retry_res.get("ok"):
                     res = retry_res
                     break
