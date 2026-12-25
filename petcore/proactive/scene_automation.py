@@ -44,31 +44,37 @@ def should_trigger_ritual(kind: str, last_date: str, today_str: str, hour: int, 
     return False
 
 
+from petcore.dialogue.text_polish import clean_pet_text
+
+
 def build_morning_greeting(
     city: str = "",
     weather_snap: dict | None = None,
     todo_count: int = 0,
 ) -> str:
     """程序确定性拼接早安问候（含天气与待办条数，不交由模型改写）。"""
-    parts = ["早安呀！新的一天开始啦～"]
+    parts = ["早安，总算醒了。"]
     c = (city or "").strip()
     if isinstance(weather_snap, dict) and weather_snap.get("description"):
         desc = str(weather_snap.get("description") or "").strip()
         temp = weather_snap.get("temperature")
         temp_s = f" {temp}°C" if temp not in (None, "") else ""
         loc = f"{c}今天" if c else "今天"
-        parts.append(f"{loc}{desc}{temp_s}。")
+        parts.append(f"{loc}{desc}{temp_s}，")
     n = max(0, int(todo_count or 0))
     if n > 0:
-        parts.append(f"你今天还有 {n} 项待办，慢慢来不着急～")
+        parts.append(f"手里还有 {n} 项待办，挑顺手的先清一个就行。")
     else:
-        parts.append("今天暂时没有待办，祝你顺顺利利！")
-    return "".join(parts)
+        parts.append("今天没排待办，难得清净，别又给自己找事忙。")
+    return clean_pet_text("".join(parts), max_chars=120)
 
 
 def build_night_greeting(todo_undone: int = 0) -> str:
     """程序确定性拼接深夜晚安轻提醒。"""
     n = max(0, int(todo_undone or 0))
     if n > 0:
-        return f"已经很晚啦，剩下的 {n} 项待办明天再做吧，早点休息哦～"
-    return "夜深啦，屏幕光太刺眼，早点休息晚安哦～"
+        return clean_pet_text(
+            f"都这个点了，剩下的 {n} 项待办留给明天吧，关屏早点休息。",
+            max_chars=120,
+        )
+    return clean_pet_text("这么晚还盯着屏幕，眼睛不酸吗，早点休息。", max_chars=120)

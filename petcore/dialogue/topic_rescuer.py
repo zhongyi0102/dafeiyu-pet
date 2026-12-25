@@ -21,6 +21,8 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from petcore.dialogue.text_polish import clean_pet_text
+
 LOG = logging.getLogger(__name__)
 
 MAX_PROMPT_CHARS = 80
@@ -73,10 +75,7 @@ def _redact(text: str) -> str:
 
 
 def _trim_text(text: str, limit: int) -> str:
-    cleaned = _redact(" ".join(str(text or "").split()))
-    if len(cleaned) <= limit:
-        return cleaned
-    return cleaned[: max(1, limit - 1)].rstrip("，。、；： ") + "…"
+    return clean_pet_text(_redact(str(text or "")), max_chars=limit)
 
 
 def _sanitize_chips(options: Sequence[str]) -> list[str]:
@@ -297,14 +296,14 @@ def _collect_living_candidates(
 
     if isinstance(arc, Mapping) and arc.get("title"):
         title = str(arc.get("title") or "").strip()
-        update = str(arc.get("today_update") or "").strip()
-        line = f"对了，我这边「{title}」今天有新进展：{update}，想听我碎碎念吗？"
+        update = str(arc.get("today_update") or "").strip().rstrip("。！？!?，, ")
+        line = f"我那件「{title}」今天有新进度，{update}，要不要听我念叨两句？"
         candidates.append(
             {
                 "source": "daily_arc",
                 "topic_key": f"arc:{arc.get('arc_id', title)}:{day}",
                 "prompt_line": line,
-                "quick_options": ["听听看", "然后呢", "换个话题"],
+                "quick_options": ["说来听听", "后来呢", "先聊别的"],
             }
         )
 
@@ -315,13 +314,13 @@ def _collect_living_candidates(
             or ""
         ).strip()
         if act:
-            line = f"刚想到我今天打算{act}，你待会儿有什么轻松的小安排吗？"
+            line = f"我待会儿打算{act}，你手头忙完没，要不要偷会儿懒？"
             candidates.append(
                 {
                     "source": "daily_schedule",
                     "topic_key": f"schedule:{day}:{hour // 6}",
                     "prompt_line": line,
-                    "quick_options": ["聊聊今天", "推荐吃啥", "先摸会儿鱼"],
+                    "quick_options": ["刚忙完", "还在忙", "先歇会儿"],
                 }
             )
 
@@ -330,26 +329,28 @@ def _collect_living_candidates(
         joke = jokes[idx]
         trigger = str(joke.get("trigger") or "").strip()
         if trigger:
-            line = f"突然想起咱们那个「{trigger}」的专属梗，忍不住乐了一下，忙完没呀？"
+            line = f"刚莫名想到咱们那个「{trigger}」的梗，自己乐了半天，你还记得不？"
             candidates.append(
                 {
                     "source": "inside_joke",
                     "topic_key": f"joke:{trigger}",
                     "prompt_line": line,
-                    "quick_options": ["哈哈记得", "再讲讲", "先歇会儿"],
+                    "quick_options": ["当然记得", "展开说说", "先歇会儿"],
                 }
             )
 
     if weather_text or mood:
-        prefix = f"外面{weather_text}，" if weather_text else ""
-        mood_part = mood or "气氛挺适合慢下来喘口气"
-        line = f"{prefix}{mood_part}，要不要一起发会儿呆？"
+        mood_part = (mood or "这会儿挺适合慢下来喘口气").rstrip("。！？!?，,；; ")
+        if weather_text:
+            line = f"外面{weather_text}，{mood_part}，陪我发会儿呆不？"
+        else:
+            line = f"{mood_part}，要不一起歇两分钟？"
         candidates.append(
             {
                 "source": "weather_mood",
                 "topic_key": f"weather:{day}:{weather_text or 'season'}",
                 "prompt_line": line,
-                "quick_options": ["聊聊天气", "放首歌听", "先歇会儿"],
+                "quick_options": ["看看天气", "放首歌听", "先歇会儿"],
             }
         )
     return candidates
@@ -377,8 +378,8 @@ def build_rescue_topic(
             {
                 "source": "weather_mood",
                 "topic_key": f"weather:{day}:{weather_text}",
-                "prompt_line": f"看天气是{weather_text}，要不要趁着这会儿一起放松一下？",
-                "quick_options": ["聊聊天气", "放首歌听", "先歇会儿"],
+                "prompt_line": f"看窗外是{weather_text}，手头不急的话歇两分钟？",
+                "quick_options": ["看看天气", "放首歌听", "先歇会儿"],
             }
         )
 
@@ -390,8 +391,8 @@ def build_rescue_topic(
             {
                 "source": "music_playlist",
                 "topic_key": f"music:{song}",
-                "prompt_line": f"有点安静呀，要不要一起听首《{song}》换换心情？",
-                "quick_options": ["来一首", "换一首歌", "聊点别的"],
+                "prompt_line": f"这边挺安静的，要不要放首《{song}》当背景音？",
+                "quick_options": ["放这首", "换一首", "聊点别的"],
             }
         )
 
@@ -399,7 +400,7 @@ def build_rescue_topic(
         {
             "source": "fallback",
             "topic_key": f"fallback:{day}",
-            "prompt_line": "安安静静待着也挺舒服的，如果想找点轻松的话题，我随时都在呀～",
+            "prompt_line": "干坐着也挺舒服，不过你要是无聊了，随时戳我一声就行。",
             "quick_options": ["随便聊聊", "听首歌吧", "先歇会儿"],
         }
     )

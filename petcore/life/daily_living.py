@@ -45,28 +45,28 @@ _STORY_ARCS: tuple[dict[str, Any], ...] = (
     {
         "arc_id": "sing_new_song", "title": "练一首新歌",
         "steps": (
-            "挑了首温柔抒情歌，先把原唱听熟了",
+            "挑了首慢歌，先把原唱反复听熟了",
             "顺了遍旋律，副歌高音还有点飘，多练了两遍",
-            "完整唱下来稳多了，气口也顺手不少",
-            "录了版满意的清唱，这首歌正式拿下啦",
+            "完整唱下来稳多了，换气也顺手不少",
+            "录了版自己还算满意的清唱，这首总算练顺了",
         ),
     },
     {
         "arc_id": "make_ciba", "title": "试做红糖糍粑",
         "steps": (
-            "备好糯米粉和红糖，翻了个零失败教程",
+            "备好糯米粉和红糖，翻了个看着最省事的方子",
             "搓条煎到两面金黄，红糖汁差点熬稠还好救回来",
-            "撒上黄豆粉趁热尝了一口，外脆里糯大成功",
+            "撒上黄豆粉趁热尝了一口，外脆里糯，这次居然没翻车",
         ),
     },
     {
         "arc_id": "rewatch_anime", "title": "重温一部老番",
         "steps": (
-            "翻出压箱底治愈系老番，第一集还是好上头",
-            "追到日常回，笑得在椅子上打滚",
-            "看到经典名场面，配乐一响起鸡皮疙瘩",
-            "进度条快见底了，有点舍不得看完",
-            "完结撒花，听完片尾曲心里暖烘烘的",
+            "翻出压箱底的老番，第一集还是挺耐看",
+            "追到日常回，在椅子上乐得直晃",
+            "看到熟悉的名场面，配乐一响还是有点起鸡皮疙瘩",
+            "进度条快见底了，倒真有点舍不得点下一集",
+            "片尾曲放完那一刻有点空落落的，好在结尾挺温柔",
         ),
     },
     {
@@ -89,13 +89,13 @@ _STORY_ARCS: tuple[dict[str, Any], ...] = (
 )
 
 _SOLAR_FESTIVALS: dict[str, str] = {
-    "01-01": "新年第一天，空气里都有重新开始的轻快味儿。",
-    "02-14": "街上都是甜甜的味道，心情也跟着软绵绵的。",
-    "05-01": "五一假期最适合慢悠悠喘口气啦。",
-    "06-01": "不管多大，今天都可以当一天小朋友。",
-    "10-01": "国庆长假开场，整个人都松弛下来了。",
-    "12-24": "平安夜灯光暖洋洋的，像带了节日滤镜。",
-    "12-25": "圣诞节氛围拉满，今天特别适合收点小开心。",
+    "01-01": "新年第一天，窗外比平时安静些，倒也不错",
+    "02-14": "街上拎花的人变多了，连风里都飘着点甜味",
+    "05-01": "五一总算不用赶早，能光明正大赖会儿床",
+    "06-01": "六一嘛，就算长大了今天也可以理直气壮吃颗糖",
+    "10-01": "国庆长假第一天，连窗外的车声都慢了半拍",
+    "12-24": "平安夜街角亮起暖黄的灯，天黑得早反倒挺好看",
+    "12-25": "圣诞节冷风里混着烤红薯味，路过橱窗多看了两眼",
 }
 
 _CHUXI_DATES = frozenset({
@@ -171,58 +171,58 @@ def _match_weather_mood(weather_text: str) -> str:
     if not w:
         return ""
     if any(k in w for k in ("雷", "暴雨", "大雨")):
-        return "外面雨声哗啦啦的，窝在室内特别有安全感。"
+        return "外面雨砸在窗玻璃上啪啪响，躲在屋里反倒踏实"
     if any(k in w for k in ("雨", "阵雨", "毛毛雨")):
-        return "下雨天空气湿漉漉的，听雨声整个人都慢下来了。"
+        return "窗外飘着细雨，潮气漫进来，听着雨声人也跟着静下来"
     if "雪" in w:
-        return "下雪天自带静音滤镜，世界一下子软乎乎的。"
+        return "外面飘雪了，屋檐白了一层，连马路声都像被按了静音"
     temps = [int(m.group(1)) for m in _RE_TEMP.finditer(w)]
     if any(k in w for k in ("高温", "酷热", "闷热", "暴晒")) or (temps and max(temps) >= 35):
-        return "外面热得像蒸笼，只想吹空调抱紧冰水。"
+        return "外面晒得柏油路发烫，这时候离了空调真不行"
     if any(k in w for k in ("寒潮", "大风", "严寒", "霜冻", "好冷")) or (temps and min(temps) <= 5):
-        return "风吹得冷飕飕的，只想缩进毯子捧杯热茶。"
+        return "风刮得窗户直响，只想把袖子拉长捧杯热茶"
     if any(k in w for k in ("雾", "霾", "阴")):
-        return "天色灰蒙蒙的，适合开盏暖灯安静待着。"
+        return "天灰蒙蒙的像没睡醒，开盏桌边小灯才顺眼些"
     if any(k in w for k in ("晴", "阳光", "暖阳")):
-        return "阳光暖洋洋的，心情也跟着透亮起来。"
+        return "太阳照在桌角暖烘烘的，连影子都看着懒洋洋的"
     return ""
 
 
 def _match_festival_mood(date_str: str, weather_text: str) -> str:
     if date_str in _CHUXI_DATES:
-        return "除夕夜热热闹闹的，满屋都是年夜饭香味。"
+        return "除夕夜厨房锅气一直没停，满屋子都是年夜饭香味"
     if date_str in _CNY_DATES:
-        return "春节到啦，到处喜洋洋的，心情也跟着雀跃。"
+        return "春节街上红灯笼挂成一排，难得听见这么热闹的声儿"
     if date_str in _MID_AUTUMN_DATES:
-        return "中秋月圆夜，吹着晚风就想来块甜月饼。"
+        return "中秋夜风凉丝丝的，抬头看月亮有点想掰块月饼"
     mmdd = date_str[5:10] if len(date_str) >= 10 else ""
     if mmdd in _SOLAR_FESTIVALS:
         return _SOLAR_FESTIVALS[mmdd]
     hint = weather_text or ""
     if "春节" in hint or "过年" in hint:
-        return "春节氛围热热闹闹的，整个人喜气洋洋。"
+        return "春节街上红灯笼挂成一排，难得听见这么热闹的声儿"
     if "中秋" in hint:
-        return "中秋月圆夜，吹着晚风就想来块甜月饼。"
+        return "中秋夜风凉丝丝的，抬头看月亮有点想掰块月饼"
     if "圣诞" in hint:
-        return "圣诞节氛围拉满，今天特别适合收点小开心。"
+        return "圣诞节冷风里混着烤红薯味，路过橱窗多看了两眼"
     return ""
 
 
 def _match_time_or_season_mood(date_str: str, hour: int) -> str:
     if hour >= 23 or hour < 5:
-        return "夜深了周围静悄悄的，适合小声说话慢慢放空。"
+        return "夜深了周围静得只剩键盘声，说话都忍不住放轻"
     if 5 <= hour < 9:
-        return "刚醒还有点迷糊，伸个懒腰慢慢开机。"
+        return "刚醒还有点发懵，靠着椅背慢慢醒神"
     if 17 <= hour < 20:
-        return "傍晚天色暗下来，忙碌一天终于能松口气。"
+        return "傍晚天边泛灰，忙完一阵总算能把肩膀松下来"
     month = _parse_month(date_str)
     if month in (3, 4, 5):
-        return "春天风软软的，带着一点小雀跃。"
+        return "春风吹过来软软的，窗边待久了都有点犯困"
     if month in (6, 7, 8):
-        return "夏天昼长夜短，总想来点冰凉的小快乐。"
+        return "夏天白昼拉得好长，傍晚总惦记着喝口冰水"
     if month in (9, 10, 11):
-        return "秋风凉爽得刚刚好，干什么都挺舒坦。"
-    return "冬天就该窝在暖和的地方攒点小幸福。"
+        return "秋风凉得刚好，穿件薄外套走路上挺舒服"
+    return "天冷下来了，还是缩在屋里喝口热的实在"
 
 
 class DailyLivingEngine:
@@ -341,7 +341,7 @@ class DailyLivingEngine:
             parts.append(_match_time_or_season_mood(day, hour))
         if not parts:
             parts.append(_match_time_or_season_mood(day, hour))
-        return "".join(parts[:2])
+        return "，".join(parts[:2])
 
     def add_inside_joke(
         self, trigger: str, meaning: str, *, origin: str = ""

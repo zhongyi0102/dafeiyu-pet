@@ -376,11 +376,15 @@ class DreamConsolidationEngine:
                 checkup_count = len(checkup_res.get("suggestions") or ())
             except Exception as checkup_exc:
                 _log.warning("[整合] 自我体检异常（已隔离）: %s: %s", type(checkup_exc).__name__, checkup_exc)
+            evolved_count = self._run_persona_evolution_safe(
+                app_dir, episodes, date_str=date_str, now_ts=now_ts,
+            )
             return {
                 "new_habits": len(new_habits),
                 "pending_questions": len(pending_q),
                 "wishlist_proposals": len(new_wishes),
                 "self_checkup_suggestions": checkup_count,
+                "persona_evolution": evolved_count,
             }
         except Exception as exc:
             _log.warning("[整合] 成长复盘异常（已隔离）: %s: %s", type(exc).__name__, exc)
@@ -391,6 +395,34 @@ class DreamConsolidationEngine:
             except Exception as inner:
                 _log.debug("[整合] 故障通知写入跳过: %s", inner)
             return {"error": type(exc).__name__}
+
+    def _run_persona_evolution_safe(
+        self,
+        app_dir: str,
+        episodes: Sequence[Dict[str, Any] | str],
+        *,
+        date_str: str = "",
+        now_ts: float | None = None,
+    ) -> int:
+        """解耦的自主人设演化：提炼 0-2 条自然特质并报备到独立成长日志，出错绝不阻断主整合。"""
+        try:
+            from petcore.memory.growth_journal import GrowthJournal
+            from petcore.memory.persona_evolution import (
+                evolve_persona_from_episodes,
+                format_evolution_journal_notice,
+            )
+
+            new_traits = evolve_persona_from_episodes(app_dir, episodes, now=now_ts)
+            if new_traits:
+                notice = format_evolution_journal_notice(new_traits, date_str=date_str)
+                if notice:
+                    GrowthJournal(app_dir).post_message(
+                        notice, kind="persona_evolution", ts=now_ts,
+                    )
+            return len(new_traits)
+        except Exception as exc:
+            _log.warning("[整合] 自主人设演化异常（已隔离）: %s: %s", type(exc).__name__, exc)
+            return 0
 
     def load_diaries(self, limit: int = 30) -> List[Dict[str, Any]]:
         if not os.path.isfile(self.diary_path):
