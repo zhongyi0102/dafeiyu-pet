@@ -306,3 +306,18 @@ def test_folia_status_unbind_and_normal_chat_passthrough(tmp_path: Path, monkeyp
     win = _FakeChatWin(app_dir)
     assert maybe_handle_local_reply(win, "今天天气不错呀") is False
     assert win.appended == []
+
+
+def test_parse_folia_bind_with_newline() -> None:
+    raw_tok = "tok_multiline_secret_12345"
+    for text in (
+        f"/folia 绑定\n{raw_tok}",
+        f"/folia 绑定{raw_tok}",
+        f"/folia 绑定：{raw_tok}",
+    ):
+        parsed = parse_folia_admin_command(text)
+        assert parsed is not None
+        assert parsed["action"] == "bind"
+        assert parsed["token"] == raw_tok
+        assert raw_tok not in parsed["safe_user_text"]
+        assert "***" in parsed["safe_user_text"]

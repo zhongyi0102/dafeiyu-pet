@@ -36,7 +36,7 @@ DEFAULT_FOLIA_CONFIG: dict[str, Any] = {
     "enabled": True,
 }
 _VALID_CONTROL_ACTIONS = frozenset({"play", "pause", "toggle", "next", "prev", "volume"})
-_FOLIA_CMD_RE = re.compile(r"^/folia(?:\s+(.*))?$", re.IGNORECASE)
+_FOLIA_CMD_RE = re.compile(r"^[/／]folia(?:[\s\u3000]+(.*))?$", re.IGNORECASE | re.DOTALL)
 
 
 def mask_token(token: str) -> str:
@@ -495,13 +495,11 @@ def parse_folia_admin_command(text: str) -> dict[str, Any] | None:
     rest = (m.group(1) or "").strip()
     if not rest:
         return None
-    parts = [p for p in re.split(r"[\s\u3000]+", rest) if p]
-    if not parts:
-        return None
-
-    sub = parts[0].lower()
-    if sub in ("绑定", "bind"):
-        args = parts[1:]
+    # 兼容 `/folia 绑定<Token>`、`/folia 绑定:<Token>`、`/folia 绑定 <Token>`（无论是否忘敲空格或换行）
+    bind_prefix = re.match(r"^(?:绑定|bind)(?:[\s\u3000:：]+|(?=https?://|[^\s\u3000]))(.*)$", rest, re.IGNORECASE | re.DOTALL)
+    if bind_prefix:
+        tail = (bind_prefix.group(1) or "").strip()
+        args = [p for p in re.split(r"[\s\u3000]+", tail) if p] if tail else []
         base_url = ""
         token = ""
         if len(args) >= 2 and re.match(r"^https?://", args[0], re.IGNORECASE):
@@ -519,6 +517,12 @@ def parse_folia_admin_command(text: str) -> dict[str, Any] | None:
             "token": token,
             "safe_user_text": safe_text,
         }
+
+    parts = [p for p in re.split(r"[\s\u3000]+", rest) if p]
+    if not parts:
+        return None
+
+    sub = parts[0].lower()
 
     if sub in ("测试", "状态", "test", "status"):
         return {"action": "status", "safe_user_text": stripped}
