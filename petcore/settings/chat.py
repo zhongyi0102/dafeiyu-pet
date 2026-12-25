@@ -5,7 +5,7 @@
 """
 
 from petcore import ui_style
-from petcore.settings import chat_service_mgr, chat_tester
+from petcore.settings import chat_service_mgr, chat_tester, model_picker_dialog
 from petcore.timeouts import PROBE_VISION, CHAT_PROBE
 
 
@@ -153,9 +153,22 @@ class ChatSettingsPage:
         self.chat_model.setMinimumContentsLength(0)
         self.chat_model.currentIndexChanged.connect(self._on_chat_model_changed)
         self.chat_model.editTextChanged.connect(self._on_chat_model_changed)
-        _cf.addRow("聊天模型", self.chat_model)
+        # 「选择模型…」：打开 Cherry Studio 风可搜索弹窗（默认「全部」）
+        self._chat_pick_btn = self._settings_runtime['QPushButton']("选择模型…")
+        self._chat_pick_btn.setCursor(
+            self._settings_runtime['Qt'].CursorShape.PointingHandCursor)
+        self._chat_pick_btn.clicked.connect(self._open_chat_picker)
+        _mrow = self._settings_runtime['QHBoxLayout']()
+        _mrow.setContentsMargins(0, 0, 0, 0)
+        _mrow.addWidget(self.chat_model, 1)
+        _mrow.addWidget(self._chat_pick_btn, 0)
+        _cf.addRow("聊天模型", _mrow)
 
         _body.addLayout(_cf)
+
+    def _open_chat_picker(self):
+        """聊天页「选择模型…」入口（薄挂载，逻辑全在 model_picker_dialog）。"""
+        model_picker_dialog.open_chat_model_picker(self)
 
     def _build_chat_buttons(self):
         """③ 按钮行：保存 / 测试 / 只列模型 / 取消 / 清空。"""

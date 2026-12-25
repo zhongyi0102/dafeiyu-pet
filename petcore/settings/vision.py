@@ -6,7 +6,7 @@
 
 
 from petcore import ui_style
-from petcore.settings import vision_service_mgr
+from petcore.settings import model_picker_dialog, vision_service_mgr
 
 
 from petcore.settings.vision_test import VisionTestMixin
@@ -93,7 +93,16 @@ class VisionSettingsPage(VisionTestMixin):
         self.vision_model.currentIndexChanged.connect(self._on_vision_model_changed)
         # 可编辑：手输模型名时也要立即保存
         self.vision_model.editTextChanged.connect(self._on_vision_model_changed)
-        form.addRow("视觉模型", self.vision_model)
+        # 「选择模型…」：打开 Cherry Studio 风可搜索弹窗（默认只看「看图」）
+        self._vision_pick_btn = self._settings_runtime['QPushButton']("选择模型…")
+        self._vision_pick_btn.setCursor(
+            self._settings_runtime['Qt'].CursorShape.PointingHandCursor)
+        self._vision_pick_btn.clicked.connect(self._open_vision_picker)
+        _mrow = self._settings_runtime['QHBoxLayout']()
+        _mrow.setContentsMargins(0, 0, 0, 0)
+        _mrow.addWidget(self.vision_model, 1)
+        _mrow.addWidget(self._vision_pick_btn, 0)
+        form.addRow("视觉模型", _mrow)
 
         # 4) 描述风格
         self.vision_style = self._settings_runtime['QComboBox']()
@@ -107,6 +116,10 @@ class VisionSettingsPage(VisionTestMixin):
 
         # 描述风格说明：改为可点击图标（内容动态生成）
         self._vision_style_hint = self._info_btn("描述风格", "…")
+
+    def _open_vision_picker(self):
+        """视觉页「选择模型…」入口（薄挂载，逻辑全在 model_picker_dialog）。"""
+        model_picker_dialog.open_vision_model_picker(self)
 
     def _build_vision_rule(self):
         """③ 识别规则：控件仍创建，但**不加入任何布局**，界面上看不见。
