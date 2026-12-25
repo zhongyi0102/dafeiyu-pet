@@ -332,11 +332,28 @@ def _emit_companion_delivery(
     cap: str,
     welcome: bool,
     opts: list[str],
+    *,
+    media_kind: str = "",
 ) -> None:
     if not final_msg:
         return
     host._on_proactive_say(final_msg, welcome)
     host._last_companion_cap = cap or "companion"
+
+    try:
+        in_dnd = False
+        dnd_fn = getattr(host, "_in_dnd", None)
+        if callable(dnd_fn):
+            in_dnd = bool(dnd_fn())
+        from petcore.pet.companion_motion import trigger_companion_motion
+        trigger_companion_motion(
+            getattr(host, "main_pet", None),
+            cap or "companion",
+            media_kind=media_kind,
+            in_dnd=in_dnd,
+        )
+    except Exception as exc:
+        LOG.debug("[companion_tick] 触发桌宠联动动作失败: %s", exc)
 
     try:
         from petcore.memory.field_feedback import FieldFeedbackStore
@@ -376,6 +393,7 @@ def deliver_companion_item(host: Any, item: dict[str, Any]) -> bool:
     )
     preserve_facts = _extract_item_facts(item)
     context_hints = str(item.get("context_hints") or "").strip()
+    media_kind = str(item.get("media_kind") or "").strip().lower()
     async_mode = _should_polish_async(host, item)
 
     from petcore.proactive.companion_polish import dispatch_companion_message
@@ -386,7 +404,7 @@ def deliver_companion_item(host: Any, item: dict[str, Any]) -> bool:
         cap_name=cap,
         quick_options=opts or None,
         deliver_fn=lambda final_msg: _emit_companion_delivery(
-            host, final_msg, cap, welcome, opts
+            host, final_msg, cap, welcome, opts, media_kind=media_kind
         ),
         async_mode=async_mode,
         timeout_sec=3.0,

@@ -97,9 +97,28 @@ class ActionScheduler:
             # 4) 雨天天气联动 → rain 槽位加权
             st = getattr(self.app, "state", None)
             wdata = (st.data("weather") or {}) if st is not None and hasattr(st, "data") else {}
-            wdesc = str(((wdata.get("snapshot") or {}).get("description")) or "")
+            wsnap = wdata.get("snapshot") if isinstance(wdata, dict) else None
+            wdesc = str((wsnap or {}).get("description") or "") if isinstance(wsnap, dict) else ""
             if "雨" in wdesc and name in _CA.slot_actions("rain", ()):
                 mul *= 4.0
+            # 5) 日常生活线情绪权重微调（内存缓存按天气/日期/小时复用，零每帧读盘）
+            try:
+                from petcore.pet.companion_motion import daily_living_action_bias
+                app_dir = str(
+                    getattr(self.app, "app_dir", "")
+                    or (getattr(self.app, "_app_runtime", None) or {}).get("APP_DIR", "")
+                )
+                bias = daily_living_action_bias(
+                    app_dir,
+                    weather_snap=wsnap or getattr(self.app, "_weather_snap", None),
+                    hour=hour,
+                )
+                b_mul = bias.get(name)
+                if isinstance(b_mul, (int, float)) and not isinstance(b_mul, bool):
+                    mul *= float(b_mul)
+            except Exception as exc:
+                import logging as _logging
+                _logging.getLogger(__name__).debug("[action_scheduler] 生活线权重微调失败: %s", exc)
             return mul
         except Exception:
             return 1.0
