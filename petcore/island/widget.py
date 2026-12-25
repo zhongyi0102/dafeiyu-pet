@@ -71,6 +71,11 @@ class IslandWindow(QWidget):
         self._screen = None
         self._scale = None
         self._header_summary = "大肥鱼 · 提醒与日常"
+        self._capsule_controls = []
+        self._capsule_playing = False
+        self._music_source = "cover"
+        self._music_source_user_locked = False
+        self._folia_was_active = False
         self._open_position = None
         self._position_gesture = None
         self._position_hold = QTimer(self)
@@ -386,6 +391,48 @@ class IslandWindow(QWidget):
         self.header.setText("大\n肥\n鱼" if side else text)
         if side:
             self.header.setToolTip(text + "\n短按展开/收起 · 长按半秒后沿边拖动")
+
+    def _sync_capsule_controls_visibility(self):
+        if not hasattr(self, "capsule_controls"):
+            return
+        is_minimal = bool(self.avoiding and not self.expanded and not self.reminder)
+        side = not self.expanded and self.owner.state.data["display"]["dock"] != "top"
+        visible = (
+            not is_minimal and not self.expanded and not self.reminder
+            and not side and bool(self._capsule_controls)
+        )
+        self.capsule_controls.setVisible(visible)
+
+    def set_capsule_controls(self, controls, playing=False):
+        self._capsule_controls = list(controls or ())
+        self._capsule_playing = bool(playing)
+        if hasattr(self, "capsule_pause_btn"):
+            self.capsule_pause_btn.setText("⏸" if self._capsule_playing else "▶")
+            self.capsule_pause_btn.setToolTip("暂停播放" if self._capsule_playing else "继续播放")
+        self._sync_capsule_controls_visibility()
+
+    def set_music_source(self, source, *, user_action=False):
+        key = "folia" if source == "folia" else "cover"
+        self._music_source = key
+        if user_action:
+            self._music_source_user_locked = True
+        if hasattr(self, "music_stack"):
+            self.music_stack.setCurrentIndex(0 if key == "folia" else 1)
+        if hasattr(self, "music_src_folia_btn"):
+            self.music_src_folia_btn.setChecked(key == "folia")
+        if hasattr(self, "music_src_cover_btn"):
+            self.music_src_cover_btn.setChecked(key == "cover")
+
+    def update_folia_media(self, snap):
+        if hasattr(self, "folia_card"):
+            self.folia_card.update_snapshot(snap)
+        active = bool(
+            snap and getattr(snap, "active", False)
+            and str(getattr(snap, "title", "") or "").strip()
+        )
+        if not self._music_source_user_locked:
+            self.set_music_source("folia" if active else "cover", user_action=False)
+        self._folia_was_active = active
 
     def _animate_open(self, value):
         self.setWindowOpacity(float(value))

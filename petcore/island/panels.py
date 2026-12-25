@@ -3,22 +3,53 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QTabWidget, QFrame, QScrollArea, QLayout, QSizePolicy,
+    QTabWidget, QFrame, QScrollArea, QLayout, QSizePolicy, QStackedWidget,
 )
 from petcore import ui_style
+from petcore.consts import APP_DIR
 from petcore.bluetooth_service import MAX_DEVICES
 from petcore.island.todo_table import IslandTodoTable
 
 def _build_header(self, root):
-    """顶部按钮：点击展开/收起，长按后沿边拖动。"""
+    """顶部按钮：点击展开/收起，长按后沿边拖动；右侧为折叠态极简播控区。"""
+    self.header_row = QWidget()
+    header_layout = QHBoxLayout(self.header_row)
+    header_layout.setContentsMargins(0, 0, 0, 0)
+    header_layout.setSpacing(4)
     self.header = QPushButton("大肥鱼 · 提醒与日常")
     self.header.setObjectName("IslandHeader")
     self.header.setFixedHeight(44)
     self.header.setAccessibleName("展开或收起大肥鱼灵动岛")
     self.header.clicked.connect(self.toggle)
     self.header.installEventFilter(self)
+    header_layout.addWidget(self.header, 1)
+
+    self.capsule_controls = QWidget(self.header_row)
+    ctrl_layout = QHBoxLayout(self.capsule_controls)
+    ctrl_layout.setContentsMargins(0, 0, 0, 0)
+    ctrl_layout.setSpacing(4)
+    btn_qss = "QPushButton { padding: 0; border-radius: 12px; font-size: 11px; }"
+    self.capsule_pause_btn = QPushButton("⏸", self.capsule_controls)
+    self.capsule_pause_btn.setObjectName("IslandCapsuleCtrl")
+    self.capsule_pause_btn.setFixedSize(24, 24)
+    self.capsule_pause_btn.setToolTip("暂停播放")
+    self.capsule_pause_btn.setAccessibleName("暂停或继续播放 Folia 音乐")
+    self.capsule_pause_btn.setStyleSheet(btn_qss)
+    self.capsule_pause_btn.clicked.connect(lambda: self.owner.on_capsule_control("pause_toggle"))
+    self.capsule_next_btn = QPushButton("⏭", self.capsule_controls)
+    self.capsule_next_btn.setObjectName("IslandCapsuleCtrl")
+    self.capsule_next_btn.setFixedSize(24, 24)
+    self.capsule_next_btn.setToolTip("下一首")
+    self.capsule_next_btn.setAccessibleName("切到下一首 Folia 音乐")
+    self.capsule_next_btn.setStyleSheet(btn_qss)
+    self.capsule_next_btn.clicked.connect(lambda: self.owner.on_capsule_control("next"))
+    ctrl_layout.addWidget(self.capsule_pause_btn)
+    ctrl_layout.addWidget(self.capsule_next_btn)
+    self.capsule_controls.hide()
+    header_layout.addWidget(self.capsule_controls, 0, Qt.AlignmentFlag.AlignVCenter)
+
     self.installEventFilter(self)
-    root.addWidget(self.header)
+    root.addWidget(self.header_row)
 
 def _build_body(self, root):
     """提醒卡 + 四个页面容器。"""
@@ -261,11 +292,50 @@ def _build_bluetooth_page(self):
     layout.addLayout(actions)
 
 def _build_music_page(self):
-    """歌单页：播放/管理已翻唱曲库。"""
+    """歌单页：双源分段切换（Folia 正在播 / 大肥鱼翻唱歌单）。"""
+    from petcore.island.folia_card import FoliaMediaCard
     from petcore.island.music import IslandMusicPage
+
+    self.music_tab = QWidget()
+    tab_layout = QVBoxLayout(self.music_tab)
+    tab_layout.setContentsMargins(0, 4, 0, 0)
+    tab_layout.setSpacing(6)
+
+    switch_row = QHBoxLayout()
+    switch_row.setContentsMargins(0, 0, 0, 0)
+    switch_row.setSpacing(6)
+    self.music_src_folia_btn = QPushButton("Folia 正在播")
+    self.music_src_folia_btn.setCheckable(True)
+    self.music_src_folia_btn.clicked.connect(
+        lambda: self.set_music_source("folia", user_action=True)
+    )
+    self.music_src_cover_btn = QPushButton("大肥鱼翻唱歌单")
+    self.music_src_cover_btn.setCheckable(True)
+    self.music_src_cover_btn.clicked.connect(
+        lambda: self.set_music_source("cover", user_action=True)
+    )
+    switch_row.addWidget(self.music_src_folia_btn, 1)
+    switch_row.addWidget(self.music_src_cover_btn, 1)
+    tab_layout.addLayout(switch_row)
+
+    self.music_stack = QStackedWidget(self.music_tab)
+    self.folia_card = FoliaMediaCard(
+        self.music_tab, controller=self.owner, app_dir=APP_DIR
+    )
     self.music_page = IslandMusicPage(self)
     self.music_page.playback_changed.connect(self._on_music_playback_changed)
-    self.tabs.addTab(self.music_page, "歌单")
+    self.music_stack.addWidget(self.folia_card)
+    self.music_stack.addWidget(self.music_page)
+    tab_layout.addWidget(self.music_stack, 1)
+
+    now_playing = getattr(self.owner, "_folia_now_playing", None)
+    folia_active = bool(
+        now_playing and getattr(now_playing, "active", False)
+        and str(getattr(now_playing, "title", "") or "").strip()
+    )
+    self.folia_card.update_snapshot(now_playing)
+    self.set_music_source("folia" if folia_active else "cover", user_action=False)
+    self.tabs.addTab(self.music_tab, "歌单")
 
 def _on_music_playback_changed(self, title: str):
     try:

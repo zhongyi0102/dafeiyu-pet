@@ -2,6 +2,7 @@
 """灵动岛控制器（从 island.py 拆出）。"""
 import datetime
 import html
+import threading
 import time
 from PySide6.QtCore import Qt, QTimer, QObject, QRect, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
@@ -9,6 +10,8 @@ from PySide6.QtWidgets import QApplication
 from petcore.consts import (
     REMIND_TITLES, REMIND_BUBBLE_HOLD, TEST_MODE, APP_DIR, log, mask_secrets,
 )
+import petcore.island.folia_sync as folia_sync
+from petcore.island.folia_bridge import FoliaNowPlaying
 from petcore.island.state import IslandState
 from petcore.island.layout import placement, select_screen, screen_identity
 from petcore.island.avoidance import WindowsAvoidance
@@ -37,6 +40,12 @@ class IslandController:
         self.state = IslandState(APP_DIR)
         self.signals = IslandSignals(app)
         self.bluetooth = BluetoothService(app, test_mode=TEST_MODE)
+        self._folia_bridge = None
+        self._folia_now_playing = FoliaNowPlaying()
+        self._folia_poll_lock = threading.Lock()
+        self._folia_last_poll_ts = 0.0
+        self._folia_poll_interval = 1.5
+        self._folia_synced_active = False
         from petcore.island import IslandWindow
         self.window = IslandWindow(self)
         self.bluetooth.changed.connect(self._publish_bluetooth_state)
@@ -219,13 +228,28 @@ class IslandController:
         except Exception:
             pass
 
+    def _apply_folia_snapshot(self, snap):
+        return folia_sync.apply_folia_snapshot(self, snap)
+
+    def _maybe_poll_folia(self):
+        return folia_sync.maybe_poll_folia(self, APP_DIR)
+
+    def control_folia(self, action: str) -> bool:
+        return folia_sync.control_folia(self, APP_DIR, action)
+
+    def on_capsule_control(self, control_name: str) -> bool:
+        return self.control_folia(control_name)
+
     def play_track(self, track_id_or_path: str) -> bool:
         """供聊天秒播调用：在灵动岛歌单中播放指定曲目。"""
         try:
             if hasattr(self.window, "music_page"):
-                return bool(self.window.music_page.play_track(track_id_or_path))
-        except Exception:
-            pass
+                ok = bool(self.window.music_page.play_track(track_id_or_path))
+                if ok and hasattr(self.window, "set_music_source"):
+                    self.window.set_music_source("cover", user_action=False)
+                return ok
+        except Exception as exc:
+            log("[灵动岛] 播放本地翻唱曲目失败: %s" % exc)
         return False
 
     def toggle_enabled(self):
@@ -283,6 +307,7 @@ class IslandController:
         self._sync_avoidance()
         self.window.pulse()
         self.sync_bluetooth()
+        self._maybe_poll_folia()
         if self.window.expanded and time.monotonic() - self._last_refresh >= 10:
             self.refresh()
 
@@ -359,22 +384,19 @@ class IslandController:
         return health_changed, todo_changed
 
     def _refresh_header_and_place(self, todo_changed=False, health_changed=False):
-        """页头文案 + 当前页变化时重算放置。"""
+        """页头文案 + 折叠态播控按钮显隐 + 当前页变化时重算放置。"""
         active_todos = self._active_todo_count
-        notice = None
-        try:
-            from petcore.island.companion_sync import compute_island_companion_notice
-            notice = compute_island_companion_notice(self.app)
-        except Exception as exc:
-            log("[灵动岛] 读取陪伴留痕摘要失败: %s" % exc)
-        if notice and not self.window.reminder:
-            summary = notice["summary"]
+        controls, playing = [], False
+        if self.window.reminder:
+            summary = "大肥鱼 · %s" % REMIND_TITLES.get(self.window.reminder["kind"], "提醒")
         else:
-            summary = "大肥鱼 · %s" % (
-                REMIND_TITLES.get(self.window.reminder["kind"], "提醒") if self.window.reminder
-                else self._reminder_feedback if time.monotonic() < self._reminder_feedback_until
+            fallback = "大肥鱼 · %s" % (
+                self._reminder_feedback if time.monotonic() < self._reminder_feedback_until
                 else "待办 %d · 健康提醒" % active_todos)
+            summary, controls, playing = folia_sync.resolve_header_capsule(self, fallback)
         self.window.set_header_summary(summary)
+        if hasattr(self.window, "set_capsule_controls"):
+            self.window.set_capsule_controls(controls, playing=playing)
         page = self.window.tabs.currentWidget()
         page_changed = (todo_changed if page is self.window.todo_page
                         else health_changed if page is self.window.health_page else False)

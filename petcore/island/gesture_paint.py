@@ -40,8 +40,12 @@ def _place(self):
     margin = 0 if minimal else round((4 if side else 16) * scale)
     self.layout().setContentsMargins(margin, round(4 * scale) if side and not minimal else 0,
                                      margin, 0 if minimal else round((4 if side else 16 if self.expanded else 0) * scale))
+    if hasattr(self, "header_row"):
+        self.header_row.setVisible(not minimal)
     self.header.setVisible(not minimal)
     self.header.setFixedHeight(round((120 if side else 44) * scale))
+    if hasattr(self, "_sync_capsule_controls_visibility"):
+        self._sync_capsule_controls_visibility()
     content_width = self._todo_panel_width()
     panel_width = placement((area.x(), area.y(), area.width(), area.height()), options, True,
                             bool(self.reminder), content_width=content_width)[2]
