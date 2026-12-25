@@ -218,52 +218,62 @@ def handle_proactive_clicked(host: Any) -> bool:
     return True
 
 
-def _polish_companion_message(
-    host: Any,
-    msg: str,
-    cap: str,
-    item: dict[str, Any],
-) -> str:
-    """对主动消息执行统一质检与可选轻润色；异常安全回退清洗后原句。"""
-    from petcore.dialogue.text_polish import clean_pet_text, polish_proactive_line
-
-    llm_fn = getattr(host, "_companion_polish_fn", None)
-    if not callable(llm_fn):
-        llm_fn = None
-
-    evolution_ctx = ""
-    if llm_fn is not None:
-        try:
-            from petcore.memory.persona_evolution import PersonaEvolutionStore
-            app_dir = _resolve_app_dir(host)
-            if app_dir:
-                evolution_ctx = PersonaEvolutionStore(app_dir).format_runtime_context(limit=6) or ""
-        except Exception as exc:
-            LOG.debug("[companion_tick] 读取自生长人设上下文失败: %s", exc)
-
+def _extract_item_facts(item: dict[str, Any]) -> tuple[str, ...]:
     raw_facts = item.get("preserve_facts")
     if isinstance(raw_facts, (list, tuple)):
-        preserve_facts = tuple(str(x).strip() for x in raw_facts if str(x).strip())
-    elif isinstance(raw_facts, str) and raw_facts.strip():
-        preserve_facts = (raw_facts.strip(),)
-    else:
-        preserve_facts = ()
+        return tuple(str(x).strip() for x in raw_facts if str(x).strip())
+    if isinstance(raw_facts, str) and raw_facts.strip():
+        return (raw_facts.strip(),)
+    return ()
 
-    context_hints = str(item.get("context_hints") or "").strip()
+
+def _should_polish_async(host: Any, item: dict[str, Any]) -> bool:
+    if item.get("async_polish") is not None:
+        return bool(item.get("async_polish"))
+    explicit_flag = getattr(host, "_companion_polish_async", None)
+    if explicit_flag is not None:
+        return bool(explicit_flag)
+    if callable(getattr(host, "_companion_polish_fn", None)):
+        return False
+    cfg = getattr(host, "cfg", None)
+    if isinstance(cfg, dict) and cfg.get("companion_polish_async") is False:
+        return False
+    return True
+
+
+def _emit_companion_delivery(
+    host: Any,
+    final_msg: str,
+    cap: str,
+    welcome: bool,
+    opts: list[str],
+) -> None:
+    if not final_msg:
+        return
+    host._on_proactive_say(final_msg, welcome)
+    host._last_companion_cap = cap or "companion"
+
     try:
-        polished = polish_proactive_line(
-            msg,
-            kind=cap,
-            context_hints=context_hints,
-            evolution_ctx=evolution_ctx,
-            llm_callable=llm_fn,
-            timeout_sec=3.0,
-            preserve_facts=preserve_facts,
+        from petcore.memory.field_feedback import FieldFeedbackStore
+        FieldFeedbackStore(_resolve_app_dir(host)).record_proactive_outcome(
+            cap or "companion",
+            "shown",
+            message=final_msg,
         )
-        return polished or clean_pet_text(msg)
     except Exception as exc:
-        LOG.debug("[companion_tick] 主动消息质检润色失败，已回退原句: %s", exc)
-        return clean_pet_text(msg)
+        LOG.debug("[companion_tick] 记录 proactive shown 遥测失败: %s", exc)
+
+    if opts:
+        pend = getattr(host, "_pro_pending", None)
+        if isinstance(pend, dict):
+            pend["quick_options"] = list(opts)
+        try:
+            cw = getattr(host, "chat_window", None)
+            bar = getattr(cw, "quick_chips_bar", None) if cw is not None else None
+            if bar is not None and callable(getattr(bar, "set_chips", None)):
+                bar.set_chips(opts)
+        except Exception as exc:
+            LOG.debug("[companion_tick] 更新 quick_chips_bar 失败: %s", exc)
 
 
 def deliver_companion_item(host: Any, item: dict[str, Any]) -> bool:
@@ -272,37 +282,33 @@ def deliver_companion_item(host: Any, item: dict[str, Any]) -> bool:
     if not msg:
         return False
     cap = str(item.get("capability") or item.get("kind") or "")
-    msg = _polish_companion_message(host, msg, cap, item)
-    if not msg:
-        return False
     welcome = cap in _WELCOME_CAPABILITIES
-    host._on_proactive_say(msg, welcome)
-    host._last_companion_cap = cap or "companion"
-
-    try:
-        from petcore.memory.field_feedback import FieldFeedbackStore
-        FieldFeedbackStore(_resolve_app_dir(host)).record_proactive_outcome(
-            cap or "companion",
-            "shown",
-            message=msg,
-        )
-    except Exception as exc:
-        LOG.debug("[companion_tick] 记录 proactive shown 遥测失败: %s", exc)
-
     quick_options = item.get("quick_options")
-    if isinstance(quick_options, (list, tuple)) and quick_options:
-        opts = [str(x).strip() for x in quick_options if str(x).strip()]
-        pend = getattr(host, "_pro_pending", None)
-        if isinstance(pend, dict) and opts:
-            pend["quick_options"] = opts
-        try:
-            cw = getattr(host, "chat_window", None)
-            bar = getattr(cw, "quick_chips_bar", None) if cw is not None else None
-            if bar is not None and callable(getattr(bar, "set_chips", None)) and opts:
-                bar.set_chips(opts)
-        except Exception as exc:
-            LOG.debug("[companion_tick] 更新 quick_chips_bar 失败: %s", exc)
-    return True
+    opts = (
+        [str(x).strip() for x in quick_options if str(x).strip()]
+        if isinstance(quick_options, (list, tuple))
+        else []
+    )
+    preserve_facts = _extract_item_facts(item)
+    context_hints = str(item.get("context_hints") or "").strip()
+    async_mode = _should_polish_async(host, item)
+
+    from petcore.proactive.companion_polish import dispatch_companion_message
+
+    dispatched = dispatch_companion_message(
+        host,
+        msg,
+        cap_name=cap,
+        quick_options=opts or None,
+        deliver_fn=lambda final_msg: _emit_companion_delivery(
+            host, final_msg, cap, welcome, opts
+        ),
+        async_mode=async_mode,
+        timeout_sec=3.0,
+        preserve_facts=preserve_facts,
+        context_hints=context_hints,
+    )
+    return bool(dispatched)
 
 
 def run_companion_tick(

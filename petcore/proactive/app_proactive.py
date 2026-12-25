@@ -857,6 +857,21 @@ class ProactiveDomain:
         except Exception:
             pass
 
+    def _dispatch_to_main(self, fn):
+        """安全切回主线程执行；仅在无 Qt 宿主时同步执行，绝不跨线程回退。"""
+        if not callable(fn):
+            return
+        rt = getattr(self, "_app_runtime", None) or {}
+        qobj, qtimer = rt.get("QObject"), rt.get("QTimer")
+        if qobj is None or not isinstance(self, qobj):
+            fn()
+            return
+        try:
+            if qtimer is not None:
+                qtimer.singleShot(0, self, fn)
+        except Exception as exc:
+            rt.get("log", lambda *_: None)("[主动] 主线程派发跳过: %s" % exc, rt["logging"].DEBUG)
+
     def _on_chat_open(self):
         from petcore.proactive.companion_tick import sync_proactive_unread_on_chat_open
         sync_proactive_unread_on_chat_open(self)
