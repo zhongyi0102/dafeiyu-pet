@@ -273,11 +273,19 @@ def _on_music_playback_changed(self, title: str):
             self.header.setText("🎵 正在播：%s" % title)
         else:
             self.header.setText(self._header_summary)
-        app = getattr(getattr(self, "controller", None), "app", None)
+        owner = getattr(self, "owner", None) or getattr(self, "controller", None)
+        app = getattr(owner, "app", None)
+        artist = ""
+        meta_fn = getattr(getattr(self, "music_page", None), "current_track_meta", None)
+        if callable(meta_fn):
+            _, artist = meta_fn()
+        from petcore.island.companion_sync import sync_island_music_state
+        sync_island_music_state(app, title=title, artist=artist, playing=bool(title))
         if app is not None and hasattr(app, "notify_music_changed"):
             app.notify_music_changed(title)
-    except Exception:
-        pass
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).debug("[island.panels] 同步播歌状态失败: %s", exc)
 
 def _build_scroll(self, root):
     """页面滚动容器：滚动位置记忆 + 岛内控件事件观察。"""

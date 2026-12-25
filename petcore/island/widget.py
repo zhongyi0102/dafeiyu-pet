@@ -494,6 +494,9 @@ class IslandWindow(QWidget):
         return True
 
     def toggle(self):
+        if not self.expanded and hasattr(self.owner, "handle_header_click"):
+            if self.owner.handle_header_click():
+                return
         self.set_expanded(not self.expanded)
 
     def keyPressEvent(self, event):

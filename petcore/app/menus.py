@@ -52,6 +52,13 @@ def build_menu(self, pet=None):
 
 def open_growth_journal(self):
     """打开聊天窗口并切换到「大肥鱼成长日志」会话。"""
+    self._growth_journal_unread = False
+    try:
+        from petcore.island.companion_sync import refresh_island_companion_header
+        refresh_island_companion_header(self)
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).debug("[app.menus] 打开成长日志刷新灵动岛失败: %s", exc)
     self._open_chat()
     cw = getattr(self, "chat_window", None)
     if cw is not None and hasattr(cw, "open_growth_journal"):

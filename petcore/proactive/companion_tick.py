@@ -96,11 +96,21 @@ def _collect_watch_along_signals(host: Any, info_map: dict[str, Any]) -> dict[st
         LOG.debug("[companion_tick] 读取前台窗口上下文失败: %s", exc)
 
     try:
-        direct_title = str(
-            getattr(host, "media_title", "") or getattr(host, "music_title", "") or ""
-        ).strip()
-        if direct_title:
-            out["music_title"] = direct_title
+        island_music = getattr(host, "_island_music_state", None)
+        if isinstance(island_music, dict):
+            if island_music.get("playing"):
+                i_title = str(island_music.get("title") or "").strip()
+                i_artist = str(island_music.get("artist") or "").strip()
+                if i_title:
+                    out["music_title"] = i_title
+                    if i_artist:
+                        out["music_artist"] = i_artist
+        if "music_title" not in out:
+            direct_title = str(
+                getattr(host, "media_title", "") or getattr(host, "music_title", "") or ""
+            ).strip()
+            if direct_title:
+                out["music_title"] = direct_title
         media_snap = (
             getattr(host, "media_info", None)
             or getattr(host, "_last_media_snapshot", None)
@@ -232,11 +242,16 @@ def build_companion_signals(
 
 
 def clear_pet_proactive_unread(host: Any) -> None:
-    """清零主桌宠上的主动搭话未读留痕。"""
+    """清零主桌宠上的主动搭话未读留痕并同步刷新灵动岛摘要。"""
     pet = getattr(host, "main_pet", None)
     clear_fn = getattr(pet, "clear_proactive_unread", None)
     if callable(clear_fn):
         clear_fn()
+    try:
+        from petcore.island.companion_sync import refresh_island_companion_header
+        refresh_island_companion_header(host)
+    except Exception as exc:
+        LOG.debug("[companion_tick] 清零未读后刷新灵动岛摘要失败: %s", exc)
 
 
 def apply_proactive_quick_options(host: Any, options: Any) -> bool:
@@ -339,6 +354,11 @@ def _emit_companion_delivery(
         return
     host._on_proactive_say(final_msg, welcome)
     host._last_companion_cap = cap or "companion"
+    try:
+        from petcore.island.companion_sync import refresh_island_companion_header
+        refresh_island_companion_header(host)
+    except Exception as exc:
+        LOG.debug("[companion_tick] 播报后刷新灵动岛摘要失败: %s", exc)
 
     try:
         in_dnd = False

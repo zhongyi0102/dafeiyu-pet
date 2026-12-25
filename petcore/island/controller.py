@@ -361,15 +361,36 @@ class IslandController:
     def _refresh_header_and_place(self, todo_changed=False, health_changed=False):
         """页头文案 + 当前页变化时重算放置。"""
         active_todos = self._active_todo_count
-        self.window.set_header_summary("大肥鱼 · %s" % (
-            REMIND_TITLES.get(self.window.reminder["kind"], "提醒") if self.window.reminder
-            else self._reminder_feedback if time.monotonic() < self._reminder_feedback_until
-            else "待办 %d · 健康提醒" % active_todos))
+        notice = None
+        try:
+            from petcore.island.companion_sync import compute_island_companion_notice
+            notice = compute_island_companion_notice(self.app)
+        except Exception as exc:
+            log("[灵动岛] 读取陪伴留痕摘要失败: %s" % exc)
+        if notice and not self.window.reminder:
+            summary = notice["summary"]
+        else:
+            summary = "大肥鱼 · %s" % (
+                REMIND_TITLES.get(self.window.reminder["kind"], "提醒") if self.window.reminder
+                else self._reminder_feedback if time.monotonic() < self._reminder_feedback_until
+                else "待办 %d · 健康提醒" % active_todos)
+        self.window.set_header_summary(summary)
         page = self.window.tabs.currentWidget()
         page_changed = (todo_changed if page is self.window.todo_page
                         else health_changed if page is self.window.health_page else False)
         if page_changed and self.window.expanded and self.window._position_gesture is None:
             self.window.place()
+
+    def handle_header_click(self) -> bool:
+        """折叠态点击顶栏且命中未读陪伴留痕时直达聊天窗或成长日志。"""
+        if self.window.expanded or self.window.reminder:
+            return False
+        try:
+            from petcore.island.companion_sync import handle_island_companion_click
+            return bool(handle_island_companion_click(self.app))
+        except Exception as exc:
+            log("[灵动岛] 处理陪伴留痕点击失败: %s" % exc)
+            return False
 
     def _on_reminder_state_changed(self, _snapshot):
         if self.window.isVisible():

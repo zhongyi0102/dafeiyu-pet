@@ -143,6 +143,13 @@ class IslandMusicPage(QWidget):
             return t.get("id") or t.get("path") or ""
         return ""
 
+    def current_track_meta(self) -> tuple[str, str]:
+        """返回当前正在播放曲目的 (title, artist)；暂停或停止时返回空串。"""
+        if self._playing and 0 <= self._cur_index < len(self._tracks):
+            t = self._tracks[self._cur_index]
+            return (str(t.get("title") or "").strip(), str(t.get("artist") or "").strip())
+        return ("", "")
+
     def _sync_labels(self):
         if not self._tracks or not (0 <= self._cur_index < len(self._tracks)):
             self.now_lab.setText("她的歌单 · 暂无曲目")

@@ -432,6 +432,15 @@ class ChatSessionDomain:
         self._write_sessions()
         self._refresh_combo()
         self._update_busy_ui()
+        app = getattr(self, "pet", None)
+        if app is not None:
+            app._growth_journal_unread = False
+            try:
+                from petcore.island.companion_sync import refresh_island_companion_header
+                refresh_island_companion_header(app)
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).debug("[chat.sessions] 打开成长日志刷新灵动岛失败: %s", exc)
         return self._current_session()
 
     def _trim_empty_sessions(self):
