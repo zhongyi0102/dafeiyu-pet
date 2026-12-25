@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """perch.py — 趴在窗边（Perch）位置计算、边缘探头与手动拖拽记忆（从 pet/interactions.py 拆出）。"""
 import ctypes
+import logging
 import os
 import random
 from PySide6.QtCore import QTimer
@@ -8,6 +9,11 @@ from PySide6.QtWidgets import QApplication
 from petcore.pet.interactions import (
     PERCH_SIDES, _perch_side_caps, compute_perch_pose, detect_perch_snap,
 )
+from petcore.pet.perch_still import (
+    apply_still_perch_visuals, is_still_perch_active, restore_still_perch_opacity,
+)
+
+log = logging.getLogger(__name__)
 
 def _save_perch_fields(self, fields: dict):
     """单宠独立持久化趴窗开关/方位/偏移；主宠或无 pet dict 时同步写顶层兼容字段。"""
@@ -112,6 +118,7 @@ def set_perch_enabled(self, on: bool):
         self._perch_target = None
         self._perch_fx = None
         self._perch_fy = None
+        restore_still_perch_opacity(self)
         self.say("那我先下来自由活动啦。")
 
 def _on_perch_manual_drag_end(self) -> bool:
@@ -253,6 +260,72 @@ def _is_physics_busy(body) -> bool:
         return not bool(body.asleep)
     return False
 
+def _safe_cursor_pos(self):
+    if os.environ.get("DFY_TEST_MODE") == "1":
+        return getattr(self, "_test_cursor_pos", None)
+    try:
+        from PySide6.QtGui import QCursor
+        pt = QCursor.pos()
+        return (int(pt.x()), int(pt.y()))
+    except Exception as exc:
+        log.debug("读取鼠标位置失败: %s", exc)
+        return None
+
+def _apply_still_perch_tick(self, wrect, srect, bh: int, side: str, tx: int, ty: int) -> tuple[int, int]:
+    """协同静陪态：更新最大化贴边半透明防挡与鼠标靠近沿边轻让位目标。"""
+    if not is_still_perch_active(self):
+        if getattr(self, "_still_perch_ghost", False):
+            restore_still_perch_opacity(self)
+        return tx, ty
+    caps = _perch_side_caps(wrect, self.width(), self.height(), srect, bubble_h=bh)
+    max_overlap = not any(caps.values())
+    self._perch_maximized_overlap = max_overlap
+    res = apply_still_perch_visuals(
+        self,
+        is_maximized_overlap=max_overlap,
+        cursor_pos=_safe_cursor_pos(self),
+        screen_rect=srect,
+        side=side,
+        anchor_pos=(tx, ty),
+    )
+    if res.get("dodging") and res.get("target") is not None:
+        return int(res["target"][0]), int(res["target"][1])
+    return tx, ty
+
+def _avoid_perch_peer_overlap(self, peers, slot_idx: int, geo, bh: int, side: str, tx: int, ty: int) -> tuple[int, int]:
+    """多宠同时趴窗时收集前序占位矩形，沿边错开避免重叠。"""
+    taken = []
+    for p in peers[:slot_idx]:
+        pt = getattr(p, "_perch_target", None)
+        px, py = (pt[0], pt[1]) if pt is not None else (p.x(), p.y())
+        pbh = int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0
+        taken.append((px, py + pbh, p.width(), max(60, p.height() - pbh)))
+
+    def _hits(cx, cy):
+        my_y, my_h = cy + bh, max(60, self.height() - bh)
+        for ox, oy, ow, oh in taken:
+            if cx < ox + ow + 14 and cx + self.width() + 14 > ox and my_y < oy + oh + 14 and my_y + my_h + 14 > oy:
+                return True
+        return False
+
+    if not _hits(tx, ty):
+        return tx, ty
+    if side in ("top", "bottom", "corner"):
+        step = self.width() + 18
+        for k in range(1, 8):
+            for cand in (tx - k * step, tx + k * step):
+                cand = max(geo.left(), min(geo.right() - self.width(), cand))
+                if not _hits(cand, ty):
+                    return cand, ty
+    else:
+        step = int(getattr(self, "cur_h", max(120, self.height() - bh))) + 18
+        for k in range(1, 8):
+            for cand in (ty + k * step, ty - k * step):
+                cand = max(geo.top() - bh, min(geo.bottom() - self.height(), cand))
+                if not _hits(tx, cand):
+                    return tx, cand
+    return tx, ty
+
 def _tick_perch(self):
     if not self.perch_enabled() or getattr(self, "dragging", False) or not self.isVisible():
         return
@@ -261,7 +334,10 @@ def _tick_perch(self):
         return
     wrect = self._foreground_win_rect()
     if not wrect:
-        # 焦点短暂落到桌宠或自身设置窗时保持当前停靠态，不翻转 _perch_active 以免与自由散步互抢坐标
+        # 焦点短暂落到桌宠或自身设置窗/桌面时原地稳稳待着不动，并清除最大化半透明残留
+        if is_still_perch_active(self):
+            self._perch_maximized_overlap = False
+            apply_still_perch_visuals(self, is_maximized_overlap=False)
         return
     self._last_ext_wrect = wrect
     hold = getattr(self, "_perch_manual_hold_rect", None)
@@ -290,46 +366,14 @@ def _tick_perch(self):
     if (side == "corner"
             and hasattr(self.app, "screen_avoid_enabled")
             and self.app.screen_avoid_enabled()):
+        restore_still_perch_opacity(self)
         self._perch_active = False
         self._perch_target = None
         return
     if slot_total > 1 and slot_idx > 0:
-        # 收集前序趴窗宠物的真实占位矩形，严格避开任何坐标重叠（含高矮混排与同边手动指定）
-        taken = []
-        for p in peers[:slot_idx]:
-            pt = getattr(p, "_perch_target", None)
-            px, py = (pt[0], pt[1]) if pt is not None else (p.x(), p.y())
-            pbh = int(p._bubble_area_h()) if hasattr(p, "_bubble_area_h") else 0
-            taken.append((px, py + pbh, p.width(), max(60, p.height() - pbh)))
-
-        def _hits(cx, cy):
-            my_y, my_h = cy + bh, max(60, self.height() - bh)
-            for ox, oy, ow, oh in taken:
-                if cx < ox + ow + 14 and cx + self.width() + 14 > ox and my_y < oy + oh + 14 and my_y + my_h + 14 > oy:
-                    return True
-            return False
-
-        if _hits(tx, ty):
-            if side in ("top", "bottom", "corner"):
-                step = self.width() + 18
-                for k in range(1, 8):
-                    for cand in (tx - k * step, tx + k * step):
-                        cand = max(geo.left(), min(geo.right() - self.width(), cand))
-                        if not _hits(cand, ty):
-                            tx = cand
-                            break
-                    if not _hits(tx, ty):
-                        break
-            else:
-                step = int(getattr(self, "cur_h", max(120, self.height() - bh))) + 18
-                for k in range(1, 8):
-                    for cand in (ty + k * step, ty - k * step):
-                        cand = max(geo.top() - bh, min(geo.bottom() - self.height(), cand))
-                        if not _hits(tx, cand):
-                            ty = cand
-                            break
-                    if not _hits(tx, ty):
-                        break
+        tx, ty = _avoid_perch_peer_overlap(self, peers, slot_idx, geo, bh, side, tx, ty)
+    srect = (geo.left(), geo.top(), geo.right(), geo.bottom())
+    tx, ty = _apply_still_perch_tick(self, wrect, srect, bh, side, tx, ty)
     prev_side = getattr(self, "_perch_side", None)
     prev_target = getattr(self, "_perch_target", None)
     self._perch_side = side

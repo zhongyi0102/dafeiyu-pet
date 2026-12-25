@@ -778,6 +778,9 @@ class PetWindow(PetRemindBubbleMixin, ActionPlayback, ActionScheduler, PetIntera
             self.cross_t = 0.0
             if ACTIONS.get(self.chain_action or "", {}).get("category") == "turn":
                 self._start_chain_action("idle_breath")
+        else:
+            from petcore.pet.perch_still import restore_still_perch_opacity
+            restore_still_perch_opacity(self)
         self.update()
         return True
 
