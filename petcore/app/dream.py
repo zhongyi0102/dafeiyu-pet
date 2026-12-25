@@ -3,7 +3,7 @@
 
 职责：
   - 编排 Dream 后台线程（调模型 → 解析动作 → 应用）
-  - 定时触发（QTimer，默认每 6 小时检查一次是否需要整理）
+  - 定时触发（QTimer，每 30 分钟检查 + 启动后按日补跑成长日志）
   - 层级摘要的生成与落盘
 
 业务算法全在 petcore.memory_dream / memory_digest，本文件只做调度。
@@ -16,17 +16,25 @@
 import datetime as _dt
 import json
 import logging
+import os
+import threading
 import time
 
 from PySide6.QtCore import QThread, QTimer, Signal
+from petcore import json_store
 from petcore.timeouts import DREAM_GEN
 
 _log = logging.getLogger("dafeiyu")
 
 # 多久检查一次是否该整理（毫秒）
-CHECK_INTERVAL_MS = 6 * 3600 * 1000
+CHECK_INTERVAL_MS = 30 * 60 * 1000
 # 两次整理之间至少隔多久（秒）
 DREAM_MIN_GAP = 3 * 3600
+# 启动后延迟多久补跑成长日志（毫秒）
+GROWTH_CATCHUP_DELAY_MS = 90_000
+# 晚间补跑起点小时
+GROWTH_CATCHUP_EVENING_HOUR = 20
+GROWTH_CATCHUP_FILENAME = "growth_catchup.json"
 
 
 class DreamWorker(QThread):
@@ -133,14 +141,23 @@ class DreamDomain:
             t.timeout.connect(self._dream_tick)
             t.start()
             self._dream_timer = t
-            _log.info("[梦境] 定时检查已启动（每 %d 小时）",
-                      CHECK_INTERVAL_MS // 3600000)
+            rt = getattr(self, "_app_runtime", None)
+            test_mode = bool(isinstance(rt, dict) and rt.get("TEST_MODE")) or (
+                os.environ.get("DFY_TEST_MODE") == "1"
+            )
+            if test_mode:
+                self._daily_growth_catchup()
+            else:
+                QTimer.singleShot(GROWTH_CATCHUP_DELAY_MS, self._daily_growth_catchup)
+            _log.info("[梦境] 定时检查已启动（每 %d 分钟，含成长日志补跑）",
+                      CHECK_INTERVAL_MS // 60000)
         except Exception as ex:
             _log.warning("[梦境] 启动定时失败: %s", ex)
 
     def _dream_tick(self):
         """定时回调：条件满足且不在跑，就整理一次。"""
         try:
+            self._daily_growth_catchup()
             if not self.dream_enabled():
                 return
             if getattr(self, "_dream_worker", None) is not None:
@@ -160,6 +177,158 @@ class DreamDomain:
             self.run_dream(auto=True)
         except Exception as ex:
             _log.warning("[梦境] 定时检查失败: %s: %s", type(ex).__name__, ex)
+
+    # ---------- 成长日志按日补跑 ----------
+
+    def _growth_catchup_path(self, app_dir):
+        return os.path.join(app_dir, "data", "state", GROWTH_CATCHUP_FILENAME)
+
+    def _growth_now_parts(self):
+        """返回 (ts, today_str, hour)，优先宿主 time 模块以便测试注入。"""
+        rt = getattr(self, "_app_runtime", None)
+        tm = rt.get("time") if isinstance(rt, dict) else None
+        ts = None
+        override = getattr(self, "_growth_now_ts", None)
+        if override is not None:
+            try:
+                ts = float(override)
+            except (TypeError, ValueError):
+                ts = None
+        if ts is None and tm is not None and callable(getattr(tm, "time", None)):
+            try:
+                ts = float(tm.time())
+            except (TypeError, ValueError, OSError):
+                ts = None
+        if ts is None:
+            ts = time.time()
+        dt = _dt.datetime.fromtimestamp(ts)
+        today, hour = dt.strftime("%Y-%m-%d"), dt.hour
+        lt = None
+        if tm is not None and callable(getattr(tm, "localtime", None)):
+            try:
+                lt = tm.localtime(ts)
+            except TypeError:
+                try:
+                    lt = tm.localtime()
+                except (TypeError, ValueError, OSError):
+                    lt = None
+            except (ValueError, OSError, OverflowError):
+                lt = None
+        if lt is not None and all(hasattr(lt, a) for a in ("tm_year", "tm_mon", "tm_mday", "tm_hour")):
+            today = "%04d-%02d-%02d" % (int(lt.tm_year), int(lt.tm_mon), int(lt.tm_mday))
+            hour = int(lt.tm_hour)
+        elif lt is not None and hasattr(lt, "tm_hour"):
+            hour = int(lt.tm_hour)
+        return ts, today, hour
+
+    def _collect_growth_episodes(self, app_dir, limit=60):
+        """从本地聊天记录读取近期对话文本，供人设演化规则提取。"""
+        path = os.path.join(app_dir, "data", "chat", "chats.json")
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError) as exc:
+            _log.debug("[成长补跑] 读取聊天记录失败: %s", exc)
+            return []
+        out = []
+        sessions = data.get("sessions") if isinstance(data, dict) else []
+        for sess in sessions or []:
+            if not isinstance(sess, dict):
+                continue
+            for msg in sess.get("messages") or []:
+                if isinstance(msg, dict):
+                    text = str(msg.get("content") or "").strip()
+                    if text:
+                        out.append(text)
+        return out[-limit:]
+
+    def _run_daily_growth_jobs(self, app_dir, ts, today):
+        """静默执行自我体检 / 人设演化 / 仪式汇总，只写成长日志不弹气泡。"""
+        episodes = self._collect_growth_episodes(app_dir)
+        results = {"self_checkup": 0, "persona_evolution": 0, "ritual_digests": {}}
+        try:
+            from petcore.memory.self_checkup import run_self_checkup
+            res = run_self_checkup(
+                app_dir, signals={"messages": episodes}, date_str=today, now=ts
+            )
+            results["self_checkup"] = len((res or {}).get("suggestions") or ())
+        except Exception as exc:
+            _log.warning("[成长补跑] 自我体检异常（已隔离）: %s: %s", type(exc).__name__, exc)
+        try:
+            from petcore.memory.growth_journal import GrowthJournal
+            from petcore.memory.persona_evolution import (
+                evolve_persona_from_episodes,
+                format_evolution_journal_notice,
+            )
+            traits = evolve_persona_from_episodes(app_dir, episodes, now=ts)
+            results["persona_evolution"] = len(traits or [])
+            if traits:
+                notice = format_evolution_journal_notice(traits, date_str=today)
+                if notice:
+                    GrowthJournal(app_dir).post_message(
+                        notice, kind="persona_evolution", ts=ts
+                    )
+        except Exception as exc:
+            _log.warning("[成长补跑] 人设演化异常（已隔离）: %s: %s", type(exc).__name__, exc)
+        try:
+            from petcore.memory.ritual_digest import run_ritual_digests_safe
+            results["ritual_digests"] = run_ritual_digests_safe(
+                app_dir, date_str=today, now_ts=ts
+            )
+        except Exception as exc:
+            _log.warning("[成长补跑] 仪式汇总异常（已隔离）: %s: %s", type(exc).__name__, exc)
+        return results
+
+    def _run_daily_growth_catchup_worker(self, app_dir, ts, today):
+        try:
+            self._run_daily_growth_jobs(app_dir, ts, today)
+            path = self._growth_catchup_path(app_dir)
+            if not json_store.save(path, {"last_date": today, "last_ts": ts}):
+                _log.warning("[成长补跑] 写入状态失败: %s", path)
+        except Exception as exc:
+            _log.warning("[成长补跑] 后台任务异常（已隔离）: %s: %s", type(exc).__name__, exc)
+        finally:
+            self._growth_catchup_running = False
+
+    def _daily_growth_catchup(self):
+        """每日成长日志补跑：跨日或 20 点后首次检查时静默执行，同日不重复。"""
+        try:
+            if getattr(self, "_growth_catchup_running", False):
+                return False
+            rt = getattr(self, "_app_runtime", None)
+            app_dir = str(rt.get("APP_DIR") or "") if isinstance(rt, dict) else ""
+            if not app_dir:
+                return False
+            ts, today, hour = self._growth_now_parts()
+            path = self._growth_catchup_path(app_dir)
+            state = json_store.load(path, {})
+            if not isinstance(state, dict):
+                state = {}
+            last_date = str(state.get("last_date") or "").strip()
+            if last_date == today:
+                return False
+            missed_prev = bool(last_date) and last_date < today
+            if hour < GROWTH_CATCHUP_EVENING_HOUR and not missed_prev:
+                return False
+            self._growth_catchup_running = True
+            test_mode = bool(isinstance(rt, dict) and rt.get("TEST_MODE")) or (
+                os.environ.get("DFY_TEST_MODE") == "1"
+            )
+            if test_mode:
+                self._run_daily_growth_catchup_worker(app_dir, ts, today)
+            else:
+                th = threading.Thread(
+                    target=self._run_daily_growth_catchup_worker,
+                    args=(app_dir, ts, today),
+                    name="growth-catchup",
+                    daemon=True,
+                )
+                th.start()
+            return True
+        except Exception as exc:
+            self._growth_catchup_running = False
+            _log.warning("[成长补跑] 检查失败: %s: %s", type(exc).__name__, exc)
+            return False
 
     # ---------- 手动触发 ----------
 

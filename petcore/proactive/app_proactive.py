@@ -188,6 +188,8 @@ class ProactiveDomain:
             return
         if self._run_companion_bridge_tick(cfg):
             return
+        if not self._pro_tick_session(cfg):
+            return
         state, idle_sec, info = self._pro_tick_track(cfg)
         if state is None:
             return
@@ -206,7 +208,7 @@ class ProactiveDomain:
             return False
 
     def _pro_tick_gate(self, cfg):
-        """⓪①② 门控：启动宽限 / 时间段 / 暂停条件 / 宠物可见。
+        """⓪② 门控：启动宽限 / 暂停条件 / 宠物可见（companion 桥不受工作时段限制）。
 
         返回 True 表示可以继续往下走。
         """
@@ -223,10 +225,6 @@ class ProactiveDomain:
                     return False
         except Exception:
             pass
-
-        # ① 时间段门控：段外完全不轮询
-        if not self._pro_tick_session(cfg):
-            return False
 
         # ② 其他暂停条件：统一走 _care_busy（阶段⑤）
         # 但「空闲/离开」不适用——主动搭话正是要捕捉发呆状态，

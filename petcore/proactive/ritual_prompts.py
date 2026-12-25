@@ -176,7 +176,6 @@ def pick_quiz_candidate(signals: Mapping[str, Any], app_dir: str) -> dict[str, A
     allow_flag = signals.get("allow_know_me_quiz")
     long_idle = (
         allow_flag is not False
-        and not signals.get("recent_messages")
         and _safe_float(signals.get("idle_sec"), 0.0)
         >= _safe_float(signals.get("quiz_idle_threshold_sec"), 900.0)
     )

@@ -223,6 +223,11 @@ def add_track_to_playlist(
     tracks.append(new_track)
     if not save_playlists(app_dir, data):
         return False, "歌单保存失败了，稍后再试试看？"
+    try:
+        from petcore.memory.passive_portrait import record_music_preference
+        record_music_preference(app_dir, new_track["title"], new_track["artist"], favorite=True)
+    except Exception as exc:
+        LOG.debug("[folia_playlists] 写入收藏画像跳过: %s", exc)
     label = new_track["title"] or "这首歌"
     return True, f"已把《{label}》加到「{name}」歌单啦～"
 

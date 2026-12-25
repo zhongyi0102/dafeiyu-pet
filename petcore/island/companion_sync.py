@@ -57,6 +57,13 @@ def sync_island_music_state(
             )
         except Exception as exc:
             LOG.debug("[island.companion_sync] 触发切歌桌宠动作失败: %s", exc)
+        try:
+            from petcore.consts import APP_DIR
+            from petcore.memory.passive_portrait import record_music_preference
+            app_dir = str(getattr(app, "app_dir", "") or APP_DIR)
+            record_music_preference(app_dir, norm_title, norm_artist, favorite=False)
+        except Exception as exc:
+            LOG.debug("[island.companion_sync] 写入听歌画像跳过: %s", exc)
 
     return state
 

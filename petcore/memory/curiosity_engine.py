@@ -3,8 +3,10 @@
 
 扫描 `user_portrait` 与 `FactLedger` 中的空白陪伴维度，仅在气氛轻松且满足
 硬性防打扰频控时，生成 1 条极轻的尾段提示，绝不强求或盘问：
-  - 每天最多触发 1 次；
-  - 若用户未理会/跳过该话题，该维度自动冷却 3 天；
+  - 每天最多触发 5 次，两次之间至少间隔 45 分钟；
+  - `pending_slot` 悬空超过 2 小时自动释放，不长期卡死；
+  - 仅当用户明确拒绝/跳过（`mark_nudge_ignored` / `has_ignore_cue`）时，
+    该维度自动冷却 3 天；
   - 情绪低落、深夜催睡时段、正在查资料/问技术问题时不触发；
   - 状态持久化至 `memory/curiosity_state.json`。
 """
@@ -24,6 +26,9 @@ from petcore.memory.fact_ledger import FactLedger
 _log = logging.getLogger(__name__)
 
 CURIOSITY_FILENAME = "curiosity_state.json"
+MAX_DAILY_NUDGES = 5
+MIN_NUDGE_GAP_SEC = 45 * 60
+PENDING_TIMEOUT_SEC = 2 * 3600
 COOLDOWN_DAYS = 3
 COOLDOWN_SECONDS = COOLDOWN_DAYS * 86400.0
 LATE_NIGHT_START_HOUR = 23
@@ -158,9 +163,20 @@ def _normalize_state(raw: Any) -> dict[str, Any]:
         except (TypeError, ValueError):
             return 0.0
 
+    last_date = str(data.get("last_triggered_date") or "").strip()
+    daily_date = str(data.get("daily_date") or "").strip() or last_date
+    try:
+        daily_count = max(0, int(data.get("daily_count") or 0))
+    except (TypeError, ValueError):
+        daily_count = 0
+    if daily_count == 0 and daily_date and last_date == daily_date:
+        daily_count = 1
+
     return {
-        "last_triggered_date": str(data.get("last_triggered_date") or "").strip(),
+        "last_triggered_date": last_date,
         "last_triggered_ts": _to_float(data.get("last_triggered_ts")),
+        "daily_date": daily_date,
+        "daily_count": daily_count,
         "pending_slot": pending,
         "pending_ts": _to_float(data.get("pending_ts")),
         "cooldown_until": cooldowns,
@@ -179,6 +195,54 @@ def save_curiosity_state(app_dir: str | os.PathLike[str], state: dict[str, Any])
     ok = json_store.save(curiosity_path(app_dir), normalized)
     if not ok:
         _log.warning("保存好奇心状态失败: %s", curiosity_path(app_dir))
+
+
+def _roll_daily(state: dict[str, Any], today: str) -> bool:
+    if state.get("daily_date") == today:
+        return False
+    state["daily_date"] = today
+    state["daily_count"] = 0
+    return True
+
+
+def can_trigger_nudge(
+    app_dir: str | os.PathLike[str],
+    *,
+    now: float | None = None,
+) -> bool:
+    """仅检查 45 分钟间隔与每日 5 次配额（供小问答与好奇心链路共用）。"""
+    ts = _resolve_now(now)
+    state = load_curiosity_state(app_dir)
+    today = _date_str(ts)
+    count = int(state["daily_count"]) if state["daily_date"] == today else 0
+    if count >= MAX_DAILY_NUDGES:
+        return False
+    last_ts = float(state["last_triggered_ts"] or 0.0)
+    if last_ts > 0.0 and 0.0 <= ts - last_ts < MIN_NUDGE_GAP_SEC:
+        return False
+    return last_ts <= ts
+
+
+def record_nudge_triggered(
+    app_dir: str | os.PathLike[str],
+    slot_id: str = "",
+    *,
+    now: float | None = None,
+) -> bool:
+    """记录一次轻追问触发，并共享每日 5 次 / 45 分钟冷却配额。"""
+    ts = _resolve_now(now)
+    state = load_curiosity_state(app_dir)
+    today = _date_str(ts)
+    _roll_daily(state, today)
+    state["daily_count"] = min(MAX_DAILY_NUDGES, int(state["daily_count"]) + 1)
+    state["last_triggered_date"] = today
+    state["last_triggered_ts"] = ts
+    sid = str(slot_id or "").strip()
+    if sid in _SLOT_IDS:
+        state["pending_slot"] = sid
+        state["pending_ts"] = ts
+    save_curiosity_state(app_dir, state)
+    return True
 
 
 def _load_active_fact_attrs(
@@ -324,23 +388,35 @@ def maybe_pick_nudge(
 
     state = load_curiosity_state(app_dir)
     today = _date_str(ts)
-    if state["last_triggered_date"] == today:
+    dirty = _roll_daily(state, today)
+    if state["daily_count"] >= MAX_DAILY_NUDGES:
+        if dirty:
+            save_curiosity_state(app_dir, state)
+        return ""
+    last_ts = float(state["last_triggered_ts"] or 0.0)
+    if last_ts > 0.0 and 0.0 <= ts - last_ts < MIN_NUDGE_GAP_SEC:
+        if dirty:
+            save_curiosity_state(app_dir, state)
+        return ""
+    if last_ts > ts:
+        if dirty:
+            save_curiosity_state(app_dir, state)
         return ""
 
-    # 若上一轮待回应维度跨天仍未填补，视为用户未理会并自动冷却 3 天
-    dirty = False
     blanks = find_blank_dimensions(app_dir, ledger=ledger)
-    blank_ids = {s["id"] for s in blanks}
     prev_pending = state["pending_slot"]
     if prev_pending:
-        if prev_pending in blank_ids:
-            state["cooldown_until"][prev_pending] = ts + COOLDOWN_SECONDS
-        state["pending_slot"] = ""
-        state["pending_ts"] = 0.0
-        dirty = True
+        pending_ts = float(state["pending_ts"] or 0.0)
+        if pending_ts <= 0.0 or (ts - pending_ts) >= PENDING_TIMEOUT_SEC:
+            state["pending_slot"] = ""
+            state["pending_ts"] = 0.0
+            dirty = True
 
+    ordered = list(blanks)
+    if prev_pending:
+        ordered.sort(key=lambda s: 1 if s["id"] == prev_pending else 0)
     chosen: dict[str, Any] | None = None
-    for slot in blanks:
+    for slot in ordered:
         cd_until = state["cooldown_until"].get(slot["id"], 0.0)
         if cd_until > ts:
             continue
@@ -353,6 +429,8 @@ def maybe_pick_nudge(
         return ""
 
     if record_trigger:
+        _roll_daily(state, today)
+        state["daily_count"] = min(MAX_DAILY_NUDGES, int(state["daily_count"]) + 1)
         state["last_triggered_date"] = today
         state["last_triggered_ts"] = ts
         state["pending_slot"] = chosen["id"]

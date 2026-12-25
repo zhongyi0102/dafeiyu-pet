@@ -17,6 +17,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from petcore.dialogue.topic_rescuer import build_rescue_topic, detect_awkward_silence
+from petcore.memory import curiosity_engine
 from petcore.proactive.adaptive_pacer import AdaptivePacer
 from petcore.proactive.capability_router import (
     GUARD_KEYS,
@@ -54,6 +55,16 @@ CAP_TOPIC_RESCUE = "topic_rescue"
 
 _OPEN_CARE_STATUSES = frozenset(("", "open", "pending", "active"))
 _CARE_CATEGORY_PRIORITY = {"health": 0, "work": 1, "event": 2, "mood": 3}
+_QUIZ_BLOCK_KEYS = (
+    "quiet", "fullscreen", "is_fullscreen", "privacy_blocked", "boot_guard",
+    "in_dnd", "dnd", "is_focus_mode", "focus_mode", "is_voice_call",
+    "voice_call", "is_gaming", "gaming", "locked", "screen_locked",
+    "is_locked", "user_typing",
+)
+
+
+def _quiz_guards_blocked(signals: Mapping[str, Any]) -> bool:
+    return any(bool(signals.get(key)) for key in _QUIZ_BLOCK_KEYS)
 
 
 def _resolve_now(now: float | None) -> float:
@@ -343,8 +354,8 @@ class CompanionProactiveBridge:
                 tier=TIER_DIRECT,
                 description="了解你小问答轻互动",
                 handler=build_know_me_quiz_message,
-                daily_limit=1,
-                cooldown_sec=14400.0,
+                daily_limit=curiosity_engine.MAX_DAILY_NUDGES,
+                cooldown_sec=float(curiosity_engine.MIN_NUDGE_GAP_SEC),
             ),
             CapabilitySpec(
                 name=CAP_WATCH_ALONG,
@@ -409,9 +420,12 @@ class CompanionProactiveBridge:
         if care_item is not None:
             candidates.append((CAP_CARE_FOLLOWUP, care_item, today_str))
 
-        quiz_item = pick_quiz_candidate(signals, self.app_dir)
-        if quiz_item is not None:
-            candidates.append((CAP_KNOW_ME_QUIZ, quiz_item, today_str))
+        if not _quiz_guards_blocked(signals) and curiosity_engine.can_trigger_nudge(
+            self.app_dir, now=ts
+        ):
+            quiz_item = pick_quiz_candidate(signals, self.app_dir)
+            if quiz_item is not None:
+                candidates.append((CAP_KNOW_ME_QUIZ, quiz_item, today_str))
 
         watch_item = detect_watch_along_candidate(
             signals,
@@ -484,6 +498,13 @@ class CompanionProactiveBridge:
                     self.last_morning_date = today_str
                 elif cap_name == CAP_NIGHT_RITUAL:
                     self.last_night_date = today_str
+                elif cap_name == CAP_KNOW_ME_QUIZ:
+                    qid = str(params.get("id") or "")
+                    if isinstance(decision.result, Mapping):
+                        qid = str(decision.result.get("question_id") or qid)
+                    curiosity_engine.record_nudge_triggered(
+                        self.app_dir, slot_id=qid, now=ts
+                    )
                 elif cap_name == CAP_WATCH_ALONG and isinstance(decision.result, Mapping):
                     w_title = str(decision.result.get("title") or "").strip()
                     if w_title:
