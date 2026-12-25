@@ -99,6 +99,9 @@ def _card_control_qss(theme):
         QPushButton#IslandPinBtn:hover {{ background: {theme.hover}; }}
         QPushButton#IslandPinBtn:checked {{ background: {theme.primary}; color: {theme.primary_text};
             border-color: {theme.accent}; }}
+        QPushButton#IslandCompactBtn {{ background: transparent; border: 1px solid {theme.card_border};
+            border-radius: 14px; padding: 0; min-height: 26px; max-height: 26px; font-size: 12px; }}
+        QPushButton#IslandCompactBtn:hover {{ background: {theme.hover}; border-color: {theme.accent}; }}
         QPushButton#IslandCollapseBtn {{ background: transparent; border: 1px solid {theme.card_border};
             border-radius: 14px; padding: 0; min-height: 0; font-size: 12px; }}
         QPushButton#IslandCollapseBtn:hover {{ background: {theme.hover}; border-color: {theme.accent}; }}

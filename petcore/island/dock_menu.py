@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QMenu
 
+from petcore.island import resize_grip
+
 DOCK_CHOICES = (("top", "停靠到顶部"), ("left", "停靠到左侧"), ("right", "停靠到右侧"))
+COMPACT_LABEL = "切换精简/标准态"
+RESET_SIZE_LABEL = "恢复默认尺寸"
 CENTER_LABEL = "位置居中"
 SETTINGS_LABEL = "打开灵动岛设置"
 _MENU_QSS = """
@@ -67,6 +71,11 @@ def build_dock_menu(window):
         action.setChecked(current == key)
         action.triggered.connect(lambda _checked=False, k=key: apply_display_changes(window, {"dock": k}))
     menu.addSeparator()
+    compact = menu.addAction(COMPACT_LABEL)
+    compact.triggered.connect(lambda _checked=False: resize_grip.toggle_compact_mode(window))
+    reset_size = menu.addAction(RESET_SIZE_LABEL)
+    reset_size.triggered.connect(
+        lambda _checked=False: apply_display_changes(window, {"custom_width": 0, "custom_height": 0}))
     center = menu.addAction(CENTER_LABEL)
     center.triggered.connect(lambda _checked=False: apply_display_changes(window, {"offset": 0}))
     settings = menu.addAction(SETTINGS_LABEL)

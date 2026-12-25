@@ -1,20 +1,36 @@
 """信息岛显示偏好和定位的纯计算；Qt 已处理系统 DPI，不重复乘像素比。"""
 
 DEFAULT_DISPLAY = {"dock": "top", "size": 100, "offset": 0,
-                   "screen_mode": "pet", "screen_id": ""}
+                   "screen_mode": "pet", "screen_id": "",
+                   "custom_width": 0, "custom_height": 0,
+                   "compact_mode": False, "last_segment": "overview"}
+SEGMENT_KEYS = ("overview", "daily", "music", "status")
+CUSTOM_WIDTH_RANGE = (360, 680)
+CUSTOM_HEIGHT_RANGE = (220, 620)
+COMPACT_WIDTH = 360
+COMPACT_MAX_WIDTH = 380
+COMPACT_HEIGHT = 320
 
 
 def display_options(value):
     value = value if isinstance(value, dict) else {}
     result = dict(DEFAULT_DISPLAY)
     for key, choices in (("dock", ("top", "left", "right")),
-                         ("screen_mode", ("pet", "primary", "fixed"))):
+                         ("screen_mode", ("pet", "primary", "fixed")),
+                         ("last_segment", SEGMENT_KEYS)):
         if value.get(key) in choices:
             result[key] = value[key]
     for key, low, high in (("size", 80, 140), ("offset", -100, 100)):
         number = value.get(key)
         if isinstance(number, int) and not isinstance(number, bool):
             result[key] = max(low, min(high, number))
+    for key, (low, high) in (("custom_width", CUSTOM_WIDTH_RANGE),
+                             ("custom_height", CUSTOM_HEIGHT_RANGE)):
+        number = value.get(key)
+        if isinstance(number, int) and not isinstance(number, bool):
+            result[key] = 0 if number == 0 else max(low, min(high, number))
+    if isinstance(value.get("compact_mode"), bool):
+        result["compact_mode"] = value["compact_mode"]
     result["size"] = (result["size"] + 2) // 5 * 5
     identity = value.get("screen_id")
     if isinstance(identity, str):
@@ -31,12 +47,21 @@ def placement(area, options, expanded=False, reminder=False, minimal=False, cont
     gap = min(8, max(0, (min(width, height) - 1) // 2))
     free_w, free_h = max(1, width - 2 * gap), max(1, height - 2 * gap)
     panel_w, panel_h = min(round(460 * scale), free_w), min(round(540 * scale), free_h)
-    if expanded and not reminder and content_width is not None:
-        panel_w = min(round(max(460, content_width) * scale), free_w)
+    compact = bool(options["compact_mode"]) and expanded and not reminder
+    if compact:
+        compact_w = min(options["custom_width"] or COMPACT_WIDTH, COMPACT_MAX_WIDTH)
+        panel_w = min(round(compact_w * scale), free_w)
+    elif expanded and not reminder:
+        base_w = options["custom_width"] if options["custom_width"] > 0 else 460
+        if content_width is not None:
+            base_w = max(base_w, content_width)
+        panel_w = min(round(base_w * scale), free_w)
     if expanded:
         normal_height = 540 if reminder else 410
-        if not reminder and content_height is not None:
-            normal_height = max(120, min(410, content_height))
+        if not reminder:
+            cap = (COMPACT_HEIGHT if compact else
+                   options["custom_height"] if options["custom_height"] > 0 else 410)
+            normal_height = max(120, min(cap, content_height)) if content_height is not None else cap
         w, h = panel_w, min(round(normal_height * scale), free_h)
     elif options["dock"] == "top":
         w, h = min(round(280 * scale), free_w), min(round(44 * scale), free_h)

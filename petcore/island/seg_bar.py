@@ -7,6 +7,8 @@ from PySide6.QtWidgets import (
     QButtonGroup, QFrame, QHBoxLayout, QPushButton, QWidget,
 )
 
+from petcore.island import resize_grip
+
 SEGMENTS = (("overview", "概览"), ("daily", "日常"), ("music", "音乐"), ("status", "状态"))
 SEGMENT_KEYS = tuple(key for key, _label in SEGMENTS)
 DEFAULT_SEGMENT = "overview"
@@ -118,6 +120,15 @@ def build_expanded_bar(window) -> QWidget:
     seg.changed.connect(window.select_segment)
     layout.addWidget(seg, 1, Qt.AlignmentFlag.AlignVCenter)
 
+    compact = QPushButton("▤")
+    compact.setObjectName("IslandCompactBtn")
+    compact.setFixedSize(28, 28)
+    compact.setCursor(hand)
+    compact.setToolTip("切换精简/标准展开")
+    compact.setAccessibleName("切换精简/标准展开")
+    compact.clicked.connect(lambda _checked=False: resize_grip.toggle_compact_mode(window))
+    layout.addWidget(compact, 0, Qt.AlignmentFlag.AlignVCenter)
+
     pin = QPushButton("📌")
     pin.setObjectName("IslandPinBtn")
     pin.setFixedSize(30, 30)
@@ -142,6 +153,8 @@ def build_expanded_bar(window) -> QWidget:
         child.installEventFilter(window)
     window.wake_btn = wake
     window.seg_bar = seg
+    window.compact_btn = compact
+    resize_grip.sync_compact_button(window)
     window.pin_btn = pin
     window.collapse_btn = close
     window.expanded_bar = bar

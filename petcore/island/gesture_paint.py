@@ -5,7 +5,7 @@ from PySide6.QtCore import (Qt, QRectF, QRect, QEvent, QPropertyAnimation, QEasi
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QRadialGradient, QCursor
 from PySide6.QtWidgets import QApplication, QWidget
 from petcore.consts import TEST_MODE
-from petcore.island import hover_state, dock_menu
+from petcore.island import hover_state, dock_menu, resize_grip
 from petcore.island.layout import placement, snap_edge_for_point
 from petcore.island.seg_bar import SEGMENT_KEYS
 
@@ -108,6 +108,7 @@ def _place(self, animate=False):
         self._fit_alert_text(width, height)
     self._open_position = self.pos()
     self._update_mask()
+    resize_grip.sync(self)
     self.setAccessibleDescription("应用避让中，点击细线展开" if minimal else
                                   "已展开" if self.expanded else "已收起")
     self.setToolTip("应用避让中 · 短按展开 · 拖动停靠到边缘" if minimal else "")
@@ -476,6 +477,7 @@ def _update_mask(self):
 
 def resizeEvent(self, event):
     self._update_mask()
+    resize_grip.sync(self)
     QWidget.resizeEvent(self, event)
 
 

@@ -417,7 +417,8 @@ class TestIslandWindowInteractions:
             menu = dock_menu.build_dock_menu(win)
             try:
                 labels = {a.text(): a for a in menu.actions() if a.text()}
-                assert set(labels) == {"停靠到顶部", "停靠到左侧", "停靠到右侧", "位置居中", "打开灵动岛设置"}
+                assert set(labels) == {"停靠到顶部", "停靠到左侧", "停靠到右侧", "位置居中",
+                                       "打开灵动岛设置", "切换精简/标准态", "恢复默认尺寸"}
                 assert labels["停靠到顶部"].isCheckable() and labels["停靠到顶部"].isChecked()
                 assert not labels["停靠到左侧"].isChecked()
                 labels["停靠到左侧"].trigger()

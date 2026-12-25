@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QPushButton,
 from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
                             TEST_MODE)
 from petcore.island.theme import THEMES, theme_key, theme_stylesheet
-from petcore.island import gesture_paint, panels, notify
+from petcore.island import gesture_paint, panels, notify, resize_grip
 
 
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
@@ -41,6 +41,7 @@ class IslandWindow(QWidget):
         self._init_window()
         self._init_state()
         self._build_ui()
+        self.resize_grip = resize_grip.mount(self)
         self.resize(280, 44)
         self.place()
 
@@ -93,20 +94,15 @@ class IslandWindow(QWidget):
         self._build_fade()
         self._capture_scale_baseline(root)
 
-    def _build_header(self, root):
-        return panels._build_header(self, root)
+    def _build_header(self, root): return panels._build_header(self, root)
 
-    def _build_body(self, root):
-        return panels._build_body(self, root)
+    def _build_body(self, root): return panels._build_body(self, root)
 
-    def _build_alert(self, content):
-        return panels._build_alert(self, content)
+    def _build_alert(self, content): return panels._build_alert(self, content)
 
-    def _on_music_playback_changed(self, title):
-        return panels._on_music_playback_changed(self, title)
+    def _on_music_playback_changed(self, title): return panels._on_music_playback_changed(self, title)
 
-    def _build_scroll(self, root):
-        return panels._build_scroll(self, root)
+    def _build_scroll(self, root): return panels._build_scroll(self, root)
 
     def _build_fade(self):
         """展开/收起的淡入动画。"""
@@ -189,15 +185,14 @@ class IslandWindow(QWidget):
     def _on_collapse_button(self):
         return gesture_paint._on_collapse_button(self)
 
-    def _wake_pet(self):
-        return panels._wake_pet(self)
+    def _wake_pet(self): return panels._wake_pet(self)
 
-    def _refresh_overview(self):
-        return panels._refresh_overview(self)
+    def _refresh_overview(self): return panels._refresh_overview(self)
 
     def select_segment(self, page=None):
         from petcore.island.seg_bar import resolve_segment, segment_index
         key = resolve_segment(page)
+        resize_grip.remember_last_segment(self, key)
         index = segment_index(key)
         if self.tabs.currentIndex() != index:
             self.tabs.setCurrentIndex(index)
@@ -353,11 +348,9 @@ class IslandWindow(QWidget):
         self.fit_data_page(self.bluetooth_page)
         self._maybe_alert_low_battery(devices)
 
-    def _pet_gentle_alert(self, text):
-        return notify.pet_gentle_alert(self, text)
+    def _pet_gentle_alert(self, text): return notify.pet_gentle_alert(self, text)
 
-    def _maybe_alert_low_battery(self, devices):
-        return notify.maybe_alert_low_battery(self, devices)
+    def _maybe_alert_low_battery(self, devices): return notify.maybe_alert_low_battery(self, devices)
 
     def health_display_snapshot(self):
         return (self.health_reason.text(),
@@ -458,6 +451,8 @@ class IslandWindow(QWidget):
         self.setMinimumSize(0, 0)
         self.setMaximumSize(16777215, 16777215)
         self.scroll.setVisible(self.expanded)
+        if opening and not self.reminder:
+            resize_grip.restore_last_segment(self)
         self.place(animate=animate)
         if expanded:
             if not self.reminder:
@@ -484,6 +479,8 @@ class IslandWindow(QWidget):
             self._reminder_view["expanded"] = True
             self._reminder_view["scroll_changed"] = True
         self._scroll_page = self.tabs.currentWidget()
+        if self.reminder is None:
+            resize_grip.remember_last_segment(self, self.tabs.currentIndex())
         restoring = self._scroll_restoring
         self._scroll_restoring = True
         try:
