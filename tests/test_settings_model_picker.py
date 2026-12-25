@@ -159,3 +159,16 @@ def test_dialog_count_label(qapp):
     assert "共 3 个模型" in dlg._count_label.text()
     dlg._select_mode("vision")
     assert "当前筛选 0 个" in dlg._count_label.text()
+
+
+def test_string_caps_map_does_not_crash():
+    """回归：_vision_caps 值为字符串（如 'vision'/'text'）时不崩溃，正确识别看图标签。"""
+    out = MPL.filter_and_sort_models(
+        ["doubao-1.5-vision-pro", "step-3.7-flash", "plain-text"],
+        mode="vision",
+        caps_map={"step-3.7-flash": "vision", "plain-text": "text"},
+    )
+    ids = [it["id"] for it in out]
+    assert "doubao-1.5-vision-pro" in ids
+    assert "step-3.7-flash" in ids
+    assert "plain-text" not in ids

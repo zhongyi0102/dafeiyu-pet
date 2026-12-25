@@ -17,6 +17,21 @@ _REASON_KEYS = ("reasoner", "r1", "o1", "o3", "thinking", "qwq")
 _TAG_ORDER = ("已验证", "看图", "免费", "推理")
 
 
+from collections.abc import Mapping
+
+
+def _caps_has_vision(caps):
+    """兼容 dict/Mapping（{'vision': True}）、字符串（'vision'/'看图'）、集合/列表与布尔值。"""
+    if isinstance(caps, Mapping):
+        return bool(caps.get("vision"))
+    if isinstance(caps, str):
+        low = caps.lower()
+        return any(k in low for k in ("vision", "image", "vl", "看图", "多模态"))
+    if isinstance(caps, (list, tuple, set, frozenset)):
+        return any(_caps_has_vision(x) for x in caps)
+    return caps is True
+
+
 def infer_model_tags(model_id, *, caps=None, verified=False):
     """按模型 ID + 可选能力字典推导能力标签。
 
@@ -36,8 +51,7 @@ def infer_model_tags(model_id, *, caps=None, verified=False):
     if verified:
         tags.append("已验证")
 
-    caps = caps or {}
-    is_vision = bool(caps.get("vision"))
+    is_vision = _caps_has_vision(caps)
     if not is_vision:
         is_vision = any(k in low for k in _VISION_KEYS)
     if is_vision:

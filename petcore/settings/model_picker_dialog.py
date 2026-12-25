@@ -242,36 +242,88 @@ def _combo_models(combo):
     return out
 
 
+def _collect_models(combo, caps_map=None):
+    """合并下拉框模型与 caps_map 全量键（保序去重，解除 8 个展示上限）。"""
+    out = _combo_models(combo)
+    seen = set(out)
+    for k in (caps_map or {}):
+        m = str(k or "").strip()
+        if m and m not in seen:
+            seen.add(m)
+            out.append(m)
+    return out
+
+
 def open_vision_model_picker(settings_win):
-    """视觉页入口：默认筛选「看图」，刷新复用 _list_vision_models。"""
+    """视觉页入口：默认筛选「看图」，合并全量 _vision_caps，刷新复用 _list_vision_models。"""
     combo = settings_win.vision_model
+    caps_map = getattr(settings_win, "_vision_caps", None) or {}
+    vbus = getattr(settings_win, "_vbus", None)
+
+    def _refresh(dlg):
+        settings_win._list_vision_models()
+
     dlg = ModelPickerDialog(
         settings_win,
-        models=_combo_models(combo),
+        models=_collect_models(combo, caps_map),
         mode="vision",
         current=(combo.currentText() or "").strip(),
-        caps_map=getattr(settings_win, "_vision_caps", None) or {},
-        on_refresh=settings_win._list_vision_models,
+        caps_map=caps_map,
+        on_refresh=_refresh,
     )
-    if dlg.exec() == QDialog.DialogCode.Accepted:
-        mid = dlg.selected_model()
-        if mid:
-            combo.setCurrentText(mid)
+
+    def _on_done(*_args):
+        new_caps = getattr(settings_win, "_vision_caps", None) or {}
+        dlg.set_models(_collect_models(combo, new_caps), caps_map=new_caps)
+        dlg._reset_refresh_btn()
+
+    if vbus is not None and hasattr(vbus, "test_done"):
+        vbus.test_done.connect(_on_done)
+    try:
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            mid = dlg.selected_model()
+            if mid:
+                combo.setCurrentText(mid)
+    finally:
+        if vbus is not None and hasattr(vbus, "test_done"):
+            try:
+                vbus.test_done.disconnect(_on_done)
+            except (TypeError, RuntimeError):
+                pass
     return dlg
 
 
 def open_chat_model_picker(settings_win):
     """聊天页入口：默认筛选「全部」，刷新复用 _list_chat_models。"""
     combo = settings_win.chat_model
+    cbus = getattr(settings_win, "_cbus", None)
+
+    def _refresh(dlg):
+        settings_win._list_chat_models()
+
     dlg = ModelPickerDialog(
         settings_win,
         models=_combo_models(combo),
         mode="all",
         current=(combo.currentText() or "").strip(),
-        on_refresh=settings_win._list_chat_models,
+        on_refresh=_refresh,
     )
-    if dlg.exec() == QDialog.DialogCode.Accepted:
-        mid = dlg.selected_model()
-        if mid:
-            combo.setCurrentText(mid)
+
+    def _on_done(*_args):
+        dlg.set_models(_combo_models(combo))
+        dlg._reset_refresh_btn()
+
+    if cbus is not None and hasattr(cbus, "test_done"):
+        cbus.test_done.connect(_on_done)
+    try:
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            mid = dlg.selected_model()
+            if mid:
+                combo.setCurrentText(mid)
+    finally:
+        if cbus is not None and hasattr(cbus, "test_done"):
+            try:
+                cbus.test_done.disconnect(_on_done)
+            except (TypeError, RuntimeError):
+                pass
     return dlg
