@@ -1,40 +1,35 @@
 # -*- coding: utf-8 -*-
 """hover_state.py — 灵动岛展开模式状态机（纯逻辑，零 Qt 依赖）。
 
-三种状态：
+三态语义（彻底取消自动悬停展开，悬停只做视觉提亮）：
   collapsed     折叠胶囊
-  hover_preview 鼠标悬停 250ms 触发的预览展开
-  pinned        点击锁定的固定展开
+  open          左键单击胶囊展开、未钉住
+  pinned        用户主动点击「📌钉住」常驻
 
 转换规则：
-  collapsed     --悬停 250ms--> hover_preview
-  hover_preview --移出 350ms--> collapsed
-  collapsed     --点击胶囊--> pinned
-  hover_preview --点击内部控件/胶囊--> pinned
-  pinned        --点击外部 / Esc / 收起按钮--> collapsed
-  提醒展示期间保持展开，不被移出或 Esc 误收回。
+  collapsed --左键单击胶囊--> open
+  open      --WindowDeactivate / 点岛外 / Esc / 收起按钮--> collapsed
+  open      --点击「📌钉住」--> pinned
+  pinned    --再次点击「📌取消钉住」--> open
+  pinned    --点击「✕收起」/ Esc--> collapsed
+  提醒展示期间保持展开，不被失焦或 Esc 误收回。
 """
 from __future__ import annotations
 
 COLLAPSED = "collapsed"
-HOVER_PREVIEW = "hover_preview"
+OPEN = "open"
 PINNED = "pinned"
-STATES = (COLLAPSED, HOVER_PREVIEW, PINNED)
-
-HOVER_DELAY_MS = 250
-LEAVE_DELAY_MS = 350
-HOVER_DELAY_S = HOVER_DELAY_MS / 1000.0
-LEAVE_DELAY_S = LEAVE_DELAY_MS / 1000.0
+STATES = (COLLAPSED, OPEN, PINNED)
+# 旧导入兼容：阶段 1 的 hover_preview 语义并入 open（悬停不再自动展开）。
+HOVER_PREVIEW = OPEN
 
 
 class HoverStateMachine:
-    """悬停预览 / 点击锁定 / 移出收回的纯状态机。时间由调用方传入（秒）。"""
+    """折叠 / 点击展开 / 钉住常驻的纯状态机。时间参数仅作兼容，不再驱动转换。"""
 
     def __init__(self, state: str = COLLAPSED, reminder: bool = False) -> None:
         self.state = state if state in STATES else COLLAPSED
         self._reminder = bool(reminder)
-        self._hover_since: float | None = None
-        self._leave_since: float | None = None
         self._before_reminder = self.state
 
     # ---- 只读属性 ----
@@ -48,7 +43,8 @@ class HoverStateMachine:
 
     @property
     def in_preview(self) -> bool:
-        return self.state == HOVER_PREVIEW
+        """兼容旧属性：open 即旧「未钉住的展开态」。"""
+        return self.state == OPEN
 
     @property
     def reminder(self) -> bool:
@@ -59,121 +55,96 @@ class HoverStateMachine:
         self.state = state
         return changed
 
-    # ---- 事件入口：返回状态是否发生变化 ----
-    def hover_enter(self, now: float) -> bool:
-        if self._reminder:
-            return False
-        if self.state == COLLAPSED:
-            self._leave_since = None
-            if self._hover_since is None:
-                self._hover_since = float(now)
-        elif self.state == HOVER_PREVIEW:
-            self._leave_since = None
+    # ---- 兼容旧入口：悬停不再触发任何自动展开 ----
+    def hover_enter(self, now: float = 0.0) -> bool:
         return False
 
-    def hover_leave(self, now: float) -> bool:
-        if self._reminder:
-            return False
-        if self.state == COLLAPSED:
-            self._hover_since = None
-        elif self.state == HOVER_PREVIEW:
-            if self._leave_since is None:
-                self._leave_since = float(now)
+    def hover_leave(self, now: float = 0.0) -> bool:
         return False
 
+    def tick(self, now: float = 0.0) -> str:
+        return self.state
+
+    def next_delay_ms(self, now: float = 0.0) -> int | None:
+        return None
+
+    # ---- 真实事件入口：返回状态是否发生变化 ----
     def click(self, *, collapse_button: bool = False, outside: bool = False) -> bool:
-        """点击事件：收起按钮 / 岛外点击 / 胶囊或内部控件点击。"""
+        """左键点击胶囊 / 收起按钮 / 点岛外。"""
         if collapse_button:
             if self._reminder:
                 return False
-            self._hover_since = None
-            self._leave_since = None
             return self._set(COLLAPSED)
         if outside:
-            if self._reminder or self.state != PINNED:
+            if self._reminder or self.state != OPEN:
                 return False
             return self._set(COLLAPSED)
         if self._reminder:
             return False
-        self._hover_since = None
-        self._leave_since = None
-        if self.state in (COLLAPSED, HOVER_PREVIEW):
-            return self._set(PINNED)
+        if self.state == COLLAPSED:
+            return self._set(OPEN)
         return False
 
+    def deactivate(self) -> bool:
+        """窗口失焦：仅 open 收回；pinned 与提醒期间保持展开。"""
+        if self._reminder or self.state != OPEN:
+            return False
+        return self._set(COLLAPSED)
+
     def toggle(self) -> bool:
-        """点击折叠胶囊/顶栏：collapsed/hover_preview -> pinned；pinned -> collapsed。"""
+        """点击折叠胶囊：collapsed -> open；已展开则收起。"""
         if self._reminder:
             return False
-        if self.state == PINNED:
-            return self.click(collapse_button=True)
-        return self.click()
+        if self.state == COLLAPSED:
+            return self._set(OPEN)
+        return self._set(COLLAPSED)
 
     def escape(self) -> bool:
-        """Esc：从预览或锁定态收回；提醒期间不处理。"""
+        """Esc：收回展开态；提醒期间不处理。"""
         if self._reminder:
             return False
-        self._hover_since = None
-        self._leave_since = None
         return self._set(COLLAPSED)
 
     def pin(self) -> bool:
-        self._hover_since = None
-        self._leave_since = None
         return self._set(PINNED)
 
+    def unpin(self) -> bool:
+        if self._reminder or self.state != PINNED:
+            return False
+        return self._set(OPEN)
+
+    def toggle_pin(self) -> bool:
+        """「📌」按钮：pinned <-> open。"""
+        if self._reminder:
+            return False
+        if self.state == PINNED:
+            return self.unpin()
+        return self.pin()
+
+    def open(self) -> bool:
+        """从折叠态进入未钉住展开。"""
+        if self._reminder:
+            return False
+        return self._set(OPEN)
+
     def enter_preview(self) -> bool:
-        """直接进入悬停预览展开（不锁定）。"""
-        self._hover_since = None
-        self._leave_since = None
-        return self._set(HOVER_PREVIEW)
+        """兼容旧入口：等价于 open()。"""
+        return self.open()
 
     def collapse(self, force: bool = False) -> bool:
         if self._reminder and not force:
             return False
-        self._hover_since = None
-        self._leave_since = None
         return self._set(COLLAPSED)
 
     def set_reminder(self, active: bool) -> str:
-        """提醒弹出/结束时同步；提醒期间保持 pinned，不被自动收回。"""
+        """提醒弹出/结束时同步；提醒期间强制保持展开，结束后恢复原状态。"""
         active = bool(active)
         if active == self._reminder:
             return self.state
         self._reminder = active
-        self._hover_since = None
-        self._leave_since = None
         if active:
             self._before_reminder = self.state
             self.state = PINNED
         else:
-            self.state = PINNED if self._before_reminder == PINNED else COLLAPSED
+            self.state = self._before_reminder if self._before_reminder in STATES else COLLAPSED
         return self.state
-
-    def tick(self, now: float) -> str:
-        """推进延迟计时；返回当前状态。"""
-        if self._reminder:
-            return self.state
-        now = float(now)
-        if self.state == COLLAPSED and self._hover_since is not None:
-            if now - self._hover_since >= HOVER_DELAY_S - 1e-9:
-                self._hover_since = None
-                self._leave_since = None
-                self.state = HOVER_PREVIEW
-        elif self.state == HOVER_PREVIEW and self._leave_since is not None:
-            if now - self._leave_since >= LEAVE_DELAY_S - 1e-9:
-                self._leave_since = None
-                self._hover_since = None
-                self.state = COLLAPSED
-        return self.state
-
-    def next_delay_ms(self, now: float) -> int | None:
-        """距下一次状态转换还需多少毫秒；无待处理转换返回 None。"""
-        if self._reminder:
-            return None
-        now = float(now)
-        if self.state == COLLAPSED and self._hover_since is not None:
-            return max(1, int(round((HOVER_DELAY_S - (now - self._hover_since)) * 1000)))
-        if self.state == HOVER_PREVIEW and self._leave_since is not None:
-            return max(1, int(round((LEAVE_DELAY_S - (now - self._leave_since)) * 1000)))
-        return None

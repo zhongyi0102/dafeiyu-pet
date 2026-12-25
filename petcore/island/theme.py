@@ -61,6 +61,52 @@ def theme_key(value):
     return value if isinstance(value, str) and value in THEMES else DEFAULT_THEME
 
 
+def _card_control_qss(theme):
+    """子卡片、分段胶囊与顶栏图标按钮的样式（从主题样式表拆出，控制函数行数）。"""
+    return f"""
+        QFrame#IslandCard {{ background: {theme.card}; border: 1px solid {theme.card_border};
+            border-radius: 14px; }}
+        QFrame#IslandOverviewHero {{ background: {theme.card}; border: 1px solid {theme.card_border};
+            border-radius: 14px; }}
+        QFrame#IslandCard[clickable="true"]:hover {{ border: 1px solid {theme.accent};
+            background: {theme.hover}; }}
+        QFrame#IslandOverviewHero[clickable="true"]:hover {{ border: 1px solid {theme.accent};
+            background: {theme.hover}; }}
+        QFrame#IslandCard QLabel, QFrame#IslandOverviewHero QLabel {{ background: transparent; }}
+        QFrame#IslandSegBar {{ background: {theme.control}; border: 1px solid {theme.card_border};
+            border-radius: 14px; }}
+        QPushButton {{ background: transparent; border: 1px solid {theme.border};
+            border-radius: 12px; padding: 4px 12px; min-height: 22px; }}
+        QPushButton:hover, QPushButton:pressed {{ background: {theme.hover}; }}
+        QPushButton:focus {{ border: 1px solid {theme.accent}; }}
+        QPushButton:disabled {{ color: {theme.muted}; }}
+        QPushButton#IslandHeader {{ background: transparent; border: none; padding: 0; min-height: 0; }}
+        QPushButton#IslandHeader:focus {{ border: 1px solid {theme.accent}; border-radius: 16px; }}
+        QPushButton#IslandSegBtn {{ background: transparent; border: none; border-radius: 12px;
+            padding: 4px 12px; min-height: 28px; color: {theme.muted}; font-size: 13px; }}
+        QPushButton#IslandSegBtn:hover {{ color: {theme.text}; background: {theme.hover}; }}
+        QPushButton#IslandSegBtn:checked {{ background: {theme.primary}; color: {theme.primary_text};
+            font-weight: 600; }}
+        QPushButton#IslandSegBtn:focus {{ border: 1px solid {theme.accent}; }}
+        QPushButton#IslandWakeBadge {{ background: {theme.badge}; border: 1px solid {theme.card_border};
+            border-radius: 14px; padding: 0; min-height: 0; font-size: 13px; }}
+        QPushButton#IslandWakeBadge:hover {{ background: {theme.hover}; }}
+        QPushButton#IslandWakeBadge[islandUnread="true"] {{ border-color: {theme.accent};
+            color: {theme.accent}; }}
+        QPushButton#IslandPinBtn {{ background: transparent; border: 1px solid {theme.card_border};
+            border-radius: 14px; padding: 0; min-height: 0; font-size: 12px; }}
+        QPushButton#IslandPinBtn:hover {{ background: {theme.hover}; }}
+        QPushButton#IslandPinBtn:checked {{ background: {theme.primary}; color: {theme.primary_text};
+            border-color: {theme.accent}; }}
+        QPushButton#IslandCollapseBtn {{ background: transparent; border: 1px solid {theme.card_border};
+            border-radius: 14px; padding: 0; min-height: 0; font-size: 12px; }}
+        QPushButton#IslandCollapseBtn:hover {{ background: {theme.hover}; border-color: {theme.accent}; }}
+        QPushButton#IslandCardAction {{ background: {theme.badge}; border: 1px solid {theme.card_border};
+            border-radius: 12px; padding: 0; min-height: 0; font-size: 11px; }}
+        QPushButton#IslandCardAction:hover {{ background: {theme.hover}; }}
+    """
+
+
 def theme_stylesheet(theme, font_family):
     """始终返回100%尺寸基准，主题切换不叠加已有缩放。"""
     primary_hover = theme.text if theme.primary_text == theme.surface else theme.hover
@@ -85,37 +131,7 @@ def theme_stylesheet(theme, font_family):
         QLabel#IslandOverviewSub {{ color: {theme.muted}; font-size: 12px; }}
         QFrame#IslandDivider {{ background: {theme.border}; border: none;
             min-height: 1px; max-height: 1px; }}
-        QFrame#IslandCard {{ background: {theme.card}; border: 1px solid {theme.card_border};
-            border-radius: 14px; }}
-        QFrame#IslandOverviewHero {{ background: {theme.card}; border: 1px solid {theme.card_border};
-            border-radius: 14px; }}
-        QFrame#IslandCard QLabel, QFrame#IslandOverviewHero QLabel {{ background: transparent; }}
-        QFrame#IslandSegBar {{ background: {theme.control}; border: 1px solid {theme.card_border};
-            border-radius: 14px; }}
-        QPushButton {{ background: transparent; border: 1px solid {theme.border};
-            border-radius: 12px; padding: 4px 12px; min-height: 22px; }}
-        QPushButton:hover, QPushButton:pressed {{ background: {theme.hover}; }}
-        QPushButton:focus {{ border: 1px solid {theme.accent}; }}
-        QPushButton:disabled {{ color: {theme.muted}; }}
-        QPushButton#IslandHeader {{ background: transparent; border: none; padding: 0; min-height: 0; }}
-        QPushButton#IslandHeader:focus {{ border: 1px solid {theme.accent}; border-radius: 16px; }}
-        QPushButton#IslandSegBtn {{ background: transparent; border: none; border-radius: 11px;
-            padding: 3px 8px; min-height: 20px; color: {theme.muted}; font-size: 12px; }}
-        QPushButton#IslandSegBtn:hover {{ color: {theme.text}; background: transparent; }}
-        QPushButton#IslandSegBtn:checked {{ background: {theme.primary}; color: {theme.primary_text};
-            font-weight: 600; }}
-        QPushButton#IslandSegBtn:focus {{ border: 1px solid {theme.accent}; }}
-        QPushButton#IslandWakeBadge {{ background: {theme.badge}; border: 1px solid {theme.card_border};
-            border-radius: 14px; padding: 0; min-height: 0; font-size: 12px; }}
-        QPushButton#IslandWakeBadge:hover {{ background: {theme.hover}; }}
-        QPushButton#IslandWakeBadge[islandUnread="true"] {{ border-color: {theme.accent};
-            color: {theme.accent}; }}
-        QPushButton#IslandLockBtn {{ background: transparent; border: 1px solid {theme.card_border};
-            border-radius: 12px; padding: 0; min-height: 0; font-size: 12px; }}
-        QPushButton#IslandLockBtn:hover {{ background: {theme.hover}; }}
-        QPushButton#IslandCardAction {{ background: {theme.badge}; border: 1px solid {theme.card_border};
-            border-radius: 12px; padding: 0; min-height: 0; font-size: 11px; }}
-        QPushButton#IslandCardAction:hover {{ background: {theme.hover}; }}
+        {_card_control_qss(theme)}
         QPushButton#IslandTodoAdd {{ background: {theme.primary}; color: {theme.primary_text};
             border-color: {theme.accent}; font-weight: 600; }}
         QPushButton#IslandTodoAdd:hover, QPushButton#IslandTodoAdd:pressed {{

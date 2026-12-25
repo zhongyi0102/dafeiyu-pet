@@ -62,6 +62,7 @@ class SegmentedBar(QFrame):
             button = QPushButton(label, self)
             button.setObjectName("IslandSegBtn")
             button.setCheckable(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setAccessibleName("切换到%s页" % label)
             button.clicked.connect(lambda _checked=False, k=key: self._on_clicked(k))
             self._group.addButton(button, index)
@@ -96,16 +97,18 @@ class SegmentedBar(QFrame):
 
 
 def build_expanded_bar(window) -> QWidget:
-    """展开态紧凑顶栏：唤醒徽章 + 4 分段胶囊 + 锁定/收起按钮。"""
+    """展开态紧凑顶栏：唤醒徽章 + 4 分段胶囊 + 📌钉住 / ✕收起按钮。"""
     bar = QWidget()
     bar.setObjectName("IslandExpandedBar")
     layout = QHBoxLayout(bar)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(6)
+    hand = Qt.CursorShape.PointingHandCursor
 
     wake = QPushButton("🐟")
     wake.setObjectName("IslandWakeBadge")
-    wake.setFixedSize(28, 28)
+    wake.setFixedSize(30, 30)
+    wake.setCursor(hand)
     wake.setToolTip("唤醒大肥鱼")
     wake.setAccessibleName("唤醒大肥鱼聊天窗")
     wake.clicked.connect(window._wake_pet)
@@ -115,19 +118,31 @@ def build_expanded_bar(window) -> QWidget:
     seg.changed.connect(window.select_segment)
     layout.addWidget(seg, 1, Qt.AlignmentFlag.AlignVCenter)
 
-    lock = QPushButton("🔓")
-    lock.setObjectName("IslandLockBtn")
-    lock.setFixedSize(28, 28)
-    lock.setToolTip("已锁定展开 · 点击收起")
-    lock.setAccessibleName("锁定状态与收起灵动岛")
-    lock.clicked.connect(window._on_collapse_button)
-    layout.addWidget(lock, 0, Qt.AlignmentFlag.AlignVCenter)
+    pin = QPushButton("📌")
+    pin.setObjectName("IslandPinBtn")
+    pin.setFixedSize(30, 30)
+    pin.setCheckable(True)
+    pin.setCursor(hand)
+    pin.setToolTip("钉住灵动岛")
+    pin.setAccessibleName("钉住灵动岛")
+    pin.clicked.connect(lambda _checked=False: window._on_pin_button())
+    layout.addWidget(pin, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    close = QPushButton("✕")
+    close.setObjectName("IslandCollapseBtn")
+    close.setFixedSize(28, 28)
+    close.setCursor(hand)
+    close.setToolTip("收起灵动岛")
+    close.setAccessibleName("收起灵动岛")
+    close.clicked.connect(window._on_collapse_button)
+    layout.addWidget(close, 0, Qt.AlignmentFlag.AlignVCenter)
 
     bar.installEventFilter(window)
     for child in bar.findChildren(QWidget):
         child.installEventFilter(window)
     window.wake_btn = wake
     window.seg_bar = seg
-    window.collapse_btn = lock
+    window.pin_btn = pin
+    window.collapse_btn = close
     window.expanded_bar = bar
     return bar

@@ -60,6 +60,40 @@ def placement(area, options, expanded=False, reminder=False, minimal=False, cont
             max(y, min(y + max(0, height - h), top)), w, h)
 
 
+SNAP_SIDE_MAX_TOUCH = 140
+SNAP_SIDE_RATIO = 0.16
+SNAP_TOP_BAND = 90
+
+
+def snap_edge_for_point(area, point, options=None):
+    """根据松手位置判定停靠边并换算 offset（-100..100）。
+
+    area = (x, y, width, height)，point = (px, py)。
+    靠近左右缘且比距顶缘更近（或不在顶部 90px 贴顶带内）时吸附对应侧边，否则吸附顶部。
+    """
+    x, y, width, height = area
+    px, py = point
+    left, right, top = px - x, (x + width) - px, py - y
+    side_touch = min(left, right) < min(SNAP_SIDE_MAX_TOUCH, width * SNAP_SIDE_RATIO)
+    if side_touch and (min(left, right) < top or top > SNAP_TOP_BAND):
+        dock = "left" if left <= right else "right"
+    else:
+        dock = "top"
+    base = dict(options) if isinstance(options, dict) else {}
+    scaled = display_options(dict(base, dock=dock, offset=0))["size"] / 100
+    gap = min(8, max(0, (min(width, height) - 1) // 2))
+    if dock == "top":
+        free = max(1, width - 2 * gap)
+        room = max(0.0, (free - min(round(460 * scaled), free)) / 2)
+        centre = px - (x + width / 2)
+    else:
+        free = max(1, height - 2 * gap)
+        room = max(0.0, (free - min(round(540 * scaled), free)) / 2)
+        centre = py - (y + height / 2)
+    offset = 0 if room <= 0 else max(-100, min(100, round(centre * 100 / room)))
+    return {"dock": dock, "offset": offset}
+
+
 def offset_for_delta(area, options, delta, *, expanded=False, content_width=None):
     """沿停靠边的逻辑位移转为相对位置；与展开预留范围共用同一几何。"""
     options = display_options(options)

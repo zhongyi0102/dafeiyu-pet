@@ -30,6 +30,7 @@ class ClickableCard(QFrame):
         super().__init__(parent)
         self.setObjectName(object_name)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setProperty("clickable", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def mouseReleaseEvent(self, event) -> None:
@@ -80,12 +81,14 @@ def _build_hero(window, layout) -> None:
     hero_pause = QPushButton("⏸", hero)
     hero_pause.setObjectName("IslandCardAction")
     hero_pause.setFixedSize(28, 28)
+    hero_pause.setCursor(Qt.CursorShape.PointingHandCursor)
     hero_pause.setToolTip("暂停播放")
     hero_pause.setAccessibleName("暂停或继续播放音乐")
     hero_pause.clicked.connect(lambda: owner.on_capsule_control("pause_toggle"))
     hero_next = QPushButton("⏭", hero)
     hero_next.setObjectName("IslandCardAction")
     hero_next.setFixedSize(28, 28)
+    hero_next.setCursor(Qt.CursorShape.PointingHandCursor)
     hero_next.setToolTip("下一首")
     hero_next.setAccessibleName("切到下一首音乐")
     hero_next.clicked.connect(lambda: owner.on_capsule_control("next"))

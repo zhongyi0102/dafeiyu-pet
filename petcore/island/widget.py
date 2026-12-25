@@ -6,7 +6,7 @@ import datetime
 import re
 import time
 
-from PySide6.QtCore import (Qt, QTimer, QRect, QPoint, QVariantAnimation, QCoreApplication,
+from PySide6.QtCore import (Qt, QRect, QPoint, QVariantAnimation, QCoreApplication,
                             QEasingCurve, QEvent)
 from PySide6.QtGui import (QFont)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QPushButton,
@@ -20,8 +20,6 @@ from petcore.island import gesture_paint, panels, notify
 
 
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
-POSITION_HOLD_MS = 500
-TODO_PANEL_WIDTH = 720  # 仅待办展开页；Qt逻辑像素，沿用岛自身显示比例。
 from petcore.island.todo_table import (  # noqa: F401
     TODO_DISPLAY_ROLE, todo_display_fields, IslandTodoDelegate,
     IslandTodoTable, snooze_stamp,
@@ -78,11 +76,6 @@ class IslandWindow(QWidget):
         self._folia_was_active = False
         self._open_position = None
         self._position_gesture = None
-        self._position_hold = QTimer(self)
-        self._position_hold.setSingleShot(True)
-        self._position_hold.setTimerType(Qt.TimerType.PreciseTimer)
-        self._position_hold.setInterval(POSITION_HOLD_MS)
-        self._position_hold.timeout.connect(self._arm_position_gesture)
         gesture_paint.init_hover(self)
 
     def _build_ui(self):
@@ -118,7 +111,7 @@ class IslandWindow(QWidget):
     def _build_fade(self):
         """展开/收起的淡入动画。"""
         self.fade = QVariantAnimation(self)
-        self.fade.setDuration(200)
+        self.fade.setDuration(150)
         self.fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.fade.valueChanged.connect(self._animate_open)
 
@@ -217,8 +210,11 @@ class IslandWindow(QWidget):
     def _begin_position_gesture(self, point):
         return gesture_paint._begin_position_gesture(self, point)
 
-    def _arm_position_gesture(self):
-        return gesture_paint._arm_position_gesture(self)
+    def _on_pin_button(self):
+        return gesture_paint._on_pin_button(self)
+
+    def changeEvent(self, event):
+        return gesture_paint.changeEvent(self, event)
 
     def _move_position_gesture(self, point):
         return gesture_paint._move_position_gesture(self, point)
@@ -447,10 +443,10 @@ class IslandWindow(QWidget):
         machine = getattr(self, "_hover_machine", None)
         if machine is not None and not self.reminder:
             if expanded:
-                if pin is False:
-                    machine.enter_preview()
-                else:
+                if pin is True:
                     machine.pin()
+                elif opening:
+                    machine.open()
             else:
                 machine.collapse()
         self.fade.stop()
@@ -460,6 +456,9 @@ class IslandWindow(QWidget):
         self.scroll.setVisible(self.expanded)
         self.place(animate=animate)
         if expanded:
+            if not self.reminder:
+                self.raise_()
+                self.activateWindow()
             if opening:
                 self._restore_scroll((0, 0) if self.reminder else
                                      self._page_scroll.get(self.tabs.currentWidget(), (0, 0)))
@@ -545,11 +544,8 @@ class IslandWindow(QWidget):
                 return
         machine = getattr(self, "_hover_machine", None)
         if machine is not None and not self.reminder:
-            machine.toggle()
-            if machine.expanded:
-                self.set_expanded(True, pin=machine.pinned)
-            else:
-                self.set_expanded(False)
+            if machine.toggle():
+                self.set_expanded(machine.expanded, pin=machine.pinned)
             return
         self.set_expanded(not self.expanded)
 
