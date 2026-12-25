@@ -38,6 +38,11 @@ from petcore.proactive.scene_automation import (
     build_night_greeting,
     should_trigger_ritual,
 )
+from petcore.proactive.watch_along_companion import (
+    CAP_WATCH_ALONG,
+    build_watch_along_message,
+    detect_watch_along_candidate,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -257,6 +262,7 @@ class CompanionProactiveBridge:
         self.last_morning_date: str = ""
         self.last_night_date: str = ""
         self._recent_rescue_topics: list[str] = []
+        self._recent_watch_titles: list[str] = []
         self._register_capabilities()
 
     def _topic_rescue_handler(self, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -341,6 +347,14 @@ class CompanionProactiveBridge:
                 cooldown_sec=14400.0,
             ),
             CapabilitySpec(
+                name=CAP_WATCH_ALONG,
+                tier=TIER_DIRECT,
+                description="陪我看听共时轻陪伴",
+                handler=build_watch_along_message,
+                daily_limit=3,
+                cooldown_sec=1800.0,
+            ),
+            CapabilitySpec(
                 name=CAP_TOPIC_RESCUE,
                 tier=TIER_DIRECT,
                 description="冷场救场与轻话题带节奏",
@@ -398,6 +412,14 @@ class CompanionProactiveBridge:
         quiz_item = pick_quiz_candidate(signals, self.app_dir)
         if quiz_item is not None:
             candidates.append((CAP_KNOW_ME_QUIZ, quiz_item, today_str))
+
+        watch_item = detect_watch_along_candidate(
+            signals,
+            mode=str(signals.get("watch_along_mode") or "light"),
+            recent_titles=self._recent_watch_titles,
+        )
+        if watch_item is not None:
+            candidates.append((CAP_WATCH_ALONG, watch_item, today_str))
 
         if any(k in signals for k in ("recent_messages", "idle_sec", "proactive_ignored")):
             rescue_check = detect_awkward_silence(
@@ -462,6 +484,10 @@ class CompanionProactiveBridge:
                     self.last_morning_date = today_str
                 elif cap_name == CAP_NIGHT_RITUAL:
                     self.last_night_date = today_str
+                elif cap_name == CAP_WATCH_ALONG and isinstance(decision.result, Mapping):
+                    w_title = str(decision.result.get("title") or "").strip()
+                    if w_title:
+                        self._recent_watch_titles = (self._recent_watch_titles + [w_title])[-16:]
                 elif cap_name == CAP_TOPIC_RESCUE and isinstance(decision.result, Mapping):
                     t_key = str(decision.result.get("topic_key") or "").strip()
                     if t_key:

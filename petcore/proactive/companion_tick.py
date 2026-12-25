@@ -74,6 +74,89 @@ def _safe_recent_messages(host: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _collect_watch_along_signals(host: Any, info_map: dict[str, Any]) -> dict[str, Any]:
+    """轻量读取宿主已缓存的媒体/前台窗口上下文（零阻塞、零额外 Win32 轮询）。"""
+    out: dict[str, Any] = {}
+    try:
+        win_title = str(info_map.get("window_title") or info_map.get("title") or "").strip()
+        app_name = str(info_map.get("app_name") or info_map.get("proc") or "").strip()
+        if win_title:
+            out["window_title"] = win_title
+        if app_name:
+            out["app_name"] = app_name
+        if info_map.get("dwell_sec") is not None:
+            out["dwell_sec"] = float(info_map.get("dwell_sec") or 0.0)
+        if info_map.get("vision_allowed") is not None:
+            out["vision_allowed"] = bool(info_map.get("vision_allowed"))
+        if info_map.get("visual_hint"):
+            out["visual_hint"] = str(info_map.get("visual_hint") or "").strip()
+        if info_map.get("gaming") or info_map.get("is_gaming"):
+            out["is_gaming"] = True
+    except Exception as exc:
+        LOG.debug("[companion_tick] 读取前台窗口上下文失败: %s", exc)
+
+    try:
+        direct_title = str(
+            getattr(host, "media_title", "") or getattr(host, "music_title", "") or ""
+        ).strip()
+        if direct_title:
+            out["music_title"] = direct_title
+        media_snap = (
+            getattr(host, "media_info", None)
+            or getattr(host, "_last_media_snapshot", None)
+            or getattr(getattr(host, "media_observer", None), "last_snapshot", None)
+        )
+        if media_snap is not None:
+            out["media_info"] = media_snap
+        player = getattr(host, "music_player", None)
+        if player is not None and "music_title" not in out:
+            playing: Any = True
+            try:
+                raw_playing = getattr(player, "is_playing", getattr(player, "playing", True))
+                playing = bool(raw_playing()) if callable(raw_playing) else bool(raw_playing)
+            except Exception as exc:
+                LOG.debug("[companion_tick] 检查播放器播放态失败: %s", exc)
+                playing = False
+            if playing:
+                cur_song = getattr(player, "current_song", None)
+                if isinstance(cur_song, dict):
+                    p_title = str(cur_song.get("title") or cur_song.get("name") or "").strip()
+                    p_artist = str(cur_song.get("artist") or "").strip()
+                else:
+                    p_title = str(
+                        getattr(player, "current_title", "")
+                        or getattr(player, "song_title", "")
+                        or getattr(player, "track_title", "")
+                        or getattr(player, "title", "")
+                        or (cur_song if isinstance(cur_song, str) else "")
+                        or ""
+                    ).strip()
+                    p_artist = str(
+                        getattr(player, "current_artist", "") or getattr(player, "artist", "") or ""
+                    ).strip()
+                if p_title:
+                    out["music_title"] = p_title
+                    if p_artist:
+                        out["music_artist"] = p_artist
+    except Exception as exc:
+        LOG.debug("[companion_tick] 读取宿主媒体上下文失败: %s", exc)
+
+    try:
+        host_cfg = getattr(host, "cfg", None)
+        if isinstance(host_cfg, dict):
+            if host_cfg.get("watch_along_mode"):
+                out["watch_along_mode"] = str(host_cfg.get("watch_along_mode"))
+            if "watch_along_vision_allowed" in host_cfg and "vision_allowed" not in out:
+                out["vision_allowed"] = bool(host_cfg.get("watch_along_vision_allowed"))
+            if host_cfg.get("watch_along_enabled") is False:
+                out["watch_along_enabled"] = False
+        elif getattr(host, "watch_along_mode", None):
+            out["watch_along_mode"] = str(getattr(host, "watch_along_mode"))
+    except Exception as exc:
+        LOG.debug("[companion_tick] 读取共时陪伴配置失败: %s", exc)
+    return out
+
+
 def build_companion_signals(
     host: Any,
     cfg: dict[str, Any] | None = None,
@@ -130,7 +213,7 @@ def build_companion_signals(
         lt = time.localtime()
         hour, minute = int(lt.tm_hour), int(lt.tm_min)
 
-    return {
+    signals = {
         "is_fullscreen": bool(info_map.get("fullscreen", False)),
         "is_voice_call": is_voice_call,
         "is_focus_mode": bool(getattr(host, "chat_paused", False)),
@@ -144,6 +227,8 @@ def build_companion_signals(
         "hour": hour,
         "minute": minute,
     }
+    signals.update(_collect_watch_along_signals(host, info_map))
+    return signals
 
 
 def clear_pet_proactive_unread(host: Any) -> None:
