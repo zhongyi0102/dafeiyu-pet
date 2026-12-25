@@ -4,17 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-LOG = logging.getLogger(__name__)
+from petcore.voice.fast_splitter import FastFirstSentenceSplitter  # noqa: F401 (兼容再导出)
 
-_FIRST_PUNCT_RE = re.compile(r"[，,、。！？!?；;…~～\n]")
-_STRONG_PUNCT_RE = re.compile(r"[。！？!?；;\n]")
-_NON_CONTENT_RE = re.compile(r"[\s，,、。！？!?；;…~～\"'“”‘’()（）\[\]【】]+")
+LOG = logging.getLogger(__name__)
 
 _PORTRAIT_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("current_focus", "写代码", ("写代码", "编程", "调试", "debug", "refactor", "项目")),
@@ -27,10 +24,6 @@ _PORTRAIT_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 _MISSED_NOTE = "刚刚给你打了通电话没接上，忙完记得找我呀～"
 
 
-def _effective_len(text: str) -> int:
-    return len(_NON_CONTENT_RE.sub("", text))
-
-
 def _format_duration(duration_sec: float) -> str:
     total = max(0, int(round(duration_sec)))
     minutes, seconds = divmod(total, 60)
@@ -40,75 +33,6 @@ def _format_duration(duration_sec: float) -> str:
     if minutes > 0:
         return f"{minutes}分{seconds}秒"
     return f"{seconds}秒"
-
-
-class FastFirstSentenceSplitter:
-    """Split streaming call text quickly for the first TTS chunk, then cleanly by sentence."""
-
-    FIRST_MIN_CHARS = 4
-    FIRST_MAX_NO_PUNCT = 14
-    NEXT_MIN_CHARS = 8
-
-    def __init__(self) -> None:
-        self._buf = ""
-        self._emitted_first = False
-
-    def feed(self, chunk: str) -> list[str]:
-        if not chunk:
-            return []
-        self._buf += chunk
-        emitted: list[str] = []
-
-        while self._buf:
-            if not self._emitted_first:
-                cut = self._find_first_cut(self._buf)
-                if cut is None:
-                    break
-                segment = self._buf[:cut].strip()
-                self._buf = self._buf[cut:]
-                if segment:
-                    emitted.append(segment)
-                    self._emitted_first = True
-                continue
-
-            cut = self._find_strong_cut(self._buf)
-            if cut is None:
-                break
-            segment = self._buf[:cut].strip()
-            self._buf = self._buf[cut:]
-            if segment:
-                emitted.append(segment)
-
-        return emitted
-
-    def flush(self) -> list[str]:
-        rest = self._buf.strip()
-        self._buf = ""
-        if not rest:
-            return []
-        self._emitted_first = True
-        return [rest]
-
-    def _find_first_cut(self, text: str) -> int | None:
-        for match in _FIRST_PUNCT_RE.finditer(text):
-            end = match.end()
-            if _effective_len(text[:end]) >= self.FIRST_MIN_CHARS:
-                return end
-        if _effective_len(text) >= self.FIRST_MAX_NO_PUNCT:
-            eff = 0
-            for idx, ch in enumerate(text):
-                if not _NON_CONTENT_RE.fullmatch(ch):
-                    eff += 1
-                if eff >= self.FIRST_MAX_NO_PUNCT:
-                    return idx + 1
-        return None
-
-    def _find_strong_cut(self, text: str) -> int | None:
-        for match in _STRONG_PUNCT_RE.finditer(text):
-            end = match.end()
-            if _effective_len(text[:end]) >= self.NEXT_MIN_CHARS:
-                return end
-        return None
 
 
 def _extract_topics(turns: list[dict[str, Any]], limit: int = 3) -> list[str]:
@@ -339,7 +263,7 @@ class CallBackScheduler:
         return dict(state)
 
     def record_outcome(self, outcome: str, now_ts: float | None = None) -> dict[str, Any]:
-        if outcome not in {"accepted", "declined", "missed"}:
+        if outcome not in {"accepted", "declined", "missed", "timeout"}:
             raise ValueError(f"Unsupported callback outcome: {outcome}")
 
         ts = time.time() if now_ts is None else float(now_ts)
@@ -351,7 +275,7 @@ class CallBackScheduler:
             cooldown_until = ts + self.decline_cooldown_sec
             state["cooldown_until_ts"] = cooldown_until
             result["cooldown_until_ts"] = cooldown_until
-        elif outcome == "missed":
+        elif outcome in {"missed", "timeout"}:
             result["message"] = _MISSED_NOTE
 
         self._save_state(state)

@@ -29,6 +29,7 @@ from typing import Callable, Optional
 
 from petcore.timeouts import PORT_CHECK
 from petcore.voice.barge_in import DEFAULT_FADE_MS, VoicePlaybackQueue
+from petcore.voice.fast_splitter import FastFirstSentenceSplitter
 from petcore.voice.live_dialogue import (
     StreamingSentenceSplitter,
     ThinkingFillerController,
@@ -52,10 +53,12 @@ class LiveVoiceSession:
         think_delay_sec: float = 1.2,
         pause_ms: float = 150.0,
         clock=None,
+        fast_first_sentence: bool = True,
     ) -> None:
         self.fade_ms = float(fade_ms if fade_ms is not None else DEFAULT_FADE_MS)
         self.think_delay_sec = float(think_delay_sec)
         self.pause_ms = float(pause_ms)
+        self.fast_first_sentence = bool(fast_first_sentence)
         self._pool = pool
         self._lock = threading.RLock()
         self._closed = False
@@ -64,7 +67,11 @@ class LiveVoiceSession:
         self._first_sentence = False
         self._filler_played = False
         self._thinker_stop = threading.Event()
-        self._splitter = StreamingSentenceSplitter()
+        self._splitter = (
+            FastFirstSentenceSplitter()
+            if self.fast_first_sentence
+            else StreamingSentenceSplitter()
+        )
         self._assembler = StreamingAudioAssembler(pause_ms=self.pause_ms)
         self._thinker = ThinkingFillerController(
             delay_sec=self.think_delay_sec, clock=clock or time.monotonic)
@@ -236,4 +243,7 @@ class LiveVoiceSession:
         return self._is_stale(turn_id)
 
 
-__all__ = ["LiveVoiceSession"]
+# 兼容别名：部分调用方以 LiveVoiceBridge 称呼本状态机
+LiveVoiceBridge = LiveVoiceSession
+
+__all__ = ["LiveVoiceSession", "LiveVoiceBridge"]

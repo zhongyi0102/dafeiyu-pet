@@ -282,6 +282,7 @@ def _fallback_from_moss(
         t_gpt = time.monotonic()
         gwav, gerr = te._fallback_gptsovits(
             c, strip_fish_tags(text), emotion=emotion, speed=speed, segments=segments,
+            allow_lazy_start=False,
         )
         gpt_dt = time.monotonic() - t_gpt
         if gwav and not gerr:
