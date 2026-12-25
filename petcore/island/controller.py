@@ -264,16 +264,16 @@ class IslandController:
         else:
             self.stop()
 
-    def open(self, page=0):
+    def open(self, page=None):
         if not self.state.data["enabled"]:
             try:
                 self.state.set_enabled(True)
             except OSError:
                 log("[灵动岛] 启用保存失败，状态未改变")
                 return
+        self.window.select_segment(page)
         if not TEST_MODE:
             self.start()
-            self.window.tabs.setCurrentIndex(page)
             self.window.set_expanded(True)
             # 只有用户主动从菜单打开时取得焦点；自动提醒不抢焦点。
             if self.window.isVisible():

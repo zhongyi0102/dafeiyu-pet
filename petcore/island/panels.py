@@ -9,6 +9,7 @@ from petcore import ui_style
 from petcore.consts import APP_DIR
 from petcore.bluetooth_service import MAX_DEVICES
 from petcore.island.todo_table import IslandTodoTable
+from petcore.island import overview_card, seg_bar
 
 def _build_header(self, root):
     """顶部按钮：点击展开/收起，长按后沿边拖动；右侧为折叠态极简播控区。"""
@@ -48,11 +49,15 @@ def _build_header(self, root):
     self.capsule_controls.hide()
     header_layout.addWidget(self.capsule_controls, 0, Qt.AlignmentFlag.AlignVCenter)
 
+    self.expanded_bar = seg_bar.build_expanded_bar(self)
+    self.expanded_bar.hide()
+    header_layout.addWidget(self.expanded_bar, 1)
+
     self.installEventFilter(self)
     root.addWidget(self.header_row)
 
 def _build_body(self, root):
-    """提醒卡 + 四个页面容器。"""
+    """提醒卡 + 4 分段页面容器（概览 / 日常 / 音乐 / 状态）。"""
     self.body = QWidget()
     self.body.setMinimumWidth(0)
     content = QVBoxLayout(self.body)
@@ -65,13 +70,40 @@ def _build_body(self, root):
     self.tabs.setStyleSheet("QStackedWidget { background: transparent; }")
     self.tabs.setMinimumWidth(0)
     self.tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+    self.tabs.tabBar().hide()
+    self.tabs.setDocumentMode(True)
     content.addWidget(self.tabs)
-    self._build_todo_page()
-    self._build_health_page()
-    self._build_weather_page()
-    self._build_bluetooth_page()
-    self._build_music_page()
+    overview_card.build_overview_page(self)
+    _build_daily_page(self)
+    _build_music_page(self)
+    _build_status_page(self)
     self.tabs.currentChanged.connect(self._on_tab_changed)
+
+
+def _add_card(layout):
+    """圆角子卡片容器：统一三层色阶中的 card 面 + card_border 细描边。"""
+    card = QFrame()
+    card.setObjectName("IslandCard")
+    card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    body = QVBoxLayout(card)
+    body.setContentsMargins(12, 10, 12, 10)
+    body.setSpacing(6)
+    layout.addWidget(card)
+    return card, body
+
+
+def _build_daily_page(self):
+    """「日常」页：上下两张圆角子卡片（待办区 + 健康区）。"""
+    self.daily_page, layout = self.page("日常")
+    layout.setContentsMargins(0, 2, 0, 2)
+    layout.setSpacing(8)
+    self.todo_card, todo_layout = _add_card(layout)
+    _build_todo_section(self, todo_layout)
+    self.health_card, health_layout = _add_card(layout)
+    _build_health_section(self, health_layout)
+    # 旧页面属性保持兼容 controller.py 的 currentWidget 判定
+    self.todo_page = self.daily_page
+    self.health_page = self.daily_page
 
 def _build_alert(self, content):
     """提醒卡：标题 + 可滚动正文 + 知道了/稍后再提醒。"""
@@ -106,12 +138,11 @@ def _build_alert(self, content):
     content.addWidget(self.alert)
     self.alert.hide()
 
-def _build_todo_page(self):
-    """待办页：表格 + 添加/全部待办按钮 + 空态提示。"""
+def _build_todo_section(self, layout):
+    """待办区：表格 + 添加/全部待办按钮 + 空态提示。"""
     owner = self.owner
     self.todos = IslandTodoTable(self.theme)
     self.todo_delegate = self.todos.delegate
-    self.todo_page, layout = self.page("待办")
     self.todo_count = self.hint("待处理", layout)
     self.todo_count.setProperty("islandTone", "primary")
     self.todo_count.setProperty("islandEmphasis", True)
@@ -134,10 +165,9 @@ def _build_todo_page(self):
     self.todos.itemClicked.connect(owner.edit_todo)
     self.todos.itemActivated.connect(owner.edit_todo)
 
-def _build_health_page(self):
-    """健康页：喝水/起身/护眼三行 + 共同暂停原因 + 提醒设置入口。"""
+def _build_health_section(self, layout):
+    """健康区：喝水/起身/护眼三行 + 共同暂停原因 + 提醒设置入口。"""
     owner = self.owner
-    self.health_page, layout = self.page("健康")
     self.health_reason = self.hint("", layout)
     self.health_reason.setProperty("islandTone", "accent")
     self.health_reason.setProperty("islandSmall", True)
@@ -170,10 +200,22 @@ def _build_health_page(self):
     self.health_settings = self.button("提醒设置", lambda: owner.app.open_settings("reminder"), layout)
     self.health_settings.setToolTip("在桌宠设置中调整喝水、起身、护眼提醒与免打扰。")
 
-def _build_weather_page(self):
-    """天气页：当前天气 + 7 行预建预报 + 刷新/城市设置。"""
+def _build_status_page(self):
+    """「状态」页：上下两张圆角子卡片（天气区 + 蓝牙区）。"""
+    self.status_page, layout = self.page("状态")
+    layout.setContentsMargins(0, 2, 0, 2)
+    layout.setSpacing(8)
+    self.weather_card, weather_layout = _add_card(layout)
+    _build_weather_section(self, weather_layout)
+    self.bluetooth_card, bluetooth_layout = _add_card(layout)
+    _build_bluetooth_section(self, bluetooth_layout)
+    self.weather_page = self.status_page
+    self.bluetooth_page = self.status_page
+
+
+def _build_weather_section(self, layout):
+    """天气区：当前天气 + 7 行预建预报 + 刷新/城市设置。"""
     owner = self.owner
-    self.weather_page, layout = self.page("天气")
     current = QHBoxLayout()
     description = QVBoxLayout()
     description.setSpacing(4)
@@ -250,10 +292,9 @@ def _build_weather_page(self):
     self.weather_message.setProperty("islandTone", "accent")
     self.weather_message.hide()
 
-def _build_bluetooth_page(self):
-    """蓝牙页：预建设备行 + 刷新/蓝牙设置。"""
+def _build_bluetooth_section(self, layout):
+    """蓝牙区：预建设备行 + 刷新/蓝牙设置。"""
     owner = self.owner
-    self.bluetooth_page, layout = self.page("蓝牙")
     self.bluetooth_count = self.hint("已连接设备", layout)
     self.bluetooth_count.setProperty("islandTone", "primary")
     self.bluetooth_count.setProperty("islandEmphasis", True)
@@ -292,14 +333,15 @@ def _build_bluetooth_page(self):
     layout.addLayout(actions)
 
 def _build_music_page(self):
-    """歌单页：双源分段切换（Folia 正在播 / 大肥鱼翻唱歌单）。"""
+    """「音乐」页：双源分段切换（Folia 正在播 / 大肥鱼翻唱歌单），融入圆角卡片容器。"""
     from petcore.island.folia_card import FoliaMediaCard
     from petcore.island.music import IslandMusicPage
 
     self.music_tab = QWidget()
     tab_layout = QVBoxLayout(self.music_tab)
-    tab_layout.setContentsMargins(0, 4, 0, 0)
-    tab_layout.setSpacing(6)
+    tab_layout.setContentsMargins(0, 2, 0, 2)
+    tab_layout.setSpacing(0)
+    self.music_card, tab_layout = _add_card(tab_layout)
 
     switch_row = QHBoxLayout()
     switch_row.setContentsMargins(0, 0, 0, 0)
@@ -327,6 +369,10 @@ def _build_music_page(self):
     self.music_stack.addWidget(self.folia_card)
     self.music_stack.addWidget(self.music_page)
     tab_layout.addWidget(self.music_stack, 1)
+    if hasattr(self.folia_card, "apply_theme"):
+        self.folia_card.apply_theme(self.theme)
+    if hasattr(self.folia_card, "set_ambient_callback"):
+        self.folia_card.set_ambient_callback(self.set_ambient_color)
 
     now_playing = getattr(self.owner, "_folia_now_playing", None)
     folia_active = bool(
@@ -335,7 +381,7 @@ def _build_music_page(self):
     )
     self.folia_card.update_snapshot(now_playing)
     self.set_music_source("folia" if folia_active else "cover", user_action=False)
-    self.tabs.addTab(self.music_tab, "歌单")
+    self.tabs.addTab(self.music_tab, "音乐")
 
 def _on_music_playback_changed(self, title: str):
     try:
@@ -353,9 +399,35 @@ def _on_music_playback_changed(self, title: str):
         sync_island_music_state(app, title=title, artist=artist, playing=bool(title))
         if app is not None and hasattr(app, "notify_music_changed"):
             app.notify_music_changed(title)
+        overview_card.refresh_overview(self)
     except Exception as exc:
         import logging
         logging.getLogger(__name__).debug("[island.panels] 同步播歌状态失败: %s", exc)
+
+
+def _refresh_overview(self):
+    """刷新概览双列仪表盘与唤醒徽章未读圆点。"""
+    return overview_card.refresh_overview(self)
+
+
+def _wake_pet(self):
+    """大肥鱼轻唤醒按钮：优先走既有未读留痕点击，否则打开聊天窗。"""
+    owner = getattr(self, "owner", None)
+    if owner is None:
+        return
+    try:
+        handler = getattr(owner, "handle_header_click", None)
+        if callable(handler) and handler():
+            return
+        app = getattr(owner, "app", None)
+        for name in ("_open_chat", "open_chat"):
+            fn = getattr(app, name, None) if app is not None else None
+            if callable(fn):
+                fn()
+                return
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).debug("[island.panels] 唤醒大肥鱼失败: %s", exc)
 
 def _build_scroll(self, root):
     """页面滚动容器：滚动位置记忆 + 岛内控件事件观察。"""

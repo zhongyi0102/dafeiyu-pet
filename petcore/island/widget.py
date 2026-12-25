@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QPushButton,
 from petcore.consts import (CHAT_FONT_FAMILY, REMIND_TITLES, REMIND_BUBBLE_HOLD,
                             TEST_MODE)
 from petcore.island.theme import THEMES, theme_key, theme_stylesheet
-from petcore.island import gesture_paint, panels
+from petcore.island import gesture_paint, panels, notify
 
 
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
@@ -83,6 +83,7 @@ class IslandWindow(QWidget):
         self._position_hold.setTimerType(Qt.TimerType.PreciseTimer)
         self._position_hold.setInterval(POSITION_HOLD_MS)
         self._position_hold.timeout.connect(self._arm_position_gesture)
+        gesture_paint.init_hover(self)
 
     def _build_ui(self):
         """构建整棵控件树：头部 + 待办/健康/天气/蓝牙四页 + 滚动区 + 淡入动画。
@@ -107,21 +108,6 @@ class IslandWindow(QWidget):
 
     def _build_alert(self, content):
         return panels._build_alert(self, content)
-
-    def _build_todo_page(self):
-        return panels._build_todo_page(self)
-
-    def _build_health_page(self):
-        return panels._build_health_page(self)
-
-    def _build_weather_page(self):
-        return panels._build_weather_page(self)
-
-    def _build_bluetooth_page(self):
-        return panels._build_bluetooth_page(self)
-
-    def _build_music_page(self):
-        return panels._build_music_page(self)
 
     def _on_music_playback_changed(self, title):
         return panels._on_music_playback_changed(self, title)
@@ -182,11 +168,48 @@ class IslandWindow(QWidget):
         self.tabs.addTab(page, title)
         return page, layout
 
-    def place(self):
-        return gesture_paint.place(self)
+    def place(self, animate=False):
+        return gesture_paint.place(self, animate)
 
-    def _place(self):
-        return gesture_paint._place(self)
+    def _place(self, animate=False):
+        return gesture_paint._place(self, animate)
+
+    def _sync_header_mode(self):
+        return gesture_paint._sync_header_mode(self)
+
+    def _apply_geometry(self, x, y, width, height, animate):
+        return gesture_paint._apply_geometry(self, x, y, width, height, animate)
+
+    def _finish_geometry_anim(self, target):
+        return gesture_paint._finish_geometry_anim(self, target)
+
+    def enterEvent(self, event):
+        return gesture_paint.enterEvent(self, event)
+
+    def leaveEvent(self, event):
+        return gesture_paint.leaveEvent(self, event)
+
+    def set_ambient_color(self, color):
+        return gesture_paint.set_ambient_color(self, color)
+
+    def _on_collapse_button(self):
+        return gesture_paint._on_collapse_button(self)
+
+    def _wake_pet(self):
+        return panels._wake_pet(self)
+
+    def _refresh_overview(self):
+        return panels._refresh_overview(self)
+
+    def select_segment(self, page=None):
+        from petcore.island.seg_bar import resolve_segment, segment_index
+        key = resolve_segment(page)
+        index = segment_index(key)
+        if self.tabs.currentIndex() != index:
+            self.tabs.setCurrentIndex(index)
+        elif hasattr(self, "seg_bar"):
+            self.seg_bar.set_current(key)
+        return key
 
     def _todo_panel_width(self):
         return gesture_paint._todo_panel_width(self)
@@ -268,6 +291,8 @@ class IslandWindow(QWidget):
         position = self._scroll_position()
         self.theme = THEMES[theme_key(self.owner.state.data.get("theme"))]
         self.todo_delegate.theme = self.theme
+        if hasattr(self, "folia_card"):
+            self.folia_card.apply_theme(self.theme)
         self._base_qss = theme_stylesheet(self.theme, CHAT_FONT_FAMILY)
         self._apply_style_scale(self._scale or 1)
         self.todos.viewport().update()
@@ -329,50 +354,10 @@ class IslandWindow(QWidget):
         self._maybe_alert_low_battery(devices)
 
     def _pet_gentle_alert(self, text):
-        """桌宠轻提醒出口：严格受免打扰与 TEST_MODE 保护，语音自动播开启时顺口念一句。"""
-        app = getattr(getattr(self, "owner", None), "app", None) or getattr(self, "app", None)
-        if app is None or not text:
-            return
-        try:
-            if getattr(app, "_app_runtime", {}).get("TEST_MODE"):
-                return
-            in_dnd = getattr(app, "_in_dnd", None)
-            if callable(in_dnd) and in_dnd():
-                return
-            if hasattr(app, "say_main"):
-                app.say_main(text)
-            vcfg = app.voice_cfg() if hasattr(app, "voice_cfg") else {}
-            cw = getattr(app, "chat_window", None) or getattr(app, "chat_win", None)
-            covering = bool(cw is not None and getattr(cw, "_cover_session_id", None))
-            if vcfg.get("enabled") and vcfg.get("chat_voice_autoplay", True) and not covering:
-                if hasattr(app, "speak_voice"):
-                    app.speak_voice(text)
-        except Exception:
-            pass
+        return notify.pet_gentle_alert(self, text)
 
     def _maybe_alert_low_battery(self, devices):
-        """蓝牙设备电量 <= 15% 时通过桌宠轻提醒（单设备 2 小时冷却，不刷屏）。"""
-        if not devices:
-            return
-        import time as _t
-        now = _t.time()
-        hist = getattr(self, "_bt_alert_ts", None)
-        if hist is None:
-            hist = {}
-            self._bt_alert_ts = hist
-        for dev in devices:
-            pct = dev.get("battery")
-            name = (dev.get("name") or "").strip()
-            if pct is None or not name:
-                continue
-            try:
-                pct = int(pct)
-            except Exception:
-                continue
-            if 0 < pct <= 15 and (now - hist.get(name, 0.0)) >= 7200.0:
-                hist[name] = now
-                self._pet_gentle_alert("%s 电量只剩 %d%% 啦，记得充一下电哦～" % (name, pct))
-                break
+        return notify.maybe_alert_low_battery(self, devices)
 
     def health_display_snapshot(self):
         return (self.health_reason.text(),
@@ -391,6 +376,7 @@ class IslandWindow(QWidget):
         self.header.setText("大\n肥\n鱼" if side else text)
         if side:
             self.header.setToolTip(text + "\n短按展开/收起 · 长按半秒后沿边拖动")
+        self._refresh_overview()
 
     def _sync_capsule_controls_visibility(self):
         if not hasattr(self, "capsule_controls"):
@@ -433,9 +419,12 @@ class IslandWindow(QWidget):
         if not self._music_source_user_locked:
             self.set_music_source("folia" if active else "cover", user_action=False)
         self._folia_was_active = active
+        self._refresh_overview()
 
     def _animate_open(self, value):
         self.setWindowOpacity(float(value))
+        if getattr(self, "_geo_anim", None) is not None:
+            return  # 几何尺寸过渡由 QPropertyAnimation 接管，避免双动画抢 move
         if self._open_position is None or self._screen is None:
             return
         # 只移动窗口，不逐帧缩放控件；动画范围始终在本屏内。
@@ -448,19 +437,28 @@ class IslandWindow(QWidget):
         self.move(max(area.left(), min(area.right() - self.width() + 1, candidate.x())),
                   max(area.top(), min(area.bottom() - self.height() + 1, candidate.y())))
 
-    def set_expanded(self, expanded):
+    def set_expanded(self, expanded, *, pin=None, animate=True):
         if self._position_gesture is not None:
             return  # 按住标题时暂停自动展开/收起，不改变抓取点。
         if self.reminder and not expanded:
             return  # 有未处理提醒时不把内容藏进胶囊却仍占用显示锁。
         opening = bool(expanded) and not self.expanded
         self.expanded = bool(expanded)
+        machine = getattr(self, "_hover_machine", None)
+        if machine is not None and not self.reminder:
+            if expanded:
+                if pin is False:
+                    machine.enter_preview()
+                else:
+                    machine.pin()
+            else:
+                machine.collapse()
         self.fade.stop()
         # 清除旧固定尺寸约束，几何由当前停靠/缩放统一计算。
         self.setMinimumSize(0, 0)
         self.setMaximumSize(16777215, 16777215)
         self.scroll.setVisible(self.expanded)
-        self.place()
+        self.place(animate=animate)
         if expanded:
             if opening:
                 self._restore_scroll((0, 0) if self.reminder else
@@ -487,10 +485,11 @@ class IslandWindow(QWidget):
         self._scroll_restoring = True
         try:
             self.owner.refresh()
-            self.place()
+            self.place(animate=True)
             self._restore_scroll((0, 0) if self.reminder else self._page_scroll.get(self._scroll_page, (0, 0)))
         finally:
             self._scroll_restoring = restoring
+        self._refresh_overview()
         self.owner.sync_bluetooth(entering=True)
 
     def _scroll_position(self):
@@ -544,6 +543,14 @@ class IslandWindow(QWidget):
         if not self.expanded and hasattr(self.owner, "handle_header_click"):
             if self.owner.handle_header_click():
                 return
+        machine = getattr(self, "_hover_machine", None)
+        if machine is not None and not self.reminder:
+            machine.toggle()
+            if machine.expanded:
+                self.set_expanded(True, pin=machine.pinned)
+            else:
+                self.set_expanded(False)
+            return
         self.set_expanded(not self.expanded)
 
     def keyPressEvent(self, event):
@@ -555,13 +562,16 @@ class IslandWindow(QWidget):
             if self.reminder:
                 self.owner.respond("snooze")
             else:
+                machine = getattr(self, "_hover_machine", None)
+                if machine is not None:
+                    machine.escape()
                 self.set_expanded(False)
             event.accept()
             return
         super().keyPressEvent(event)
 
     def show_reminder(self, ctx):
-        if (TEST_MODE or not self.isVisible() or self.reminder or self.minimal
+        if (TEST_MODE or not self.isVisible() or self.reminder or self.minimal()
                 or self._position_gesture is not None or self.owner._editing):
             return False
         was_expanded = self.expanded
@@ -573,6 +583,8 @@ class IslandWindow(QWidget):
                                "scroll": position, "page": self.tabs.currentWidget(),
                                "scroll_changed": False, "scrolled_pages": set()}
         self.reminder = dict(ctx)
+        if getattr(self, "_hover_machine", None) is not None:
+            self._hover_machine.set_reminder(True)
         self._response_failed = False
         self.remind_text = str(ctx["text"])
         self._remaining = float(REMIND_BUBBLE_HOLD)
@@ -619,6 +631,8 @@ class IslandWindow(QWidget):
         self._reminder_view = None
         self._response_failed = False
         self.remind_text = ""
+        if getattr(self, "_hover_machine", None) is not None:
+            self._hover_machine.set_reminder(False)
         self.alert.hide()
         if self.expanded:
             self.place()

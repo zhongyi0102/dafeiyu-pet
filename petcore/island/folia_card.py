@@ -9,7 +9,7 @@ import threading
 from typing import Any, Callable
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -53,6 +53,25 @@ def _rounded_pixmap(src: QPixmap, size: int = COVER_SIZE, radius: int = COVER_RA
     return out
 
 
+def _average_color(pix: QPixmap) -> QColor:
+    """取封面平均主色，供灵动岛顶部氛围微光使用。"""
+    img = pix.scaled(8, 8, Qt.AspectRatioMode.IgnoreAspectRatio,
+                     Qt.TransformationMode.SmoothTransformation).toImage()
+    red = green = blue = count = 0
+    for y in range(img.height()):
+        for x in range(img.width()):
+            color = img.pixelColor(x, y)
+            if color.alpha() < 16:
+                continue
+            red += color.red()
+            green += color.green()
+            blue += color.blue()
+            count += 1
+    if not count:
+        return QColor()
+    return QColor(red // count, green // count, blue // count)
+
+
 class FoliaMediaCard(QWidget):
     """展开态 Folia 媒体控制卡：封面 + 曲目信息 + 进度条 + 播控 + 可选歌词。"""
 
@@ -70,9 +89,23 @@ class FoliaMediaCard(QWidget):
         self._cover_opener = cover_opener
         self._cover_url = ""
         self._cover_req_id = 0
+        self._ambient_callback: Callable[[Any], None] | None = None
         self._snapshot = FoliaNowPlaying()
         self._build_ui()
         self.update_snapshot(None)
+
+    def set_ambient_callback(self, callback: Callable[[Any], None] | None) -> None:
+        """封面主色回调：参数为 QColor 或 None。"""
+        self._ambient_callback = callback
+
+    def apply_theme(self, theme: Any) -> None:
+        """按灵动岛主题重设封面占位与进度条配色。"""
+        self.cover_label.setStyleSheet(
+            "QLabel { background: %s; border: 1px solid %s; border-radius: 10px;"
+            " font-size: 22px; color: %s; }" % (theme.card, theme.card_border, theme.muted))
+        self.progress_bar.setStyleSheet(
+            "QProgressBar { background: %s; border: none; border-radius: 2px; }"
+            "QProgressBar::chunk { background: %s; border-radius: 2px; }" % (theme.border, theme.accent))
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -191,6 +224,8 @@ class FoliaMediaCard(QWidget):
             return
         self.cover_label.setText("")
         self.cover_label.setPixmap(_rounded_pixmap(pix))
+        if self._ambient_callback is not None:
+            self._ambient_callback(_average_color(pix))
 
     def _load_cover_async(self, url: str) -> None:
         self._cover_req_id += 1
@@ -217,6 +252,8 @@ class FoliaMediaCard(QWidget):
             self._reset_cover_placeholder()
             self.active_box.hide()
             self.empty_label.show()
+            if self._ambient_callback is not None:
+                self._ambient_callback(None)
             return
 
         self._snapshot = snap

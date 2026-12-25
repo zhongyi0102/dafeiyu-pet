@@ -1,4 +1,8 @@
-"""灵动岛独立主题；只定义颜色和样式，不参与布局或提醒调度。"""
+"""灵动岛独立主题；只定义颜色和样式，不参与布局或提醒调度。
+
+三层色阶：surface（主底板）→ card（子卡片面）→ control/badge（控件/微胶囊），
+配 card_border 细描边与 highlight 1px 顶部玻璃高光；surface_alpha 控制微透底板。
+"""
 from dataclasses import dataclass
 
 
@@ -14,19 +18,39 @@ class IslandTheme:
     primary: str
     primary_text: str
     hover: str
+    card: str = "#15171c"
+    card_border: str = "#2a2d35"
+    highlight: str = "#ffffff"
+    surface_alpha: int = 240
+    badge: str = "#23262e"
 
 
 THEMES = {
-    "obsidian": IslandTheme("深邃黑曜", "#0c0d10", "#1a1c21", "#3a3d46",
-                            "#f5f6f8", "#aeb3bf", "#5ee0d0", "#ff7a6b", "#140a09", "#2a2d35"),
-    "classic": IslandTheme("经典黑", "#151517", "#242427", "#36363a",
-                           "#f3f2ef", "#b7b6b2", "#e8bc85", "#e8bc85", "#151517", "#36363a"),
-    "apricot": IslandTheme("奶油杏色", "#fff8ed", "#fffdf8", "#e6d6c3",
-                           "#3b2b21", "#746052", "#a34a20", "#ffe0bd", "#3b2b21", "#f3e8d9"),
-    "mint": IslandTheme("瓷白薄荷", "#f4fbf7", "#fcfefc", "#ccdcd3",
-                        "#233a31", "#526a5e", "#22694d", "#d6f1e2", "#233a31", "#e7f2eb"),
-    "sakura": IslandTheme("柔白樱粉", "#fff6f9", "#fffcfd", "#e6cfd8",
-                          "#422d37", "#765c69", "#94415f", "#f9dce6", "#422d37", "#f5e7ed"),
+    "obsidian": IslandTheme(
+        "深邃黑曜", "#0c0d10", "#1a1c21", "#333640", "#f5f6f8", "#aeb3bf",
+        "#5ee0d0", "#ff7a6b", "#140a09", "#2a2d35",
+        card="#14161b", card_border="#282b33", highlight="#ffffff",
+        surface_alpha=240, badge="#23262e"),
+    "classic": IslandTheme(
+        "经典黑", "#151517", "#242427", "#36363a", "#f3f2ef", "#b7b6b2",
+        "#e8bc85", "#e8bc85", "#151517", "#36363a",
+        card="#1e1e21", card_border="#323236", highlight="#ffffff",
+        surface_alpha=240, badge="#2b2b2f"),
+    "apricot": IslandTheme(
+        "奶油杏色", "#fff8ed", "#fffdf8", "#e6d6c3", "#3b2b21", "#6d594b",
+        "#a34a20", "#ffe0bd", "#3b2b21", "#f3e8d9",
+        card="#fffdf8", card_border="#eadccb", highlight="#ffffff",
+        surface_alpha=242, badge="#f6e7d4"),
+    "mint": IslandTheme(
+        "瓷白薄荷", "#f4fbf7", "#fcfefc", "#ccdcd3", "#233a31", "#486054",
+        "#22694d", "#d6f1e2", "#233a31", "#e7f2eb",
+        card="#fcfefc", card_border="#d6e4dc", highlight="#ffffff",
+        surface_alpha=242, badge="#e3f1e9"),
+    "sakura": IslandTheme(
+        "柔白樱粉", "#fff6f9", "#fffcfd", "#e6cfd8", "#422d37", "#6e5360",
+        "#94415f", "#f9dce6", "#422d37", "#f5e7ed",
+        card="#fffcfd", card_border="#efdbe3", highlight="#ffffff",
+        surface_alpha=242, badge="#f9e3eb"),
 }
 
 DEFAULT_THEME = "obsidian"
@@ -56,8 +80,18 @@ def theme_stylesheet(theme, font_family):
         QLabel#IslandBluetoothBattery[islandUnknown="true"] {{
             color: {theme.muted}; font-size: 12px; font-weight: 400; }}
         QLabel#IslandForecastRange {{ font-size: 15px; font-weight: 600; }}
+        QLabel#IslandCardHeading {{ color: {theme.muted}; font-size: 11px; font-weight: 600; }}
+        QLabel#IslandOverviewTitle {{ font-size: 14px; font-weight: 600; }}
+        QLabel#IslandOverviewSub {{ color: {theme.muted}; font-size: 12px; }}
         QFrame#IslandDivider {{ background: {theme.border}; border: none;
             min-height: 1px; max-height: 1px; }}
+        QFrame#IslandCard {{ background: {theme.card}; border: 1px solid {theme.card_border};
+            border-radius: 14px; }}
+        QFrame#IslandOverviewHero {{ background: {theme.card}; border: 1px solid {theme.card_border};
+            border-radius: 14px; }}
+        QFrame#IslandCard QLabel, QFrame#IslandOverviewHero QLabel {{ background: transparent; }}
+        QFrame#IslandSegBar {{ background: {theme.control}; border: 1px solid {theme.card_border};
+            border-radius: 14px; }}
         QPushButton {{ background: transparent; border: 1px solid {theme.border};
             border-radius: 12px; padding: 4px 12px; min-height: 22px; }}
         QPushButton:hover, QPushButton:pressed {{ background: {theme.hover}; }}
@@ -65,6 +99,23 @@ def theme_stylesheet(theme, font_family):
         QPushButton:disabled {{ color: {theme.muted}; }}
         QPushButton#IslandHeader {{ background: transparent; border: none; padding: 0; min-height: 0; }}
         QPushButton#IslandHeader:focus {{ border: 1px solid {theme.accent}; border-radius: 16px; }}
+        QPushButton#IslandSegBtn {{ background: transparent; border: none; border-radius: 11px;
+            padding: 3px 8px; min-height: 20px; color: {theme.muted}; font-size: 12px; }}
+        QPushButton#IslandSegBtn:hover {{ color: {theme.text}; background: transparent; }}
+        QPushButton#IslandSegBtn:checked {{ background: {theme.primary}; color: {theme.primary_text};
+            font-weight: 600; }}
+        QPushButton#IslandSegBtn:focus {{ border: 1px solid {theme.accent}; }}
+        QPushButton#IslandWakeBadge {{ background: {theme.badge}; border: 1px solid {theme.card_border};
+            border-radius: 14px; padding: 0; min-height: 0; font-size: 12px; }}
+        QPushButton#IslandWakeBadge:hover {{ background: {theme.hover}; }}
+        QPushButton#IslandWakeBadge[islandUnread="true"] {{ border-color: {theme.accent};
+            color: {theme.accent}; }}
+        QPushButton#IslandLockBtn {{ background: transparent; border: 1px solid {theme.card_border};
+            border-radius: 12px; padding: 0; min-height: 0; font-size: 12px; }}
+        QPushButton#IslandLockBtn:hover {{ background: {theme.hover}; }}
+        QPushButton#IslandCardAction {{ background: {theme.badge}; border: 1px solid {theme.card_border};
+            border-radius: 12px; padding: 0; min-height: 0; font-size: 11px; }}
+        QPushButton#IslandCardAction:hover {{ background: {theme.hover}; }}
         QPushButton#IslandTodoAdd {{ background: {theme.primary}; color: {theme.primary_text};
             border-color: {theme.accent}; font-weight: 600; }}
         QPushButton#IslandTodoAdd:hover, QPushButton#IslandTodoAdd:pressed {{
@@ -85,10 +136,21 @@ def theme_stylesheet(theme, font_family):
             selection-background-color: {theme.hover}; selection-color: {theme.text}; }}
         QTableWidget#IslandTodoPreview:focus {{ border: 1px solid {theme.accent}; }}
         QTableWidget#IslandTodoPreview QHeaderView::section {{
-            background: {theme.surface}; color: {theme.muted}; border: none;
-            border-bottom: 1px solid {theme.border}; padding: 8px; font-weight: 600; }}
+            background: {theme.card}; color: {theme.muted}; border: none;
+            border-bottom: 1px solid {theme.card_border}; padding: 8px; font-weight: 600; }}
         QTableWidget#IslandTodoPreview QTableCornerButton::section {{
-            background: {theme.surface}; border: none; }}
+            background: {theme.card}; border: none; }}
+        QListWidget {{ background: {theme.control}; color: {theme.text};
+            border: 1px solid {theme.card_border}; border-radius: 10px; padding: 2px; }}
+        QListWidget::item {{ padding: 3px 4px; border-radius: 6px; }}
+        QListWidget::item:hover {{ background: {theme.hover}; }}
+        QListWidget::item:selected {{ background: {theme.primary}; color: {theme.primary_text}; }}
+        QSlider::groove:horizontal {{ height: 4px; background: {theme.border}; border-radius: 2px; }}
+        QSlider::sub-page:horizontal {{ background: {theme.accent}; border-radius: 2px; }}
+        QSlider::handle:horizontal {{ width: 12px; margin: -4px 0; border-radius: 6px;
+            background: {theme.accent}; }}
+        QProgressBar {{ background: {theme.border}; border: none; border-radius: 2px; }}
+        QProgressBar::chunk {{ background: {theme.accent}; border-radius: 2px; }}
         QScrollBar:vertical {{ background: transparent; width: 6px; margin: 0; }}
         QScrollBar:horizontal {{ background: transparent; height: 6px; margin: 0; }}
         QScrollBar::handle {{ background: {theme.border}; border-radius: 3px; min-height: 24px; min-width: 24px; }}
