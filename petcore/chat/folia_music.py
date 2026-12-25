@@ -1,11 +1,5 @@
 # -*- coding: utf-8 -*-
-"""folia_music.py — Folia 自然控歌、多结果短选项选歌与桌宠双向联动（纯 Python、零 Qt）。
-
-严格红线：
-1. 语义分流：含翻唱明确词（你唱/翻唱/大肥鱼唱/唱给我听/唱首歌/唱一首/cover）一律返回 None，放行原有翻唱链路。
-2. 零 Qt、零静默异常 swallow、全流程 Token 脱敏。
-3. 播歌/切歌/暂停同步调用 sync_island_music_state 驱动桌宠戴耳机动作与「陪我听歌」。
-"""
+"""folia_music.py — Folia 自然控歌与桌宠联动（纯 Python、零 Qt，含翻唱词一律放行）。"""
 
 from __future__ import annotations
 
@@ -201,7 +195,7 @@ def _match_short_control(cleaned: str) -> dict[str, Any] | None:
 
 
 def detect_folia_music_intent(text: str) -> dict[str, Any] | None:
-    """高置信度识别 Folia 自然控歌与选歌意图；翻唱相关语句一律返回 None。"""
+    """识别 Folia 自然控歌意图；翻唱语句返回 None。"""
     raw = str(text or "").strip()
     if not raw or len(raw) > 80 or raw.startswith("/"):
         return None
@@ -313,7 +307,7 @@ def build_folia_client(
     client_factory: Callable[[dict[str, Any]], Any] | None = None,
     timeout_sec: float = 3.5,
 ) -> tuple[dict[str, Any], Any | None]:
-    """加载配置并构造 Folia 客户端；未启用或未绑定 Token 时返回 (cfg, None)。"""
+    """加载配置并构造 Folia 客户端；未启用或无 Token 返回 (cfg, None)。"""
     loaded = load_folia_config(app_dir, cfg=cfg)
     if not loaded.get("enabled") or not loaded.get("token"):
         return loaded, None
@@ -412,7 +406,7 @@ MIN_VALID_TRACK_MS = 25_000
 
 
 def _is_short_bogus_clip(st: dict[str, Any]) -> bool:
-    """低于 25 秒的非零音频多为平台 VIP 提示语音（如 6.2 秒），不得当作正常歌曲。"""
+    """低于 25 秒的非零音频多为 VIP 提示语音。"""
     dur = st.get("duration_ms")
     return isinstance(dur, (int, float)) and 0 < dur < MIN_VALID_TRACK_MS
 
@@ -427,12 +421,12 @@ def _pause_safely(client: Any) -> None:
 def _verify_playback_started(
     client: Any, *, sleep_fn: Callable[[float], None] = time.sleep
 ) -> bool:
-    """确认 Folia 已真正起播且不是 VIP 提示短语音；失败时主动暂停防循环播报。"""
+    """确认已起播且非 VIP 短语音；失败时暂停。"""
     status_fn = getattr(client, "player_status", None)
     if not callable(status_fn):
         return True
     if os.environ.get("DFY_TEST_MODE") == "1" and sleep_fn is time.sleep:
-        sleep_fn = lambda _s: None  # noqa: E731  测试模式不真实等待
+        sleep_fn = lambda _s: None
     try:
         st = status_fn()
     except Exception as exc:
@@ -488,7 +482,7 @@ def _play_tracks_with_fallback(
     append: bool = False,
     host: Any = None,
 ) -> dict[str, Any]:
-    """自动播放时依次验播前 3 个候选，死链顺延下一首。"""
+    """依次验播前 3 个候选，死链顺延下一首。"""
     chosen: dict[str, Any] | None = None
     last_res: dict[str, Any] = {"ok": True}
     for track in tracks[:3]:
@@ -624,7 +618,7 @@ def execute_folia_music_intent(
     host: Any = None,
     client_factory: Callable[[dict[str, Any]], Any] | None = None,
 ) -> dict[str, Any]:
-    """执行已识别的 Folia 音乐指令；未配置 Folia 时返回 handled=False。"""
+    """执行 Folia 音乐指令；未配置时返回 handled=False。"""
     if not isinstance(intent_dict, dict):
         return _unhandled()
     host_cfg = getattr(host, "cfg", None) if host is not None else None
@@ -653,6 +647,16 @@ def execute_folia_music_intent(
         LOG.debug("[folia_music] 执行 Folia 音乐指令异常: %s", exc)
         return _simple_handled("刚刚连 Folia 出了一点小状况，稍后再试试看？")
     return _unhandled()
+
+
+def handle_folia_music_request(app_dir, text, *, host=None, client_factory=None):
+    from petcore.life.folia_playlists import handle_playlist_chat_command
+    cfg = getattr(host, "cfg", None) if host is not None else None
+    res = handle_playlist_chat_command(app_dir, text, client_factory=client_factory, cfg=cfg if isinstance(cfg, dict) else None)
+    if isinstance(res, dict) and res.get("handled"):
+        return res
+    intent = detect_folia_music_intent(text)
+    return _unhandled() if intent is None else execute_folia_music_intent(app_dir, intent, host=host, client_factory=client_factory)
 
 
 def play_folia_track_selection(
@@ -687,7 +691,7 @@ def control_folia_next_if_available(
     host: Any = None,
     client_factory: Callable[[dict[str, Any]], Any] | None = None,
 ) -> dict[str, Any]:
-    """供芯片动作「换首听听/下一首」在 Folia 已配置连通时切下一首并同步曲目。"""
+    """供芯片「换首听听」在 Folia 已连通时切下一首并同步曲目。"""
     host_cfg = getattr(host, "cfg", None) if host is not None else None
     cfg, client = build_folia_client(
         app_dir,
@@ -713,5 +717,6 @@ __all__ = [
     "control_folia_next_if_available",
     "detect_folia_music_intent",
     "execute_folia_music_intent",
+    "handle_folia_music_request",
     "play_folia_track_selection",
 ]

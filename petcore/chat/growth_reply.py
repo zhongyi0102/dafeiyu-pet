@@ -365,19 +365,12 @@ def maybe_handle_folia_music_reply(
 ) -> bool:
     """任意会话命中 Folia 自然控歌/选歌意图时本地执行并拦截 LLM（翻唱语句一律放行）。"""
     try:
-        from petcore.chat.folia_music import (
-            detect_folia_music_intent,
-            execute_folia_music_intent,
-        )
-
-        intent = detect_folia_music_intent(text)
-        if intent is None:
-            return False
+        from petcore.chat.folia_music import handle_folia_music_request
 
         app_dir = _resolve_app_dir(win)
         host = getattr(win, "pet", None) or getattr(win, "host", None) or win
         factory = client_factory or getattr(win, "_folia_client_factory", None)
-        res = execute_folia_music_intent(app_dir, intent, host=host, client_factory=factory)
+        res = handle_folia_music_request(app_dir, text, host=host, client_factory=factory)
         if not res.get("handled"):
             return False
 
