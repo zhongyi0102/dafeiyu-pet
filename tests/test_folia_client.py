@@ -321,3 +321,19 @@ def test_parse_folia_bind_with_newline() -> None:
         assert parsed["token"] == raw_tok
         assert raw_tok not in parsed["safe_user_text"]
         assert "***" in parsed["safe_user_text"]
+
+
+def test_control_maps_play_to_resume_and_preserves_prev() -> None:
+    seen: list[str] = []
+
+    def fake_transport(method, url, payload, headers, timeout):
+        seen.append(str((payload or {}).get("action") or ""))
+        return {"ok": True, "status_code": 200, "data": {"applied": seen[-1]}}
+
+    client = FoliaStageClient(DEFAULT_FOLIA_BASE_URL, "tok_test_wire", transport=fake_transport)
+    assert client.control("play")["ok"] is True
+    assert client.control("pause")["ok"] is True
+    assert client.control("prev")["ok"] is True
+    assert client.control("previous")["ok"] is True
+    assert client.control("next")["ok"] is True
+    assert seen == ["resume", "pause", "prev", "prev", "next"]

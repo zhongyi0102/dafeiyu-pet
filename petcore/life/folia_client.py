@@ -34,7 +34,7 @@ DEFAULT_FOLIA_CONFIG: dict[str, Any] = {
     "auto_launch": True,
     "enabled": True,
 }
-_VALID_CONTROL_ACTIONS = frozenset({"play", "pause", "toggle", "next", "prev", "volume"})
+_VALID_CONTROL_ACTIONS = frozenset({"play", "resume", "pause", "toggle", "next", "prev", "previous", "volume"})
 
 
 def mask_token(token: str) -> str:
@@ -478,7 +478,7 @@ class FoliaStageClient:
         act = str(action or "").strip().lower()
         if act not in _VALID_CONTROL_ACTIONS:
             return {"ok": False, "action": act, "error": f"不支持的播放控制指令: {act}", "status_code": 0}
-        wire_action = "previous" if act == "prev" else act
+        wire_action = {"play": "resume", "previous": "prev"}.get(act, act)
         payload: dict[str, Any] = {"action": wire_action}
         if value is not None:
             payload["value"] = value

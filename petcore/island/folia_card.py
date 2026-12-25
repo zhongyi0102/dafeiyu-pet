@@ -114,6 +114,7 @@ class FoliaMediaCard(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(2, 4, 2, 4)
         root.setSpacing(8)
+        root.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         self.empty_label = QLabel(OFFLINE_HINT)
         self.empty_label.setWordWrap(True)
@@ -124,9 +125,11 @@ class FoliaMediaCard(QWidget):
         root.addWidget(self.empty_label)
 
         self.active_box = QWidget(self)
+        self.active_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         box_layout = QVBoxLayout(self.active_box)
         box_layout.setContentsMargins(0, 0, 0, 0)
-        box_layout.setSpacing(8)
+        box_layout.setSpacing(10)
+        box_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         top_row = QHBoxLayout()
         top_row.setContentsMargins(0, 0, 0, 0)
@@ -144,6 +147,7 @@ class FoliaMediaCard(QWidget):
         info_col = QVBoxLayout()
         info_col.setContentsMargins(0, 0, 0, 0)
         info_col.setSpacing(4)
+        info_col.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         self.title_label = QLabel("")
         self.title_label.setProperty("islandTone", "primary")
@@ -193,8 +197,10 @@ class FoliaMediaCard(QWidget):
         self.lyric_label.setWordWrap(True)
         self.lyric_label.hide()
         box_layout.addWidget(self.lyric_label)
+        box_layout.addStretch(1)
 
         root.addWidget(self.active_box)
+        root.addStretch(1)
 
     def _mk_ctrl_btn(self, text: str, tip: str, action: str) -> QPushButton:
         btn = QPushButton(text)
