@@ -22,15 +22,20 @@ class _FakePlayer:
 
 
 class _FakeApp:
-    def __init__(self, *, enabled=True, dnd=False, paused=False, playing=False, volume=80):
+    def __init__(self, *, enabled=True, touch_sound=True, dnd=False, paused=False, playing=False, volume=80):
         self._enabled = enabled
+        self._touch_sound = touch_sound
         self._dnd = dnd
         self._paused = paused
         self._volume = volume
         self._voice_player = _FakePlayer(playing=playing)
 
     def voice_cfg(self):
-        return {"enabled": self._enabled, "volume": self._volume}
+        return {
+            "enabled": self._enabled,
+            "touch_sound_enabled": self._touch_sound,
+            "volume": self._volume,
+        }
 
     def _in_dnd(self):
         return self._dnd
@@ -75,6 +80,7 @@ def test_免打扰_会议静默_语音关闭_播音中均跳过(monkeypatch):
     monkeypatch.delenv("DFY_TEST_MODE", raising=False)
     tr = TouchReactionPlayer(cooldown_sec=0.0)
     assert tr.trigger(_FakeApp(enabled=False), "poke") == ""
+    assert tr.trigger(_FakeApp(touch_sound=False), "poke") == ""
     assert tr.trigger(_FakeApp(dnd=True), "poke") == ""
     assert tr.trigger(_FakeApp(paused=True), "poke") == ""
     assert tr.trigger(_FakeApp(playing=True), "poke") == ""

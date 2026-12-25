@@ -78,7 +78,7 @@ class TouchReactionPlayer:
             vcfg = app.voice_cfg() if hasattr(app, "voice_cfg") else {}
         except Exception:
             vcfg = {}
-        if not vcfg.get("enabled"):
+        if not vcfg.get("enabled") or not vcfg.get("touch_sound_enabled", False):
             return ""
         for gate_name in ("_in_dnd", "_notification_paused"):
             gate = getattr(app, gate_name, None)
