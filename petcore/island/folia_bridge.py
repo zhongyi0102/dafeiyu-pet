@@ -163,15 +163,15 @@ class FoliaBridge:
             LOG.debug("[island.folia_bridge] 读取 Folia 状态失败: %s", exc)
             return FoliaNowPlaying(updated_ts=time.time())
 
-    def control(self, action: str, host: Any = None) -> dict[str, Any]:
+    def control(self, action: str, host: Any = None, *, value: Any = None) -> dict[str, Any]:
         act = str(action or "").strip().lower()
-        if act not in _CONTROL_ACTIONS:
+        if act not in _CONTROL_ACTIONS and act != "volume":
             return {"ok": False, "action": act, "error": f"不支持的指令: {act}"}
         try:
             client = self._client()
             if client is None:
                 return {"ok": False, "action": act, "error": "Folia 未配置或不可用"}
-            res = client.control(act)
+            res = client.control(act, value=value) if value is not None else client.control(act)
         except Exception as exc:
             LOG.debug("[island.folia_bridge] 控制 Folia 失败: %s", exc)
             return {"ok": False, "action": act, "error": str(exc)}
@@ -182,3 +182,15 @@ class FoliaBridge:
                 sync_island_music_state(host, title=snap.title, artist=snap.artist,
                                         playing=snap.playing)
         return res if isinstance(res, dict) else {"ok": False, "action": act}
+
+    def get_queue(self) -> list[dict[str, Any]]:
+        try:
+            client = self._client()
+            if client is None or not hasattr(client, "get_queue"):
+                return []
+            res = client.get_queue()
+            if isinstance(res, dict) and res.get("ok"):
+                return list(res.get("tracks") or ())
+        except Exception as exc:
+            LOG.debug("[island.folia_bridge] 读取 Folia 队列失败: %s", exc)
+        return []

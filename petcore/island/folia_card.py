@@ -109,6 +109,8 @@ class FoliaMediaCard(QWidget):
         self.progress_bar.setStyleSheet(
             "QProgressBar { background: %s; border: none; border-radius: 2px; }"
             "QProgressBar::chunk { background: %s; border-radius: 2px; }" % (theme.border, theme.accent))
+        if hasattr(self, "extras_panel"):
+            self.extras_panel.apply_theme(theme)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -197,10 +199,23 @@ class FoliaMediaCard(QWidget):
         self.lyric_label.setWordWrap(True)
         self.lyric_label.hide()
         box_layout.addWidget(self.lyric_label)
+        self._build_extras_panel(box_layout)
         box_layout.addStretch(1)
 
         root.addWidget(self.active_box)
         root.addStretch(1)
+
+    def _build_extras_panel(self, box_layout: QVBoxLayout) -> None:
+        from petcore.island.folia_playlist_panel import FoliaExtrasPanel
+        self.extras_panel = FoliaExtrasPanel(
+            self._app_dir,
+            on_volume_change=lambda v: self._trigger_volume(v),
+            on_play_playlist=lambda n: self._trigger_playlist(n),
+            on_play_track=lambda t: self._trigger_track(t),
+            parent=self.active_box,
+        )
+        self.extras_panel.btn_queue.clicked.connect(self._trigger_queue_refresh)
+        box_layout.addWidget(self.extras_panel)
 
     def _mk_ctrl_btn(self, text: str, tip: str, action: str) -> QPushButton:
         btn = QPushButton(text)
@@ -222,6 +237,38 @@ class FoliaMediaCard(QWidget):
                 fn(action)
             except Exception as exc:
                 LOG.debug("[island.folia_card] 触发 Folia 控制失败(%s): %s", action, exc)
+
+    def _trigger_volume(self, value: int) -> None:
+        fn = getattr(self._controller, "control_folia", None)
+        if callable(fn):
+            try:
+                fn("volume", value=int(value))
+            except Exception as exc:
+                LOG.debug("[island.folia_card] 调节音量失败: %s", exc)
+
+    def _trigger_playlist(self, name: str) -> None:
+        fn = getattr(self._controller, "play_folia_playlist", None)
+        if callable(fn):
+            try:
+                fn(name)
+            except Exception as exc:
+                LOG.debug("[island.folia_card] 播放歌单失败: %s", exc)
+
+    def _trigger_track(self, track: dict[str, Any]) -> None:
+        fn = getattr(self._controller, "play_folia_track", None)
+        if callable(fn):
+            try:
+                fn(track)
+            except Exception as exc:
+                LOG.debug("[island.folia_card] 点播单曲失败: %s", exc)
+
+    def _trigger_queue_refresh(self) -> None:
+        fn = getattr(self._controller, "refresh_folia_queue", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception as exc:
+                LOG.debug("[island.folia_card] 刷新队列失败: %s", exc)
 
     def _reset_cover_placeholder(self) -> None:
         self.cover_label.setPixmap(QPixmap())
@@ -286,6 +333,9 @@ class FoliaMediaCard(QWidget):
         else:
             self.lyric_label.setText("")
             self.lyric_label.hide()
+
+        if hasattr(self, "extras_panel"):
+            self.extras_panel.sync_snapshot(snap)
 
         cover_url = str(snap.cover_url or "").strip()
         if cover_url != self._cover_url:

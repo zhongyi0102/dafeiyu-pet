@@ -67,7 +67,7 @@ def maybe_poll_folia(ctrl: Any, app_dir: str) -> None:
     threading.Thread(target=worker, daemon=True, name="island-folia-poll").start()
 
 
-def control_folia(ctrl: Any, app_dir: str, action: str) -> bool:
+def control_folia(ctrl: Any, app_dir: str, action: str, *, value: Any = None) -> bool:
     act = str(action or "").strip().lower()
     if act == "pause_toggle":
         playing = bool(ctrl._folia_now_playing and ctrl._folia_now_playing.playing)
@@ -78,7 +78,8 @@ def control_folia(ctrl: Any, app_dir: str, action: str) -> bool:
 
     def worker() -> None:
         try:
-            res = bridge.control(act, host=ctrl.app)
+            res = (bridge.control(act, host=ctrl.app, value=value) if value is not None
+                   else bridge.control(act, host=ctrl.app))
             snap = bridge._last if isinstance(res, dict) and res.get("ok") else bridge.snapshot(force=True)
         except Exception as exc:
             log("[灵动岛] 后台控制 Folia 失败(%s): %s" % (act, exc))
@@ -86,6 +87,67 @@ def control_folia(ctrl: Any, app_dir: str, action: str) -> bool:
         QTimer.singleShot(0, ctrl.window, lambda s=snap: apply_folia_snapshot(ctrl, s))
 
     threading.Thread(target=worker, daemon=True, name="island-folia-ctrl").start()
+    return True
+
+
+def play_folia_playlist(ctrl: Any, app_dir: str, playlist_name: str) -> bool:
+    bridge = get_folia_bridge(ctrl, app_dir)
+    if os.environ.get("DFY_TEST_MODE") == "1" and getattr(bridge, "_factory", None) is None:
+        return False
+
+    def worker() -> None:
+        try:
+            client = bridge._client()
+            if client is None:
+                return
+            from petcore.life.folia_playlists import play_playlist_on_folia
+            play_playlist_on_folia(app_dir, client, playlist_name)
+            snap = bridge.snapshot(force=True)
+        except Exception as exc:
+            log("[灵动岛] 后台播歌单失败(%s): %s" % (playlist_name, exc))
+            return
+        QTimer.singleShot(0, ctrl.window, lambda s=snap: apply_folia_snapshot(ctrl, s))
+
+    threading.Thread(target=worker, daemon=True, name="island-folia-pl").start()
+    return True
+
+
+def play_folia_track(ctrl: Any, app_dir: str, track: dict[str, Any]) -> bool:
+    bridge = get_folia_bridge(ctrl, app_dir)
+    if os.environ.get("DFY_TEST_MODE") == "1" and getattr(bridge, "_factory", None) is None:
+        return False
+
+    def worker() -> None:
+        try:
+            client = bridge._client()
+            if client is None:
+                return
+            client.play(track, append_to_queue=False)
+            snap = bridge.snapshot(force=True)
+        except Exception as exc:
+            log("[灵动岛] 后台点播单曲失败: %s" % exc)
+            return
+        QTimer.singleShot(0, ctrl.window, lambda s=snap: apply_folia_snapshot(ctrl, s))
+
+    threading.Thread(target=worker, daemon=True, name="island-folia-trk").start()
+    return True
+
+
+def refresh_folia_queue(ctrl: Any, app_dir: str) -> bool:
+    bridge = get_folia_bridge(ctrl, app_dir)
+    if os.environ.get("DFY_TEST_MODE") == "1" and getattr(bridge, "_factory", None) is None:
+        return False
+
+    def worker() -> None:
+        items = bridge.get_queue()
+        def _apply() -> None:
+            card = getattr(ctrl.window, "folia_card", None)
+            panel = getattr(card, "extras_panel", None) if card is not None else None
+            if panel is not None and hasattr(panel, "set_queue_items"):
+                panel.set_queue_items(items)
+        QTimer.singleShot(0, ctrl.window, _apply)
+
+    threading.Thread(target=worker, daemon=True, name="island-folia-q").start()
     return True
 
 

@@ -235,8 +235,17 @@ class IslandController:
     def _maybe_poll_folia(self):
         return folia_sync.maybe_poll_folia(self, APP_DIR)
 
-    def control_folia(self, action: str) -> bool:
-        return folia_sync.control_folia(self, APP_DIR, action)
+    def control_folia(self, action: str, *, value=None) -> bool:
+        return folia_sync.control_folia(self, APP_DIR, action, value=value)
+
+    def play_folia_playlist(self, name: str) -> bool:
+        return folia_sync.play_folia_playlist(self, APP_DIR, name)
+
+    def play_folia_track(self, track: dict) -> bool:
+        return folia_sync.play_folia_track(self, APP_DIR, track)
+
+    def refresh_folia_queue(self) -> bool:
+        return folia_sync.refresh_folia_queue(self, APP_DIR)
 
     def on_capsule_control(self, control_name: str) -> bool:
         return self.control_folia(control_name)
