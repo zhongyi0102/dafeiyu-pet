@@ -10,7 +10,9 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
+import time
 from typing import Any, Callable
 
 from petcore.island.companion_sync import sync_island_music_state
@@ -364,6 +366,8 @@ def _play_single_track(
         if _is_no_provider_error(res):
             return _simple_handled(_NO_PROVIDER_HINT)
         return _simple_handled("刚刚让 Folia 播这首没成功，等会儿再试试看？")
+    if not append and not _verify_playback_started(client):
+        return _simple_handled(_PLAY_SINGLE_DEAD_REPLY)
     title = str(track.get("title") or "这首歌").strip()
     artist = str(track.get("artist") or "").strip()
     label = f"《{title}》" + (f"（{artist}）" if artist else "")
@@ -404,6 +408,54 @@ def _build_post_play_options(
     }
 
 
+def _verify_playback_started(
+    client: Any, *, sleep_fn: Callable[[float], None] = time.sleep
+) -> bool:
+    """确认 Folia 已真正起播；旧客户端无 player_status 时兼容放行。"""
+    status_fn = getattr(client, "player_status", None)
+    if not callable(status_fn):
+        return True
+    if os.environ.get("DFY_TEST_MODE") == "1" and sleep_fn is time.sleep:
+        sleep_fn = lambda _s: None  # noqa: E731  测试模式不真实等待
+    try:
+        st = status_fn()
+    except Exception as exc:
+        LOG.debug("[folia_music] 验播状态查询失败，兼容放行: %s", exc)
+        return True
+    if not isinstance(st, dict):
+        return True
+    if st.get("playing"):
+        return True
+    try:
+        client.control("play")
+    except Exception as exc:
+        LOG.debug("[folia_music] 验播补发 resume 失败: %s", exc)
+    for _ in range(2):
+        sleep_fn(0.8)
+        try:
+            st = status_fn()
+        except Exception as exc:
+            LOG.debug("[folia_music] 验播复查失败，兼容放行: %s", exc)
+            return True
+        if not isinstance(st, dict):
+            return True
+        duration = st.get("duration_ms") or 0
+        if st.get("playing") or (
+            isinstance(duration, (int, float)) and duration > 0
+        ):
+            return True
+    LOG.debug("[folia_music] 音源起播失败：playing=False 且 duration_ms<=0")
+    return False
+
+
+_PLAY_DEAD_REPLY = (
+    "试了前几版都没能放出声（可能是音源受限），可以换个歌名或在 Folia 里手动切一下"
+)
+_PLAY_SINGLE_DEAD_REPLY = (
+    "这首没能放出声（可能是音源受限），可以换个歌名或在 Folia 里手动切一下"
+)
+
+
 def _play_tracks_with_fallback(
     client: Any,
     tracks: list[dict[str, Any]],
@@ -412,27 +464,21 @@ def _play_tracks_with_fallback(
     append: bool = False,
     host: Any = None,
 ) -> dict[str, Any]:
-    """首条曲目点播失败时，自动顺位尝试后续同歌名备用音源（最多试前 3 条）。"""
-    first = tracks[0]
-    first_res = client.play(first, append_to_queue=append)
-    chosen: dict[str, Any] | None = first if first_res.get("ok") else None
-    last_res = first_res
-
-    if chosen is None and len(tracks) > 1 and not _is_no_provider_error(first_res):
-        target_norm = _norm_compare(first.get("title") or query)
-        for alt in tracks[1:4]:
-            alt_norm = _norm_compare(alt.get("title") or "")
-            if target_norm and alt_norm and target_norm not in alt_norm and alt_norm not in target_norm:
-                continue
-            last_res = client.play(alt, append_to_queue=append)
-            if last_res.get("ok"):
-                chosen = alt
-                break
+    """自动播放时依次验播前 3 个候选，死链顺延下一首。"""
+    chosen: dict[str, Any] | None = None
+    last_res: dict[str, Any] = {"ok": True}
+    for track in tracks[:3]:
+        last_res = client.play(track, append_to_queue=append)
+        if last_res.get("ok") and (append or _verify_playback_started(client)):
+            chosen = track
+            break
+        if _is_no_provider_error(last_res):
+            break
 
     if chosen is None:
         if _is_no_provider_error(last_res):
             return _simple_handled(_NO_PROVIDER_HINT)
-        return _simple_handled("刚刚试了这首歌的几个音源都没播起来，要不要换个版本或稍后再试？")
+        return _simple_handled(_PLAY_DEAD_REPLY)
 
     title = str(chosen.get("title") or "这首歌").strip()
     artist = str(chosen.get("artist") or "").strip()

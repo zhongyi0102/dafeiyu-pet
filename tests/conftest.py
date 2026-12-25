@@ -19,6 +19,14 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE not in sys.path:
     sys.path.insert(0, BASE)
 
+# 隔离默认 APP_DIR：在 pytest 收集任何测试模块前就设置，避免某测试顶层先
+# 导入 petcore.consts 时 DFY_APP_DIR 尚未就绪、APP_DIR 被固化为真实项目目录。
+if not os.environ.get("DFY_APP_DIR"):
+    import tempfile
+    _ISOLATED_DEFAULT_APP = os.path.join(tempfile.gettempdir(), "dfy-pytest-default-app")
+    os.makedirs(_ISOLATED_DEFAULT_APP, exist_ok=True)
+    os.environ["DFY_APP_DIR"] = _ISOLATED_DEFAULT_APP
+
 # Qt 单例（多个测试共用）
 _QT_APP = [None]
 

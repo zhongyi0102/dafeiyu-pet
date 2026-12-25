@@ -406,3 +406,122 @@ def test_no_provider_enabled_hint_and_play_track_fallback(
     assert "暂停播放" in res_fb["quick_options"]
     assert all(len(opt) <= 10 for opt in res_fb["quick_options"])
     assert res_fb["chip_context"]["kind"] == "folia_pick"
+
+
+def _run_search_play(app_dir: str, client: Any, *, query: str = "如愿") -> dict[str, Any]:
+    host = _FakeHost(app_dir, client_factory=lambda _cfg: client)
+    return execute_folia_music_intent(
+        app_dir,
+        {"intent": "search_play", "query": query, "append": False},
+        host=host,
+        client_factory=lambda _cfg: client,
+    )
+
+
+def test_paused_first_source_resumes_via_control_play(tmp_path: Path, monkeypatch) -> None:
+    """首版推歌 ok 但停在暂停态：验播补发 resume 后起播成功，不误报失败。"""
+    app_dir = _setup_env(tmp_path, monkeypatch)
+
+    class _PausedAfterPlayClient(_MockFoliaClient):
+        def __init__(self) -> None:
+            super().__init__(tracks=[{"id": "kg:1", "title": "如愿", "artist": "王菲"}])
+            self.status = {"ok": True, "playing": False, "duration_ms": 0}
+
+        def play(self, track, *, append_to_queue: bool = False):
+            self.calls.append(("play", (track, append_to_queue)))
+            # 推歌返回 ok，但实机停在暂停态：playing=False 且 duration_ms=0
+            self.status = {"ok": True, "playing": False, "duration_ms": 0,
+                           "title": "如愿", "artist": "王菲"}
+            return {"ok": True}
+
+        def control(self, action, *, value=None):
+            self.calls.append(("control", (action, value)))
+            if action == "play":
+                # 补发 resume 后真正起播
+                self.status["playing"] = True
+                self.status["duration_ms"] = 241000
+            return {"ok": True, "action": action}
+
+    client = _PausedAfterPlayClient()
+    res = _run_search_play(app_dir, client)
+    assert res["handled"] is True
+    assert "放上啦" in res["reply"] and "如愿" in res["reply"]
+    # 验播路径确实补发了一次 resume（control("play")）
+    assert any(c[0] == "control" and c[1][0] == "play" for c in client.calls)
+    assert host_state_title(client) == "如愿"
+
+
+def host_state_title(client: Any) -> str:
+    return str(client.status.get("title") or "")
+
+
+def test_dead_first_source_auto_skips_to_second(tmp_path: Path, monkeypatch) -> None:
+    """首版死链（playing=False 且 duration_ms=0）自动顺延第 2 首起播成功。"""
+    app_dir = _setup_env(tmp_path, monkeypatch)
+
+    class _DeadFirstClient(_MockFoliaClient):
+        def __init__(self) -> None:
+            super().__init__(
+                tracks=[
+                    {"id": "kg:dead", "title": "如愿", "artist": "王菲"},
+                    {"id": "kw:live", "title": "如愿", "artist": "王菲"},
+                ]
+            )
+            self.played_ids: list[str] = []
+            self.status = {"ok": True, "playing": False, "duration_ms": 0}
+
+        def play(self, track, *, append_to_queue: bool = False):
+            self.calls.append(("play", (track, append_to_queue)))
+            tid = track["id"] if isinstance(track, dict) else str(track)
+            self.played_ids.append(tid)
+            if tid == "kg:dead":
+                # 死链：推歌 ok 但无声，resume 也救不回来
+                self.status = {"ok": True, "playing": False, "duration_ms": 0, "title": "如愿"}
+            else:
+                self.status = {"ok": True, "playing": True, "duration_ms": 241000, "title": "如愿"}
+            return {"ok": True}
+
+        def control(self, action, *, value=None):
+            self.calls.append(("control", (action, value)))
+            return {"ok": True, "action": action}
+
+    client = _DeadFirstClient()
+    res = _run_search_play(app_dir, client)
+    assert client.played_ids == ["kg:dead", "kw:live"]
+    assert res["handled"] is True
+    assert "放上啦" in res["reply"] and "如愿" in res["reply"]
+    assert res["quick_options"], "成功后应返回换N/暂停播放短选项"
+    assert all(len(opt) <= 10 for opt in res["quick_options"])
+
+
+def test_all_three_sources_dead_reports_honestly(tmp_path: Path, monkeypatch) -> None:
+    """3 版全部死链：如实报错不谎报「放上啦」。"""
+    app_dir = _setup_env(tmp_path, monkeypatch)
+
+    class _AllDeadClient(_MockFoliaClient):
+        def __init__(self) -> None:
+            super().__init__(
+                tracks=[
+                    {"id": f"src{i}", "title": "如愿", "artist": "王菲"} for i in range(1, 4)
+                ]
+            )
+            self.played_ids: list[str] = []
+            self.status = {"ok": True, "playing": False, "duration_ms": 0}
+
+        def play(self, track, *, append_to_queue: bool = False):
+            self.calls.append(("play", (track, append_to_queue)))
+            self.played_ids.append(track["id"] if isinstance(track, dict) else str(track))
+            self.status = {"ok": True, "playing": False, "duration_ms": 0}
+            return {"ok": True}
+
+        def control(self, action, *, value=None):
+            self.calls.append(("control", (action, value)))
+            return {"ok": True, "action": action}
+
+    client = _AllDeadClient()
+    res = _run_search_play(app_dir, client)
+    assert client.played_ids == ["src1", "src2", "src3"], "应依次补试前 3 首候选"
+    assert res["handled"] is True
+    assert "没能放出声" in res["reply"]
+    assert "音源受限" in res["reply"]
+    assert "放上啦" not in res["reply"]

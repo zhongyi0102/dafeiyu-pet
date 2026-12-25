@@ -969,6 +969,9 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
     def _build_input_tool_row(self):
         return layout_ui._build_input_tool_row(self)
 
+    def _build_look_button(self):
+        return layout_ui._build_look_button(self)
+
     def _build_usage_row(self, rlay):
         return layout_ui._build_usage_row(self, rlay)
 

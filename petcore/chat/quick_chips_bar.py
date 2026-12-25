@@ -168,15 +168,31 @@ class QuickChipsBar(QWidget):
         self.setObjectName("QuickChipsBar")
         self._chips: list[str] = []
         self._lay = QHBoxLayout(self)
-        self._lay.setContentsMargins(40, 2, 8, 2)
+        # 左右边距 10px 与 InputCard 外层 wrap 边距严格一致：芯片左缘对齐蓝色输入卡左缘
+        self._lay.setContentsMargins(10, 2, 10, 2)
         self._lay.setSpacing(6)
+
+        # 右侧轻巧关闭按钮：点击立即收起整条芯片栏
+        self.close_btn = QPushButton("×", self)
+        self.close_btn.setObjectName("QuickChipsCloseBtn")
+        self.close_btn.setFixedSize(22, 22)
+        self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_btn.setToolTip("收起快捷选项")
+        self.close_btn.setStyleSheet(
+            "QPushButton#QuickChipsCloseBtn{"
+            "background:transparent;color:#94a3b8;border:1px solid transparent;"
+            "border-radius:11px;font-size:13px;font-weight:600;padding:0;}"
+            "QPushButton#QuickChipsCloseBtn:hover{"
+            "background:#e4eeff;border-color:#c3d6f7;color:#3d5a99;}"
+        )
+        self.close_btn.clicked.connect(self.clear_chips)
         self.hide()
 
     def set_chips(self, chips: Sequence[str] | None):
         while self._lay.count():
             item = self._lay.takeAt(0)
             w = item.widget()
-            if w is not None:
+            if w is not None and w is not self.close_btn:
                 w.deleteLater()
         self._chips = []
         for raw in (chips or ()):
@@ -186,14 +202,14 @@ class QuickChipsBar(QWidget):
             self._chips.append(label)
             btn = QPushButton(label, self)
             btn.setObjectName("QuickFollowupChip")
-            btn.setFixedHeight(24)
+            btn.setFixedHeight(28)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setStyleSheet(
                 "QPushButton#QuickFollowupChip{"
-                "background:#f2f6ff;color:#3d5a99;border:1px solid #d5e2fb;"
-                "border-radius:12px;padding:0 10px;font-size:11px;}"
+                "background:#ffffff;color:#274480;border:1px solid #c3d6f7;"
+                "border-radius:14px;padding:0 12px;font-size:12px;font-weight:500;}"
                 "QPushButton#QuickFollowupChip:hover{"
-                "background:#e4eeff;border-color:#9dbaf5;color:#274480;}"
+                "background:#e4eeff;border-color:#4F7DF3;color:#1d3a6b;}"
             )
             btn.clicked.connect(lambda _=False, txt=label: self._on_click(txt))
             self._lay.addWidget(btn)
@@ -201,6 +217,7 @@ class QuickChipsBar(QWidget):
                 break
         if self._chips:
             self._lay.addStretch(1)
+            self._lay.addWidget(self.close_btn, 0, Qt.AlignmentFlag.AlignVCenter)
             self.show()
         else:
             self.hide()

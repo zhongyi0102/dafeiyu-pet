@@ -320,6 +320,13 @@ def chat_qss(t):
     }
     QPushButton#PlusBtn:hover { background: rgba(15, 23, 42, 0.06); }
     QPushButton#PlusBtn:pressed { background: rgba(15, 23, 42, 0.10); }
+    /* 输入区左侧工具按钮（👁 看屏）：与 + 同款透明底线性图标 */
+    QPushButton#InputLookBtn {
+        background: transparent; color: #64748B;
+        border: none; border-radius: 8px; padding: 0;
+    }
+    QPushButton#InputLookBtn:hover { background: rgba(15, 23, 42, 0.06); }
+    QPushButton#InputLookBtn:pressed { background: rgba(15, 23, 42, 0.10); }
     QPushButton {
         background: %(btn_bg)s; color: %(btn_fg)s;
         border: 1px solid %(btn_border)s; border-radius: 9px;

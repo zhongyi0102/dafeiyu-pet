@@ -126,6 +126,26 @@ def test_composer_tool_buttons_and_topbar_dimensions():
     fake_win.close()
 
 
+def test_quick_chips_bar_close_button_and_left_alignment():
+    _app()
+    from petcore.chat.quick_chips_bar import QuickChipsBar
+
+    bar = QuickChipsBar()
+    assert bar.close_btn.objectName() == "QuickChipsCloseBtn"
+    assert bar.close_btn.width() == 22 and bar.close_btn.height() == 22
+    assert bar.close_btn.toolTip() == "收起快捷选项"
+    # 芯片栏左缘与 InputCard 外层 wrap 边距一致（10px），绝不右缩错位
+    assert bar._lay.contentsMargins().left() == 10
+
+    bar.set_chips(["明天呢？", "要带伞吗？"])
+    assert not bar.isHidden()
+    assert bar.chips() == ["明天呢？", "要带伞吗？"]
+    bar.close_btn.click()
+    assert bar.isHidden()
+    assert bar.chips() == []
+    bar.close()
+
+
 def test_bubble_action_bar_physically_below_bubble():
     app = _app()
     from PySide6.QtCore import QEvent

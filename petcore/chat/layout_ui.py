@@ -295,6 +295,8 @@ def _build_input_card(self, right, rlay):
     )
     self.skill_bar = SkillCapsuleBar(right)
     self.skill_bar.skill_triggered.connect(lambda sid: on_skill_triggered(self, sid))
+    # 看屏入口已移入输入框底栏左下角（look_btn）；胶囊不再外显，保留属性兼容且不占纵向高度
+    self.skill_bar.hide()
     rlay.addWidget(self.skill_bar)
 
     from petcore.chat.quick_chips_bar import QuickChipsBar
@@ -339,6 +341,21 @@ def _build_input_card(self, right, rlay):
     attach_voice_call_to_chat(self)
     from petcore.chat.sticker_drawer import attach_sticker_drawer_to_chat
     attach_sticker_drawer_to_chat(self)
+    self._build_look_button()
+
+def _build_look_button(self):
+    """输入框底栏左下角「看屏」轻图标按钮（原顶部技能胶囊收编，紧随 + / 表情按钮右侧）。"""
+    from petcore.chat.composer_tools import on_skill_triggered
+    self.look_btn = QPushButton("")
+    self.look_btn.setObjectName("InputLookBtn")
+    self.look_btn.setFixedSize(BTN_TOOL, 28)
+    self.look_btn.setIcon(render_svg_icon("eye", color=ICON_DEFAULT, size=ICON_TOOL))
+    self.look_btn.setIconSize(QSize(ICON_TOOL, ICON_TOOL))
+    self.look_btn.setToolTip("看看屏幕")
+    self.look_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    self.look_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    self.look_btn.clicked.connect(lambda: on_skill_triggered(self, "look"))
+    self._left_tools.addWidget(self.look_btn, 0)
 
 def _build_input_tool_row(self):
     """输入区工具行：左侧（+ / 表情）+ 右侧（模型胶囊 / 麦克风 / 发送）。"""
