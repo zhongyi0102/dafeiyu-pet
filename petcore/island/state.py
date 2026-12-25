@@ -24,7 +24,7 @@ class IslandState:
     def __init__(self, app_dir):
         self.path = os.path.join(_state_dir(app_dir), "island_state.json")
         self.data = {"enabled": True, "water": {}, "display": display_options(None),
-                     "avoidance": avoidance_options(None), "theme": "classic"}
+                     "avoidance": avoidance_options(None), "theme": "obsidian"}
         try:
             with open(self.path, encoding="utf-8") as stream:
                 loaded = json.load(stream)

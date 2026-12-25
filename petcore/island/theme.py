@@ -17,6 +17,8 @@ class IslandTheme:
 
 
 THEMES = {
+    "obsidian": IslandTheme("深邃黑曜", "#0c0d10", "#1a1c21", "#3a3d46",
+                            "#f5f6f8", "#aeb3bf", "#5ee0d0", "#ff7a6b", "#140a09", "#2a2d35"),
     "classic": IslandTheme("经典黑", "#151517", "#242427", "#36363a",
                            "#f3f2ef", "#b7b6b2", "#e8bc85", "#e8bc85", "#151517", "#36363a"),
     "apricot": IslandTheme("奶油杏色", "#fff8ed", "#fffdf8", "#e6d6c3",
@@ -27,10 +29,12 @@ THEMES = {
                           "#422d37", "#765c69", "#94415f", "#f9dce6", "#422d37", "#f5e7ed"),
 }
 
+DEFAULT_THEME = "obsidian"
+
 
 def theme_key(value):
-    """旧配置、未知值和损坏字段均保留经典黑，不隐式写回。"""
-    return value if isinstance(value, str) and value in THEMES else "classic"
+    """旧配置保持原键；未知值和损坏字段回退默认黑曜主题，不隐式写回。"""
+    return value if isinstance(value, str) and value in THEMES else DEFAULT_THEME
 
 
 def theme_stylesheet(theme, font_family):
@@ -54,8 +58,8 @@ def theme_stylesheet(theme, font_family):
         QLabel#IslandForecastRange {{ font-size: 15px; font-weight: 600; }}
         QFrame#IslandDivider {{ background: {theme.border}; border: none;
             min-height: 1px; max-height: 1px; }}
-        QPushButton {{ background: {theme.control}; border: 1px solid {theme.border};
-            border-radius: 8px; padding: 6px 10px; min-height: 24px; }}
+        QPushButton {{ background: transparent; border: 1px solid {theme.border};
+            border-radius: 12px; padding: 4px 12px; min-height: 22px; }}
         QPushButton:hover, QPushButton:pressed {{ background: {theme.hover}; }}
         QPushButton:focus {{ border: 1px solid {theme.accent}; }}
         QPushButton:disabled {{ color: {theme.muted}; }}
@@ -66,10 +70,17 @@ def theme_stylesheet(theme, font_family):
         QPushButton#IslandTodoAdd:hover, QPushButton#IslandTodoAdd:pressed {{
             background: {primary_hover}; border-color: {theme.accent}; }}
         QPushButton#IslandTodoAdd:focus {{ border: 1px dashed {theme.text}; }}
-        QTabWidget::pane {{ border: none; }}
-        QTabBar::tab {{ background: transparent; color: {theme.muted}; padding: 10px 8px; }}
-        QTabBar::tab:selected {{ color: {theme.text}; border-bottom: 2px solid {theme.accent}; }}
+        QTabWidget::pane {{ border: none; top: 0; }}
+        QTabBar {{ background: transparent; }}
+        QTabBar::tab {{ background: {theme.control}; color: {theme.muted}; padding: 5px 12px;
+            margin: 0 3px 4px 0; border: 1px solid {theme.border}; border-radius: 13px; }}
+        QTabBar::tab:hover {{ color: {theme.text}; }}
+        QTabBar::tab:selected {{ background: {theme.primary}; color: {theme.primary_text};
+            border-color: {theme.primary}; font-weight: 600; }}
         QTabBar::tab:focus {{ border: 1px solid {theme.accent}; }}
+        QTableWidget {{ background: transparent; alternate-background-color: transparent;
+            gridline-color: {theme.border}; border: none; }}
+        QTableWidget::item {{ border: none; padding: 4px; }}
         QTableWidget#IslandTodoPreview {{ background: transparent; border: none;
             selection-background-color: {theme.hover}; selection-color: {theme.text}; }}
         QTableWidget#IslandTodoPreview:focus {{ border: 1px solid {theme.accent}; }}
@@ -78,9 +89,9 @@ def theme_stylesheet(theme, font_family):
             border-bottom: 1px solid {theme.border}; padding: 8px; font-weight: 600; }}
         QTableWidget#IslandTodoPreview QTableCornerButton::section {{
             background: {theme.surface}; border: none; }}
-        QScrollBar:vertical {{ background: {theme.surface}; width: 10px; margin: 0; }}
-        QScrollBar:horizontal {{ background: {theme.surface}; height: 10px; margin: 0; }}
-        QScrollBar::handle {{ background: {theme.border}; border-radius: 4px; min-height: 24px; min-width: 24px; }}
+        QScrollBar:vertical {{ background: transparent; width: 6px; margin: 0; }}
+        QScrollBar:horizontal {{ background: transparent; height: 6px; margin: 0; }}
+        QScrollBar::handle {{ background: {theme.border}; border-radius: 3px; min-height: 24px; min-width: 24px; }}
         QScrollBar::handle:hover {{ background: {theme.muted}; }}
         QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
         QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}

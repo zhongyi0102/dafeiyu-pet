@@ -27,7 +27,7 @@ def _build_body(self, root):
     content = QVBoxLayout(self.body)
     content.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
     content.setContentsMargins(0, 0, 0, 0)
-    content.setSpacing(8)
+    content.setSpacing(4)
     content.setAlignment(Qt.AlignmentFlag.AlignTop)
     self._build_alert(content)
     self.tabs = QTabWidget()
