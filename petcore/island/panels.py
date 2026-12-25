@@ -8,7 +8,8 @@ from PySide6.QtWidgets import (
 from petcore import ui_style
 from petcore.consts import APP_DIR
 from petcore.bluetooth_service import MAX_DEVICES
-from petcore.island.todo_table import IslandTodoTable
+from petcore.island.health_cards import HealthCards
+from petcore.island.todo_cards import IslandTodoCardList
 from petcore.island import overview_card, seg_bar
 
 def _build_header(self, root):
@@ -141,10 +142,10 @@ def _build_alert(self, content):
     self.alert.hide()
 
 def _build_todo_section(self, layout):
-    """待办区：表格 + 添加/全部待办按钮 + 空态提示。"""
+    """待办区：快捷新建条 + 圆角待办卡片列表 + 添加/全部待办按钮 + 空态提示。"""
     owner = self.owner
-    self.todos = IslandTodoTable(self.theme)
-    self.todo_delegate = self.todos.delegate
+    self.todos = IslandTodoCardList(self.theme, owner)
+    self.todo_delegate = self.todos
     self.todo_count = self.hint("待处理", layout)
     self.todo_count.setProperty("islandTone", "primary")
     self.todo_count.setProperty("islandEmphasis", True)
@@ -153,7 +154,7 @@ def _build_todo_section(self, layout):
     self.todo_status.setAccessibleName("待办提醒暂停原因")
     self.todo_status.hide()
     layout.addWidget(self.todos)
-    self.todo_empty = self.hint("暂无待处理事项\n添加一条待办，提醒时间会显示在这里。", layout)
+    self.todo_empty = self.hint("暂无待处理事项\n在上方输入待办，回车即可快速添加。", layout)
     self.todo_actions = QWidget()
     row = QHBoxLayout(self.todo_actions)
     row.setContentsMargins(0, 0, 0, 0)
@@ -163,42 +164,22 @@ def _build_todo_section(self, layout):
     layout.addWidget(self.todo_actions)
     self.todo_hint = self.hint("点击事项，在桌宠中编辑。", layout)
     self.todo_hint.hide()
-    self.todos.setToolTip("单击事项或用方向键选择后按 Enter，在桌宠中编辑。")
-    self.todos.itemClicked.connect(owner.edit_todo)
-    self.todos.itemActivated.connect(owner.edit_todo)
+    self.todos.setToolTip("点击事项在桌宠中编辑；点左侧圆圈直接完成。")
 
 def _build_health_section(self, layout):
-    """健康区：喝水/起身/护眼三行 + 共同暂停原因 + 提醒设置入口。"""
+    """健康区：喝水/起身/护眼三张打卡进度卡 + 共同暂停原因 + 提醒设置入口。"""
     owner = self.owner
     self.health_reason = self.hint("", layout)
     self.health_reason.setProperty("islandTone", "accent")
     self.health_reason.setProperty("islandSmall", True)
     self.health_reason.setAccessibleName("健康提醒共同暂停原因")
     self.health_reason.hide()
-    self.health_labels = {}
-    self.health_intervals = {}
-    for index, kind in enumerate(("water", "stand", "eyes")):
-        if index:
-            self.divider(layout)
-        row = QWidget()
-        body = QVBoxLayout(row)
-        body.setContentsMargins(0, 4, 0, 4)
-        body.setSpacing(4)
-        heading = QHBoxLayout()
-        primary = self.hint("", heading)
-        primary.setObjectName("IslandHealthPrimary")
-        primary.setTextFormat(Qt.TextFormat.RichText)
-        primary.setProperty("islandTone", "primary")
-        primary.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        interval = self.hint("", heading)
-        interval.setProperty("islandSmall", True)
-        interval.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        body.addLayout(heading)
-        secondary = self.hint("", body)
-        secondary.setProperty("islandSmall", True)
-        self.health_labels[kind] = (primary, secondary)
-        self.health_intervals[kind] = interval
-        layout.addWidget(row)
+    self.health_cards = HealthCards(self.theme, owner)
+    self.health_labels = self.health_cards.health_labels
+    self.health_intervals = self.health_cards.health_intervals
+    self.health_progress = self.health_cards.progress_bars
+    self.health_buttons = self.health_cards.buttons
+    layout.addWidget(self.health_cards)
     self.health_settings = self.button("提醒设置", lambda: owner.app.open_settings("reminder"), layout)
     self.health_settings.setToolTip("在桌宠设置中调整喝水、起身、护眼提醒与免打扰。")
 
@@ -208,8 +189,12 @@ def _build_status_page(self):
     layout.setContentsMargins(0, 2, 0, 2)
     layout.setSpacing(8)
     self.weather_card, weather_layout = _add_card(layout)
+    weather_layout.setContentsMargins(14, 12, 14, 12)
+    weather_layout.setSpacing(8)
     _build_weather_section(self, weather_layout)
     self.bluetooth_card, bluetooth_layout = _add_card(layout)
+    bluetooth_layout.setContentsMargins(14, 12, 14, 12)
+    bluetooth_layout.setSpacing(8)
     _build_bluetooth_section(self, bluetooth_layout)
     self.weather_page = self.status_page
     self.bluetooth_page = self.status_page
@@ -350,11 +335,13 @@ def _build_music_page(self):
     switch_row.setSpacing(6)
     self.music_src_folia_btn = QPushButton("Folia 正在播")
     self.music_src_folia_btn.setCheckable(True)
+    self.music_src_folia_btn.setCursor(Qt.CursorShape.PointingHandCursor)
     self.music_src_folia_btn.clicked.connect(
         lambda: self.set_music_source("folia", user_action=True)
     )
     self.music_src_cover_btn = QPushButton("大肥鱼翻唱歌单")
     self.music_src_cover_btn.setCheckable(True)
+    self.music_src_cover_btn.setCursor(Qt.CursorShape.PointingHandCursor)
     self.music_src_cover_btn.clicked.connect(
         lambda: self.set_music_source("cover", user_action=True)
     )
@@ -373,8 +360,8 @@ def _build_music_page(self):
     tab_layout.addWidget(self.music_stack, 1)
     if hasattr(self.folia_card, "apply_theme"):
         self.folia_card.apply_theme(self.theme)
-    if hasattr(self.folia_card, "set_ambient_callback"):
-        self.folia_card.set_ambient_callback(self.set_ambient_color)
+    if hasattr(self.folia_card, "ambient_color_changed"):
+        self.folia_card.ambient_color_changed.connect(self.set_ambient_color)
 
     now_playing = getattr(self.owner, "_folia_now_playing", None)
     folia_active = bool(

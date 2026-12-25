@@ -19,6 +19,7 @@ from petcore.todo.manager import TodoManagerWindow, todo_rows
 from petcore.weather_service import FRESH_SECONDS
 from petcore.bluetooth_service import BluetoothService
 from petcore.island.todo_table import snooze_stamp, todo_display_fields
+from petcore.island import actions
 
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
 
@@ -322,13 +323,17 @@ class IslandController:
     def add_todo(self):
         return self.open_todo_manager(new=True)
 
+    def quick_add_todo(self, text):
+        return actions.quick_add_todo(self, text)
+
+    def complete_todo(self, todo_id):
+        return actions.complete_todo(self, todo_id)
+
     def edit_todo(self, entry=None):
-        todo_id = entry.data(Qt.ItemDataRole.UserRole) if entry is not None else None
-        item = self.selected_todo() if todo_id is None else next(
-            (item for item in self.app.state.data("todo").get("todos") or ()
-             if item.get("id") == todo_id), None)
-        if item is not None:
-            return self.open_todo_manager(item["id"])
+        return actions.edit_todo(self, entry)
+
+    def checkin_health(self, kind):
+        return actions.checkin_health(self, kind)
 
     def open_todo_manager(self, todo_id=None, *, new=False, kind="todo"):
         if self.todo_manager is None:
@@ -366,7 +371,7 @@ class IslandController:
         if changed:
             self._todo_snapshot = snapshot
             self.window.todos.fill(displays)
-        self.window.todos.setVisible(bool(rows))
+        self.window.todos.setVisible(True)
         self.window.todo_empty.setVisible(not rows)
         self.window.todo_count.setVisible(bool(rows))
         self.window.todo_hint.hide()
@@ -477,6 +482,8 @@ class IslandController:
             explanation = title + "提醒 · " + state + "\n" + interval.text() + "\n" + secondary.text()
             primary.setToolTip(explanation)
             secondary.setToolTip("今日显示为实际送达次数/每日上限；确认只表示收到，不代表完成健康活动。")
+            if hasattr(self.window, "health_cards"):
+                self.window.health_cards.update_progress(kind, value)
         todo_reason = ("提醒总开关关闭" if not status["enabled"] else
                        "待办提醒关闭" if not status["todo_on"] else status["pause_reason"])
         self.window.todo_status.setText("暂缓提醒：" + todo_reason if todo_reason else "")

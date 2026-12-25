@@ -131,6 +131,7 @@ class IslandWindow(QWidget):
     @staticmethod
     def button(text, callback, layout):
         button = QPushButton(text)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setAccessibleName(text)
         button.clicked.connect(lambda _checked=False: callback())
         layout.addWidget(button)
@@ -286,12 +287,14 @@ class IslandWindow(QWidget):
         # 只重绘，不place/refresh、不清列表、不送达提醒或重播声音。
         position = self._scroll_position()
         self.theme = THEMES[theme_key(self.owner.state.data.get("theme"))]
-        self.todo_delegate.theme = self.theme
+        self.todos.set_theme(self.theme)
+        if hasattr(self, "health_cards"):
+            self.health_cards.set_theme(self.theme)
         if hasattr(self, "folia_card"):
             self.folia_card.apply_theme(self.theme)
         self._base_qss = theme_stylesheet(self.theme, CHAT_FONT_FAMILY)
         self._apply_style_scale(self._scale or 1)
-        self.todos.viewport().update()
+        self.todos.update()
         self._restore_scroll(position)
         self.update()
 
@@ -324,6 +327,7 @@ class IslandWindow(QWidget):
             percent = device["battery"]
             battery.setText("电量未知" if percent is None else "%d%%" % percent)
             battery.setProperty("islandUnknown", percent is None)
+            battery.setProperty("islandLowBattery", percent is not None and percent <= 20)
             battery.style().unpolish(battery)
             battery.style().polish(battery)
             row.setAccessibleName(device["name"] + " · " + connection.text() + " · " + battery.text())

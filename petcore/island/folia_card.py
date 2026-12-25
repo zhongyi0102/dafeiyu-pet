@@ -8,7 +8,7 @@ import os
 import threading
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from petcore.island.capsule_state import format_media_progress
+from petcore.island.cover_color import pick_ambient_rgb
 from petcore.island.folia_bridge import FoliaNowPlaying, fetch_cover
 
 LOG = logging.getLogger(__name__)
@@ -53,27 +54,24 @@ def _rounded_pixmap(src: QPixmap, size: int = COVER_SIZE, radius: int = COVER_RA
     return out
 
 
-def _average_color(pix: QPixmap) -> QColor:
-    """取封面平均主色，供灵动岛顶部氛围微光使用。"""
+def _ambient_color(pix: QPixmap) -> QColor | None:
+    """缩放 8x8 采样封面像素，经纯逻辑 pick_ambient_rgb 挑出柔和氛围主色。"""
     img = pix.scaled(8, 8, Qt.AspectRatioMode.IgnoreAspectRatio,
                      Qt.TransformationMode.SmoothTransformation).toImage()
-    red = green = blue = count = 0
+    samples = []
     for y in range(img.height()):
         for x in range(img.width()):
             color = img.pixelColor(x, y)
-            if color.alpha() < 16:
-                continue
-            red += color.red()
-            green += color.green()
-            blue += color.blue()
-            count += 1
-    if not count:
-        return QColor()
-    return QColor(red // count, green // count, blue // count)
+            if color.alpha() >= 16:
+                samples.append((color.red(), color.green(), color.blue()))
+    rgb = pick_ambient_rgb(samples)
+    return QColor(*rgb) if rgb is not None else None
 
 
 class FoliaMediaCard(QWidget):
     """展开态 Folia 媒体控制卡：封面 + 曲目信息 + 进度条 + 播控 + 可选歌词。"""
+
+    ambient_color_changed = Signal(object)
 
     def __init__(
         self,
@@ -95,8 +93,13 @@ class FoliaMediaCard(QWidget):
         self.update_snapshot(None)
 
     def set_ambient_callback(self, callback: Callable[[Any], None] | None) -> None:
-        """封面主色回调：参数为 QColor 或 None。"""
+        """封面主色回调（兼容旧入口）：参数为 QColor 或 None。"""
         self._ambient_callback = callback
+
+    def _emit_ambient(self, color: QColor | None) -> None:
+        self.ambient_color_changed.emit(color)
+        if self._ambient_callback is not None:
+            self._ambient_callback(color)
 
     def apply_theme(self, theme: Any) -> None:
         """按灵动岛主题重设封面占位与进度条配色。"""
@@ -195,6 +198,8 @@ class FoliaMediaCard(QWidget):
 
     def _mk_ctrl_btn(self, text: str, tip: str, action: str) -> QPushButton:
         btn = QPushButton(text)
+        btn.setObjectName("IslandFoliaCtrl")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setToolTip(tip)
         btn.setAccessibleName(tip)
         btn.setMinimumHeight(28)
@@ -224,13 +229,13 @@ class FoliaMediaCard(QWidget):
             return
         self.cover_label.setText("")
         self.cover_label.setPixmap(_rounded_pixmap(pix))
-        if self._ambient_callback is not None:
-            self._ambient_callback(_average_color(pix))
+        self._emit_ambient(_ambient_color(pix))
 
     def _load_cover_async(self, url: str) -> None:
         self._cover_req_id += 1
         req_id = self._cover_req_id
         self._reset_cover_placeholder()
+        self._emit_ambient(None)
         if not url or not self._app_dir:
             return
         if self._cover_opener is None and os.environ.get("DFY_TEST_MODE") == "1":
@@ -252,8 +257,7 @@ class FoliaMediaCard(QWidget):
             self._reset_cover_placeholder()
             self.active_box.hide()
             self.empty_label.show()
-            if self._ambient_callback is not None:
-                self._ambient_callback(None)
+            self._emit_ambient(None)
             return
 
         self._snapshot = snap

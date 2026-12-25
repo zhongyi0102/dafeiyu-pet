@@ -63,6 +63,7 @@ def theme_key(value):
 
 def _card_control_qss(theme):
     """子卡片、分段胶囊与顶栏图标按钮的样式（从主题样式表拆出，控制函数行数）。"""
+    primary_hover = theme.text if theme.primary_text == theme.surface else theme.hover
     return f"""
         QFrame#IslandCard {{ background: {theme.card}; border: 1px solid {theme.card_border};
             border-radius: 14px; }}
@@ -104,6 +105,42 @@ def _card_control_qss(theme):
         QPushButton#IslandCardAction {{ background: {theme.badge}; border: 1px solid {theme.card_border};
             border-radius: 12px; padding: 0; min-height: 0; font-size: 11px; }}
         QPushButton#IslandCardAction:hover {{ background: {theme.hover}; }}
+        QFrame#IslandTodoItem {{ background: {theme.control}; border: 1px solid {theme.card_border};
+            border-radius: 10px; }}
+        QFrame#IslandTodoItem:hover {{ background: {theme.hover}; border-color: {theme.accent}; }}
+        QFrame#IslandTodoItem[selected="true"] {{ border-color: {theme.accent}; }}
+        QLabel#IslandTodoTitle {{ font-size: 13px; font-weight: 600; }}
+        QLabel#IslandTodoSub {{ font-size: 11px; }}
+        QPushButton#IslandTodoCheck {{ background: transparent; border: 1px solid {theme.border};
+            border-radius: 11px; padding: 0; min-height: 0; min-width: 0; color: {theme.muted};
+            font-size: 12px; }}
+        QPushButton#IslandTodoCheck:hover {{ border-color: {theme.accent}; color: {theme.accent};
+            background: {theme.hover}; }}
+        QLineEdit#IslandQuickAdd {{ background: {theme.control}; color: {theme.text};
+            border: 1px solid {theme.card_border}; border-radius: 10px; padding: 5px 10px;
+            selection-background-color: {theme.accent}; selection-color: {theme.surface}; }}
+        QLineEdit#IslandQuickAdd:focus {{ border-color: {theme.accent}; background: {theme.hover}; }}
+        QPushButton#IslandQuickAddBtn {{ background: {theme.primary}; color: {theme.primary_text};
+            border: 1px solid {theme.accent}; border-radius: 10px; padding: 0; min-height: 0;
+            font-size: 15px; font-weight: 600; }}
+        QPushButton#IslandQuickAddBtn:hover, QPushButton#IslandQuickAddBtn:pressed {{
+            background: {primary_hover}; border-color: {theme.accent}; }}
+        QFrame#IslandHealthCard {{ background: {theme.control}; border: 1px solid {theme.card_border};
+            border-radius: 10px; }}
+        QLabel#IslandHealthIcon {{ font-size: 15px; }}
+        QLabel#IslandHealthInterval {{ color: {theme.muted}; background: {theme.badge};
+            border-radius: 8px; padding: 1px 6px; font-size: 11px; }}
+        QPushButton#IslandHealthCheckin {{ background: {theme.badge}; border: 1px solid {theme.card_border};
+            border-radius: 10px; padding: 0 8px; min-height: 0; font-size: 11px; }}
+        QPushButton#IslandHealthCheckin:hover {{ background: {theme.hover};
+            border-color: {theme.accent}; color: {theme.accent}; }}
+        QProgressBar#IslandHealthProgress {{ background: {theme.border}; border: none; border-radius: 2px; }}
+        QProgressBar#IslandHealthProgress::chunk {{ background: {theme.accent}; border-radius: 2px; }}
+        QPushButton#IslandFoliaCtrl {{ background: {theme.badge}; border: 1px solid {theme.card_border};
+            border-radius: 12px; padding: 2px 12px; min-height: 24px; }}
+        QPushButton#IslandFoliaCtrl:hover {{ background: {theme.hover}; border-color: {theme.accent};
+            color: {theme.accent}; }}
+        QPushButton#IslandFoliaCtrl:pressed {{ background: {theme.control}; }}
     """
 
 
@@ -125,6 +162,7 @@ def theme_stylesheet(theme, font_family):
         QLabel#IslandBluetoothBattery {{ font-size: 24px; font-weight: 600; }}
         QLabel#IslandBluetoothBattery[islandUnknown="true"] {{
             color: {theme.muted}; font-size: 12px; font-weight: 400; }}
+        QLabel#IslandBluetoothBattery[islandLowBattery="true"] {{ color: {theme.accent}; }}
         QLabel#IslandForecastRange {{ font-size: 15px; font-weight: 600; }}
         QLabel#IslandCardHeading {{ color: {theme.muted}; font-size: 11px; font-weight: 600; }}
         QLabel#IslandOverviewTitle {{ font-size: 14px; font-weight: 600; }}
