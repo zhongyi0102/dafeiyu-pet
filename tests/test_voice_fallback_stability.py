@@ -20,9 +20,9 @@ def _fake_wav() -> bytes:
     return b"RIFF" + b"\x00" * 160
 
 
-def test_fish_fallback_lazy_starts_local_gptsovits_on_conn_refused(monkeypatch, caplog):
-    """Fish 失败且本地 9882 未启动时，按需懒启动 GPT-SoVITS 并重试成功，日志只写引擎名和耗时。"""
-    calls = {"gpt": 0, "start": 0}
+def test_fish_fallback_never_lazy_starts_local_gptsovits(monkeypatch, caplog):
+    """Fish 降级调用 _fallback_gptsovits 必须传 allow_lazy_start=False：连接失败也不触发懒启动。"""
+    calls = {"gpt": 0, "start": 0, "lazy": 0, "allow": []}
 
     def fake_fish(cfg, text, **kwargs):
         assert kwargs["timeout"] <= tts_engines.FISH_TIMEOUT_MAX
@@ -31,19 +31,26 @@ def test_fish_fallback_lazy_starts_local_gptsovits_on_conn_refused(monkeypatch, 
     def fake_gpt(url, text, **kwargs):
         calls["gpt"] += 1
         assert kwargs["timeout"] <= tts_engines.GPT_TIMEOUT_MAX
-        if calls["gpt"] == 1:
-            return None, "ConnectionError: [WinError 10061] refused"
-        assert text == "晚安呀"
-        return _fake_wav(), ""
+        return None, "ConnectionError: [WinError 10061] refused"
+
+    def fake_lazy(url, cfg=None):
+        calls["lazy"] += 1
+        return False, 0.0
 
     def fake_start(url, wait=60):
         calls["start"] += 1
-        assert url == "http://127.0.0.1:9882"
-        assert 15 <= wait <= 120
         return True, "GPT-SoVITS 服务已启动（模型已就绪）"
+
+    real_fallback = tts_engines._fallback_gptsovits
+
+    def spy_fallback(*args, **kwargs):
+        calls["allow"].append(kwargs.get("allow_lazy_start", True))
+        return real_fallback(*args, **kwargs)
 
     monkeypatch.setattr("petcore.voice.fish_tts.fish_tts", fake_fish)
     monkeypatch.setattr(tts_engines, "gptsovits_tts", fake_gpt)
+    monkeypatch.setattr(tts_engines, "_fallback_gptsovits", spy_fallback)
+    monkeypatch.setattr(tts_engines, "_ensure_gpt_server_lazy", fake_lazy)
     monkeypatch.setattr(tts_proc, "is_server_running", lambda *a, **k: False)
     monkeypatch.setattr(tts_proc, "start_gpt_server", fake_start)
 
@@ -57,14 +64,46 @@ def test_fish_fallback_lazy_starts_local_gptsovits_on_conn_refused(monkeypatch, 
     with caplog.at_level(logging.INFO, logger="dafeiyu"):
         wav, err = tts.synthesize(cfg, "[sigh] 晚安呀", emotion="gentle")
 
-    assert err == "" and wav == _fake_wav()
-    assert calls["start"] == 1
-    assert calls["gpt"] == 2
-    assert tts.last_fallback_engine == "yin1"
+    assert wav is None and err
+    assert calls["allow"] == [False]
+    assert calls["lazy"] == 0
+    assert calls["start"] == 0
+    assert calls["gpt"] == 1
     # 日志以 [语音] 开头，包含引擎名和耗时，且绝不泄露上游错误/密钥
     msgs = [r.getMessage() for r in caplog.records if "[语音]" in r.getMessage()]
     assert any("Fish" in m and "GPT-SoVITS" in m and "s)" in m for m in msgs)
     assert all("sk-secret-should-not-log" not in m for m in msgs)
+
+
+def test_yin1_fallback_still_lazy_starts_local_gptsovits(monkeypatch):
+    """yin1 主引擎仍允许懒启动本地 GPT-SoVITS 并重试成功。"""
+    calls = {"gpt": 0, "start": 0}
+
+    def fake_gpt(url, text, **kwargs):
+        calls["gpt"] += 1
+        if calls["gpt"] == 1:
+            return None, "ConnectionError: [WinError 10061] refused"
+        return _fake_wav(), ""
+
+    def fake_start(url, wait=60):
+        calls["start"] += 1
+        return True, "GPT-SoVITS 服务已启动（模型已就绪）"
+
+    monkeypatch.setattr(tts_engines, "gptsovits_tts", fake_gpt)
+    monkeypatch.setattr(tts_proc, "is_server_running", lambda *a, **k: False)
+    monkeypatch.setattr(tts_proc, "start_gpt_server", fake_start)
+
+    cfg = {
+        "engine": "yin1",
+        "gpt_url": "http://127.0.0.1:9882",
+        "tts_mastering": False,
+        "tts_segmented_prosody": False,
+    }
+    wav, err = tts.synthesize(cfg, "晚安呀", emotion="gentle")
+
+    assert err == "" and wav == _fake_wav()
+    assert calls["start"] == 1
+    assert calls["gpt"] == 2
 
 
 def test_fish_circuit_breaker_skips_fish_during_cooldown_and_recovers(monkeypatch):

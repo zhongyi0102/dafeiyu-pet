@@ -21,9 +21,10 @@ class ChatRequestDomain:
     def _update_busy_ui(self):
         """生成中禁用切换/新建/重命名/删除/清空，重新生成完再放开。"""
         busy = bool(self.busy or self._voice_busy())
+        text_busy = bool(self.busy)
         try:
-            self.session_list.setEnabled(not busy)
-            self.new_btn.setEnabled(not busy)
+            self.session_list.setEnabled(not text_busy)
+            self.new_btn.setEnabled(not text_busy)
             for _n in ("rename_action", "delete_action", "clear_action"):
                 _a = getattr(self, _n, None)
                 if _a is not None:

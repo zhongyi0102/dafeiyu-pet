@@ -18,7 +18,7 @@ last_fallback_engine = ""
 last_fallback_ts = 0.0
 
 # 引擎超时上限（秒）与 Fish 熔断参数
-FISH_TIMEOUT_MAX = 30
+FISH_TIMEOUT_MAX = 20
 GPT_TIMEOUT_MAX = 180
 GPT_LAZY_START_TIMEOUT = 75
 FISH_CB_THRESHOLD = 2
@@ -412,7 +412,7 @@ def _facade_fn(name: str):
     return globals()[name]
 
 
-def _fallback_gptsovits(cfg, text, emotion="", speed=None, segments=None):
+def _fallback_gptsovits(cfg, text, emotion="", speed=None, segments=None, allow_lazy_start=True):
     gpt_url = (cfg or {}).get("gpt_url") or ""
     req_to = min(max(45, 60 + len(text) * 4), GPT_TIMEOUT_MAX)
     raw_sp = _safe_float(speed, 0.0) if speed is not None else 0.0
@@ -426,7 +426,7 @@ def _fallback_gptsovits(cfg, text, emotion="", speed=None, segments=None):
         speed=eff_sp,
         segments=segments,
     )
-    if (not wav or err) and _is_conn_error(err) and gpt_url:
+    if allow_lazy_start and (not wav or err) and _is_conn_error(err) and gpt_url:
         started, _ = _ensure_gpt_server_lazy(gpt_url, cfg)
         if started:
             wav, err = fn(
@@ -473,9 +473,8 @@ def _synthesize_raw(cfg, text, emotion="", instruct="", speed=None, segments=Non
             if gpt_url:
                 _log("[语音] Fish 熔断冷却中，降级 GPT-SoVITS", logging.WARNING)
                 t_gpt = time.monotonic()
-                fwav, ferr = _fallback_gptsovits(
-                    cfg, strip_fish_tags(text), emotion=emotion, speed=speed, segments=segments,
-                )
+                fwav, ferr = _fallback_gptsovits(cfg, strip_fish_tags(text), emotion=emotion, speed=speed,
+                                                 segments=segments, allow_lazy_start=False)
                 gpt_dt = time.monotonic() - t_gpt
                 if fwav and not ferr:
                     _log("[语音] GPT-SoVITS 降级成功(%.2fs)" % gpt_dt)
@@ -484,7 +483,7 @@ def _synthesize_raw(cfg, text, emotion="", instruct="", speed=None, segments=Non
                 _log("[语音] GPT-SoVITS 降级失败(%.2fs)" % gpt_dt, logging.WARNING)
                 return None, ferr or "Fish 熔断且 GPT-SoVITS 不可用"
             return None, "Fish 熔断冷却中"
-        fish_to = _safe_int((cfg or {}).get("fish_timeout") or (cfg or {}).get("timeout", 30) or 30, 30, lo=10, hi=FISH_TIMEOUT_MAX)
+        fish_to = _safe_int((cfg or {}).get("fish_timeout") or (cfg or {}).get("timeout", 20) or 20, 20, lo=10, hi=FISH_TIMEOUT_MAX)
         t_fish = time.monotonic()
         wav, err = fish_tts(
             cfg, text, emotion=emotion, instruct=instruct, speed=speed,
@@ -503,9 +502,8 @@ def _synthesize_raw(cfg, text, emotion="", instruct="", speed=None, segments=Non
                 logging.WARNING,
             )
             t_gpt = time.monotonic()
-            fwav, ferr = _fallback_gptsovits(
-                cfg, strip_fish_tags(text), emotion=emotion, speed=speed, segments=segments,
-            )
+            fwav, ferr = _fallback_gptsovits(cfg, strip_fish_tags(text), emotion=emotion, speed=speed,
+                                             segments=segments, allow_lazy_start=False)
             gpt_dt = time.monotonic() - t_gpt
             if fwav and not ferr:
                 _log("[语音] GPT-SoVITS 降级成功(%.2fs)" % gpt_dt)
@@ -524,7 +522,8 @@ def _synthesize_raw(cfg, text, emotion="", instruct="", speed=None, segments=Non
             return wav, ""
         if (cfg or {}).get("gpt_url"):
             _log("[语音] MiniMax 失败(%.2fs)，降级 GPT-SoVITS" % (time.monotonic() - t0), logging.WARNING)
-            fwav, ferr = _fallback_gptsovits(cfg, text, emotion=emotion, speed=speed, segments=segments)
+            fwav, ferr = _fallback_gptsovits(
+                cfg, text, emotion=emotion, speed=speed, segments=segments, allow_lazy_start=False)
             if fwav and not ferr:
                 return fwav, ""
         return None, err
@@ -548,7 +547,8 @@ def _synthesize_raw(cfg, text, emotion="", instruct="", speed=None, segments=Non
             timeout=_safe_int(_safe_int(cfg.get("timeout", 120) or 120, 120) * 3, 300, lo=60, hi=300),
         )
     if eng == "yin1":
-        return _fallback_gptsovits(cfg, text, emotion=emotion, speed=speed, segments=segments)
+        return _fallback_gptsovits(
+            cfg, text, emotion=emotion, speed=speed, segments=segments, allow_lazy_start=True)
     raw_sp = _safe_float(speed, 0.0) if speed is not None else 0.0
     eff_sp = raw_sp if raw_sp > 0 else _safe_float(cfg.get("speed") or 1.0, 1.0, lo=0.5, hi=2.0)
     return _facade_fn("tts_rvc")(
