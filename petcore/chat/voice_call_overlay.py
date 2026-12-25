@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""voice_call_overlay.py — 豆包 + Gemini Live 风格双形态悬浮语音通话浮窗。"""
+"""voice_call_overlay.py — 双形态悬浮语音通话浮窗。"""
 from __future__ import annotations
 
 import math
@@ -10,9 +10,7 @@ from PySide6.QtGui import (
     QBrush, QColor, QFont, QFontMetrics, QGuiApplication,
     QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient,
 )
-from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
-)
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
 STATE_META: dict[str, tuple[str, str]] = {
     "listening": ("#38bdf8", "聆听中 · 直接说话"),
@@ -80,9 +78,6 @@ class _AnimWidget(QWidget):
             self._color = c
             self.update()
 
-    def _tick(self):
-        pass
-
     def showEvent(self, e):
         super().showEvent(e)
         if not self._timer.isActive():
@@ -94,7 +89,7 @@ class _AnimWidget(QWidget):
 
 
 class BreathingHaloWidget(_AnimWidget):
-    """三层柔和呼吸光环 + 圆形宠物头像（30fps）。"""
+    """三层呼吸光环 + 圆形宠物头像。"""
 
     double_clicked = Signal()
 
@@ -213,7 +208,7 @@ class _MiniWaveWidget(_AnimWidget):
 
 
 class VoiceCallOverlay(QWidget):
-    """豆包 + Gemini Live 风格双形态悬浮通话窗。"""
+
 
     mute_toggled = Signal(bool)
     screen_toggled = Signal(bool)
@@ -231,6 +226,8 @@ class VoiceCallOverlay(QWidget):
         self._captions_on = True
         self._state, self._accent = "listening", QColor(STATE_META["listening"][0])
         self._sub, self._drag = "随时说话或插嘴打断", None
+        self._partner = "大肥鱼"
+        self._bg_top, self._bg_bot = QColor(18, 24, 38, 232), QColor(12, 16, 28, 240)
         self._stack = QStackedWidget(self)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -360,15 +357,34 @@ class VoiceCallOverlay(QWidget):
         self._refresh_cap_text()
 
     def set_assistant_subtitle(self, text: str):
-        """展示大肥鱼流式回复的末尾约 48 字实时字幕。"""
         clean = " ".join((text or "").split()).strip()
         if not clean:
             return
         tail = ("…" + clean[-47:]) if len(clean) > 48 else clean
-        self.set_subtitle("大肥鱼：" + tail)
+        self.set_subtitle(f"{self._partner}：" + tail)
+
+    def set_custom_header(self, name: str = "", subtitle: str = "") -> None:
+        """自定义通话浮窗的伙伴名与状态副标题。"""
+        self._partner = (name or "").strip() or "大肥鱼"
+        if subtitle and subtitle.strip():
+            self.set_subtitle(subtitle)
+        self.update()
+
+    def apply_theme_colors(self, bg: str = "", accent: str = "", text: str = "") -> None:
+        """更新底色、强调色与文字色并重绘（空串保持原样）。"""
+        c_bg = QColor(bg)
+        if bg and c_bg.isValid():
+            self._bg_top, self._bg_bot = c_bg, c_bg.darker(116)
+        if accent and QColor(accent).isValid():
+            self._accent = QColor(accent)
+            self.halo.set_color(accent)
+            self.mini_wave.set_color(accent)
+        if text and QColor(text).isValid():
+            self.state_label.setStyleSheet(f"color:{text};font-size:14px;font-weight:600;background:transparent;")
+            self.capsule_label.setStyleSheet(f"color:{text};font-size:12px;font-weight:500;background:transparent;")
+        self.update()
 
     def set_screen_presence(self, text: str):
-        """更新单行看屏状态徽标（空文本时自动隐藏）。"""
         msg = (text or "").strip()
         if msg:
             self._screen_badge.setText(msg)
@@ -454,8 +470,8 @@ class VoiceCallOverlay(QWidget):
         p = QPainter(self)
         p.setRenderHint(_AA, True)
         bg = QLinearGradient(0, 0, 0, self.height())
-        bg.setColorAt(0, QColor(18, 24, 38, 232))
-        bg.setColorAt(1, QColor(12, 16, 28, 240))
+        bg.setColorAt(0, self._bg_top)
+        bg.setColorAt(1, self._bg_bot)
         bd = QColor(self._accent)
         bd.setAlpha(115)
         p.setBrush(QBrush(bg))
@@ -491,7 +507,7 @@ def _sync_panel(panel, *, muted=None, screen_on=None):
 
 
 def bind_overlay_to_call(win, eng, panel=None) -> VoiceCallOverlay:
-    """将悬浮通话窗绑定到 VoiceCallEngine 并与面板双向同步。"""
+    """绑定悬浮通话窗与引擎/面板并双向同步。"""
     ov = VoiceCallOverlay(avatar=getattr(win, "_avatar_pix", None))
     ov.position_near_screen_edge()
     if win is not None:
@@ -533,7 +549,6 @@ CALL_STYLE_HINT = (
 
 
 def attach_call_screen_views(win, panel, text: str, mem, fallback_fn=None) -> None:
-    """看屏开启或检测到看屏意图时，纯后台静默采集屏幕（绝不往输入框塞图、绝不弹确认框）。"""
     try:
         from petcore.vision.call_screen import (
             capture_dual_view, get_screen_presence_text, is_screen_intent,
@@ -564,14 +579,13 @@ def attach_call_screen_views(win, panel, text: str, mem, fallback_fn=None) -> No
                     pass
         seen = {os.path.normcase(os.path.abspath(p)) for p in shots if p}
         extra = [p for p in reversed(prior) if p and os.path.normcase(os.path.abspath(p)) not in seen][:1]
-        # 仅写入后台隐式多模态队列，聊天界面与输入框保持 100% 干净无图无弹窗
+        # 仅写后台隐式多模态队列，界面保持干净
         win._pending_call_screen_images = list(shots) + extra
     except Exception:
         pass
 
 
 def _attach_screen_heartbeat(win, eng, panel, overlay, mem) -> QTimer:
-    """挂接 4 秒后台静默看屏心跳（DFY_TEST_MODE=1 时跳过轮询）并同步看屏徽标。"""
     hb = QTimer(win if isinstance(win, QWidget) else None)
     hb.setInterval(4000)
 
@@ -621,7 +635,7 @@ def _attach_screen_heartbeat(win, eng, panel, overlay, mem) -> QTimer:
 
 
 def wire_call_companions(win, eng, panel):
-    """挂载呼吸光环双态浮窗、桌宠动作同步、30s 滚动视觉记忆与 4s 后台看屏心跳。"""
+    """挂载通话浮窗及配套组件。"""
     overlay = None
     try:
         overlay = bind_overlay_to_call(win, eng, panel)

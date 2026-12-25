@@ -107,6 +107,22 @@ class CallMoodTracker:
                 pass
 
         if self._should_trigger_extract():
+            try:
+                from petcore.consts import APP_DIR
+                from petcore.chat.call_diary import save_call_diary_and_portrait
+                app_dir = str(getattr(pet, "app_dir", "") or APP_DIR)
+                msgs = list(getattr(win, "messages", None) or ())[-max(2, turns * 2):]
+                diary_turns = [
+                    {"role": m.get("role", "user"), "text": m.get("content", "")}
+                    for m in msgs if isinstance(m, dict) and (m.get("content") or "").strip()
+                ]
+                if not diary_turns and snippet:
+                    diary_turns = [{"role": "assistant", "text": snippet}]
+                save_call_diary_and_portrait(
+                    app_dir, diary_turns, float(turns * 15), emotion=emotion
+                )
+            except Exception as ex:
+                log("[语音通话] 挂断写入语音日记失败（忽略）: %s" % ex, logging.DEBUG)
             fn = getattr(win, "_mem_maybe_extract", None)
             if callable(fn):
                 try:
