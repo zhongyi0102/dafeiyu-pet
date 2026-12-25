@@ -15,7 +15,6 @@ import ipaddress
 import json
 import logging
 import os
-import re
 import subprocess
 import tempfile
 import time
@@ -36,7 +35,6 @@ DEFAULT_FOLIA_CONFIG: dict[str, Any] = {
     "enabled": True,
 }
 _VALID_CONTROL_ACTIONS = frozenset({"play", "pause", "toggle", "next", "prev", "volume"})
-_FOLIA_CMD_RE = re.compile(r"^[/／]folia(?:[\s\u3000]+(.*))?$", re.IGNORECASE | re.DOTALL)
 
 
 def mask_token(token: str) -> str:
@@ -186,11 +184,12 @@ def _normalize_track(item: Any) -> dict[str, Any]:
     album_val = item.get("album") or item.get("albumName") or ""
     if isinstance(album_val, dict):
         album_val = album_val.get("name") or ""
-    track_id = item.get("id") or item.get("trackId") or item.get("songId") or ""
+    track_id = item.get("songRef") or item.get("id") or item.get("trackId") or item.get("songId") or ""
     title = item.get("title") or item.get("name") or item.get("songName") or ""
     source = item.get("source") or item.get("platform") or item.get("provider") or ""
     return {
         "id": str(track_id).strip(),
+        "song_ref": str(item.get("songRef") or "").strip(),
         "title": str(title).strip(),
         "artist": _extract_artist(item),
         "album": str(album_val).strip(),
@@ -371,24 +370,50 @@ class FoliaStageClient:
         playing_val = status_dict.get("playing")
         if playing_val is None:
             playing_val = status_dict.get("isPlaying")
-        if playing_val is None and isinstance(status_dict.get("state"), str):
-            playing_val = status_dict["state"].strip().lower() == "playing"
+        if playing_val is None:
+            state_str = status_dict.get("playerState") or status_dict.get("state")
+            if isinstance(state_str, str):
+                playing_val = state_str.strip().lower() == "playing"
         return {
             "ok": True,
             "playing": bool(playing_val),
             "title": norm_track["title"],
             "artist": norm_track["artist"],
             "album": norm_track["album"],
+            "source": norm_track["source"],
             "volume": status_dict.get("volume"),
             "raw": raw,
         }
 
-    def search(self, keyword: str, *, limit: int = 5) -> dict[str, Any]:
+    def search(self, keyword: str, *, limit: int = 5, provider: str = "") -> dict[str, Any]:
         kw = str(keyword or "").strip()
         if not kw:
             return {"ok": False, "tracks": [], "error": "搜索关键词不能为空", "status_code": 0}
         lim = max(1, int(limit or 5))
-        res = self._request("POST", "/stage/player/search", {"keyword": kw, "limit": lim})
+        body: dict[str, Any] = {"query": kw, "keyword": kw, "limit": lim}
+        prov = str(provider or "").strip()
+        if prov:
+            body["provider"] = prov
+        res = self._request("POST", "/stage/player/search", body)
+        if not res.get("ok") and not prov and "provider is not registered" in str(res.get("error") or "").lower():
+            # 自动探测当前激活音源（如洛雪 lxmusic）并重试
+            fallback_provs: list[str] = []
+            try:
+                st = self.player_status()
+                cur_src = str(st.get("source") or "").strip()
+                if cur_src:
+                    fallback_provs.append(cur_src)
+            except Exception as exc:
+                LOG.debug("[folia_client] 探测当前音源失败: %s", exc)
+            for cand in ("lxmusic", "qq", "local"):
+                if cand not in fallback_provs:
+                    fallback_provs.append(cand)
+            for cand in fallback_provs:
+                retry_body = dict(body, provider=cand)
+                retry_res = self._request("POST", "/stage/player/search", retry_body)
+                if retry_res.get("ok"):
+                    res = retry_res
+                    break
         if not res.get("ok"):
             return {
                 "ok": False,
@@ -402,25 +427,42 @@ class FoliaStageClient:
     def play(self, track: dict[str, Any] | str, *, append_to_queue: bool = False) -> dict[str, Any]:
         if isinstance(track, dict):
             raw_obj = track.get("raw") if isinstance(track.get("raw"), dict) else dict(track)
+            song_ref = str(
+                track.get("song_ref")
+                or raw_obj.get("songRef")
+                or ""
+            ).strip()
+            raw_sid = str(raw_obj.get("songId") or track.get("id") or raw_obj.get("id") or "").strip()
+            prov = str(track.get("source") or raw_obj.get("provider") or raw_obj.get("source") or "").strip()
+            if not song_ref and raw_sid:
+                if prov and ":" not in raw_sid:
+                    song_ref = f"{prov}:{raw_sid}"
+                elif prov and not raw_sid.startswith(f"{prov}:"):
+                    song_ref = f"{prov}:{raw_sid}"
+                else:
+                    song_ref = raw_sid
             payload: dict[str, Any] = {
-                "track": raw_obj,
                 "appendToQueue": bool(append_to_queue),
             }
-            tid = str(track.get("id") or raw_obj.get("id") or "").strip()
-            if tid:
-                payload["id"] = tid
+            if song_ref:
+                payload["songId"] = song_ref
+                payload["id"] = raw_sid or song_ref
+            elif raw_sid:
+                payload["songId"] = raw_sid
+                payload["id"] = raw_sid
         else:
             val = str(track or "").strip()
             if not val:
                 return {"ok": False, "error": "播放曲目不能为空", "status_code": 0}
-            payload = {"id": val, "keyword": val, "appendToQueue": bool(append_to_queue)}
+            payload = {"songId": val, "id": val, "appendToQueue": bool(append_to_queue)}
         return self._request("POST", "/stage/player/play", payload)
 
     def control(self, action: str, *, value: Any = None) -> dict[str, Any]:
         act = str(action or "").strip().lower()
         if act not in _VALID_CONTROL_ACTIONS:
             return {"ok": False, "action": act, "error": f"不支持的播放控制指令: {act}", "status_code": 0}
-        payload: dict[str, Any] = {"action": act}
+        wire_action = "previous" if act == "prev" else act
+        payload: dict[str, Any] = {"action": wire_action}
         if value is not None:
             payload["value"] = value
         res = self._request("POST", "/stage/player/control", payload)
@@ -485,150 +527,7 @@ class FoliaStageClient:
             self._sleep(0.4)
 
 
-def parse_folia_admin_command(text: str) -> dict[str, Any] | None:
-    """解析聊天内 `/folia 绑定|测试|状态|解绑` 指令，返回结构化动作与脱敏用户展示文本。"""
-    stripped = str(text or "").strip()
-    m = _FOLIA_CMD_RE.match(stripped)
-    if not m:
-        return None
-
-    rest = (m.group(1) or "").strip()
-    if not rest:
-        return None
-    # 兼容 `/folia 绑定<Token>`、`/folia 绑定:<Token>`、`/folia 绑定 <Token>`（无论是否忘敲空格或换行）
-    bind_prefix = re.match(r"^(?:绑定|bind)(?:[\s\u3000:：]+|(?=https?://|[^\s\u3000]))(.*)$", rest, re.IGNORECASE | re.DOTALL)
-    if bind_prefix:
-        tail = (bind_prefix.group(1) or "").strip()
-        args = [p for p in re.split(r"[\s\u3000]+", tail) if p] if tail else []
-        base_url = ""
-        token = ""
-        if len(args) >= 2 and re.match(r"^https?://", args[0], re.IGNORECASE):
-            base_url = args[0].rstrip("/")
-            token = args[1]
-            safe_text = f"/folia 绑定 {base_url} ***"
-        elif len(args) >= 1:
-            token = args[0]
-            safe_text = "/folia 绑定 ***"
-        else:
-            safe_text = "/folia 绑定"
-        return {
-            "action": "bind",
-            "base_url": base_url,
-            "token": token,
-            "safe_user_text": safe_text,
-        }
-
-    parts = [p for p in re.split(r"[\s\u3000]+", rest) if p]
-    if not parts:
-        return None
-
-    sub = parts[0].lower()
-
-    if sub in ("测试", "状态", "test", "status"):
-        return {"action": "status", "safe_user_text": stripped}
-
-    if sub in ("解绑", "清除", "unbind", "clear"):
-        return {"action": "unbind", "safe_user_text": stripped}
-
-    return None
-
-
-def _build_client(cfg: dict[str, Any], client_factory: Callable[[dict[str, Any]], Any] | None) -> Any:
-    if client_factory is not None:
-        return client_factory(cfg)
-    return FoliaStageClient(
-        cfg.get("base_url") or DEFAULT_FOLIA_BASE_URL,
-        cfg.get("token") or "",
-        exe_path=cfg.get("exe_path") or "",
-    )
-
-
-def handle_folia_admin_command(
-    app_dir: str,
-    text: str,
-    *,
-    client_factory: Callable[[dict[str, Any]], Any] | None = None,
-) -> dict[str, Any]:
-    """执行 `/folia` 管理指令，返回 `{handled, ok, action, safe_user_text, reply}`。"""
-    cmd = parse_folia_admin_command(text)
-    if not cmd:
-        return {"handled": False, "ok": False, "action": "", "safe_user_text": str(text or ""), "reply": ""}
-
-    action = cmd["action"]
-    safe_user_text = cmd["safe_user_text"]
-
-    if action == "bind":
-        token = str(cmd.get("token") or "").strip()
-        base_url = str(cmd.get("base_url") or "").strip()
-        if not token:
-            return {
-                "handled": True,
-                "ok": False,
-                "action": "bind",
-                "safe_user_text": safe_user_text,
-                "reply": "格式不对哦，发 `/folia 绑定 <Token>` 或 `/folia 绑定 http://127.0.0.1:32107 <Token>` 就行。",
-            }
-        if base_url and not is_allowed_base_url(base_url):
-            return {
-                "handled": True,
-                "ok": False,
-                "action": "bind",
-                "safe_user_text": safe_user_text,
-                "reply": "为了安全，Folia 地址只允许本机回环或局域网地址哦。",
-            }
-        patch: dict[str, Any] = {"token": token, "enabled": True}
-        if base_url:
-            patch["base_url"] = base_url
-        saved = save_folia_config(app_dir, patch)
-        health_res = _build_client(saved, client_factory).health()
-        masked = mask_token(token)
-        if health_res.get("ok"):
-            reply = f"Folia Token 已保存（{masked}），接口已连通，以后直接让我放歌就行。"
-        else:
-            reply = f"Folia Token 已保存（{masked}），现在还没连上 Folia，记得在 Folia 设置里打开 Stage API 哦。"
-        return {
-            "handled": True,
-            "ok": bool(health_res.get("ok")),
-            "action": "bind",
-            "safe_user_text": safe_user_text,
-            "reply": reply,
-            "health": health_res,
-        }
-
-    if action == "status":
-        cfg = load_folia_config(app_dir)
-        client = _build_client(cfg, client_factory)
-        health_res = client.health()
-        tok_desc = f"已绑定（{mask_token(cfg.get('token', ''))}）" if cfg.get("token") else "未绑定"
-        if health_res.get("ok"):
-            st = client.player_status()
-            if st.get("ok") and st.get("title"):
-                state_txt = "正在播放" if st.get("playing") else "已暂停"
-                artist_part = f" - {st['artist']}" if st.get("artist") else ""
-                track_line = f"{state_txt}：《{st['title']}》{artist_part}"
-            else:
-                track_line = "当前没有正在播放的曲目"
-            reply = f"Folia Stage API 已连通（{cfg['base_url']}，Token {tok_desc}），{track_line}。"
-        else:
-            err = redact_token_in_text(str(health_res.get("error") or "无法连接"), cfg.get("token", ""))
-            reply = f"还没连上 Folia（{cfg['base_url']}，Token {tok_desc}）：{err}。"
-        return {
-            "handled": True,
-            "ok": bool(health_res.get("ok")),
-            "action": "status",
-            "safe_user_text": safe_user_text,
-            "reply": reply,
-            "health": health_res,
-        }
-
-    if action == "unbind":
-        save_folia_config(app_dir, {"token": ""})
-        return {
-            "handled": True,
-            "ok": True,
-            "action": "unbind",
-            "safe_user_text": safe_user_text,
-            "reply": "已清除本地保存的 Folia Token，之后要用时再发 `/folia 绑定 <Token>` 就行。",
-        }
-
-    return {"handled": False, "ok": False, "action": "", "safe_user_text": safe_user_text, "reply": ""}
+from petcore.life.folia_admin import (  # noqa: E402, F401
+    handle_folia_admin_command,
+    parse_folia_admin_command,
+)
