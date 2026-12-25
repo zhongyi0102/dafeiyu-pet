@@ -525,3 +525,40 @@ def test_all_three_sources_dead_reports_honestly(tmp_path: Path, monkeypatch) ->
     assert "没能放出声" in res["reply"]
     assert "音源受限" in res["reply"]
     assert "放上啦" not in res["reply"]
+
+
+def test_short_vip_voice_clip_is_paused_and_skipped(tmp_path: Path, monkeypatch) -> None:
+    """首版返回 6.2 秒 VIP 提示语音（duration_ms=6264）时立即暂停并顺延下一首，绝不循环播报。"""
+    app_dir = _setup_env(tmp_path, monkeypatch)
+
+    class _ShortClipClient(_MockFoliaClient):
+        def __init__(self) -> None:
+            super().__init__(
+                tracks=[
+                    {"id": "kw:vip_voice", "title": "如愿", "artist": "收藏家"},
+                    {"id": "kg:real", "title": "如愿", "artist": "王菲"},
+                ]
+            )
+            self.played_ids: list[str] = []
+            self.status = {"ok": True, "playing": False, "duration_ms": 0}
+
+        def play(self, track, *, append_to_queue: bool = False):
+            self.calls.append(("play", (track, append_to_queue)))
+            tid = track["id"] if isinstance(track, dict) else str(track)
+            self.played_ids.append(tid)
+            if tid == "kw:vip_voice":
+                self.status = {"ok": True, "playing": True, "duration_ms": 6264}
+            else:
+                self.status = {"ok": True, "playing": True, "duration_ms": 238000}
+            return {"ok": True}
+
+        def control(self, action, *, value=None):
+            self.calls.append(("control", (action, value)))
+            return {"ok": True, "action": action}
+
+    client = _ShortClipClient()
+    res = _run_search_play(app_dir, client)
+    assert client.played_ids == ["kw:vip_voice", "kg:real"]
+    assert any(c[0] == "control" and c[1][0] == "pause" for c in client.calls)
+    assert res["handled"] is True
+    assert "王菲" in res["reply"]

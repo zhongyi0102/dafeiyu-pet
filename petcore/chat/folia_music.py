@@ -408,10 +408,26 @@ def _build_post_play_options(
     }
 
 
+MIN_VALID_TRACK_MS = 25_000
+
+
+def _is_short_bogus_clip(st: dict[str, Any]) -> bool:
+    """低于 25 秒的非零音频多为平台 VIP 提示语音（如 6.2 秒），不得当作正常歌曲。"""
+    dur = st.get("duration_ms")
+    return isinstance(dur, (int, float)) and 0 < dur < MIN_VALID_TRACK_MS
+
+
+def _pause_safely(client: Any) -> None:
+    try:
+        client.control("pause")
+    except Exception as exc:
+        LOG.debug("[folia_music] 停止异常音源失败: %s", exc)
+
+
 def _verify_playback_started(
     client: Any, *, sleep_fn: Callable[[float], None] = time.sleep
 ) -> bool:
-    """确认 Folia 已真正起播；旧客户端无 player_status 时兼容放行。"""
+    """确认 Folia 已真正起播且不是 VIP 提示短语音；失败时主动暂停防循环播报。"""
     status_fn = getattr(client, "player_status", None)
     if not callable(status_fn):
         return True
@@ -424,12 +440,16 @@ def _verify_playback_started(
         return True
     if not isinstance(st, dict):
         return True
-    if st.get("playing"):
+    if _is_short_bogus_clip(st):
+        _pause_safely(client)
+        return False
+    if st.get("playing") and ("duration_ms" not in st or (st.get("duration_ms") or 0) >= MIN_VALID_TRACK_MS):
         return True
-    try:
-        client.control("play")
-    except Exception as exc:
-        LOG.debug("[folia_music] 验播补发 resume 失败: %s", exc)
+    if not st.get("playing"):
+        try:
+            client.control("play")
+        except Exception as exc:
+            LOG.debug("[folia_music] 验播补发 resume 失败: %s", exc)
     for _ in range(2):
         sleep_fn(0.8)
         try:
@@ -439,12 +459,16 @@ def _verify_playback_started(
             return True
         if not isinstance(st, dict):
             return True
+        if _is_short_bogus_clip(st):
+            _pause_safely(client)
+            return False
         duration = st.get("duration_ms") or 0
-        if st.get("playing") or (
-            isinstance(duration, (int, float)) and duration > 0
-        ):
+        if isinstance(duration, (int, float)) and duration >= MIN_VALID_TRACK_MS:
             return True
-    LOG.debug("[folia_music] 音源起播失败：playing=False 且 duration_ms<=0")
+        if st.get("playing") and "duration_ms" not in st:
+            return True
+    _pause_safely(client)
+    LOG.debug("[folia_music] 音源起播失败：无有效时长或为短语音提示")
     return False
 
 
