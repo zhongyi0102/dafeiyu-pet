@@ -2,6 +2,7 @@
 """notify.py — 灵动岛触发的桌宠轻提醒（从 widget.py 拆出，保持行为不变）。"""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 import time
 
@@ -33,7 +34,7 @@ def pet_gentle_alert(window, text):
 
 def maybe_alert_severe_weather(controller, snapshot):
     """恶劣天气或极端温度时通过桌宠轻提醒（同一预警 6 小时冷却，受免打扰保护）。"""
-    if not isinstance(snapshot, dict):
+    if not isinstance(snapshot, Mapping):
         return
     desc = str(snapshot.get("description") or "")
     city = str(snapshot.get("city") or "")

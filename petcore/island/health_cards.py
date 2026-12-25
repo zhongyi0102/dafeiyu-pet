@@ -2,6 +2,7 @@
 """health_cards.py — 灵动岛「日常」页喝水/起身/护眼三张打卡进度卡（Qt UI 层）。"""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 
 from PySide6.QtCore import Qt, QTimer
@@ -126,7 +127,7 @@ class HealthCards(QWidget):
     def update_progress(self, kind: str, value) -> None:
         """按 confirmed / max(1, cap) 更新今日完成进度条与按钮提示。"""
         bar = self.progress_bars.get(kind)
-        if bar is None or not isinstance(value, dict):
+        if bar is None or not isinstance(value, Mapping):
             return
         try:
             cap = max(1, int(value.get("cap") or 0))

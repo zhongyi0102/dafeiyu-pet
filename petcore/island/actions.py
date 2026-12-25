@@ -2,6 +2,7 @@
 """actions.py — 灵动岛待办/健康直操的业务适配（不依赖 Qt，供 controller 薄封装调用）。"""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 import time
 
@@ -19,7 +20,7 @@ def _app(controller):
 def _todo_items(app):
     state = getattr(app, "state", None)
     data = state.data("todo") if state is not None and hasattr(state, "data") else None
-    items = (data or {}).get("todos") if isinstance(data, dict) else None
+    items = (data or {}).get("todos") if isinstance(data, Mapping) else None
     if items:
         return list(items)
     extras = getattr(app, "_rem_extras", None)
@@ -175,7 +176,7 @@ def edit_todo(controller, entry=None):
     if todo_id is None:
         selected = getattr(controller, "selected_todo", None)
         item = selected() if callable(selected) else None
-        todo_id = item.get("id") if isinstance(item, dict) else None
+        todo_id = item.get("id") if isinstance(item, Mapping) else None
     if todo_id is None:
         return None
     app = _app(controller)

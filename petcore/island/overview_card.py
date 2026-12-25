@@ -2,6 +2,7 @@
 """overview_card.py — 展开态「概览」双列仪表盘与卡片刷新。"""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 import time
 
@@ -203,9 +204,9 @@ def _todo_lines(app):
 def _weather_line(app) -> str:
     state = getattr(app, "state", None)
     data = state.data("weather") or {} if state is not None else {}
-    snapshot = data.get("snapshot") if isinstance(data, dict) else None
-    city = str(data.get("city") or "").strip() if isinstance(data, dict) else ""
-    if isinstance(snapshot, dict) and snapshot.get("temperature") is not None:
+    snapshot = data.get("snapshot") if isinstance(data, Mapping) else None
+    city = str(data.get("city") or "").strip() if isinstance(data, Mapping) else ""
+    if isinstance(snapshot, Mapping) and snapshot.get("temperature") is not None:
         name = str(snapshot.get("city") or city or "").strip()
         desc = str(snapshot.get("description") or "").strip()
         return "天气 · %s%g°C %s" % ((name + " ") if name else "", snapshot["temperature"], desc)
@@ -215,14 +216,14 @@ def _weather_line(app) -> str:
 def _health_line(app) -> str:
     state = getattr(app, "state", None)
     data = state.data("reminder") or {} if state is not None else {}
-    health = data.get("health") if isinstance(data, dict) else None
-    if not isinstance(health, dict):
+    health = data.get("health") if isinstance(data, Mapping) else None
+    if not isinstance(health, Mapping):
         return "健康 · 暂无提醒"
     now = time.time()
     best = None
     for kind, title in (("water", "喝水"), ("stand", "起身"), ("eyes", "护眼")):
         value = health.get(kind)
-        if not isinstance(value, dict) or not value.get("on", True):
+        if not isinstance(value, Mapping) or not value.get("on", True):
             continue
         until = float(value.get("snoozed_until") or 0)
         if until > now:
@@ -242,11 +243,11 @@ def _health_line(app) -> str:
 def _bluetooth_line(app) -> str:
     state = getattr(app, "state", None)
     data = state.data("bluetooth") or {} if state is not None else {}
-    snapshot = data.get("snapshot") if isinstance(data, dict) else None
-    devices = (snapshot or {}).get("devices") if isinstance(snapshot, dict) else None
+    snapshot = data.get("snapshot") if isinstance(data, Mapping) else None
+    devices = (snapshot or {}).get("devices") if isinstance(snapshot, Mapping) else None
     if not devices:
         return "蓝牙 · 未连接设备"
-    first = devices[0] if isinstance(devices[0], dict) else {}
+    first = devices[0] if isinstance(devices[0], Mapping) else {}
     name = str(first.get("name") or "").strip() or "未知设备"
     more = " 等 %d 台" % len(devices) if len(devices) > 1 else ""
     return "蓝牙 · %s%s" % (name, more)

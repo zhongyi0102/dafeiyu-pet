@@ -292,3 +292,30 @@ def test_playlists_version_and_apply_snapshot_refreshes_panel(tmp_path):
     # 版本未再变化时不重复刷新
     folia_sync.apply_folia_snapshot(ctrl, snap)
     assert calls["refresh"] == 1
+
+
+def test_overview_reads_mapping_proxy_state():
+    """回归：AppState.data(...) 返回 MappingProxyType，概览天气/健康/蓝牙必须正常解析。"""
+    from types import MappingProxyType
+    from petcore.island.overview_card import _bluetooth_line, _health_line, _weather_line
+
+    store = {
+        "weather": MappingProxyType({
+            "city": "重庆",
+            "snapshot": MappingProxyType({"city": "重庆", "temperature": 8, "description": "附近有零星小雨"}),
+        }),
+        "reminder": MappingProxyType({
+            "health": MappingProxyType({
+                "water": MappingProxyType({"on": True, "minutes": 45, "snoozed_until": 0}),
+                "stand": MappingProxyType({"on": False, "minutes": 60, "snoozed_until": 0}),
+                "eyes": MappingProxyType({"on": False, "minutes": 30, "snoozed_until": 0}),
+            }),
+        }),
+        "bluetooth": MappingProxyType({
+            "snapshot": MappingProxyType({"devices": (MappingProxyType({"name": "AirPods Pro", "battery": 85}),)}),
+        }),
+    }
+    fake_app = SimpleNamespace(state=SimpleNamespace(data=lambda k: store[k]))
+    assert "重庆" in _weather_line(fake_app) and "8°C" in _weather_line(fake_app)
+    assert "喝水" in _health_line(fake_app) and "45" in _health_line(fake_app)
+    assert "AirPods Pro" in _bluetooth_line(fake_app)
