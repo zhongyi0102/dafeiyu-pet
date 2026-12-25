@@ -195,10 +195,70 @@ def maybe_handle_persona_revoke_reply(win: Any, text: str) -> bool:
         return False
 
 
+def _post_local_reply(win: Any, cur: dict[str, Any] | None, reply: str) -> None:
+    sid = cur.get("id") if isinstance(cur, dict) else None
+    if sid and hasattr(win, "append_external_to_session"):
+        win.append_external_to_session(sid, "assistant", reply)
+    elif hasattr(win, "append_external"):
+        win.append_external("assistant", reply)
+    if hasattr(win, "_finish_busy"):
+        win._finish_busy()
+
+
+def maybe_handle_growth_journal_command(win: Any, text: str) -> bool:
+    """仅当当前会话为「大肥鱼成长日志」且命中速查指令（查看人设/查看画像/立即体检）时本地回复。"""
+    try:
+        cur = win._current_session() if hasattr(win, "_current_session") else None
+        if not isinstance(cur, dict):
+            return False
+        from petcore.memory.growth_journal import GROWTH_SESSION_ID, GROWTH_SESSION_TITLE
+        if cur.get("title") != GROWTH_SESSION_TITLE and cur.get("id") != GROWTH_SESSION_ID:
+            return False
+
+        from petcore.memory.natural_memory_ops import handle_growth_journal_command
+
+        app_dir = _resolve_app_dir(win)
+        res = handle_growth_journal_command(app_dir, text)
+        if not res.get("handled"):
+            return False
+
+        reply = str(res.get("reply") or "").strip()
+        if not reply:
+            return False
+        _post_local_reply(win, cur, reply)
+        return True
+    except Exception as exc:
+        LOG.debug("[growth_reply] 成长日志速查指令处理异常: %s", exc)
+        return False
+
+
+def maybe_handle_natural_memory_op(win: Any, text: str) -> bool:
+    """任意会话命中自然语言记忆动作（封胶囊/记偏好/屏蔽话题）时本地落库确认并拦截 LLM。"""
+    try:
+        from petcore.memory.natural_memory_ops import execute_natural_memory_op
+
+        app_dir = _resolve_app_dir(win)
+        res = execute_natural_memory_op(app_dir, text)
+        if not res.get("handled"):
+            return False
+
+        reply = str(res.get("reply") or "").strip()
+        if not reply:
+            return False
+        cur = win._current_session() if hasattr(win, "_current_session") else None
+        _post_local_reply(win, cur if isinstance(cur, dict) else None, reply)
+        return True
+    except Exception as exc:
+        LOG.debug("[growth_reply] 自然语言记忆动作处理异常: %s", exc)
+        return False
+
+
 def maybe_handle_local_reply(win: Any, text: str) -> bool:
-    """统一处理本地零 LLM 闭环回复（成长日志勾选导出 + 成长日志撤回人设 + 任意会话一键轻吐槽）。"""
+    """统一处理本地零 LLM 闭环回复（成长日志勾选/撤回/速查 + 任意会话轻吐槽/自然语言记忆）。"""
     return (
         maybe_handle_growth_selection_reply(win, text)
         or maybe_handle_persona_revoke_reply(win, text)
+        or maybe_handle_growth_journal_command(win, text)
         or maybe_handle_explicit_complaint(win, text)
+        or maybe_handle_natural_memory_op(win, text)
     )

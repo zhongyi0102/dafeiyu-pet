@@ -244,15 +244,11 @@ def build_turn_runtime_context(
         style_hint = "\n".join(p for p in style_parts if p).strip()
 
         # 5) 关系阶段、懂你上下文、真实生活快照与轻视觉时间线（仅尾段注入，不污染静态 system 前缀）
-        partner_stage_tag, visual_context = _collect_companion_tags(
-            b, privacy_blocked=privacy_blocked,
+        partner_stage_tag, visual_context = _collect_companion_tags(b, privacy_blocked=privacy_blocked)
+        env_parts = _collect_dynamic_env_parts(
+            b.app_dir, user_query, _extract_mood_from_tag(esm_tag),
+            partner_stage_tag, visual_context, topic_spine, extra_context,
         )
-        know_me_ctx = _collect_know_me_ctx(b.app_dir, user_query, _extract_mood_from_tag(esm_tag))
-        life_ctx = _collect_life_ctx(b.app_dir)
-        living_ctx = _collect_daily_living_ctx(b.app_dir, user_query)
-        habits_ctx = _collect_habits_ctx(b.app_dir)
-        persona_style_ctx = _collect_persona_style_ctx(b.app_dir)
-        env_parts = [p.strip() for p in (partner_stage_tag, know_me_ctx, life_ctx, living_ctx, habits_ctx, persona_style_ctx, visual_context, topic_spine, extra_context) if p and p.strip()]
         runtime_ctx = build_runtime_context(
             env_text="\n\n".join(env_parts),
             facts_text=facts_text,
@@ -319,6 +315,137 @@ def _collect_habits_ctx(app_dir: str) -> str:
         import logging
         logging.getLogger(__name__).debug("habits_ctx skipped: %s", exc)
         return ""
+
+
+def _collect_dynamic_env_parts(
+    app_dir: str,
+    user_query: str,
+    mood: str,
+    partner_stage_tag: str,
+    visual_context: str,
+    topic_spine: str,
+    extra_context: str,
+) -> list[str]:
+    """汇总动态环境与记忆段（全部仅注入末尾 `<runtime_context>`，不改静态 system 前缀）。"""
+    parts = (
+        partner_stage_tag,
+        _collect_know_me_ctx(app_dir, user_query, mood),
+        _collect_life_ctx(app_dir),
+        _collect_daily_living_ctx(app_dir, user_query),
+        _collect_habits_ctx(app_dir),
+        _collect_memory_warmth_ctx(app_dir, user_query),
+        _collect_persona_style_ctx(app_dir),
+        visual_context,
+        topic_spine,
+        extra_context,
+    )
+    return [p.strip() for p in parts if p and p.strip()]
+
+
+_WARMTH_TONE_BY_STAGE: dict[str, str] = {
+    "guarded": "关系温度：初识嘴硬期（guarded，亲密值 {score:.0f}），语气略带点小别扭与分寸感，别太黏人但也别冷淡。",
+    "warming": "关系温度：渐熟升温期（warming，亲密值 {score:.0f}），熟络自然、带点轻松调侃和关照，不用端着。",
+    "close": "关系温度：亲近默契期（close，亲密值 {score:.0f}），松弛熟稔、有小默契和温柔护短感，像很熟的老搭子。",
+}
+
+_QUERY_STOP_BIGRAMS = frozenset({
+    "今天", "明天", "昨天", "现在", "刚才", "最近", "什么", "怎么", "为什么",
+    "可以", "不能", "一下", "一点", "觉得", "喜欢", "讨厌", "还是", "不是",
+    "没有", "已经", "知道", "应该", "那个", "这个", "咱们", "我们", "你们",
+    "他们", "时候", "东西", "事情", "有点", "真的", "就是", "但是", "因为",
+})
+
+
+def _extract_query_tokens(user_query: str) -> set[str]:
+    """轻量提取中英文检索词元（ASCII 词 + 中文 2 字切片），零外部依赖。"""
+    import re as _re
+
+    q = (user_query or "").strip().lower()
+    if not q:
+        return set()
+    tokens: set[str] = set()
+    for word in _re.findall(r"[a-z0-9_]{2,}", q):
+        tokens.add(word)
+    for run in _re.findall(r"[\u4e00-\u9fff]{2,}", q):
+        if len(run) <= 4 and run not in _QUERY_STOP_BIGRAMS:
+            tokens.add(run)
+        for i in range(len(run) - 1):
+            bg = run[i : i + 2]
+            if bg not in _QUERY_STOP_BIGRAMS:
+                tokens.add(bg)
+    return tokens
+
+
+def _match_relevant_memory_clues(app_dir: str, user_query: str, *, limit: int = 3) -> list[str]:
+    """按 user_query 关键词轻量匹配活跃习惯与自生长人设特质，返回最相关的 1-3 条。"""
+    tokens = _extract_query_tokens(user_query)
+    if not tokens:
+        return []
+    candidates: list[str] = []
+    try:
+        from petcore.memory.habits_ledger import HabitsLedger
+
+        mem_dir = os.path.join(app_dir, "data", "memory")
+        for item in HabitsLedger(mem_dir).get_active_habits():
+            rule = str(item.get("rule") or "").strip()
+            if rule:
+                candidates.append(rule)
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).debug("warmth_ctx habits match skipped: %s", exc)
+
+    try:
+        from petcore.memory.persona_evolution import PersonaEvolutionStore
+
+        for item in PersonaEvolutionStore(app_dir).list_active(limit=12):
+            trait = str(item.get("trait") or "").strip()
+            if trait:
+                candidates.append(trait)
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).debug("warmth_ctx persona match skipped: %s", exc)
+
+    scored: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for text in candidates:
+        if text in seen:
+            continue
+        seen.add(text)
+        low = text.lower()
+        hits = sum(1 for tok in tokens if tok in low)
+        if hits > 0:
+            scored.append((hits, text))
+    scored.sort(key=lambda pair: (-pair[0], len(pair[1])))
+    return [text for _score, text in scored[:limit]]
+
+
+def _collect_memory_warmth_ctx(app_dir: str, user_query: str) -> str:
+    """结合触觉亲密温度与当前问句高相关记忆线索，拼入动态环境段。"""
+    if not _env_flag("DFY_MEMORY_WARMTH_HOOK", True) or not app_dir:
+        return ""
+    lines: list[str] = []
+    try:
+        from petcore.pet.tactile_feedback import TactileAffinityStore
+
+        snap = TactileAffinityStore(app_dir).snapshot()
+        stage = str(snap.get("stage") or "guarded")
+        score = float(snap.get("affinity_score") or 0.0)
+        tmpl = _WARMTH_TONE_BY_STAGE.get(stage, _WARMTH_TONE_BY_STAGE["guarded"])
+        lines.append(tmpl.format(score=score))
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).debug("memory_warmth_ctx affinity skipped: %s", exc)
+
+    clues = _match_relevant_memory_clues(app_dir, user_query, limit=3)
+    if clues:
+        lines.append("【相关记忆线索（自然带出，别生硬背档案）】")
+        for clue in clues:
+            lines.append(f"- {clue}")
+
+    return "\n".join(lines).strip()[:420]
 
 
 def _collect_persona_style_ctx(app_dir: str) -> str:
