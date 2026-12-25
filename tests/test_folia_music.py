@@ -224,7 +224,9 @@ def test_exact_play_syncs_companion_and_fuzzy_returns_pick_chips(
     )
     assert res["handled"] is True
     assert "晴天" in res["reply"]
-    assert res["quick_options"] == []
+    assert res["quick_options"]
+    assert "暂停播放" in res["quick_options"]
+    assert all(len(opt) <= 10 for opt in res["quick_options"])
     assert any(c[0] == "play" and c[1][0]["id"] == "t1" and c[1][1] is False for c in client_exact.calls)
     assert host._island_music_state is not None
     assert host._island_music_state["playing"] is True
@@ -399,3 +401,8 @@ def test_no_provider_enabled_hint_and_play_track_fallback(
     assert "放上啦" in res_fb["reply"]
     assert host._island_music_state is not None
     assert host._island_music_state["title"] == "晴天"
+    # 秒播成功后依然给出「换版本 / 暂停播放」短选项（每条 <= 10 字）
+    assert res_fb["quick_options"]
+    assert "暂停播放" in res_fb["quick_options"]
+    assert all(len(opt) <= 10 for opt in res_fb["quick_options"])
+    assert res_fb["chip_context"]["kind"] == "folia_pick"

@@ -373,6 +373,37 @@ def _play_single_track(
     return _simple_handled(f"放上啦，现在是{label}，我戴上耳机陪你一起听～")
 
 
+def _make_switch_chip(index: int, track: dict[str, Any]) -> str:
+    prefix = f"换{index} "
+    hint = str(track.get("artist") or track.get("title") or f"第{index}首").strip()
+    max_hint = 10 - len(prefix)
+    if len(hint) > max_hint:
+        hint = hint[: max(1, max_hint - 1)] + "…"
+    return f"{prefix}{hint}"
+
+
+def _build_post_play_options(
+    tracks: list[dict[str, Any]], chosen: dict[str, Any]
+) -> tuple[list[str], dict[str, Any]]:
+    top = tracks[:3]
+    chosen_id = str(chosen.get("id") or "")
+    chips: list[str] = []
+    for idx, tr in enumerate(top, start=1):
+        tr_id = str(tr.get("id") or "")
+        if tr is chosen or (chosen_id and tr_id == chosen_id):
+            continue
+        chips.append(_make_switch_chip(idx, tr))
+        if len(chips) >= 2:
+            break
+    if not chips:
+        chips.append("换首听听")
+    chips.append("暂停播放")
+    return chips[:3], {
+        "kind": "folia_pick",
+        "payload": {"tracks": top, "append": False},
+    }
+
+
 def _play_tracks_with_fallback(
     client: Any,
     tracks: list[dict[str, Any]],
@@ -409,7 +440,13 @@ def _play_tracks_with_fallback(
     if append:
         return _simple_handled(f"好嘞，把{label}塞进下一首排队啦～")
     _sync_playing_state(host, title, artist, playing=True)
-    return _simple_handled(f"放上啦，现在是{label}，我戴上耳机陪你一起听～")
+    chips, chip_ctx = _build_post_play_options(tracks, chosen)
+    return {
+        "handled": True,
+        "reply": f"放上啦，现在是{label}，我戴上耳机陪你一起听～",
+        "quick_options": chips,
+        "chip_context": chip_ctx,
+    }
 
 
 def _exec_search(

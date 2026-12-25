@@ -25,7 +25,8 @@ _CAPSULE_DEFER_CHIPS = frozenset({"晚点再看", "待会再看", "先收着"})
 _QUIZ_SKIP_CHIPS = frozenset({"先跳过", "晚点再答", "跳过", "以后再说"})
 _MUSIC_NEXT_CHIPS = frozenset({"换首听听", "下一首", "切首歌", "换一首"})
 _FOLIA_CANCEL_CHIPS = frozenset({"先不听了", "算了", "不用了"})
-_FOLIA_PICK_RE = re.compile(r"^播\s*([1-9])")
+_FOLIA_PAUSE_CHIPS = frozenset({"暂停播放", "暂停音乐", "先暂停"})
+_FOLIA_PICK_RE = re.compile(r"^[播换]\s*([1-9])")
 
 
 def _unhandled() -> dict[str, Any]:
@@ -417,6 +418,24 @@ def _handle_folia_pick(win: Any, text: str, payload: Mapping[str, Any]) -> dict[
             "reply": "好呀，那先不放啦，想听什么随时叫我～",
             "action": "folia_pick_cancel",
         }
+    if text in _FOLIA_PAUSE_CHIPS:
+        from petcore.chat.folia_music import execute_folia_music_intent
+
+        res = execute_folia_music_intent(
+            _resolve_app_dir(win),
+            {"intent": "control", "action": "pause"},
+            host=_resolve_host(win),
+            client_factory=getattr(win, "_folia_client_factory", None),
+        )
+        if res.get("handled"):
+            return {
+                "handled": True,
+                "reply": str(res.get("reply") or ""),
+                "action": "folia_pause",
+            }
+        return _unhandled()
+    if text in _MUSIC_NEXT_CHIPS:
+        return _handle_music_next(win)
     m = _FOLIA_PICK_RE.match(text)
     if not m:
         return _unhandled()
