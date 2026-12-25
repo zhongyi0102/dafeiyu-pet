@@ -12,26 +12,16 @@ from petcore.chat.svg_icons import render_svg_icon
 from petcore.chat.ui_tokens import ICON_DEFAULT, ICON_PILL, PILL_HEIGHT
 
 SKILL_CAPSULES = (
-    ("sing", "点歌", "点一首歌让大肥鱼翻唱（支持全曲 / 20s 速唱）"),
     ("look", "看屏", "让大肥鱼看一眼你当前屏幕"),
-    ("songs", "曲库", "打开已翻唱曲库，随时点播与管理"),
-    ("todo", "提醒", "快速添加日程或倒计时提醒"),
 )
 
 SKILL_ICON_MAP: dict[str, str] = {
-    "sing": "music",
     "look": "eye",
-    "songs": "disc",
-    "todo": "bell",
 }
 
 # (命令, 显示标签, 说明, 补全前缀, 无参直接执行)
 SLASH_COMMANDS = (
-    ("/sing", "/sing <歌名>", "全曲翻唱（~3-4m）", "/sing ", False),
-    ("/quick", "/quick <歌名>", "20s 副歌速唱（~25s）", "/quick ", False),
     ("/look", "/look", "看看当前屏幕", "/look", True),
-    ("/songs", "/songs", "打开翻唱曲库", "/songs", True),
-    ("/todo", "/todo <内容>", "设置日程提醒", "提醒我 ", False),
     ("/cancel", "/cancel", "取消当前翻唱任务", "/cancel", True),
 )
 

@@ -152,10 +152,14 @@ class VisionLookMixin(object):
         request = self._new_look_request()
         self._look_phase(request, "准备框选；Esc 或右键可取消。")
 
-        # ④ 记住原本可见的宠物，稍后恢复
+        # ④ 记住原本可见的宠物与聊天窗，稍后恢复（避免聊天窗挡住背后要框选的画面）
         self._look_was_visible = [w for w in self.pets if w.isVisible()]
         for w in self._look_was_visible:
             self.set_visible(w.pet_id, False, "capture")
+        cw = getattr(self, "chat_window", None) or getattr(self, "chat_win", None)
+        self._look_chat_was_visible = cw if (cw is not None and cw.isVisible()) else None
+        if self._look_chat_was_visible is not None:
+            self._look_chat_was_visible.hide()
 
         # ⑤ 等窗口真正消失后再截底图（否则会拍到桌宠）
         self._app_runtime['QTimer'].singleShot(150, lambda: self._do_region_select(request))
@@ -208,6 +212,14 @@ class VisionLookMixin(object):
                     % (__name__, "_release_region_overlay", type(ex).__name__, ex),
                     self._app_runtime['logging'].WARNING)
         self._region_overlay = None
+        cw = getattr(self, "_look_chat_was_visible", None)
+        self._look_chat_was_visible = None
+        if cw is not None:
+            try:
+                cw.show()
+            except Exception as ex:
+                self._app_runtime['log']("[看看屏幕] 恢复聊天窗失败: %s" % ex,
+                                         self._app_runtime['logging'].WARNING)
 
     def _on_region_cancelled(self, request=None):
         """取消：不发请求，用口吻回一句。"""

@@ -110,20 +110,19 @@ def test_skill_capsules_and_slash_popup_dispatch():
     )
 
     bar = SkillCapsuleBar()
-    assert len(SKILL_CAPSULES) == 4
-    assert list(bar.buttons.keys()) == ["sing", "look", "songs", "todo"]
+    assert len(SKILL_CAPSULES) == 1
+    assert list(bar.buttons.keys()) == ["look"]
     fired = []
     bar.skill_triggered.connect(fired.append)
-    bar.buttons["sing"].click()
-    bar.buttons["songs"].click()
-    assert fired == ["sing", "songs"]
+    bar.buttons["look"].click()
+    assert fired == ["look"]
     bar.close()
 
     host = QWidget()
     host.resize(480, 400)
     popup = SlashCommandPopup(host)
-    assert popup.filter_commands("/") == 6
-    assert popup.filter_commands("/s") == 2  # /sing, /songs
+    assert popup.filter_commands("/") == 2
+    assert popup.filter_commands("/l") == 1  # /look
     popup.position_above(host)
 
     selected = []
@@ -133,7 +132,7 @@ def test_skill_capsules_and_slash_popup_dispatch():
     ev_enter = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
     assert handle_slash_key(fake_win, ev_down) is True
     assert handle_slash_key(fake_win, ev_enter) is True
-    assert selected == [("/songs", "/songs", True)]
+    assert selected == [("/look", "/look", True)]
 
     # dispatch_slash_command 路由测试
     calls = []
