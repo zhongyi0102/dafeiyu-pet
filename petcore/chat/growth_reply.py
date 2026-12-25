@@ -195,14 +195,101 @@ def maybe_handle_persona_revoke_reply(win: Any, text: str) -> bool:
         return False
 
 
-def _post_local_reply(win: Any, cur: dict[str, Any] | None, reply: str) -> None:
+def _post_local_message(win: Any, cur: dict[str, Any] | None, role: str, text: str) -> None:
     sid = cur.get("id") if isinstance(cur, dict) else None
     if sid and hasattr(win, "append_external_to_session"):
-        win.append_external_to_session(sid, "assistant", reply)
+        win.append_external_to_session(sid, role, text)
     elif hasattr(win, "append_external"):
-        win.append_external("assistant", reply)
+        win.append_external(role, text)
+
+
+def _post_local_reply(win: Any, cur: dict[str, Any] | None, reply: str) -> None:
+    _post_local_message(win, cur, "assistant", reply)
     if hasattr(win, "_finish_busy"):
         win._finish_busy()
+
+
+def _redact_existing_user_turn(
+    win: Any, cur: dict[str, Any] | None, raw_text: str, safe_text: str
+) -> bool:
+    """若上层已把原始用户消息写入会话，原地替换为脱敏文本并落盘，避免明文 Token 残留。"""
+    stripped_raw = str(raw_text or "").strip()
+    if not stripped_raw:
+        return False
+    msg_lists: list[list[Any]] = []
+    if isinstance(cur, dict) and isinstance(cur.get("messages"), list):
+        msg_lists.append(cur["messages"])
+    win_msgs = getattr(win, "messages", None)
+    if isinstance(win_msgs, list) and (not msg_lists or win_msgs is not msg_lists[0]):
+        msg_lists.append(win_msgs)
+
+    replaced = False
+    for msgs in msg_lists:
+        if not msgs or not isinstance(msgs[-1], dict):
+            continue
+        last = msgs[-1]
+        if str(last.get("role") or "").strip().lower() != "user":
+            continue
+        last_body = str(last.get("content") or last.get("text") or "").strip()
+        if last_body == stripped_raw:
+            if "content" in last or "text" not in last:
+                last["content"] = safe_text
+            if "text" in last:
+                last["text"] = safe_text
+            replaced = True
+
+    if replaced:
+        if getattr(win, "_turn_user_text", None) == stripped_raw:
+            win._turn_user_text = safe_text
+        bubble = getattr(win, "_turn_user_bubble", None)
+        if bubble is not None and hasattr(bubble, "set_text"):
+            try:
+                bubble.set_text(safe_text)
+            except Exception as exc:
+                LOG.debug("[growth_reply] 脱敏更新用户气泡文本失败: %s", exc)
+        if isinstance(cur, dict) and isinstance(cur.get("title"), str) and stripped_raw in cur["title"]:
+            cur["title"] = cur["title"].replace(stripped_raw, safe_text)
+        if hasattr(win, "save_history"):
+            try:
+                win.save_history()
+            except Exception as exc:
+                LOG.debug("[growth_reply] 脱敏后保存聊天历史失败: %s", exc)
+    return replaced
+
+
+def maybe_handle_folia_admin_command(
+    win: Any, text: str, *, client_factory: Any = None
+) -> bool:
+    """任意会话优先拦截 `/folia 绑定|测试|状态|解绑` 指令，明文 Token 全程脱敏不入聊天记录。"""
+    try:
+        from petcore.life.folia_client import (
+            handle_folia_admin_command,
+            parse_folia_admin_command,
+        )
+
+        if parse_folia_admin_command(text) is None:
+            return False
+
+        app_dir = _resolve_app_dir(win)
+        res = handle_folia_admin_command(app_dir, text, client_factory=client_factory)
+        if not res.get("handled"):
+            return False
+
+        cur = win._current_session() if hasattr(win, "_current_session") else None
+        cur_dict = cur if isinstance(cur, dict) else None
+        safe_user_text = str(res.get("safe_user_text") or "").strip()
+        if safe_user_text and not _redact_existing_user_turn(win, cur_dict, text, safe_user_text):
+            _post_local_message(win, cur_dict, "user", safe_user_text)
+
+        reply = str(res.get("reply") or "").strip()
+        if reply:
+            _post_local_reply(win, cur_dict, reply)
+        elif hasattr(win, "_finish_busy"):
+            win._finish_busy()
+        return True
+    except Exception as exc:
+        LOG.debug("[growth_reply] Folia 管理指令处理异常: %s", exc)
+        return False
 
 
 def maybe_handle_growth_journal_command(win: Any, text: str) -> bool:
@@ -254,9 +341,10 @@ def maybe_handle_natural_memory_op(win: Any, text: str) -> bool:
 
 
 def maybe_handle_local_reply(win: Any, text: str) -> bool:
-    """统一处理本地零 LLM 闭环回复（成长日志勾选/撤回/速查 + 任意会话轻吐槽/自然语言记忆）。"""
+    """统一处理本地零 LLM 闭环回复（Folia 管理指令 + 成长日志勾选/撤回/速查 + 任意会话轻吐槽/自然语言记忆）。"""
     return (
-        maybe_handle_growth_selection_reply(win, text)
+        maybe_handle_folia_admin_command(win, text)
+        or maybe_handle_growth_selection_reply(win, text)
         or maybe_handle_persona_revoke_reply(win, text)
         or maybe_handle_growth_journal_command(win, text)
         or maybe_handle_explicit_complaint(win, text)
