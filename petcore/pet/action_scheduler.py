@@ -78,7 +78,8 @@ class ActionScheduler:
             # 1) 灵动岛「歌单」正在播歌 → 音乐/跳舞类大幅加权
             isl = getattr(self.app, "_island", None)
             mp = getattr(getattr(isl, "window", None), "music_page", None)
-            if mp is not None and getattr(mp, "_playing", False):
+            music_playing = bool(mp is not None and getattr(mp, "_playing", False))
+            if music_playing:
                 if name in _CA.slot_actions("music", ("idle_music", "idle_dance", "idle_hum")):
                     mul *= 5.0
             # 2) 前台在写代码/终端 → idle_code 加权
@@ -119,6 +120,19 @@ class ActionScheduler:
             except Exception as exc:
                 import logging as _logging
                 _logging.getLogger(__name__).debug("[action_scheduler] 生活线权重微调失败: %s", exc)
+            # 6) 协同静陪态场景感知加权（写代码/听歌/视频/深夜，严控 [1.0, 1.5]，零每帧读盘）
+            try:
+                from petcore.pet.perch_still import still_perch_scene_bias
+                mul *= still_perch_scene_bias(
+                    self,
+                    name,
+                    fg_title_lower=fg,
+                    music_playing=music_playing,
+                    hour=hour,
+                )
+            except Exception as exc:
+                import logging as _logging
+                _logging.getLogger(__name__).debug("[action_scheduler] 静陪场景加权失败: %s", exc)
             return mul
         except Exception:
             return 1.0
@@ -222,8 +236,16 @@ class ActionScheduler:
         cats = self._category_weights()
         now = self._now_s()
         still = (self.mode == "still")
+        still_perch = False
+        try:
+            from petcore.pet.perch_still import is_still_perch_active
+            still_perch = is_still_perch_active(self)
+        except Exception as exc:
+            import logging as _logging
+            _logging.getLogger(__name__).debug("[action_scheduler] 检查协同静陪态失败: %s", exc)
         stationary = bool(
             (getattr(self, "perch_enabled", lambda: False)() and getattr(self, "_perch_active", False))
+            or still_perch
             or getattr(self, "pos_locked", lambda: False)()
             or (
                 self.mode == "wander"

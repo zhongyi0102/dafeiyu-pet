@@ -218,22 +218,30 @@ def trigger_companion_motion(
 
     supported, actions_map = _supported_actions_of(pet)
     perch_active = bool(getattr(pet, "_perch_active", False))
+    still_perch = False
+    try:
+        from petcore.pet.perch_still import is_still_perch_active
+        still_perch = is_still_perch_active(pet)
+    except Exception as exc:
+        LOG.debug("[companion_motion] 检查协同静陪态失败: %s", exc)
+
+    filter_perch = perch_active and not still_perch
 
     chosen = ""
     blocked_by_perch = False
     for cand in spec.get("actions") or ():
         if cand not in supported:
             continue
-        if perch_active and _is_perch_disruptive(cand, actions_map):
+        if filter_perch and _is_perch_disruptive(cand, actions_map):
             blocked_by_perch = True
             continue
         chosen = cand
         break
 
     if not chosen:
-        if perch_active and blocked_by_perch:
+        if filter_perch and blocked_by_perch:
             return {"played": False, "reason": "perch_active", "kind": resolved_key}
-        if "idle_breath" in supported and not perch_active:
+        if "idle_breath" in supported and not filter_perch:
             chosen = "idle_breath"
         else:
             return {"played": False, "reason": "no_supported_action", "kind": resolved_key}
@@ -242,6 +250,12 @@ def trigger_companion_motion(
     play_temp = getattr(pet, "_play_temp", None)
     if not callable(play_temp):
         return {"played": False, "reason": "no_play_temp", "kind": resolved_key}
+    if bool(getattr(pet, "_still_perch_ghost", False)):
+        try:
+            from petcore.pet.perch_still import restore_still_perch_opacity
+            restore_still_perch_opacity(pet)
+        except Exception as exc:
+            LOG.debug("[companion_motion] 恢复静陪不透明度失败: %s", exc)
     try:
         play_temp(chosen, total=duration)
     except Exception as exc:

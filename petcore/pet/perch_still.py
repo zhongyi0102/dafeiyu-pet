@@ -21,6 +21,31 @@ _OPACITY_EPS = 0.02
 _DODGE_HYSTERESIS = 18
 _TICK_SECONDS = 0.05
 
+_SCENE_BIAS_MIN = 1.0
+_SCENE_BIAS_MAX = 1.5
+_CODING_KEYWORDS: tuple[str, ...] = (
+    "visual studio code", "vscode", "cursor", "pycharm", "windsurf",
+    "intellij", "webstorm", "clion", "goland", "android studio",
+    "sublime", "neovim", "terminal", "powershell", "cmd.exe",
+    "github", "gitlab", "notion", "obsidian", "docs", "文档",
+)
+_CODING_ACTIONS: frozenset[str] = frozenset({
+    "work_think", "idle_code", "idle_record", "idle_look",
+})
+_MUSIC_ACTIONS: frozenset[str] = frozenset({
+    "listen_headphones", "idle_music", "idle_hum", "idle_dance",
+})
+_VIDEO_KEYWORDS: tuple[str, ...] = (
+    "bilibili", "哔哩哔哩", "b站", "youtube", "爱奇艺", "iqiyi",
+    "腾讯视频", "youku", "优酷", "potplayer", "vlc", "mpv", "netflix", "追番",
+)
+_VIDEO_ACTIONS: frozenset[str] = frozenset({
+    "idle_look", "idle_snack", "play_handheld",
+})
+_NIGHT_ACTIONS: frozenset[str] = frozenset({
+    "idle_yawn", "idle_rubeye", "idle_sleep", "idle_lie",
+})
+
 
 def is_still_perch_active(pet) -> bool:
     """判定当前是否处于「原地待着 (mode == 'still') + 趴在窗口上 (perch_enabled())」协同静陪态。"""
@@ -330,3 +355,52 @@ def apply_still_perch_visuals(
     except Exception as exc:
         log.debug("apply_still_perch_visuals 异常: %s", exc)
     return result
+
+
+def _is_island_music_playing(pet) -> bool:
+    """检查桌宠或宿主缓存的灵动岛播歌状态（纯属性读取，零 IO）。"""
+    for owner in (pet, getattr(pet, "app", None)):
+        if owner is None:
+            continue
+        state = getattr(owner, "_island_music_state", None)
+        if isinstance(state, dict) and bool(state.get("playing")):
+            return True
+        if state is not None and not isinstance(state, dict) and bool(getattr(state, "playing", False)):
+            return True
+    return False
+
+
+def still_perch_scene_bias(
+    pet,
+    action_name: str,
+    *,
+    fg_title_lower: str = "",
+    music_playing: bool = False,
+    hour: int | None = None,
+) -> float:
+    """协同静陪态（still + perch）场景感知动作加权，范围严控 [1.0, 1.5]。
+
+    非协同静陪态一律返回 1.0，零影响普通模式。
+    """
+    if not is_still_perch_active(pet):
+        return 1.0
+    act = str(action_name or "").strip()
+    if not act:
+        return 1.0
+    try:
+        bias = 1.0
+        fg = str(fg_title_lower or "").strip().lower()
+        if fg and any(k in fg for k in _CODING_KEYWORDS) and act in _CODING_ACTIONS:
+            bias = max(bias, 1.35)
+        if (bool(music_playing) or _is_island_music_playing(pet)) and act in _MUSIC_ACTIONS:
+            bias = max(bias, 1.45)
+        if fg and any(k in fg for k in _VIDEO_KEYWORDS) and act in _VIDEO_ACTIONS:
+            bias = max(bias, 1.30)
+        if hour is not None:
+            h = int(hour)
+            if (h >= 23 or h < 5) and act in _NIGHT_ACTIONS:
+                bias = max(bias, 1.40)
+        return max(_SCENE_BIAS_MIN, min(_SCENE_BIAS_MAX, bias))
+    except Exception as exc:
+        log.debug("still_perch_scene_bias 计算异常: %s", exc)
+        return 1.0
