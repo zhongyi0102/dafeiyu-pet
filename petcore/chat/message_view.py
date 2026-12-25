@@ -114,6 +114,9 @@ def _finalize_stop(self):
 def _add_bubble(self, role, text, image_path=None, voice_path=None,
                 voice_sec=0.0, ts=None, voice_text="", attachments=None,
                 msg_ref=None, traces=None, quote=None, sticker=None):
+    from petcore.chat.chat_ops_ui import attach_special_message
+    if attach_special_message(self, msg_ref):
+        return None
     from petcore.chat.quick_chips_bar import extract_sticker_tag, hide_window_quick_chips
     if role == "user":
         hide_window_quick_chips(self)

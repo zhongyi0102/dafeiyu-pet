@@ -357,6 +357,18 @@ def _build_look_button(self):
     self.look_btn.clicked.connect(lambda: on_skill_triggered(self, "look"))
     self._left_tools.addWidget(self.look_btn, 0)
 
+    from petcore.chat.chat_ops_ui import insert_context_break
+    self.clear_ctx_btn = QPushButton("")
+    self.clear_ctx_btn.setObjectName("InputClearCtxBtn")
+    self.clear_ctx_btn.setFixedSize(BTN_TOOL, 28)
+    self.clear_ctx_btn.setIcon(render_svg_icon("trash-2", color=ICON_DEFAULT, size=ICON_TOOL))
+    self.clear_ctx_btn.setIconSize(QSize(ICON_TOOL, ICON_TOOL))
+    self.clear_ctx_btn.setToolTip("清除上下文（开启新话题）")
+    self.clear_ctx_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    self.clear_ctx_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    self.clear_ctx_btn.clicked.connect(lambda: insert_context_break(self))
+    self._left_tools.addWidget(self.clear_ctx_btn, 0)
+
 def _build_input_tool_row(self):
     """输入区工具行：左侧（+ / 表情）+ 右侧（模型胶囊 / 麦克风 / 发送）。"""
     self.attach_btn = QPushButton("")

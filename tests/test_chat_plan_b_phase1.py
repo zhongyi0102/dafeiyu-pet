@@ -121,7 +121,7 @@ def test_skill_capsules_and_slash_popup_dispatch():
     host = QWidget()
     host.resize(480, 400)
     popup = SlashCommandPopup(host)
-    assert popup.filter_commands("/") == 2
+    assert popup.filter_commands("/") == 3
     assert popup.filter_commands("/l") == 1  # /look
     popup.position_above(host)
 
@@ -148,6 +148,7 @@ def test_skill_capsules_and_slash_popup_dispatch():
     assert dispatch_slash_command(dummy, "/look") is True
     assert dispatch_slash_command(dummy, "/songs") is True
     assert dispatch_slash_command(dummy, "/cancel") is True
+    assert dispatch_slash_command(dummy, "/clear") is True
     assert dispatch_slash_command(dummy, "普通聊天") is False
     assert calls == [
         ("cover", "晴天", False),

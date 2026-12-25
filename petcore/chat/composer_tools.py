@@ -23,6 +23,7 @@ SKILL_ICON_MAP: dict[str, str] = {
 SLASH_COMMANDS = (
     ("/look", "/look", "看看当前屏幕", "/look", True),
     ("/cancel", "/cancel", "取消当前翻唱任务", "/cancel", True),
+    ("/clear", "/clear", "清除上下文分隔线", "/clear", True),
 )
 
 
@@ -217,6 +218,11 @@ def dispatch_slash_command(win, text: str) -> bool:
 
     if cmd == "/look":
         return _trigger_look_screen(win)
+
+    if cmd == "/clear":
+        from petcore.chat.chat_ops_ui import insert_context_break
+        insert_context_break(win)
+        return True
 
     if cmd == "/songs":
         if hasattr(win, "open_song_library"):

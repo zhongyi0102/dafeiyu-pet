@@ -102,6 +102,7 @@ class BubbleActionBar(QFrame):
     quote_requested = Signal()
     regenerate_requested = Signal()
     edit_requested = Signal()
+    recall_requested = Signal()
     speak_requested = Signal()
     delete_requested = Signal()
     copy_requested = Signal()
@@ -312,6 +313,11 @@ def populate_bubble_context_menu(bubble, menu) -> None:
         menu.addAction("朗读这条消息", bar.speak_requested.emit)
     elif bubble.role == "user":
         menu.addAction("编辑并重发", bar.edit_requested.emit)
+        msg_ref = getattr(bubble, "_msg_ref", None)
+        already_recalled = isinstance(msg_ref, dict) and (
+            msg_ref.get("recalled") is True or msg_ref.get("kind") == "recalled")
+        if not already_recalled:
+            menu.addAction("撤回消息", bar.recall_requested.emit)
     menu.addAction("删除这条消息", bar.delete_requested.emit)
 
 
@@ -476,6 +482,8 @@ def bind_bubble_actions(win, bubble, msg_ref: dict[str, Any] | None = None) -> N
         elif bubble.role == "user":
             bar.edit_requested.connect(
                 lambda w=win, b=bubble: _open_inline_editor(w, b))
+            bar.recall_requested.connect(
+                lambda w=win, b=bubble: _recall_bubble(w, b))
 
     sw = getattr(bubble, "variant_switcher", None)
     if sw is not None:
@@ -515,6 +523,11 @@ def _delete_bubble(win, bubble):
         win._remove_bubble(bubble)
     if hasattr(win, "_update_empty_state"):
         win._update_empty_state()
+
+
+def _recall_bubble(win, bubble):
+    from petcore.chat.chat_ops_ui import recall_bubble
+    return recall_bubble(win, bubble)
 
 
 def _speak_bubble(win, bubble):
