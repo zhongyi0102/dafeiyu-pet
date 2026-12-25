@@ -396,6 +396,7 @@ class FoliaStageClient:
         if prov:
             body["provider"] = prov
         res = self._request("POST", "/stage/player/search", body, timeout=search_timeout)
+        degraded_from_hub = False
         if not res.get("ok") and not prov and "provider is not registered" in str(res.get("error") or "").lower():
             # 优先走本地聚合音源（Folium 2.0 第三方源全局 ID: folium.<modId>.<localId>）
             fallback_provs: list[str] = ["folium.lxmusic-hub.lxmusic-hub", "lxmusic-hub"]
@@ -409,12 +410,17 @@ class FoliaStageClient:
             for cand in ("lxmusic", "qq", "local"):
                 if cand not in fallback_provs:
                     fallback_provs.append(cand)
+            hub_missing = False
             for cand in fallback_provs:
                 retry_body = dict(body, provider=cand)
                 retry_res = self._request("POST", "/stage/player/search", retry_body, timeout=search_timeout)
                 if retry_res.get("ok"):
                     res = retry_res
+                    if hub_missing and cand not in ("folium.lxmusic-hub.lxmusic-hub", "lxmusic-hub"):
+                        degraded_from_hub = True
                     break
+                if cand in ("folium.lxmusic-hub.lxmusic-hub", "lxmusic-hub") and "provider is not registered" in str(retry_res.get("error") or "").lower():
+                    hub_missing = True
                 if "provider is not registered" not in str(retry_res.get("error") or "").lower():
                     res = retry_res
         if not res.get("ok"):
@@ -432,7 +438,7 @@ class FoliaStageClient:
                 "status_code": int(res.get("status_code", 0) or 0),
             }
         tracks = _extract_track_list(res.get("data"))[:lim]
-        return {"ok": True, "tracks": tracks, "raw": res.get("data")}
+        return {"ok": True, "tracks": tracks, "degraded_from_hub": degraded_from_hub, "raw": res.get("data")}
 
     def play(self, track: dict[str, Any] | str, *, append_to_queue: bool = False) -> dict[str, Any]:
         if isinstance(track, dict):

@@ -427,12 +427,19 @@ def _exec_search(
     if not tracks:
         return _simple_handled(f"在 Folia 里没搜到「{query}」，要不要换个歌名或加上歌手名？")
     if search_only:
-        return _build_pick_response(query, tracks, append=False)
-    if len(tracks) == 1 or append or _is_exact_track_match(query, tracks[0]):
-        return _play_tracks_with_fallback(
+        out = _build_pick_response(query, tracks, append=False)
+    elif len(tracks) == 1 or append or _is_exact_track_match(query, tracks[0]):
+        out = _play_tracks_with_fallback(
             client, tracks, query=query, append=append, host=host
         )
-    return _build_pick_response(query, tracks, append=False)
+    else:
+        out = _build_pick_response(query, tracks, append=False)
+    if res.get("degraded_from_hub") and out.get("reply"):
+        out["reply"] += (
+            "\n（小提醒：Folia 左侧最底部「高级 → 模组」页里的「洛雪聚合音源」紫色开关还没开，"
+            "目前回退到了旧洛雪单源；打开那个紫色开关就能搜出四平台原唱啦～）"
+        )
+    return out
 
 
 def _exec_control(client: Any, action: str, *, host: Any = None) -> dict[str, Any]:
