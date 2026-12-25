@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import threading
 import time
@@ -13,6 +14,7 @@ from PySide6.QtCore import QTimer
 from petcore.consts import log
 from petcore.island.capsule_state import compute_capsule_state
 from petcore.island.folia_bridge import FoliaBridge, FoliaNowPlaying
+from petcore.life import folia_playlists
 
 
 def get_folia_bridge(ctrl: Any, app_dir: str) -> FoliaBridge:
@@ -21,16 +23,35 @@ def get_folia_bridge(ctrl: Any, app_dir: str) -> FoliaBridge:
     return ctrl._folia_bridge
 
 
+def _sync_playlist_drawer(ctrl: Any, snap: FoliaNowPlaying) -> None:
+    """歌单版本变化时刷新抽屉列表与 ♡/♥ 收藏态。"""
+    version = folia_playlists.playlists_version()
+    if getattr(ctrl, "_folia_playlists_version", None) == version:
+        return
+    ctrl._folia_playlists_version = version
+    card = getattr(ctrl.window, "folia_card", None)
+    panel = getattr(card, "extras_panel", None) if card is not None else None
+    if panel is None:
+        return
+    try:
+        if hasattr(panel, "refresh_playlists"):
+            panel.refresh_playlists()
+        if hasattr(panel, "sync_snapshot"):
+            panel.sync_snapshot(snap)
+    except Exception as exc:
+        log("[灵动岛] 同步歌单抽屉失败: %s" % exc)
+
+
 def apply_folia_snapshot(ctrl: Any, snap: FoliaNowPlaying | None) -> None:
     if snap is None:
         snap = FoliaNowPlaying()
     ctrl._folia_now_playing = snap
     active = bool(snap.active and str(snap.title or "").strip())
-    if active or ctrl._folia_synced_active:
+    if active or getattr(ctrl, "_folia_synced_active", False):
         try:
             from petcore.island.companion_sync import sync_island_music_state
             sync_island_music_state(
-                ctrl.app,
+                getattr(ctrl, "app", None),
                 title=snap.title if active else "",
                 artist=snap.artist if active else "",
                 playing=bool(snap.playing) if active else False,
@@ -40,14 +61,24 @@ def apply_folia_snapshot(ctrl: Any, snap: FoliaNowPlaying | None) -> None:
         ctrl._folia_synced_active = active
     if hasattr(ctrl.window, "update_folia_media"):
         ctrl.window.update_folia_media(snap)
-    ctrl._refresh_header_and_place()
+    _sync_playlist_drawer(ctrl, snap)
+    refresh_header = getattr(ctrl, "_refresh_header_and_place", None)
+    if callable(refresh_header):
+        refresh_header()
+
+
+def _poll_interval(ctrl: Any) -> float:
+    return 1.0 if getattr(getattr(ctrl, "window", None), "expanded", False) else 3.0
 
 
 def maybe_poll_folia(ctrl: Any, app_dir: str) -> None:
     now = time.monotonic()
-    if now - ctrl._folia_last_poll_ts < ctrl._folia_poll_interval:
-        return
+    interval = _poll_interval(ctrl)
+    ctrl._folia_poll_interval = interval
     bridge = get_folia_bridge(ctrl, app_dir)
+    bridge.min_interval = interval
+    if now - ctrl._folia_last_poll_ts < interval:
+        return
     if os.environ.get("DFY_TEST_MODE") == "1" and getattr(bridge, "_factory", None) is None:
         return
     if not ctrl._folia_poll_lock.acquire(blocking=False):
@@ -67,11 +98,26 @@ def maybe_poll_folia(ctrl: Any, app_dir: str) -> None:
     threading.Thread(target=worker, daemon=True, name="island-folia-poll").start()
 
 
+def _optimistic_play_state(ctrl: Any, playing: bool) -> None:
+    """pause/play 发出前先乐观翻转 UI，真实快照回来后再校准。"""
+    cur = getattr(ctrl, "_folia_now_playing", None)
+    if cur is None:
+        return
+    try:
+        optimistic = copy.copy(cur)
+        optimistic.playing = playing
+        apply_folia_snapshot(ctrl, optimistic)
+    except Exception as exc:
+        log("[灵动岛] 乐观更新播控状态失败: %s" % exc)
+
+
 def control_folia(ctrl: Any, app_dir: str, action: str, *, value: Any = None) -> bool:
     act = str(action or "").strip().lower()
     if act == "pause_toggle":
         playing = bool(ctrl._folia_now_playing and ctrl._folia_now_playing.playing)
         act = "pause" if playing else "play"
+    if act in ("pause", "play"):
+        _optimistic_play_state(ctrl, act == "play")
     bridge = get_folia_bridge(ctrl, app_dir)
     if os.environ.get("DFY_TEST_MODE") == "1" and getattr(bridge, "_factory", None) is None:
         return False

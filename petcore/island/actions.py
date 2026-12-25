@@ -42,6 +42,17 @@ def _emit_reminder_state(app):
         emit()
 
 
+def refresh_overview(controller):
+    """安全调用 window._refresh_overview（不存在时静默跳过）。"""
+    window = getattr(controller, "window", None)
+    fn = getattr(window, "_refresh_overview", None) if window is not None else None
+    if callable(fn):
+        try:
+            fn()
+        except Exception as exc:
+            LOG.debug("[island.actions] 刷新概览失败: %s", exc)
+
+
 def _refresh(controller):
     for name in ("_refresh_todo_domain",):
         fn = getattr(controller, name, None)
@@ -50,13 +61,7 @@ def _refresh(controller):
                 fn()
             except Exception as exc:
                 LOG.debug("[island.actions] 刷新待办域失败: %s", exc)
-    window = getattr(controller, "window", None)
-    fn = getattr(window, "_refresh_overview", None) if window is not None else None
-    if callable(fn):
-        try:
-            fn()
-        except Exception as exc:
-            LOG.debug("[island.actions] 刷新概览失败: %s", exc)
+    refresh_overview(controller)
 
 
 def _next_due(app, at=DEFAULT_TODO_AT):

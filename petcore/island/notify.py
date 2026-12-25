@@ -31,6 +31,47 @@ def pet_gentle_alert(window, text):
         LOG.debug("[island.notify] 轻提醒发送失败: %s", exc)
 
 
+def maybe_alert_severe_weather(controller, snapshot):
+    """恶劣天气或极端温度时通过桌宠轻提醒（同一预警 6 小时冷却，受免打扰保护）。"""
+    if not isinstance(snapshot, dict):
+        return
+    desc = str(snapshot.get("description") or "")
+    city = str(snapshot.get("city") or "")
+    temp = snapshot.get("temperature")
+    severe_words = ("暴雨", "雷暴", "台风", "暴雪", "冰雹", "沙尘暴", "大雾", "冻雨")
+    hit = next((w for w in severe_words if w in desc), "")
+    msg = ""
+    tag = ""
+    if hit:
+        tag = hit
+        msg = "%s外面%s呢，出门一定要带好伞注意安全哦～" % (city, desc)
+    elif temp is not None:
+        try:
+            tv = float(temp)
+            if tv <= 2.0:
+                tag = "cold"
+                msg = "%s今天只有 %g°C，好冷哦，多穿点别冻着啦～" % (city, tv)
+            elif tv >= 37.0:
+                tag = "hot"
+                msg = "%s今天高达 %g°C，出门注意防晒多喝水呀～" % (city, tv)
+        except Exception as exc:
+            LOG.debug("[island.notify] 解析恶劣天气温度失败: %s", exc)
+    if not msg:
+        return
+    now = time.time()
+    hist = getattr(controller, "_weather_alert_ts", None)
+    if hist is None:
+        hist = {}
+        controller._weather_alert_ts = hist
+    key = (city, tag)
+    if (now - hist.get(key, 0.0)) < 21600.0:
+        return
+    hist[key] = now
+    window = getattr(controller, "window", None)
+    if window is not None and hasattr(window, "_pet_gentle_alert"):
+        window._pet_gentle_alert(msg)
+
+
 def maybe_alert_low_battery(window, devices):
     """蓝牙设备电量 <= 15% 时通过桌宠轻提醒（单设备 2 小时冷却，不刷屏）。"""
     if not devices:

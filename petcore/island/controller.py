@@ -19,7 +19,7 @@ from petcore.todo.manager import TodoManagerWindow, todo_rows
 from petcore.weather_service import FRESH_SECONDS
 from petcore.bluetooth_service import BluetoothService
 from petcore.island.todo_table import snooze_stamp, todo_display_fields
-from petcore.island import actions
+from petcore.island import actions, notify
 
 ISLAND_KINDS = frozenset(("todo", "water", "stand", "eyes"))
 
@@ -229,6 +229,9 @@ class IslandController:
         except Exception:
             pass
 
+    def _refresh_overview_safe(self):
+        actions.refresh_overview(self)
+
     def _apply_folia_snapshot(self, snap):
         return folia_sync.apply_folia_snapshot(self, snap)
 
@@ -318,7 +321,7 @@ class IslandController:
         self.window.pulse()
         self.sync_bluetooth()
         self._maybe_poll_folia()
-        if self.window.expanded and time.monotonic() - self._last_refresh >= 10:
+        if self.window.expanded and time.monotonic() - self._last_refresh >= 2:
             self.refresh()
 
     def selected_todo(self):
@@ -360,6 +363,7 @@ class IslandController:
         todo_changed = self._refresh_todo_domain()
         health_changed, todo_side_changed = self._refresh_health_domain()
         self._refresh_header_and_place(todo_changed or todo_side_changed, health_changed)
+        self._refresh_overview_safe()
 
     def _refresh_weather_domain(self):
         """天气域：只在城市变了时同步缓存，不额外查询。"""
@@ -433,12 +437,14 @@ class IslandController:
             # 只更新提醒领域（健康 + 待办暂缓文案），不重算天气或待办投影，不触发网络查询。
             health_changed, todo_side_changed = self._refresh_health_domain()
             self._refresh_header_and_place(todo_side_changed, health_changed)
+        self._refresh_overview_safe()
 
     def _on_todo_state_changed(self, _snapshot):
         if self.window.isVisible():
             # 只更新待办投影，不覆盖桌宠中的编辑草稿，也不重算健康与天气。
             todo_changed = self._refresh_todo_domain()
             self._refresh_header_and_place(todo_changed, False)
+        self._refresh_overview_safe()
 
     def _refresh_health_status(self):
         status = self.app.state.data("reminder")
@@ -558,6 +564,7 @@ class IslandController:
 
     def _on_weather_state_changed(self, snapshot):
         self.show_weather(snapshot.data.get("snapshot"), "缓存")
+        self._refresh_overview_safe()
 
     def weather_action(self):
         if not self.weather_city():
@@ -601,45 +608,7 @@ class IslandController:
             done(self.app.state.data("weather").get("snapshot"), "查询未能启动，请重试。")
 
     def _maybe_alert_severe_weather(self, snapshot):
-        """恶劣天气或极端温度时通过桌宠轻提醒（同一预警 6 小时冷却，受免打扰保护）。"""
-        if not isinstance(snapshot, dict):
-            return
-        desc = str(snapshot.get("description") or "")
-        city = str(snapshot.get("city") or "")
-        temp = snapshot.get("temperature")
-        severe_words = ("暴雨", "雷暴", "台风", "暴雪", "冰雹", "沙尘暴", "大雾", "冻雨")
-        hit = next((w for w in severe_words if w in desc), "")
-        msg = ""
-        tag = ""
-        if hit:
-            tag = hit
-            msg = "%s外面%s呢，出门一定要带好伞注意安全哦～" % (city, desc)
-        elif temp is not None:
-            try:
-                tv = float(temp)
-                if tv <= 2.0:
-                    tag = "cold"
-                    msg = "%s今天只有 %g°C，好冷哦，多穿点别冻着啦～" % (city, tv)
-                elif tv >= 37.0:
-                    tag = "hot"
-                    msg = "%s今天高达 %g°C，出门注意防晒多喝水呀～" % (city, tv)
-            except Exception:
-                pass
-        if not msg:
-            return
-        import time as _t
-        now = _t.time()
-        hist = getattr(self, "_weather_alert_ts", None)
-        if hist is None:
-            hist = {}
-            self._weather_alert_ts = hist
-        key = (city, tag)
-        if (now - hist.get(key, 0.0)) < 21600.0:
-            return
-        hist[key] = now
-        w = getattr(self, "window", None)
-        if w is not None and hasattr(w, "_pet_gentle_alert"):
-            w._pet_gentle_alert(msg)
+        notify.maybe_alert_severe_weather(self, snapshot)
 
     def show_weather(self, snapshot, message=""):
         city = self.weather_city()
@@ -675,6 +644,7 @@ class IslandController:
                                           "暂无可用数据 · wttr.in" if message and message != "缓存" else
                                           "尚未查询 · wttr.in")
             window.fit_data_page(window.weather_page)
+            self._refresh_overview_safe()
             return
         window.weather.setText(snapshot.get("description") or "天气现象未知")
         self._maybe_alert_severe_weather(snapshot)
@@ -716,10 +686,13 @@ class IslandController:
         window.set_weather_warning(warning)
         window.weather_status.setText(status)
         window.fit_data_page(window.weather_page)
+        self._refresh_overview_safe()
 
     def _bluetooth_visible(self):
-        return (self.window.isVisible() and self.window.expanded and
-                self.window.tabs.currentWidget() is self.window.bluetooth_page)
+        if not (self.window.isVisible() and self.window.expanded):
+            return False
+        page = self.window.tabs.currentWidget()
+        return page is self.window.bluetooth_page or page is self.window.overview_page
 
     def sync_bluetooth(self, entering=False):
         if not hasattr(self, "window"):
@@ -738,6 +711,7 @@ class IslandController:
     def _on_bluetooth_state_changed(self, snapshot):
         if self._bluetooth_visible():
             self.window.show_bluetooth(snapshot.data)
+        self._refresh_overview_safe()
 
     def query_bluetooth(self):
         if self._bluetooth_visible():

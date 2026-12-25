@@ -10,7 +10,9 @@
 import importlib
 
 _SUBMODULES = frozenset({
-    "avoidance", "controller", "gesture_paint", "layout", "lyrics", "music",
+    "actions", "avoidance", "capsule_state", "companion_sync", "controller",
+    "folia_bridge", "folia_card", "folia_playlist_panel", "folia_sync",
+    "gesture_paint", "layout", "lyrics", "music", "notify", "overview_card",
     "panels", "screen_avoid", "state", "theme", "todo_table", "widget",
 })
 

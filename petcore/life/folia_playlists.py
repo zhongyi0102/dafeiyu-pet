@@ -18,6 +18,7 @@ LOG = logging.getLogger(__name__)
 DEFAULT_PLAYLIST = "我喜欢的"
 MAX_QUEUE_PUSH = 20
 VOLUME_STEP = 15
+_PLAYLISTS_VERSION = 0
 
 _COVER_KEYWORDS = ("你唱", "翻唱", "大肥鱼唱", "唱给我听", "唱首歌", "唱一首", "cover")
 _TRAIL_PUNCT_RE = re.compile(r"[\s。！？!?.~～、，,]+$")
@@ -118,6 +119,11 @@ def _normalize_data(data: Any) -> dict[str, Any]:
     return {"playlists": playlists}
 
 
+def playlists_version() -> int:
+    """模块级歌单版本号；每次 save_playlists 成功递增，供灵动岛检测歌单变更。"""
+    return _PLAYLISTS_VERSION
+
+
 def load_playlists(app_dir: str) -> dict[str, Any]:
     path = folia_playlists_path(app_dir)
     data: Any = None
@@ -142,6 +148,8 @@ def save_playlists(app_dir: str, data: dict[str, Any]) -> bool:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, ensure_ascii=False, indent=2)
         os.replace(tmp_path, path)
+        global _PLAYLISTS_VERSION
+        _PLAYLISTS_VERSION += 1
         return True
     except (OSError, TypeError, ValueError) as exc:
         LOG.warning("[folia_playlists] 保存歌单文件失败: %s", exc)
@@ -541,6 +549,7 @@ __all__ = [
     "list_playlist_names",
     "load_playlists",
     "play_playlist_on_folia",
+    "playlists_version",
     "remove_track_from_playlist",
     "save_playlists",
 ]

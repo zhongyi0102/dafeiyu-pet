@@ -89,6 +89,9 @@ class FoliaMediaCard(QWidget):
         self._cover_req_id = 0
         self._ambient_callback: Callable[[Any], None] | None = None
         self._snapshot = FoliaNowPlaying()
+        from petcore.island.media_ticker import MediaProgressTicker
+        self._progress_ticker = MediaProgressTicker(self)
+        self._progress_ticker.progressed.connect(self._on_progress_tick)
         self._build_ui()
         self.update_snapshot(None)
 
@@ -301,9 +304,19 @@ class FoliaMediaCard(QWidget):
 
         threading.Thread(target=worker, daemon=True, name="island-folia-cover").start()
 
+    def _on_progress_tick(self, pos_ms: int, dur_ms: int) -> None:
+        cur_s, tot_s, permille = format_media_progress(pos_ms, dur_ms)
+        self.progress_bar.setValue(permille)
+        self.time_label.setText(f"{cur_s} / {tot_s}")
+
+    def hideEvent(self, event) -> None:
+        self._progress_ticker.stop()
+        super().hideEvent(event)
+
     def update_snapshot(self, snap: FoliaNowPlaying | None) -> None:
         """根据 Folia 快照刷新卡片显示；离线或空闲时切回空态提示。"""
         if snap is None or not snap.active or not str(snap.title or "").strip():
+            self._progress_ticker.stop()
             self._snapshot = FoliaNowPlaying()
             self._cover_url = ""
             self._cover_req_id += 1
@@ -323,6 +336,7 @@ class FoliaMediaCard(QWidget):
         cur_s, tot_s, permille = format_media_progress(snap.position_ms, snap.duration_ms)
         self.progress_bar.setValue(permille)
         self.time_label.setText(f"{cur_s} / {tot_s}")
+        self._progress_ticker.sync(snap.position_ms, snap.duration_ms, bool(snap.playing) and self.isVisible())
         self.play_btn.setText("⏸" if snap.playing else "▶")
         self.play_btn.setToolTip("暂停" if snap.playing else "继续播放")
 
