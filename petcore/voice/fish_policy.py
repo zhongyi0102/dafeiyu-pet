@@ -69,7 +69,8 @@ def resolve_fish_sampling(
 ) -> tuple[float, float, int]:
     """按聊天/流式模式解析并钳制锁音色采样参数 (temperature, top_p, chunk_length)。"""
     c = cfg or {}
-    d_temp, d_top_p, d_chunk = (0.62, 0.72, 150) if streaming else (0.72, 0.82, 260)
+    # 聊天语音优先锁音色稳定性（D3 实测：0.68 / 0.78 / 300 整段不切块）；流式通话保持低延迟
+    d_temp, d_top_p, d_chunk = (0.62, 0.72, 150) if streaming else (0.68, 0.78, 300)
     t = _clamp_f(temperature if temperature is not None else c.get("fish_temperature"), d_temp, 0.1, 1.0)
     p = _clamp_f(top_p if top_p is not None else c.get("fish_top_p"), d_top_p, 0.1, 1.0)
     cl = _clamp_i(chunk_length if chunk_length is not None else c.get("fish_chunk_length"), d_chunk, 100, 300)
@@ -89,11 +90,11 @@ def normalize_fish_cfg(raw: dict, dst: dict) -> dict:
         v = raw.get(k)
         dst[k] = v.strip() if isinstance(v, str) and v.strip() else default
     if raw.get("fish_temperature") is not None:
-        dst["fish_temperature"] = _clamp_f(raw.get("fish_temperature"), 0.72, 0.1, 1.0)
+        dst["fish_temperature"] = _clamp_f(raw.get("fish_temperature"), 0.68, 0.1, 1.0)
     if raw.get("fish_top_p") is not None:
-        dst["fish_top_p"] = _clamp_f(raw.get("fish_top_p"), 0.82, 0.1, 1.0)
+        dst["fish_top_p"] = _clamp_f(raw.get("fish_top_p"), 0.78, 0.1, 1.0)
     if raw.get("fish_chunk_length") is not None:
-        dst["fish_chunk_length"] = _clamp_i(raw.get("fish_chunk_length"), 260, 100, 300)
+        dst["fish_chunk_length"] = _clamp_i(raw.get("fish_chunk_length"), 300, 100, 300)
     if isinstance(raw.get("fish_prosody_prep"), bool):
         dst["fish_prosody_prep"] = raw["fish_prosody_prep"]
     return dst

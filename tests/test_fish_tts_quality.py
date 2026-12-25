@@ -178,9 +178,9 @@ def test_ws_model_fallback_on_server_error():
 def test_sampling_params_chat_vs_stream_and_clamping():
     chat_req, err1 = _build_fish_request({"fish_api_key": "sk-t"}, "聊天语音条", latency="normal")
     assert err1 == "" and chat_req is not None
-    assert chat_req["payload"]["temperature"] == 0.72
-    assert chat_req["payload"]["top_p"] == 0.82
-    assert chat_req["payload"]["chunk_length"] == 260
+    assert chat_req["payload"]["temperature"] == 0.68
+    assert chat_req["payload"]["top_p"] == 0.78
+    assert chat_req["payload"]["chunk_length"] == 300
 
     stream_req, err2 = _build_fish_request({"fish_api_key": "sk-t"}, "流式通话", latency="balanced")
     assert err2 == "" and stream_req is not None

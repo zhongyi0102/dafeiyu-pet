@@ -380,7 +380,7 @@ class VoiceCoordinator:
                 cfg, t, emotion, instruct, speed, segments)
             wav, err = None, ""
             streamed = False
-            if stream_play and (cfg.get("engine") in ("yin1", "fish") or (not instruct and speed is None)):
+            if stream_play and (cfg.get("engine") == "yin1" or (cfg.get("engine") != "fish" and not instruct and speed is None)):
                 wav, err = self._try_stream_to_wav(
                     cfg, t, emotion=emotion, speed=speed, segments=eff_segments, instruct=instruct)
                 if wav and not err:

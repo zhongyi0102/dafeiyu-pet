@@ -166,15 +166,18 @@ def _build_fish_request(
     url = (c.get("fish_url") or DEFAULT_FISH_URL).strip()
 
     streaming = latency == "balanced"
-    tagged = inject_fish_emotion_tags(text, emotion=emotion, instruct=instruct)
-    if not tagged:
-        return None, "空文本"
-    if bool(c.get("fish_prosody_prep", True)):
+    use_prosody = bool(c.get("fish_prosody_prep", False))
+    if use_prosody:
+        tagged = inject_fish_emotion_tags(text, emotion=emotion, instruct=instruct)
+        if not tagged:
+            return None, "空文本"
         tagged = prepare_fish_prosody(
             tagged, emotion=emotion, enabled=True, streaming=streaming,
         )
-        if not tagged:
-            return None, "空文本"
+    else:
+        tagged = str(text or "").strip()
+    if not tagged:
+        return None, "空文本"
 
     temp, tp, cl = resolve_fish_sampling(
         c, streaming=streaming,
