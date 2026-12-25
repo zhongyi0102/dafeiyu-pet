@@ -397,8 +397,8 @@ class FoliaStageClient:
             body["provider"] = prov
         res = self._request("POST", "/stage/player/search", body, timeout=search_timeout)
         if not res.get("ok") and not prov and "provider is not registered" in str(res.get("error") or "").lower():
-            # 优先走本地聚合音源 lxmusic-hub，未启用再回退当前音源与 lxmusic
-            fallback_provs: list[str] = ["lxmusic-hub"]
+            # 优先走本地聚合音源（Folium 2.0 第三方源全局 ID: folium.<modId>.<localId>）
+            fallback_provs: list[str] = ["folium.lxmusic-hub.lxmusic-hub", "lxmusic-hub"]
             try:
                 st = self.player_status()
                 cur_src = str(st.get("source") or "").strip()
