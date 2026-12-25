@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from typing import Any
 
@@ -74,6 +75,62 @@ def _safe_recent_messages(host: Any) -> list[dict[str, Any]]:
     return []
 
 
+_FOLIA_POLL_MIN_INTERVAL_SEC = 25.0
+
+
+def _sync_folia_now_playing_if_due(host: Any) -> dict[str, Any] | None:
+    """带 25s 最小节流轻量轮询 Folia 播放态并同步到 host._island_music_state（异常隔离）。"""
+    if host is None:
+        return None
+    try:
+        now = time.monotonic()
+        last_poll = getattr(host, "_folia_last_poll_mono", None)
+        if isinstance(last_poll, (int, float)) and (now - float(last_poll)) < _FOLIA_POLL_MIN_INTERVAL_SEC:
+            return None
+
+        injected_factory = getattr(host, "_folia_client_factory", None)
+        if os.environ.get("DFY_TEST_MODE") == "1" and not callable(injected_factory):
+            return None
+
+        from petcore.island.companion_sync import sync_island_music_state
+        from petcore.life.folia_client import FoliaStageClient, load_folia_config
+
+        app_dir = _resolve_app_dir(host)
+        host_cfg = getattr(host, "cfg", None)
+        cfg = load_folia_config(app_dir, cfg=host_cfg if isinstance(host_cfg, dict) else None)
+        if not cfg.get("enabled") or not cfg.get("token"):
+            return None
+
+        host._folia_last_poll_mono = now
+        if callable(injected_factory):
+            client = injected_factory(cfg)
+        else:
+            client = FoliaStageClient(
+                cfg["base_url"],
+                cfg["token"],
+                exe_path=cfg["exe_path"],
+                timeout_sec=1.2,
+            )
+        if client is None:
+            return None
+
+        st = client.player_status()
+        if not isinstance(st, dict) or not st.get("ok"):
+            return None
+        title = str(st.get("title") or "").strip()
+        artist = str(st.get("artist") or "").strip()
+        playing = bool(st.get("playing")) and bool(title)
+        if playing:
+            host._folia_synced_music = True
+            return sync_island_music_state(host, title=title, artist=artist, playing=True)
+        if getattr(host, "_folia_synced_music", False):
+            host._folia_synced_music = False
+            return sync_island_music_state(host, title="", artist="", playing=False)
+    except Exception as exc:
+        LOG.debug("[companion_tick] 同步 Folia 播放态失败: %s", exc)
+    return None
+
+
 def _collect_watch_along_signals(host: Any, info_map: dict[str, Any]) -> dict[str, Any]:
     """轻量读取宿主已缓存的媒体/前台窗口上下文（零阻塞、零额外 Win32 轮询）。"""
     out: dict[str, Any] = {}
@@ -94,6 +151,8 @@ def _collect_watch_along_signals(host: Any, info_map: dict[str, Any]) -> dict[st
             out["is_gaming"] = True
     except Exception as exc:
         LOG.debug("[companion_tick] 读取前台窗口上下文失败: %s", exc)
+
+    _sync_folia_now_playing_if_due(host)
 
     try:
         island_music = getattr(host, "_island_music_state", None)

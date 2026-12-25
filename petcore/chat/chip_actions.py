@@ -12,6 +12,7 @@ import datetime as _dt
 import json
 import logging
 import os
+import re
 import tempfile
 import time
 from collections.abc import Mapping
@@ -23,6 +24,8 @@ _CAPSULE_OPEN_CHIPS = frozenset({"现在拆开", "拆开看看"})
 _CAPSULE_DEFER_CHIPS = frozenset({"晚点再看", "待会再看", "先收着"})
 _QUIZ_SKIP_CHIPS = frozenset({"先跳过", "晚点再答", "跳过", "以后再说"})
 _MUSIC_NEXT_CHIPS = frozenset({"换首听听", "下一首", "切首歌", "换一首"})
+_FOLIA_CANCEL_CHIPS = frozenset({"先不听了", "算了", "不用了"})
+_FOLIA_PICK_RE = re.compile(r"^播\s*([1-9])")
 
 
 def _unhandled() -> dict[str, Any]:
@@ -379,14 +382,87 @@ def _read_current_track_title(player: Any) -> str:
     return ""
 
 
-def _handle_music_next(win: Any) -> dict[str, Any]:
-    player = _find_music_player(win)
-    if player is None:
+def _resolve_host(win: Any) -> Any:
+    return getattr(win, "pet", None) or getattr(win, "host", None) or win
+
+
+def _player_is_playing(player: Any) -> bool:
+    raw = getattr(player, "is_playing", getattr(player, "playing", None))
+    if raw is None:
+        return True
+    try:
+        return bool(raw()) if callable(raw) else bool(raw)
+    except Exception as exc:
+        LOG.debug("[chip_actions] 读取本地播放器播放态失败: %s", exc)
+        return False
+
+
+def _try_folia_music_next(win: Any) -> dict[str, Any]:
+    try:
+        from petcore.chat.folia_music import control_folia_next_if_available
+
+        app_dir = _resolve_app_dir(win)
+        host = _resolve_host(win)
+        factory = getattr(win, "_folia_client_factory", None)
+        return control_folia_next_if_available(app_dir, host=host, client_factory=factory)
+    except Exception as exc:
+        LOG.debug("[chip_actions] Folia 切下一首兜底异常: %s", exc)
         return _unhandled()
 
-    tracks = getattr(player, "_tracks", None)
-    if isinstance(tracks, list) and not tracks:
+
+def _handle_folia_pick(win: Any, text: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    if text in _FOLIA_CANCEL_CHIPS:
+        return {
+            "handled": True,
+            "reply": "好呀，那先不放啦，想听什么随时叫我～",
+            "action": "folia_pick_cancel",
+        }
+    m = _FOLIA_PICK_RE.match(text)
+    if not m:
         return _unhandled()
+    idx = int(m.group(1)) - 1
+    tracks = payload.get("tracks")
+    if not isinstance(tracks, list) or idx < 0 or idx >= len(tracks):
+        return _unhandled()
+    track = tracks[idx]
+    if not isinstance(track, Mapping):
+        return _unhandled()
+
+    from petcore.chat.folia_music import play_folia_track_selection
+
+    app_dir = _resolve_app_dir(win)
+    host = _resolve_host(win)
+    factory = getattr(win, "_folia_client_factory", None)
+    res = play_folia_track_selection(
+        app_dir,
+        dict(track),
+        append=bool(payload.get("append", False)),
+        host=host,
+        client_factory=factory,
+    )
+    if res.get("handled"):
+        return {
+            "handled": True,
+            "reply": str(res.get("reply") or ""),
+            "action": "folia_pick_play",
+        }
+    return _unhandled()
+
+
+def _handle_music_next(win: Any) -> dict[str, Any]:
+    player = _find_music_player(win)
+    tracks = getattr(player, "_tracks", None) if player is not None else None
+    local_ready = (
+        player is not None
+        and not (isinstance(tracks, list) and not tracks)
+        and _player_is_playing(player)
+    )
+    if not local_ready:
+        folia_res = _try_folia_music_next(win)
+        if folia_res.get("handled"):
+            return folia_res
+        if player is None or (isinstance(tracks, list) and not tracks):
+            return _unhandled()
 
     for method_name in ("next_track", "_next_track", "play_next"):
         fn = getattr(player, method_name, None)
@@ -395,7 +471,7 @@ def _handle_music_next(win: Any) -> dict[str, Any]:
         try:
             res = fn()
             if res is False:
-                return _unhandled()
+                return _try_folia_music_next(win)
             title = _read_current_track_title(player)
             if not title and isinstance(res, str) and res.strip():
                 title = res.strip()
@@ -407,8 +483,8 @@ def _handle_music_next(win: Any) -> dict[str, Any]:
             return {"handled": True, "reply": reply, "action": "music_next_track"}
         except Exception as exc:
             LOG.debug("[chip_actions] 调用 %s 切歌失败: %s", method_name, exc)
-            return _unhandled()
-    return _unhandled()
+            return _try_folia_music_next(win)
+    return _try_folia_music_next(win)
 
 
 def execute_chip_action(
@@ -426,6 +502,8 @@ def execute_chip_action(
     payload = context_payload if isinstance(context_payload, Mapping) else {}
 
     try:
+        if kind == "folia_pick":
+            return _handle_folia_pick(win, text, payload)
         if kind == "time_capsule" or text in _CAPSULE_OPEN_CHIPS:
             return _handle_time_capsule(win, text, payload)
         if kind == "know_me_quiz":

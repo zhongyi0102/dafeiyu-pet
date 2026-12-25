@@ -340,10 +340,83 @@ def maybe_handle_natural_memory_op(win: Any, text: str) -> bool:
         return False
 
 
+def _ensure_user_turn_posted(win: Any, cur: dict[str, Any] | None, raw_text: str) -> None:
+    stripped = str(raw_text or "").strip()
+    if not stripped:
+        return
+    msg_lists: list[list[Any]] = []
+    if isinstance(cur, dict) and isinstance(cur.get("messages"), list):
+        msg_lists.append(cur["messages"])
+    win_msgs = getattr(win, "messages", None)
+    if isinstance(win_msgs, list) and (not msg_lists or win_msgs is not msg_lists[0]):
+        msg_lists.append(win_msgs)
+    for msgs in msg_lists:
+        if msgs and isinstance(msgs[-1], dict):
+            last = msgs[-1]
+            if str(last.get("role") or "").strip().lower() == "user":
+                body = str(last.get("content") or last.get("text") or "").strip()
+                if body == stripped:
+                    return
+    _post_local_message(win, cur, "user", stripped)
+
+
+def maybe_handle_folia_music_reply(
+    win: Any, text: str, *, client_factory: Any = None
+) -> bool:
+    """任意会话命中 Folia 自然控歌/选歌意图时本地执行并拦截 LLM（翻唱语句一律放行）。"""
+    try:
+        from petcore.chat.folia_music import (
+            detect_folia_music_intent,
+            execute_folia_music_intent,
+        )
+
+        intent = detect_folia_music_intent(text)
+        if intent is None:
+            return False
+
+        app_dir = _resolve_app_dir(win)
+        host = getattr(win, "pet", None) or getattr(win, "host", None) or win
+        factory = client_factory or getattr(win, "_folia_client_factory", None)
+        res = execute_folia_music_intent(app_dir, intent, host=host, client_factory=factory)
+        if not res.get("handled"):
+            return False
+
+        cur = win._current_session() if hasattr(win, "_current_session") else None
+        cur_dict = cur if isinstance(cur, dict) else None
+        _ensure_user_turn_posted(win, cur_dict, text)
+
+        reply = str(res.get("reply") or "").strip()
+        if reply:
+            _post_local_reply(win, cur_dict, reply)
+        elif hasattr(win, "_finish_busy"):
+            win._finish_busy()
+
+        quick_options = res.get("quick_options") or []
+        chip_context = res.get("chip_context")
+        if quick_options:
+            bar = getattr(win, "quick_chips_bar", None)
+            set_chips = getattr(bar, "set_chips", None)
+            if callable(set_chips):
+                try:
+                    set_chips(list(quick_options))
+                except Exception as exc:
+                    LOG.debug("[growth_reply] 设置 Folia 选歌芯片失败: %s", exc)
+            if isinstance(chip_context, dict):
+                try:
+                    win._last_chip_context = chip_context
+                except Exception as exc:
+                    LOG.debug("[growth_reply] 写入 _last_chip_context 失败: %s", exc)
+        return True
+    except Exception as exc:
+        LOG.debug("[growth_reply] Folia 自然控歌处理异常: %s", exc)
+        return False
+
+
 def maybe_handle_local_reply(win: Any, text: str) -> bool:
-    """统一处理本地零 LLM 闭环回复（Folia 管理指令 + 成长日志勾选/撤回/速查 + 任意会话轻吐槽/自然语言记忆）。"""
+    """统一处理本地零 LLM 闭环回复（Folia 管理/控歌 + 成长日志勾选/撤回/速查 + 任意会话轻吐槽/自然语言记忆）。"""
     return (
         maybe_handle_folia_admin_command(win, text)
+        or maybe_handle_folia_music_reply(win, text)
         or maybe_handle_growth_selection_reply(win, text)
         or maybe_handle_persona_revoke_reply(win, text)
         or maybe_handle_growth_journal_command(win, text)
