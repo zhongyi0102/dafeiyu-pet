@@ -492,3 +492,39 @@ class TestIslandWindowInteractions:
         finally:
             win.close()
             win.deleteLater()
+
+    def test_qwindow_mouse_press_does_not_collapse_and_seg_clicks_switch_pages(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+
+        from petcore.island.widget import IslandWindow
+
+        app = QApplication.instance() or QApplication(sys.argv[:1])
+        win = IslandWindow(_make_owner(app))
+        try:
+            win.show()
+            win.set_expanded(True)
+            app.processEvents()
+            assert win.expanded is True
+            assert win._hover_machine.state == OPEN
+            wh = win.windowHandle()
+            if wh is not None:
+                ev = QMouseEvent(
+                    QMouseEvent.Type.MouseButtonPress, QPoint(120, 20), QPoint(120, 20),
+                    Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+                app.sendEvent(wh, ev)
+                app.processEvents()
+            assert win.expanded is True
+            for key, idx in (("daily", 1), ("music", 2), ("status", 3), ("overview", 0)):
+                QTest.mouseClick(win.seg_bar.button(key), Qt.MouseButton.LeftButton)
+                app.processEvents()
+                assert win.tabs.currentIndex() == idx
+                assert win.seg_bar.current() == key
+                assert win.expanded is True
+        finally:
+            win.close()
+            win.deleteLater()

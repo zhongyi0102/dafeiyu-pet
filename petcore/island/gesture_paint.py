@@ -397,7 +397,9 @@ def eventFilter(self, watched, event):
         _on_window_deactivate(self)  # 应用级过滤器先于窗口 changeEvent 兜底
         return QWidget.eventFilter(self, watched, event)
     if kind == QEvent.Type.MouseButtonPress and machine is not None and not self.reminder:
-        inside = watched is self or (isinstance(watched, QWidget) and self.isAncestorOf(watched))
+        if not isinstance(watched, QWidget):
+            return QWidget.eventFilter(self, watched, event)
+        inside = watched is self or self.isAncestorOf(watched)
         if not inside:
             _collapse_outside(self)  # 点击岛外：仅 open 收回
             return QWidget.eventFilter(self, watched, event)
