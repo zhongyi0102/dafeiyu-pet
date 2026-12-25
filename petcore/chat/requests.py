@@ -10,9 +10,17 @@ import time
 
 class ChatRequestDomain:
 
+    def _voice_busy(self):
+        from petcore.chat.chat_ops import is_voice_busy
+        return is_voice_busy(self)
+
+    def _cancel_pending_voice(self):
+        from petcore.chat.chat_ops import cancel_pending_voice
+        cancel_pending_voice(self)
+
     def _update_busy_ui(self):
         """生成中禁用切换/新建/重命名/删除/清空，重新生成完再放开。"""
-        busy = bool(self.busy)
+        busy = bool(self.busy or self._voice_busy())
         try:
             self.session_list.setEnabled(not busy)
             self.new_btn.setEnabled(not busy)
@@ -158,12 +166,9 @@ class ChatRequestDomain:
 
     def stop_stream(self):
         """中断当前流式请求，保留已经收到的内容"""
-        if not self.busy:
+        if not self.busy and not self._voice_busy():
             return
-        try:
-            getattr(self.pet, "_voice_coordinator", None).barge_in_voice()
-        except Exception:
-            pass
+        self._cancel_pending_voice()
         self._stop_seen = True
         self._prep_seq = getattr(self, "_prep_seq", 0) + 1
         try:

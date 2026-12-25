@@ -2,6 +2,8 @@
 """prompt_builder.py — System Prompt、上下文/天气注入、历史裁剪与多模态消息组装（零 Qt，从 chat/requests.py 拆出）。"""
 import time
 
+from petcore.chat.chat_ops import filter_messages_for_llm
+
 def _partner_cfg(self):
     """取伙伴层配置（未配置时返回 None，保持向后兼容）。"""
     try:
@@ -300,6 +302,10 @@ def _trim_history_window(self):
                 min(self._chat_runtime['HISTORY_MSG_MAX'], limit))
     cut = getattr(self, "_regen_history_cut", None)
     base_msgs = self.messages[:cut] if isinstance(cut, int) and cut >= 0 else self.messages
+    hist, has_break = filter_messages_for_llm(base_msgs)
+    self._context_break_active = has_break
+    if has_break:
+        return hist
     hist = base_msgs[self.summarized_upto:]
     if len(hist) > limit:
         keep = limit if limit % 2 == 0 else limit - 1
@@ -377,6 +383,8 @@ def _build_request_messages(self):
     from petcore.dialogue.context_builder import assemble_messages, is_v2_context_enabled
 
     hist = _trim_history_window(self)
+    context_break_active = bool(getattr(self, "_context_break_active", False))
+    summary_for_llm = "" if context_break_active else (self.summary or "")
     if is_v2_context_enabled():
         self._v2_runtime_memory = ""
         if hasattr(getattr(self.pet, "memory", None), "block"):
@@ -387,7 +395,7 @@ def _build_request_messages(self):
         msgs = assemble_messages(
             static_system=_sys_content,
             history=hist,
-            summary=self.summary or "",
+            summary=summary_for_llm,
             runtime_context="",
         )
         _apply_voice_emotion_hint(self, msgs)
@@ -399,7 +407,7 @@ def _build_request_messages(self):
     _sys_content, _weather = self._prepare_system_and_weather(sys_text)
 
     msgs = [{"role": "system", "content": _sys_content}]
-    if self.summary:
+    if summary_for_llm:
         msgs.append({"role": "system",
                      "content": "以下是你和用户更早的聊天摘要（原始记录保留在本地，不再重复发送）：\n" + self.summary})
     for m in hist:

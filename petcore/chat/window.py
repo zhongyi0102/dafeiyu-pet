@@ -699,16 +699,20 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
 
 
     def _on_send_clicked(self):
-        if self.busy:
+        if getattr(self, "_voice_busy", None) and self._voice_busy():
+            self.stop_stream()
+        elif self.busy:
             self.stop_stream()
         else:
             self.send_message()
 
     def _update_send_button(self):
-        """圆形按钮：空闲时上箭头，生成中变成停止方块。"""
+        """圆形按钮：空闲时上箭头，生成中（含语音生成/翻唱）变成停止方块。"""
         try:
-            self.send_btn.set_busy(bool(self.busy))
-            self.send_btn.setToolTip("停止生成" if self.busy else "发送")
+            busy = bool(self.busy) or bool(
+                getattr(self, "_voice_busy", None) and self._voice_busy())
+            self.send_btn.set_busy(busy)
+            self.send_btn.setToolTip("停止生成" if busy else "发送")
         except Exception as ex:
             log("[%s] %s 失败: %s: %s"
                 % (__name__, "_update_send_button", type(ex).__name__, ex),
@@ -1019,19 +1023,14 @@ class ChatWindow(ChatMemoryDomain, ChatSessionDomain, ChatRequestDomain, ChatAtt
 
     def _is_at_bottom(self, threshold=40):
         return scroll_theme._is_at_bottom(self, threshold)
-
     def _scroll_bottom(self):
         return scroll_theme._scroll_bottom(self)
-
     def _on_scroll_range_changed(self, _min_v, max_v):
         return scroll_theme._on_scroll_range_changed(self, _min_v, max_v)
-
     def _on_scroll_changed(self, value):
         return scroll_theme._on_scroll_changed(self, value)
-
     def _scroll_bottom_if_follow(self):
         return scroll_theme._scroll_bottom_if_follow(self)
-
     def _scroll_bottom_force(self):
         return scroll_theme._scroll_bottom_force(self)
 
