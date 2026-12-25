@@ -40,6 +40,47 @@ _STRONG_KEYWORDS = (
     "早安", "早上好", "晚安", "拜拜", "再见", "爱你", "喜欢你", "抱抱",
     "贴贴", "撒娇", "恭喜", "太棒", "好耶", "哈哈", "呜呜", "气死",
     "谢谢", "辛苦啦", "火锅", "奶茶", "生日", "周末", "下班",
+    "害羞", "脸红", "夸我", "听歌", "单曲循环", "歌单", "好困", "犯困",
+    "熬夜", "加油", "冲呀", "你可以的", "别怕", "无语", "吐槽", "离谱", "笑死",
+)
+# Wave 9 场景语境加权映射：(场景关键词, 匹配情绪组, 优先贴纸 ID, 额外加分)
+_SCENE_CONTEXT_BOOSTS: tuple[tuple[tuple[str, ...], frozenset[str], frozenset[str], float], ...] = (
+    (
+        ("开心", "好耶", "太棒", "哈哈", "笑死", "真棒", "爽", "快乐", "赢了", "成了", "搞定"),
+        frozenset({"happy", "excited"}),
+        frozenset({"happy_jump", "idle_bubble", "tickle", "hop"}),
+        2.8,
+    ),
+    (
+        ("害羞", "脸红", "不好意思", "社死", "夸我", "可爱", "贴贴", "羞羞", "捂脸"),
+        frozenset({"shy"}),
+        frozenset({"blush_shy", "shy"}),
+        3.2,
+    ),
+    (
+        ("听歌", "音乐", "歌单", "耳机", "单曲循环", "切歌", "旋律", "翻唱", "好听", "bgm"),
+        frozenset({"cozy", "happy"}),
+        frozenset({"listen_headphones", "idle_music"}),
+        3.6,
+    ),
+    (
+        ("犯困", "好困", "困死", "打哈欠", "熬夜", "睡不醒", "想睡", "晚安", "眼皮打架"),
+        frozenset({"sleepy"}),
+        frozenset({"idle_yawn", "idle_sleep"}),
+        3.2,
+    ),
+    (
+        ("加油", "冲呀", "你可以的", "肯定行", "稳了", "别怕", "撑住", "棒棒哒", "辛苦啦", "小红花"),
+        frozenset({"excited", "affection"}),
+        frozenset({"fx_firework", "hop", "idle_flower", "idle_cat"}),
+        3.0,
+    ),
+    (
+        ("无语", "吐槽", "离谱", "服了", "什么鬼", "破防", "大无语", "绝了", "裂开", "真服了"),
+        frozenset({"playful", "angry", "surprised"}),
+        frozenset({"tsundere", "idle_mad", "idle_scare"}),
+        3.2,
+    ),
 )
 _EMO_NORMALIZE = {
     "happy": "happy", "joy": "happy", "cheerful": "happy", "delighted": "happy",
@@ -123,6 +164,20 @@ def classify_scene_probability(
     return PROB_CASUAL, False
 
 
+def _scene_context_boost(spec: dict[str, Any], joined_text: str) -> float:
+    """按开心/害羞/听歌/犯困/鼓励/吐槽等日常语境为贴纸追加精准加分。"""
+    boost = 0.0
+    sid = str(spec.get("id") or "")
+    emo = str(spec.get("emo_group") or "")
+    for keywords, emo_groups, sticker_ids, weight in _SCENE_CONTEXT_BOOSTS:
+        if any(k in joined_text for k in keywords):
+            if sid in sticker_ids:
+                boost += weight
+            elif emo in emo_groups:
+                boost += weight * 0.55
+    return boost
+
+
 def _score_builtin(
     spec: dict[str, Any],
     joined_text: str,
@@ -133,6 +188,7 @@ def _score_builtin(
     kw_hits = sum(1 for k in spec.get("keywords", ()) if k and k.lower() in joined_text)
     tag_hits = sum(1 for t in spec.get("tags", ()) if t and t.lower() in joined_text)
     score += kw_hits * 4.5 + tag_hits * 1.8
+    score += _scene_context_boost(spec, joined_text)
     if target_emo and spec.get("emo_group") == target_emo:
         score += 3.0
     if target_esm and spec.get("emo_group") == target_esm:

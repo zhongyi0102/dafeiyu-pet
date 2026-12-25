@@ -26,7 +26,7 @@ CHAT_RADIUS_LG = 12          # 容器（输入区卡片）
 CHAT_BUBBLE_RADIUS = 16               # 气泡主圆角（方案 B）
 CHAT_BUBBLE_TIP = 4                   # 气泡尖端圆角（指向头像那侧，对齐 QQ）
 CHAT_BUBBLE_MAXW_RATIO = 0.72         # 气泡最大宽 = 聊天区宽度 × 该比例
-CHAT_BUBBLE_PAD = (13, 10, 13, 10)     # 左 上 右 下
+CHAT_BUBBLE_PAD = (15, 11, 15, 11)     # 左 上 右 下（窄窗与长消息留白更清爽）
 CHAT_BUBBLE_MAXW = 460
 CHAT_BUBBLE_GAP = 13                   # 气泡之间的间距（对齐 QQ 的宽松感）
 CHAT_AVATAR_SIZE = 36
@@ -202,7 +202,7 @@ def _html_escape_text(s):
 
 
 def chat_render_html(text):
-    """纯文本 → 气泡 HTML：``` 代码块用等宽字体，普通段落保留换行"""
+    """纯文本 → 气泡 HTML：``` 代码块用等宽字体，普通段落保留换行与舒适行距"""
     text = text or ""
     t = _CHAT_THEME
     out = []
@@ -220,7 +220,7 @@ def chat_render_html(text):
     tail = text[pos:]
     if tail or not out:
         out.append(_html_escape_text(tail))
-    return "".join(out)
+    return "<div style=\"line-height:1.52;\">%s</div>" % "".join(out)
 
 
 def chat_text_width(text, font):

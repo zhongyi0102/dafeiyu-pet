@@ -9,12 +9,19 @@ from __future__ import annotations
 
 import re
 
+from petcore.dialogue.text_polish import clean_pet_text
+
 _FENCE_RE = re.compile(r"```")
 _TABLE_SEP_RE = re.compile(r"(?m)^\s*\|?[\s:-]+\|[\s|:-]+\s*$")
 _LIST_LINE_RE = re.compile(r"(?m)^\s*(?:[-*•]|\d+[.)、])\s+\S+")
 _HEADING_RE = re.compile(r"(?m)^\s{0,3}#{1,6}\s+\S+")
 _KV_LINE_RE = re.compile(r"(?m)^\s*[\u4e00-\u9fffA-Za-z0-9_]{1,10}\s*[：:]\s*\S+")
 _SENT_SPLIT_RE = re.compile(r"(?<=[。！？!?~～])\s+|\n+")
+_URL_RE = re.compile(r"(?:https?://|www\.)[^\s<>\"'，。！？）)】\]]+", re.IGNORECASE)
+_TRANSITION_SPLIT_RE = re.compile(
+    r"(?<=[，；、])\s*(?=(?:不过|但是|而且|对了|话说|另外|顺便|顺带|还有|其实|反正|就是|然后|哈哈|呜呜|诶|哎呀))"
+)
+_PUNCT_ONLY_RE = re.compile(r"^[\s,，。！？!?、；;：:~～…—\-·.]+$")
 
 MIN_SPLIT_CHARS = 22
 MAX_BUBBLE_PARTS = 3
@@ -40,14 +47,57 @@ def is_structured_or_technical(text: str) -> bool:
     return False
 
 
+def _mask_urls(text: str) -> tuple[str, list[str]]:
+    """临时屏蔽 URL，防止其中的 ? / ! / . 被误切碎。"""
+    urls: list[str] = []
+
+    def _repl(match: re.Match[str]) -> str:
+        urls.append(match.group(0))
+        return f"__URLTOKEN{len(urls) - 1}__"
+
+    return _URL_RE.sub(_repl, text), urls
+
+
+def _unmask_urls(text: str, urls: list[str]) -> str:
+    out = text
+    for idx, url in enumerate(urls):
+        out = out.replace(f"__URLTOKEN{idx}__", url)
+    return out
+
+
+def _sanitize_bubble_part(part: str, urls: list[str]) -> str:
+    """用 clean_pet_text 清洗单片，过滤孤立标点与空片段，并无损还原 URL。"""
+    cleaned = clean_pet_text(part, max_chars=0)
+    cleaned = _unmask_urls(cleaned, urls).strip()
+    if not cleaned or _PUNCT_ONLY_RE.match(cleaned):
+        return ""
+    return cleaned
+
+
+def _split_long_clause(clause: str) -> list[str]:
+    """对无句末标点的长口语句，按语义转折/情绪停顿自然切分。"""
+    if len(clause) < 34:
+        return [clause]
+    pieces = [p.strip() for p in _TRANSITION_SPLIT_RE.split(clause) if p and p.strip()]
+    if len(pieces) <= 1:
+        return [clause]
+    out: list[str] = []
+    for piece in pieces:
+        if out and len(piece) < 8:
+            out[-1] = out[-1] + piece
+        else:
+            out.append(piece)
+    return out
+
+
 def _split_sentences(text: str) -> list[str]:
-    """按句末标点或换行切分口语句子，保留标点。"""
+    """按句末标点、语义转折或换行切分口语句子，保留标点且不拆碎 URL。"""
     s = (text or "").strip()
     if not s:
         return []
-    # 先按换行拆段落，再在段落内按中文/英文句末标点切分
+    masked, urls = _mask_urls(s)
     raw_chunks: list[str] = []
-    for para in re.split(r"\n+", s):
+    for para in re.split(r"\n+", masked):
         para = para.strip()
         if not para:
             continue
@@ -55,8 +105,12 @@ def _split_sentences(text: str) -> list[str]:
         parts = re.findall(r"[^。！？!?~～]+[。！？!?~～]*", para)
         for p in parts:
             p = p.strip()
-            if p:
-                raw_chunks.append(p)
+            if not p or _PUNCT_ONLY_RE.match(p):
+                continue
+            for sub in _split_long_clause(p):
+                clean_sub = _sanitize_bubble_part(sub, urls)
+                if clean_sub:
+                    raw_chunks.append(clean_sub)
     return raw_chunks
 
 

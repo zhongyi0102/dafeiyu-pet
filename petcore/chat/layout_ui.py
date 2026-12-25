@@ -298,9 +298,10 @@ def _build_input_card(self, right, rlay):
     rlay.addWidget(self.skill_bar)
 
     from petcore.chat.quick_chips_bar import QuickChipsBar
+    from petcore.chat.chip_actions import handle_quick_chip_click
     self.quick_chips_bar = QuickChipsBar(right)
     self.quick_chips_bar.chip_clicked.connect(
-        lambda txt: (self.input.setPlainText(txt), self.send_message())
+        lambda txt: handle_quick_chip_click(self, txt)
     )
     rlay.addWidget(self.quick_chips_bar)
     # 技能胶囊与下方双层输入卡片之间保留 8px 呼吸间距

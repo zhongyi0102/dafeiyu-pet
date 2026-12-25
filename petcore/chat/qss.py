@@ -306,6 +306,8 @@ def chat_qss(t):
     }
     QScrollArea { border: none; background: transparent; }
     QWidget#ChatBody { background: transparent; }
+    QLabel#BubbleText { background: transparent; padding: 1px 0; }
+    QLabel#BubbleTime { background: transparent; margin-top: 2px; }
     QTextEdit#ChatInput {
         background: transparent; color: %(fg)s;
         border: none; border-radius: 0;

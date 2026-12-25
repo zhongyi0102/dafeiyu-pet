@@ -254,8 +254,28 @@ def clear_pet_proactive_unread(host: Any) -> None:
         LOG.debug("[companion_tick] 清零未读后刷新灵动岛摘要失败: %s", exc)
 
 
-def apply_proactive_quick_options(host: Any, options: Any) -> bool:
-    """将主动搭话附带的短选项填充到聊天窗 quick_chips_bar。"""
+def _extract_chip_context(item: dict[str, Any], cap: str) -> dict[str, Any]:
+    """从主动搭话 item 提取芯片直达动作所需的轻量上下文（kind + payload）。"""
+    payload: dict[str, Any] = {}
+    sources = [item]
+    res = item.get("result")
+    if isinstance(res, dict):
+        sources.append(res)
+    for src in sources:
+        for key in ("capsule_id", "question_id", "quiz_id", "id", "title"):
+            val = src.get(key)
+            if val is not None and str(val).strip() and key not in payload:
+                payload[key] = str(val).strip()
+    return {"kind": str(cap or "").strip(), "payload": payload}
+
+
+def apply_proactive_quick_options(
+    host: Any,
+    options: Any,
+    *,
+    chip_context: dict[str, Any] | None = None,
+) -> bool:
+    """将主动搭话附带的短选项填充到聊天窗 quick_chips_bar，并暂存芯片上下文。"""
     opts = [str(x).strip() for x in (options or []) if str(x).strip()]
     if not opts:
         return False
@@ -263,6 +283,8 @@ def apply_proactive_quick_options(host: Any, options: Any) -> bool:
     bar = getattr(cw, "quick_chips_bar", None) if cw is not None else None
     set_chips = getattr(bar, "set_chips", None)
     if callable(set_chips):
+        if isinstance(chip_context, dict):
+            cw._last_chip_context = dict(chip_context)
         set_chips(opts)
         return True
     return False
@@ -274,8 +296,9 @@ def sync_proactive_unread_on_chat_open(host: Any) -> None:
     pend = getattr(host, "_pro_pending", None)
     if isinstance(pend, dict) and pend.get("quick_options"):
         opts = pend.pop("quick_options", None)
+        chip_ctx = pend.pop("chip_context", None)
         try:
-            apply_proactive_quick_options(host, opts)
+            apply_proactive_quick_options(host, opts, chip_context=chip_ctx)
         except Exception as exc:
             LOG.debug("[companion_tick] 打开聊天窗同步短选项失败: %s", exc)
 
@@ -299,6 +322,7 @@ def handle_proactive_clicked(host: Any) -> bool:
             host._app_runtime["logging"].DEBUG,
         )
     quick_options = list(pend.get("quick_options") or [])
+    chip_ctx = pend.get("chip_context") if isinstance(pend.get("chip_context"), dict) else None
     host._pro_pending = None
     try:
         open_fn = getattr(host, "_open_chat", None) or getattr(host, "open_chat", None)
@@ -308,7 +332,7 @@ def handle_proactive_clicked(host: Any) -> bool:
         if cw is not None:
             info = pend.get("info") or {}
             extra = "（刚才在看 %s）" % info.get("proc") if info.get("proc") else ""
-            apply_proactive_quick_options(host, quick_options)
+            apply_proactive_quick_options(host, quick_options, chip_context=chip_ctx)
             host._app_runtime["log"]("[主动] 已打开聊天并带入短选项%s" % extra)
     except Exception as exc:
         host._app_runtime["log"](
@@ -349,6 +373,7 @@ def _emit_companion_delivery(
     opts: list[str],
     *,
     media_kind: str = "",
+    chip_context: dict[str, Any] | None = None,
 ) -> None:
     if not final_msg:
         return
@@ -389,10 +414,14 @@ def _emit_companion_delivery(
         pend = getattr(host, "_pro_pending", None)
         if isinstance(pend, dict):
             pend["quick_options"] = list(opts)
+            if isinstance(chip_context, dict):
+                pend["chip_context"] = dict(chip_context)
         try:
             cw = getattr(host, "chat_window", None)
             bar = getattr(cw, "quick_chips_bar", None) if cw is not None else None
             if bar is not None and callable(getattr(bar, "set_chips", None)):
+                if isinstance(chip_context, dict):
+                    cw._last_chip_context = dict(chip_context)
                 bar.set_chips(opts)
         except Exception as exc:
             LOG.debug("[companion_tick] 更新 quick_chips_bar 失败: %s", exc)
@@ -414,6 +443,7 @@ def deliver_companion_item(host: Any, item: dict[str, Any]) -> bool:
     preserve_facts = _extract_item_facts(item)
     context_hints = str(item.get("context_hints") or "").strip()
     media_kind = str(item.get("media_kind") or "").strip().lower()
+    chip_context = _extract_chip_context(item, cap)
     async_mode = _should_polish_async(host, item)
 
     from petcore.proactive.companion_polish import dispatch_companion_message
@@ -424,7 +454,13 @@ def deliver_companion_item(host: Any, item: dict[str, Any]) -> bool:
         cap_name=cap,
         quick_options=opts or None,
         deliver_fn=lambda final_msg: _emit_companion_delivery(
-            host, final_msg, cap, welcome, opts, media_kind=media_kind
+            host,
+            final_msg,
+            cap,
+            welcome,
+            opts,
+            media_kind=media_kind,
+            chip_context=chip_context,
         ),
         async_mode=async_mode,
         timeout_sec=3.0,

@@ -2,8 +2,9 @@
 """聊天窗口可复用控件：发送键 / 气泡 / 色卡 / 时间分割线（从 chat.py 拆出）。"""
 import logging
 import os
+import time
 from PySide6.QtCore import (
-    Qt, QTimer,
+    QEvent, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (
     QPixmap, QColor,
@@ -183,11 +184,14 @@ class ChatBubble(VoiceCardMixin, QFrame):
     用户气泡保持字面量——用户打 `**粗体**` 就是想发这串字符。
     """
 
+    quote_requested = Signal()
+
     def __init__(self, role, text="", image_path=None, voice_path=None,
                  voice_sec=0.0, ts=None, voice_text="", attachments=None):
         super().__init__()
         self.role = role
         self._raw_text = text or ""
+        self._last_dbl_quote_ts = 0.0
         self.attachments = list(attachments or [])
         self.setObjectName("Bubble")
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Minimum)
@@ -443,6 +447,7 @@ class ChatBubble(VoiceCardMixin, QFrame):
         self.label.setContextMenuPolicy(
             Qt.ContextMenuPolicy.CustomContextMenu)
         self.label.customContextMenuRequested.connect(self._label_menu)
+        self.label.installEventFilter(self)
         lay.addWidget(self.label)
 
     def _build_time_label(self, ts, voice_path, role, lay):
@@ -626,7 +631,7 @@ class ChatBubble(VoiceCardMixin, QFrame):
                     attachment_width = min(cap, attachment_box.sizeHint().width())
                     w = min(cap, max(w, attachment_width))
                 self.label.setFixedWidth(w)
-                self.setMaximumWidth(w + 26)
+                self.setMaximumWidth(w + 30)
             else:
                 # 用户气泡 / 语音卡片以外的纯文本：保留原字面量显示
                 self.label.setText(chat_render_html(self._plain))
@@ -637,7 +642,7 @@ class ChatBubble(VoiceCardMixin, QFrame):
                     attachment_width = min(limit, attachment_box.sizeHint().width())
                     w = max(w, attachment_width)
                 self.label.setFixedWidth(w)
-                self.setMaximumWidth(w + 26)
+                self.setMaximumWidth(w + 30)
         except Exception as ex:
             # 渲染链任何一环炸了都要保证文字还在
             try:
@@ -774,6 +779,37 @@ class ChatBubble(VoiceCardMixin, QFrame):
         populate_bubble_context_menu(self, menu)
         if menu.actions():
             menu.exec(QCursor.pos())
+
+    def _trigger_quote_reply(self) -> bool:
+        """双击气泡时快捷触发引用回复（80ms 防抖，避免 label 与 frame 重复触发）。"""
+        if self.role not in ("user", "assistant"):
+            return False
+        if not (self._plain or "").strip():
+            return False
+        now = time.monotonic()
+        if now - getattr(self, "_last_dbl_quote_ts", 0.0) < 0.08:
+            return False
+        self._last_dbl_quote_ts = now
+        self.quote_requested.emit()
+        bar = getattr(self, "action_bar", None)
+        if bar is not None and hasattr(bar, "quote_requested"):
+            bar.quote_requested.emit()
+        return True
+
+    def eventFilter(self, obj, ev):
+        """在正文 QLabel 上支持双击快捷引用，同时保留拖拽选字、链接与右键菜单。"""
+        if (
+            obj is getattr(self, "label", None)
+            and ev.type() == QEvent.Type.MouseButtonDblClick
+            and ev.button() == Qt.MouseButton.LeftButton
+        ):
+            self._trigger_quote_reply()
+        return super().eventFilter(obj, ev)
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._trigger_quote_reply()
+        super().mouseDoubleClickEvent(e)
 
     def plain_text(self):
         return self._plain
