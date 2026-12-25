@@ -208,10 +208,8 @@ def handle_proactive_clicked(host: Any) -> bool:
         if cw is not None:
             info = pend.get("info") or {}
             extra = "（刚才在看 %s）" % info.get("proc") if info.get("proc") else ""
-            cw.append_external("user", "[宠物主动搭话] " + pend.get("line", ""))
-            cw.append_external("assistant", pend.get("line", ""))
             apply_proactive_quick_options(host, quick_options)
-            host._app_runtime["log"]("[主动] 已带入聊天上下文%s" % extra)
+            host._app_runtime["log"]("[主动] 已打开聊天并带入短选项%s" % extra)
     except Exception as exc:
         host._app_runtime["log"](
             "[主动] 带入聊天失败: %s: %s" % (type(exc).__name__, exc),
@@ -220,12 +218,63 @@ def handle_proactive_clicked(host: Any) -> bool:
     return True
 
 
+def _polish_companion_message(
+    host: Any,
+    msg: str,
+    cap: str,
+    item: dict[str, Any],
+) -> str:
+    """对主动消息执行统一质检与可选轻润色；异常安全回退清洗后原句。"""
+    from petcore.dialogue.text_polish import clean_pet_text, polish_proactive_line
+
+    llm_fn = getattr(host, "_companion_polish_fn", None)
+    if not callable(llm_fn):
+        llm_fn = None
+
+    evolution_ctx = ""
+    if llm_fn is not None:
+        try:
+            from petcore.memory.persona_evolution import PersonaEvolutionStore
+            app_dir = _resolve_app_dir(host)
+            if app_dir:
+                evolution_ctx = PersonaEvolutionStore(app_dir).format_runtime_context(limit=6) or ""
+        except Exception as exc:
+            LOG.debug("[companion_tick] 读取自生长人设上下文失败: %s", exc)
+
+    raw_facts = item.get("preserve_facts")
+    if isinstance(raw_facts, (list, tuple)):
+        preserve_facts = tuple(str(x).strip() for x in raw_facts if str(x).strip())
+    elif isinstance(raw_facts, str) and raw_facts.strip():
+        preserve_facts = (raw_facts.strip(),)
+    else:
+        preserve_facts = ()
+
+    context_hints = str(item.get("context_hints") or "").strip()
+    try:
+        polished = polish_proactive_line(
+            msg,
+            kind=cap,
+            context_hints=context_hints,
+            evolution_ctx=evolution_ctx,
+            llm_callable=llm_fn,
+            timeout_sec=3.0,
+            preserve_facts=preserve_facts,
+        )
+        return polished or clean_pet_text(msg)
+    except Exception as exc:
+        LOG.debug("[companion_tick] 主动消息质检润色失败，已回退原句: %s", exc)
+        return clean_pet_text(msg)
+
+
 def deliver_companion_item(host: Any, item: dict[str, Any]) -> bool:
     """通过既有 _on_proactive_say 播报轻消息，并透传 quick_options 到芯片栏。"""
     msg = str(item.get("message") or "").strip()
     if not msg:
         return False
     cap = str(item.get("capability") or item.get("kind") or "")
+    msg = _polish_companion_message(host, msg, cap, item)
+    if not msg:
+        return False
     welcome = cap in _WELCOME_CAPABILITIES
     host._on_proactive_say(msg, welcome)
     host._last_companion_cap = cap or "companion"

@@ -251,7 +251,8 @@ def build_turn_runtime_context(
         life_ctx = _collect_life_ctx(b.app_dir)
         living_ctx = _collect_daily_living_ctx(b.app_dir, user_query)
         habits_ctx = _collect_habits_ctx(b.app_dir)
-        env_parts = [p.strip() for p in (partner_stage_tag, know_me_ctx, life_ctx, living_ctx, habits_ctx, visual_context, topic_spine, extra_context) if p and p.strip()]
+        persona_style_ctx = _collect_persona_style_ctx(b.app_dir)
+        env_parts = [p.strip() for p in (partner_stage_tag, know_me_ctx, life_ctx, living_ctx, habits_ctx, persona_style_ctx, visual_context, topic_spine, extra_context) if p and p.strip()]
         runtime_ctx = build_runtime_context(
             env_text="\n\n".join(env_parts),
             facts_text=facts_text,
@@ -317,6 +318,26 @@ def _collect_habits_ctx(app_dir: str) -> str:
     except Exception as exc:
         import logging
         logging.getLogger(__name__).debug("habits_ctx skipped: %s", exc)
+        return ""
+
+
+def _collect_persona_style_ctx(app_dir: str) -> str:
+    if not _env_flag("DFY_PERSONA_STYLE_HOOK", True):
+        return ""
+    try:
+        from petcore.dialogue.text_polish import build_style_guard_prompt
+        evolution_ctx = ""
+        if app_dir:
+            try:
+                from petcore.memory.persona_evolution import PersonaEvolutionStore
+                evolution_ctx = PersonaEvolutionStore(app_dir).format_runtime_context(limit=6) or ""
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).debug("persona_evolution_ctx skipped: %s", exc)
+        return build_style_guard_prompt(evolution_ctx=evolution_ctx) or ""
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).debug("persona_style_ctx skipped: %s", exc)
         return ""
 
 

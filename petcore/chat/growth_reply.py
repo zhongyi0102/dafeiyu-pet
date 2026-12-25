@@ -145,6 +145,60 @@ def maybe_handle_explicit_complaint(win: Any, text: str) -> bool:
         return False
 
 
+def maybe_handle_persona_revoke_reply(win: Any, text: str) -> bool:
+    """仅当当前会话为「大肥鱼成长日志」且文本命中撤回人设指令时，本地撤回并拦截 LLM。"""
+    try:
+        cur = win._current_session() if hasattr(win, "_current_session") else None
+        if not isinstance(cur, dict):
+            return False
+        from petcore.memory.growth_journal import GROWTH_SESSION_ID, GROWTH_SESSION_TITLE
+        if cur.get("title") != GROWTH_SESSION_TITLE and cur.get("id") != GROWTH_SESSION_ID:
+            return False
+
+        from petcore.memory.persona_evolution import (
+            PersonaEvolutionStore,
+            parse_revoke_persona_command,
+        )
+        refs = parse_revoke_persona_command(text)
+        if not refs:
+            return False
+
+        app_dir = _resolve_app_dir(win)
+        store = PersonaEvolutionStore(app_dir)
+        numeric_refs = sorted((r for r in refs if r.isdigit()), key=int, reverse=True)
+        other_refs = [r for r in refs if not r.isdigit()]
+        results: dict[str, dict[str, Any] | None] = {}
+        for ref in [*numeric_refs, *other_refs]:
+            results[ref] = store.revoke_by_ref(ref)
+
+        revoked = [(r, str(results[r].get("trait") or "")) for r in refs if results.get(r)]
+        missing = [r for r in refs if not results.get(r)]
+        lines: list[str] = []
+        if revoked:
+            lines.append(f"已撤回 {len(revoked)} 条自生长人设，后续不会再带入聊天：")
+            for ref, trait_text in revoked:
+                lines.append(f"- #{ref} {trait_text}")
+        if missing:
+            lines.append("未找到对应生效人设编号：" + "、".join(missing))
+        reply = "\n".join(lines) if lines else "未找到可撤回的人设特质。"
+
+        sid = cur.get("id")
+        if sid and hasattr(win, "append_external_to_session"):
+            win.append_external_to_session(sid, "assistant", reply)
+        elif hasattr(win, "append_external"):
+            win.append_external("assistant", reply)
+        if hasattr(win, "_finish_busy"):
+            win._finish_busy()
+        return True
+    except Exception as exc:
+        LOG.debug("[growth_reply] 撤回人设处理异常: %s", exc)
+        return False
+
+
 def maybe_handle_local_reply(win: Any, text: str) -> bool:
-    """统一处理本地零 LLM 闭环回复（成长日志勾选导出 + 任意会话一键轻吐槽）。"""
-    return maybe_handle_growth_selection_reply(win, text) or maybe_handle_explicit_complaint(win, text)
+    """统一处理本地零 LLM 闭环回复（成长日志勾选导出 + 成长日志撤回人设 + 任意会话一键轻吐槽）。"""
+    return (
+        maybe_handle_growth_selection_reply(win, text)
+        or maybe_handle_persona_revoke_reply(win, text)
+        or maybe_handle_explicit_complaint(win, text)
+    )
