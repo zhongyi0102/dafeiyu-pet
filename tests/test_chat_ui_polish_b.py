@@ -72,7 +72,7 @@ def test_skill_capsules_height_svg_and_no_emoji():
     from petcore.chat.composer_tools import SkillCapsuleBar
 
     bar = SkillCapsuleBar()
-    assert len(bar.buttons) == 4
+    assert len(bar.buttons) == 1
     for sid, btn in bar.buttons.items():
         assert btn.height() == 28, f"{sid} height={btn.height()}"
         assert not btn.icon().isNull(), f"{sid} missing SVG icon"
@@ -128,7 +128,12 @@ def test_composer_tool_buttons_and_topbar_dimensions():
 
 def test_bubble_action_bar_physically_below_bubble():
     app = _app()
-    from petcore.chat.bubble_actions import mount_bubble_with_action_bar
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QMenu
+    from petcore.chat.bubble_actions import (
+        mount_bubble_with_action_bar,
+        populate_bubble_context_menu,
+    )
     from petcore.chat.widgets import ChatBubble
 
     for role, text in (
@@ -138,20 +143,24 @@ def test_bubble_action_bar_physically_below_bubble():
         bubble = ChatBubble(role, text)
         col = mount_bubble_with_action_bar(bubble)
         col.resize(360, 140)
-        bubble.action_bar.show()
-        col.layout().activate()
+        col.show()
+        app.sendEvent(col, QEvent(QEvent.Type.Enter))
         app.processEvents()
 
-        b_geo = bubble.geometry()
-        bar_geo = bubble.action_bar.geometry()
-        assert not b_geo.intersects(bar_geo), (
-            f"role={role}: action_bar {bar_geo} overlaps bubble {b_geo}"
-        )
-        assert bar_geo.top() >= b_geo.bottom() + 1, (
-            f"role={role}: action_bar top {bar_geo.top()} not below bubble bottom {b_geo.bottom()}"
-        )
-        for key, btn in bubble.action_bar.buttons.items():
-            assert btn.width() == 26 and btn.height() == 26
-            assert not btn.icon().isNull(), f"{role}.{key} missing SVG icon"
-            assert btn.toolTip().strip(), f"{role}.{key} missing tooltip"
+        # 悬停不再弹出底部操作条，不占纵向空间
+        assert bubble.action_bar.isHidden() is True
+        assert col.layout().count() == 1
+
+        # 全部操作统一收进右键菜单
+        menu = QMenu()
+        populate_bubble_context_menu(bubble, menu)
+        labels = [act.text() for act in menu.actions() if not act.isSeparator()]
+        assert "引用回复" in labels
+        assert "删除这条消息" in labels
+        if role == "assistant":
+            assert "换一版（重新生成）" in labels
+            assert "朗读这条消息" in labels
+        else:
+            assert "编辑并重发" in labels
+        menu.deleteLater()
         col.close()

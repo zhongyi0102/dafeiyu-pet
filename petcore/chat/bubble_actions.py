@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
 
 from petcore.chat.svg_icons import render_svg_icon
 from petcore.chat.ui_tokens import (
-    ACTION_BAR_GAP,
     BTN_ACTION,
     ICON_ACTION,
     ICON_DEFAULT,
@@ -256,14 +255,13 @@ class _BubbleHoverFilter(QObject):
 
 
 def attach_bubble_controls(bubble) -> None:
-    """给 ChatBubble 挂载 Hover 微操作条与候选回复切换器（物理外置，绝不遮挡正文）。"""
+    """给 ChatBubble 挂载隐藏的动作信号源（供右键菜单与双击引用复用）与候选回复切换器。"""
     if getattr(bubble, "role", "") not in ("user", "assistant"):
         return
     bar = BubbleActionBar(bubble.role, bubble)
+    bar.hide()
     bubble.action_bar = bar
-    flt = _BubbleHoverFilter(bubble, bar)
-    bubble._hover_filter = flt
-    bubble.installEventFilter(flt)
+    bubble._hover_filter = None
 
     if bubble.role == "assistant":
         sw = VariantSwitcherWidget(bubble)
@@ -274,12 +272,12 @@ def attach_bubble_controls(bubble) -> None:
 
 
 def mount_bubble_with_action_bar(bubble, parent: QWidget | None = None) -> QWidget:
-    """将 ChatBubble 与其 BubbleActionBar 装入纵向包装容器（气泡在上、操作条在正下方外侧）。"""
+    """将 ChatBubble 装入对齐容器；悬停操作条默认隐藏不占位，所有操作统一收进右键菜单与双击引用。"""
     col = QWidget(parent)
     col.setObjectName("BubbleActionColumn")
     vlay = QVBoxLayout(col)
     vlay.setContentsMargins(0, 0, 0, 0)
-    vlay.setSpacing(ACTION_BAR_GAP)
+    vlay.setSpacing(0)
 
     align = (
         Qt.AlignmentFlag.AlignRight
@@ -294,10 +292,8 @@ def mount_bubble_with_action_bar(bubble, parent: QWidget | None = None) -> QWidg
         if old_flt is not None:
             bubble.removeEventFilter(old_flt)
         bar.setParent(col)
-        vlay.addWidget(bar, 0, align)
-        flt = _BubbleHoverFilter(col, bar)
-        bubble._hover_filter = flt
-        col.installEventFilter(flt)
+        bar.hide()
+        bubble._hover_filter = None
 
     bubble._action_col = col
     return col
