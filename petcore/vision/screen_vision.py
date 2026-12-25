@@ -740,12 +740,14 @@ CHAT_LOOK_RULES = (
     "- 只有观察结果明确写了歌名/作品名才能用《》;歌词和猜测的名字不加书名号。\n"
     "- 如果有“上次看屏”信息且相关,可自然带一句,不相关就不提。\n"
     "- 不说“注意休息”“适当运动”这类放哪都成立的话。\n"
-    "- 括号舞台提示最多一个,放句首,可以没有。\n"
+    "- 直接自然口语说话,不要写括号动作或舞台旁白(如（探过头去）（笑）)。\n"
     "- 不超过80字。\n"
 )
 
 def postprocess_reply(text, max_len=80):
-    """回复超长时,截到最近的句号/感叹号/问号。"""
+    """剥离舞台动作括号，超长时截到最近的句号/感叹号/问号。"""
+    from petcore.dialogue.stage_direction import strip_stage_directions
+    text = strip_stage_directions(text or "")[0]
     text = text.strip()
     if len(text) <= max_len:
         return text

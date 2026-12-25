@@ -218,6 +218,22 @@ class VisionReplyMixin(object):
         text, why = self._look_anti_template(ctx, text, why)
 
         if text:
+            clean_text, stage_acts = text, []
+            try:
+                from petcore.dialogue.stage_direction import (
+                    strip_stage_directions,
+                    trigger_stage_motion,
+                )
+                clean_text, stage_acts = strip_stage_directions(text)
+                if clean_text:
+                    text = clean_text
+                if stage_acts:
+                    trigger_stage_motion(self, stage_acts)
+            except Exception as ex:
+                self._app_runtime['log'](
+                    "[看看屏幕] 舞台动作处理失败，按原文继续: %s: %s"
+                    % (type(ex).__name__, ex),
+                    self._app_runtime['logging'].DEBUG)
             text = self._app_runtime['SV'].postprocess_reply(text)
             self._look_chat_deliver(ctx, text)
         else:

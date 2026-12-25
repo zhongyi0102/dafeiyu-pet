@@ -128,6 +128,11 @@ def clean_pet_text(text: str, *, max_chars: int = 120) -> str:
         cleaned = pattern.sub(repl, cleaned)
 
     cleaned = _LEADING_PUNCT_RE.sub("", cleaned).strip()
+    try:
+        from petcore.dialogue.stage_direction import strip_stage_directions
+        cleaned = strip_stage_directions(cleaned)[0].strip()
+    except Exception as exc:
+        LOG.debug("[text_polish] 舞台动作剥离失败，保留原文: %s", exc)
     if max_chars > 0:
         cleaned = _truncate_naturally(cleaned, max_chars)
     return cleaned

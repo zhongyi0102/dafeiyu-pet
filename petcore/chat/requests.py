@@ -424,6 +424,9 @@ class ChatRequestDomain:
         self._launch_chat_stream(messages, key)
 
     def _launch_chat_stream(self, messages, key):
+        # 新一轮流式回复开始：重置句首舞台动作缓冲与已触发动作记录
+        self._stage_buf = None
+        self._stage_triggered = []
         if getattr(self, "_cached_cover_track", None):
             _tr = self._cached_cover_track
             self._cached_cover_track = None

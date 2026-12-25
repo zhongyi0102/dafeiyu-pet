@@ -94,10 +94,49 @@ def _sync_call_overlay_subtitle(self):
             pass
 
 
+def _trigger_stage_actions(self, acts):
+    """按动作去重后驱动桌宠真实动画/轻粒子（失败只记 debug 日志）。"""
+    if not acts:
+        return
+    try:
+        from petcore.dialogue.stage_direction import trigger_stage_motion
+        seen = getattr(self, "_stage_triggered", None)
+        if seen is None:
+            seen = []
+            self._stage_triggered = seen
+        fresh = [a for a in acts if a not in seen]
+        if not fresh:
+            return
+        seen.extend(fresh)
+        pet = getattr(self, "pet", None)
+        if pet is not None:
+            trigger_stage_motion(pet, fresh)
+    except Exception as ex:
+        self._chat_runtime['log'](
+            "[舞台动作] 触发失败: %s: %s" % (type(ex).__name__, ex),
+            self._chat_runtime['logging'].DEBUG)
+
+
+def _stage_filter_chunk(self, text):
+    """流式防闪烁：句首括号动作先缓冲，确认后吞掉并触发桌宠动作。"""
+    buf = getattr(self, "_stage_buf", None)
+    if buf is None:
+        from petcore.dialogue.stage_direction import LeadingStageBuffer
+        buf = LeadingStageBuffer()
+        self._stage_buf = buf
+    out, acts = buf.feed(text or "")
+    if acts:
+        _trigger_stage_actions(self, acts)
+    return out
+
+
 def _on_chunk(self, text):
     if self.pet._work_state == "thinking":
         self.pet.set_work_state("working")
     if not self.busy:
+        return
+    text = _stage_filter_chunk(self, text)
+    if not text:
         return
     # 语音回复模式：流式阶段不建文字气泡（否则会先闪一段文字再被删）。
     # 只累积文本，收尾时直接出语音条。明确要求「唱/念」时仍保留
@@ -201,6 +240,24 @@ def _on_done(self, full, usage):
     self.pet.set_work_state("success")
     if not self.busy:
         return
+    # 终态兜底：清掉流式残留缓冲并剥离所有舞台动作括号，补触发未触发的动作
+    try:
+        _sbuf = getattr(self, "_stage_buf", None)
+        if _sbuf is not None:
+            _tail, _tail_acts = _sbuf.flush()
+            if _tail_acts:
+                _trigger_stage_actions(self, _tail_acts)
+        self._stage_buf = None
+        from petcore.dialogue.stage_direction import strip_stage_directions
+        _clean_full, _stage_acts = strip_stage_directions(full or "")
+        if _stage_acts:
+            _trigger_stage_actions(self, _stage_acts)
+        if _clean_full:
+            full = _clean_full
+    except Exception as _st_ex:
+        self._chat_runtime['log'](
+            "[舞台动作] 终态清洗失败: %s: %s" % (type(_st_ex).__name__, _st_ex),
+            self._chat_runtime['logging'].DEBUG)
     # live 桥接：本轮即将收尾 → flush 剩余句 + 取消垫词定时器（防御，绝不影响文字路径）
     try:
         _fin = getattr(self, "_live_finish_async", None)
