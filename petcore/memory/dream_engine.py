@@ -379,12 +379,16 @@ class DreamConsolidationEngine:
             evolved_count = self._run_persona_evolution_safe(
                 app_dir, episodes, date_str=date_str, now_ts=now_ts,
             )
+            from petcore.memory.ritual_digest import run_ritual_digests_safe
+
+            ritual_res = run_ritual_digests_safe(app_dir, date_str=date_str, now_ts=now_ts)
             return {
                 "new_habits": len(new_habits),
                 "pending_questions": len(pending_q),
                 "wishlist_proposals": len(new_wishes),
                 "self_checkup_suggestions": checkup_count,
                 "persona_evolution": evolved_count,
+                "ritual_digests": ritual_res,
             }
         except Exception as exc:
             _log.warning("[整合] 成长复盘异常（已隔离）: %s: %s", type(exc).__name__, exc)

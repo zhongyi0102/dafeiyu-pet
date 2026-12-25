@@ -25,6 +25,14 @@ from petcore.proactive.capability_router import (
     CapabilityRouter,
     CapabilitySpec,
 )
+from petcore.proactive.ritual_prompts import (
+    CAP_KNOW_ME_QUIZ,
+    CAP_TIME_CAPSULE,
+    build_know_me_quiz_message,
+    build_time_capsule_message,
+    pick_due_capsule,
+    pick_quiz_candidate,
+)
 from petcore.proactive.scene_automation import (
     build_morning_greeting,
     build_night_greeting,
@@ -317,6 +325,22 @@ class CompanionProactiveBridge:
                 cooldown_sec=300.0,
             ),
             CapabilitySpec(
+                name=CAP_TIME_CAPSULE,
+                tier=TIER_DIRECT,
+                description="到期时光胶囊轻提醒",
+                handler=build_time_capsule_message,
+                daily_limit=1,
+                cooldown_sec=3600.0,
+            ),
+            CapabilitySpec(
+                name=CAP_KNOW_ME_QUIZ,
+                tier=TIER_DIRECT,
+                description="了解你小问答轻互动",
+                handler=build_know_me_quiz_message,
+                daily_limit=1,
+                cooldown_sec=14400.0,
+            ),
+            CapabilitySpec(
                 name=CAP_TOPIC_RESCUE,
                 tier=TIER_DIRECT,
                 description="冷场救场与轻话题带节奏",
@@ -342,6 +366,10 @@ class CompanionProactiveBridge:
         if milestone_hit:
             candidates.append((CAP_MILESTONE_GREETING, {"milestone_hit": milestone_hit}, today_str))
 
+        due_capsule = pick_due_capsule(signals, self.app_dir, ts)
+        if due_capsule is not None:
+            candidates.append((CAP_TIME_CAPSULE, due_capsule, today_str))
+
         if should_trigger_ritual("morning", self.last_morning_date, today_str, hour, minute):
             candidates.append(
                 (
@@ -366,6 +394,10 @@ class CompanionProactiveBridge:
         care_item = _pick_care_item(signals, self.app_dir, ts)
         if care_item is not None:
             candidates.append((CAP_CARE_FOLLOWUP, care_item, today_str))
+
+        quiz_item = pick_quiz_candidate(signals, self.app_dir)
+        if quiz_item is not None:
+            candidates.append((CAP_KNOW_ME_QUIZ, quiz_item, today_str))
 
         if any(k in signals for k in ("recent_messages", "idle_sec", "proactive_ignored")):
             rescue_check = detect_awkward_silence(
