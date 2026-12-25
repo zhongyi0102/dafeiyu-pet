@@ -415,11 +415,20 @@ class FoliaStageClient:
                 if retry_res.get("ok"):
                     res = retry_res
                     break
+                if "provider is not registered" not in str(retry_res.get("error") or "").lower():
+                    res = retry_res
         if not res.get("ok"):
+            err_msg = str(res.get("error") or "")
+            err_code = (
+                "NO_PROVIDER_ENABLED"
+                if "provider is not registered" in err_msg.lower()
+                else ""
+            )
             return {
                 "ok": False,
                 "tracks": [],
-                "error": str(res.get("error") or ""),
+                "error": err_msg,
+                "error_code": err_code,
                 "status_code": int(res.get("status_code", 0) or 0),
             }
         tracks = _extract_track_list(res.get("data"))[:lim]
@@ -456,7 +465,8 @@ class FoliaStageClient:
             if not val:
                 return {"ok": False, "error": "播放曲目不能为空", "status_code": 0}
             payload = {"songId": val, "id": val, "appendToQueue": bool(append_to_queue)}
-        return self._request("POST", "/stage/player/play", payload)
+        play_timeout = max(self.timeout_sec, 12.0)
+        return self._request("POST", "/stage/player/play", payload, timeout=play_timeout)
 
     def control(self, action: str, *, value: Any = None) -> dict[str, Any]:
         act = str(action or "").strip().lower()

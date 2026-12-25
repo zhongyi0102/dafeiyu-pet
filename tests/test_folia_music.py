@@ -344,3 +344,58 @@ def test_graceful_degradation_when_unconfigured_or_offline(
     assert res_offline["handled"] is True
     assert "Stage API" in res_offline["reply"]
     assert secret not in res_offline["reply"]
+
+
+def test_no_provider_enabled_hint_and_play_track_fallback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    app_dir = _setup_env(tmp_path, monkeypatch)
+
+    class _NoProviderClient(_MockFoliaClient):
+        def search(self, keyword: str, *, limit: int = 5):
+            return {
+                "ok": False,
+                "tracks": [],
+                "error_code": "NO_PROVIDER_ENABLED",
+                "error": "Online music provider is not registered: folium.lxmusic-hub.lxmusic-hub",
+            }
+
+    res_no_prov = execute_folia_music_intent(
+        app_dir,
+        {"intent": "search_play", "query": "晴天", "append": False},
+        client_factory=lambda _cfg: _NoProviderClient(),
+    )
+    assert res_no_prov["handled"] is True
+    assert "设置 → 模组" in res_no_prov["reply"]
+    assert "洛雪聚合音源" in res_no_prov["reply"]
+
+    class _FirstPlayFailsClient(_MockFoliaClient):
+        def __init__(self) -> None:
+            super().__init__(
+                tracks=[
+                    {"id": "kg:dead1", "title": "晴天", "artist": "周杰伦"},
+                    {"id": "kw:good2", "title": "晴天", "artist": "周杰伦"},
+                ]
+            )
+            self.played_ids: list[str] = []
+
+        def play(self, track, *, append_to_queue: bool = False):
+            tid = track["id"] if isinstance(track, dict) else str(track)
+            self.played_ids.append(tid)
+            if tid == "kg:dead1":
+                return {"ok": False, "error": "Song was not found"}
+            return {"ok": True}
+
+    fb_client = _FirstPlayFailsClient()
+    host = _FakeHost(app_dir, client_factory=lambda _cfg: fb_client)
+    res_fb = execute_folia_music_intent(
+        app_dir,
+        {"intent": "search_play", "query": "晴天", "append": False},
+        host=host,
+        client_factory=lambda _cfg: fb_client,
+    )
+    assert res_fb["handled"] is True
+    assert fb_client.played_ids == ["kg:dead1", "kw:good2"]
+    assert "放上啦" in res_fb["reply"]
+    assert host._island_music_state is not None
+    assert host._island_music_state["title"] == "晴天"

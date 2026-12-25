@@ -343,14 +343,68 @@ def _sync_playing_state(host: Any, title: str, artist: str, *, playing: bool) ->
         LOG.debug("[folia_music] 同步桌宠播歌状态失败: %s", exc)
 
 
+_NO_PROVIDER_HINT = (
+    "Folia 连上啦，不过里面还没有启用在线音源～"
+    "去 Folia「设置 → 模组」把「洛雪聚合音源」打开（再确认「设置 → 音源」已启用），就能立刻搜歌播歌了。"
+)
+
+
+def _is_no_provider_error(res: dict[str, Any]) -> bool:
+    if str(res.get("error_code") or "") == "NO_PROVIDER_ENABLED":
+        return True
+    err = str(res.get("error") or "").lower()
+    return "provider is not registered" in err
+
+
 def _play_single_track(
     client: Any, track: dict[str, Any], *, append: bool = False, host: Any = None
 ) -> dict[str, Any]:
     res = client.play(track, append_to_queue=append)
     if not res.get("ok"):
+        if _is_no_provider_error(res):
+            return _simple_handled(_NO_PROVIDER_HINT)
         return _simple_handled("刚刚让 Folia 播这首没成功，等会儿再试试看？")
     title = str(track.get("title") or "这首歌").strip()
     artist = str(track.get("artist") or "").strip()
+    label = f"《{title}》" + (f"（{artist}）" if artist else "")
+    if append:
+        return _simple_handled(f"好嘞，把{label}塞进下一首排队啦～")
+    _sync_playing_state(host, title, artist, playing=True)
+    return _simple_handled(f"放上啦，现在是{label}，我戴上耳机陪你一起听～")
+
+
+def _play_tracks_with_fallback(
+    client: Any,
+    tracks: list[dict[str, Any]],
+    *,
+    query: str = "",
+    append: bool = False,
+    host: Any = None,
+) -> dict[str, Any]:
+    """首条曲目点播失败时，自动顺位尝试后续同歌名备用音源（最多试前 3 条）。"""
+    first = tracks[0]
+    first_res = client.play(first, append_to_queue=append)
+    chosen: dict[str, Any] | None = first if first_res.get("ok") else None
+    last_res = first_res
+
+    if chosen is None and len(tracks) > 1 and not _is_no_provider_error(first_res):
+        target_norm = _norm_compare(first.get("title") or query)
+        for alt in tracks[1:4]:
+            alt_norm = _norm_compare(alt.get("title") or "")
+            if target_norm and alt_norm and target_norm not in alt_norm and alt_norm not in target_norm:
+                continue
+            last_res = client.play(alt, append_to_queue=append)
+            if last_res.get("ok"):
+                chosen = alt
+                break
+
+    if chosen is None:
+        if _is_no_provider_error(last_res):
+            return _simple_handled(_NO_PROVIDER_HINT)
+        return _simple_handled("刚刚试了这首歌的几个音源都没播起来，要不要换个版本或稍后再试？")
+
+    title = str(chosen.get("title") or "这首歌").strip()
+    artist = str(chosen.get("artist") or "").strip()
     label = f"《{title}》" + (f"（{artist}）" if artist else "")
     if append:
         return _simple_handled(f"好嘞，把{label}塞进下一首排队啦～")
@@ -366,6 +420,8 @@ def _exec_search(
     search_only = intent_dict.get("intent") == "search_only"
     res = client.search(query, limit=5)
     if not res.get("ok"):
+        if _is_no_provider_error(res):
+            return _simple_handled(_NO_PROVIDER_HINT)
         return _simple_handled("Folia 搜歌没连上或出错了，要不换个关键词试试？")
     tracks = res.get("tracks") or []
     if not tracks:
@@ -373,7 +429,9 @@ def _exec_search(
     if search_only:
         return _build_pick_response(query, tracks, append=False)
     if len(tracks) == 1 or append or _is_exact_track_match(query, tracks[0]):
-        return _play_single_track(client, tracks[0], append=append, host=host)
+        return _play_tracks_with_fallback(
+            client, tracks, query=query, append=append, host=host
+        )
     return _build_pick_response(query, tracks, append=False)
 
 
