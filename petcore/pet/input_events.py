@@ -40,14 +40,17 @@ def _touch_head(self):
     log("[触摸] 摸头")
     self.mark_interact()
     _play_touch_voice(self, "head_pat")
-    act, clines = self._pick_slot_anim("head_pat", ("shy", "happy_jump"))
-    self._play_temp(act, total=3.2, squash=True) if act else self._play_temp("pat", total=1.5)
-    self.emit_emotion_particles("heart", count=4)
     self.jump_t = 0.0
     self.app.chat_paused = False
-    rline = self._role_touch_line("head_pat")
-    self.say(rline if rline else (random.choice(clines) if clines else self.app._pick_line(
-        PAT_LINES, "pat", pool_name="PAT_LINES")))
+    rline = self._role_touch_line("head_pat") or ""
+    from petcore.pet import tactile_feedback as _TF
+    res = _TF.handle_pet_tactile(self, part="head", override_line=rline)
+    if not res.get("handled"):
+        act, clines = self._pick_slot_anim("head_pat", ("shy", "happy_jump"))
+        self._play_temp(act, total=3.2, squash=True) if act else self._play_temp("pat", total=1.5)
+        self.emit_emotion_particles("heart", count=4)
+        self.say(rline if rline else (random.choice(clines) if clines else self.app._pick_line(
+            PAT_LINES, "pat", pool_name="PAT_LINES")))
     if hasattr(self.app, "notify_pet_pampered"):
         self.app.notify_pet_pampered(self)
 
@@ -56,15 +59,17 @@ def _touch_poke(self):
     self.mark_interact()
     _play_touch_voice(self, "poke")
     self.food_panel.hide()
-    self._play_temp("poke", total=1.2)
     self.jump_t = 0.0
     self.app.chat_paused = False
-    rline = self._role_touch_line("poke")
-    if rline:
-        self.say(rline)
-    else:
+    rline = self._role_touch_line("poke") or ""
+    from petcore.pet import tactile_feedback as _TF
+    rapid = _TF.track_rapid_poke(self)
+    part = "rapid_poke" if rapid >= _TF.RAPID_POKE_THRESHOLD else "cheek"
+    res = _TF.handle_pet_tactile(self, part=part, rapid_count=rapid, override_line="" if part == "rapid_poke" else rline)
+    if not res.get("handled"):
+        self._play_temp("poke", total=1.2)
         _pool = self.app._aff_pick("poke") or POKE_LINES
-        self.say(self.app._pick_line(_pool, "poke", pool_name="POKE_LINES"))
+        self.say(rline if rline else self.app._pick_line(_pool, "poke", pool_name="POKE_LINES"))
 
 def _start_stroke(self):
     log("[触摸] 抚摸")
@@ -253,6 +258,8 @@ def mouseMoveEvent(self, e):
             self.action_t = 0.0
             self._temp_resume_frame = None
             self._squash_pending = False
+            from petcore.pet import tactile_feedback as _TF
+            _TF.apply_physics_feel(self, "lift")
             # 有「被抓起」素材就播它（循环），没有则保持原样
             if not self._start_frame_anim("drag", transition=False):
                 self._stop_frame_anim(transition=False)
@@ -365,6 +372,12 @@ def _on_single_click(self):
         self.app.chat_paused = False
         return
     if self._try_belly_click():
+        return
+    from petcore.pet import tactile_feedback as _TF
+    rapid = _TF.track_rapid_poke(self)
+    if rapid >= _TF.RAPID_POKE_THRESHOLD:
+        _TF.handle_pet_tactile(self, part="rapid_poke", rapid_count=rapid)
+        self.app.chat_paused = False
         return
     names = [n for n in CLICK_RESPONSES if n != self.last_click_action]
     if not names:

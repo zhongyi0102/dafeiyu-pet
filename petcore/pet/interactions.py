@@ -271,9 +271,12 @@ class PetInteractionMixin:
             self.prev_key = None
             self.cross_t = 0.0
             self.update()
-            self.emit_emotion_particles("star", count=8 if new_form != old_form else 5)
-            lines = info.get("lines") or [f"换上「{info['label']}」啦，好看吗？"]
-            self.say(random.choice(lines))
+            from petcore.pet import tactile_feedback as _TF
+            _ceremony = _TF.trigger_outfit_ceremony(self, oid, form=new_form, label=str(info.get("label") or ""))
+            if not _ceremony.get("triggered") and _ceremony.get("reason") != "cooldown":
+                self.emit_emotion_particles("star", count=8 if new_form != old_form else 5)
+                lines = info.get("lines") or [f"换上「{info['label']}」啦，好看吗？"]
+                self.say(random.choice(lines))
             self._pet_runtime["log"]("[换装] %s 切换套装：%s (%s, %s)" % (
                 getattr(self, "pet_id", "main"), info["label"], oid, new_form))
             return True

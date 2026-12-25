@@ -135,6 +135,8 @@ def _release_drag_physics(self):
         self.body.place(float(self.x()), float(self.y()))
         self._clamp_into_work_area()
         self._body_state()
+        from petcore.pet import tactile_feedback as _TF
+        _TF.apply_physics_feel(self, "land", speed=float(speed))
         return False
     self.body.throw(vx, vy, power=ph.get("power", 1.0))
     return True
@@ -161,8 +163,13 @@ def _step_physics(self, dt):
                 self._trigger_smash_spin()
         except Exception:
             pass
+    if info.get("bounced_x") or (info.get("bounced_y") and not info.get("landed")):
+        from petcore.pet import tactile_feedback as _TF
+        _TF.apply_physics_feel(self, "wall_hit", speed=float(info.get("impact", 0.0)))
     if info["landed"]:
         landed = True
+        from petcore.pet import tactile_feedback as _TF
+        _TF.apply_physics_feel(self, "land", speed=float(info.get("impact", 0.0)))
         self.body.last_impact = 0.0
     return landed
 
