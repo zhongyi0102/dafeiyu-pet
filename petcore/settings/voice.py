@@ -56,6 +56,8 @@ class VoiceSettingsPage:
         self._voice_engine.addItem(
             "Fish Audio（云端仿真人·克隆李诗雅）", "fish")
         self._voice_engine.addItem(
+            "MOSS TTS（云端快速·克隆李诗雅）", "moss")
+        self._voice_engine.addItem(
             "GPT-SoVITS（本地离线·李诗雅 S3 精修）", "yin1")
         _eng = cfg.get("engine") or "fish"
         for i in range(self._voice_engine.count()):
@@ -71,6 +73,7 @@ class VoiceSettingsPage:
         lay.addLayout(erow)
         lay.addWidget(self._sub_hint(
             "Fish Audio（推荐）：云端高拟真李诗雅，断网或异常时自动无缝回退本地 GPT-SoVITS。\n"
+            "MOSS TTS：云端极速合成，支持原生停顿控制，异常时自动两级回退 Fish Audio → 本地 GPT-SoVITS。\n"
             "GPT-SoVITS：本机离线直出，26 分钟微调李诗雅 + S3 母带精修，完全不依赖联网。"))
 
     def _build_voice_voice(self, lay, cfg):
@@ -614,6 +617,8 @@ class VoiceSettingsPage:
             _eng = cfg.get("engine") or "fish"
             if _eng == "fish":
                 _addr = cfg.get("fish_model") or "s3-pro-free"
+            elif _eng == "moss":
+                _addr = cfg.get("moss_model") or "moss-tts-2.0-flash-preview"
             elif _eng == "yin1":
                 _addr = cfg.get("gpt_url")
             elif _eng == "voxcpm":

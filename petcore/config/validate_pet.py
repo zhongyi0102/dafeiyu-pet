@@ -290,12 +290,12 @@ def _migrate_voice_cfg(_vc, _vd):
     if isinstance(_vc.get("enabled"), bool):
         _vd["enabled"] = _vc["enabled"]
     _eng = _vc.get("engine")
-    if _eng in ("edge", "voxcpm", "yin1", "cosyvoice", "indextts", "minimax", "fish"):
+    if _eng in ("edge", "voxcpm", "yin1", "cosyvoice", "indextts", "minimax", "fish", "moss"):
         _vd["engine"] = _eng
     _asr = _vc.get("asr_backend")
     if _asr in ("sensevoice", "paraformer"):
         _vd["asr_backend"] = _asr
-    for _k in ("url", "vox_url", "gpt_url", "cosy_url", "indextts_url", "minimax_url", "fish_url"):
+    for _k in ("url", "vox_url", "gpt_url", "cosy_url", "indextts_url", "minimax_url", "fish_url", "moss_url"):
         _v = _vc.get(_k)
         if isinstance(_v, str) and _v.strip():
             _vd[_k] = _v.strip().rstrip("/")
@@ -307,7 +307,8 @@ def _migrate_voice_cfg(_vc, _vd):
                "cosy_api_key", "cosy_model", "cosy_voice", "cosy_instruct",
                "indextts_api_key", "indextts_ref_audio",
                "minimax_api_key", "minimax_group_id", "minimax_model", "minimax_voice_id",
-               "fish_api_key", "fish_model", "fish_reference_id"):
+               "fish_api_key", "fish_model", "fish_reference_id",
+               "moss_api_key", "moss_model", "moss_voice_id"):
         if isinstance(_vc.get(_k), str):
             _vd[_k] = _vc[_k].strip()
     # 旧音色号（含串声包 v3/v5/v6）统一升级到纯李诗雅真声 v7
@@ -353,6 +354,7 @@ def _migrate_voice_cfg(_vc, _vd):
         "speaker_lock_enabled",
         "tts_mastering",
         "fish_prosody_prep",
+        "moss_prosody_prep",
         "tts_real_breath",
         "tts_segmented_prosody",
     ):

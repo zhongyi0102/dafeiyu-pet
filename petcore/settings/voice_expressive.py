@@ -98,6 +98,7 @@ def build_expressive_voice_boxes(owner, lay, cfg):
     owner._voice_indextts_box = idx_box
     _build_minimax_box(owner, lay, cfg)
     _build_fish_box(owner, lay, cfg)
+    _build_moss_box(owner, lay, cfg)
     build_asr_backend_row(owner, lay, cfg)
 
 
@@ -153,6 +154,31 @@ def _build_fish_box(owner, lay, cfg):
     owner._voice_fish_box = fbox
 
 
+def _build_moss_box(owner, lay, cfg):
+    """构建 MOSS TTS 云端配置面板。"""
+    rt = owner._settings_runtime
+    mbox = rt['QWidget']()
+    mlay = rt['QVBoxLayout'](mbox)
+    mlay.setContentsMargins(0, 0, 0, 0)
+    mlay.setSpacing(6)
+    owner._voice_moss_key = _add_line_row(
+        owner, mlay, "API Key", "moss_api_key", cfg.get("moss_api_key"),
+        placeholder="填写 MOSS 开放平台 API Key", secret=True,
+    )
+    owner._voice_moss_model = _add_line_row(
+        owner, mlay, "模型名", "moss_model", cfg.get("moss_model"),
+        placeholder="moss-tts-2.0-flash-preview（或 moss-tts-2.0-pro-preview）",
+    )
+    owner._voice_moss_voice = _add_line_row(
+        owner, mlay, "音色 ID", "moss_voice_id", cfg.get("moss_voice_id"),
+        placeholder="克隆的李诗雅私有音色 ID",
+    )
+    mlay.addWidget(owner._sub_hint(
+        "MOSS TTS：支持原生 [pause] 停顿控制，异常时自动两级回退 Fish Audio → 本地 GPT-SoVITS。"))
+    lay.addWidget(mbox)
+    owner._voice_moss_box = mbox
+
+
 def _build_minimax_box(owner, lay, cfg):
     """构建 MiniMax Speech 2.8 配置面板。"""
     rt = owner._settings_runtime
@@ -202,3 +228,5 @@ def sync_expressive_voice_boxes(owner, eng: str):
         owner._voice_minimax_box.setVisible(eng == "minimax")
     if getattr(owner, "_voice_fish_box", None) is not None:
         owner._voice_fish_box.setVisible(eng == "fish")
+    if getattr(owner, "_voice_moss_box", None) is not None:
+        owner._voice_moss_box.setVisible(eng == "moss")

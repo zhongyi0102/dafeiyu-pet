@@ -460,6 +460,12 @@ def _maybe_master_wav(cfg, wav, err):
 
 def _synthesize_raw(cfg, text, emotion="", instruct="", speed=None, segments=None):
     eng = (cfg or {}).get("engine") or "edge"
+    if eng == "moss":
+        from petcore.voice.moss_tts import synthesize_moss_with_fallback
+
+        return synthesize_moss_with_fallback(
+            cfg, text, emotion=emotion, instruct=instruct, speed=speed, segments=segments,
+        )
     if eng == "fish":
         from petcore.voice.fish_tts import fish_tts, strip_fish_tags
         gpt_url = (cfg or {}).get("gpt_url")
