@@ -26,6 +26,11 @@ class PetFrameTurnController:
 
     def __init__(self, window):
         self._w = window
+        # 热路径缓存：同一 (oid, action, cur_h) 直接 O(1) 复用帧列表
+        self._active_frames_key = None
+        self._active_frames = None
+        # 套装专属帧规格缓存：(oid, action) -> spec | None，避免每帧扫盘
+        self._outfit_spec_cache = {}
 
     def frame_anim_on(self):
         """帧动画总开关（settings → 动画）"""
@@ -71,21 +76,43 @@ class PetFrameTurnController:
             pass
         return _OF.DEFAULT_OUTFIT_ID
 
+    def clear_local_cache(self):
+        """清空控制器内的帧/套装规格本地缓存（停止动画、换装或清缓存后调用）。"""
+        self._active_frames_key = None
+        self._active_frames = None
+        self._outfit_spec_cache.clear()
+
+    def _active_frames_hit(self, oid, action):
+        """热路径命中：同一 (oid, action, cur_h) 且 _FRAME_CACHE 未被清空时直接复用。"""
+        if self._active_frames is None:
+            return None
+        h = self._w.cur_h
+        if self._active_frames_key != (oid, action, h):
+            return None
+        cache_key = action if oid == _OF.DEFAULT_OUTFIT_ID else "%s:%s" % (oid, action)
+        cache = getattr(_FRAME_CACHE, "_cache", None)
+        if not isinstance(cache, dict) or (cache_key, h) not in cache:
+            return None
+        return self._active_frames
+
     def _outfit_frame_spec(self, oid, action):
         """非默认套装自带 anim/<action>/ 时的帧配置；没有返回 None。"""
         if not oid or oid == _OF.DEFAULT_OUTFIT_ID:
             return None
+        ck = (oid, action)
+        if ck in self._outfit_spec_cache:
+            return self._outfit_spec_cache[ck]
+        spec = None
         try:
-            if not _OF.outfit_has_action_frames(SPRITE_DIR, oid, action):
-                return None
-            info = _OF.find_outfit(SPRITE_DIR, oid)
-            if info["id"] == _OF.DEFAULT_OUTFIT_ID:
-                return None
-            adir = os.path.join(info["dir"], "anim", action)
+            if _OF.outfit_has_action_frames(SPRITE_DIR, oid, action):
+                info = _OF.find_outfit(SPRITE_DIR, oid)
+                if info["id"] != _OF.DEFAULT_OUTFIT_ID:
+                    adir = os.path.join(info["dir"], "anim", action)
+                    spec = dict(action_spec(action) or {})
+                    spec["frames_dir"] = adir
         except Exception:
-            return None
-        spec = dict(action_spec(action) or {})
-        spec["frames_dir"] = adir
+            spec = None
+        self._outfit_spec_cache[ck] = spec
         return spec
 
     def frame_list(self, action):
@@ -93,21 +120,33 @@ class PetFrameTurnController:
         if not action or not self.frame_anim_on():
             return None
         oid = self.current_outfit_id()
+        hit = self._active_frames_hit(oid, action)
+        if hit is not None:
+            return hit
         if oid == _OF.DEFAULT_OUTFIT_ID:
             spec = frame_anim_spec(action)
             if spec is None:
+                self._active_frames_key = None
+                self._active_frames = None
                 return None
             cache_key = action
         else:
             spec = self._outfit_frame_spec(oid, action)
             if spec is None:
                 # 非默认套装没有专属帧：直接回退代码变形/程序化动作，绝不混播默认女仆装帧
+                self._active_frames_key = None
+                self._active_frames = None
                 return None
             cache_key = "%s:%s" % (oid, action)
-        frames, err = _FRAME_CACHE.get(cache_key, spec, self._w.cur_h)
+        h = self._w.cur_h
+        frames, err = _FRAME_CACHE.get(cache_key, spec, h)
         if err:
             log("[帧动画] %s 加载失败，回退代码变形：%s" % (action, err), logging.WARNING)
+            self._active_frames_key = None
+            self._active_frames = None
             return None
+        self._active_frames_key = (oid, action, h)
+        self._active_frames = frames
         return frames
 
     def frame_alpha_bounds(self, pm):
@@ -165,6 +204,7 @@ class PetFrameTurnController:
         w._frame_action = None
         w._frame_index = 0
         w._frame_elapsed = 0.0
+        self.clear_local_cache()
 
     def step_frame_anim(self, dt):
         """推进帧动画（由 tick 调用，非阻塞）。"""
@@ -211,7 +251,9 @@ class PetFrameTurnController:
         act = w._frame_action
         if act is None:
             return None
-        frames = self.frame_list(act)
+        frames = self._active_frames_hit(self.current_outfit_id(), act)
+        if frames is None:
+            frames = self.frame_list(act)
         if not frames:
             return None
         idx = max(0, min(len(frames) - 1, w._frame_index))
@@ -219,7 +261,8 @@ class PetFrameTurnController:
 
     def frame_anim_active(self):
         """当前是否应该用帧序列绘制（朝向匹配 + 有帧）。"""
-        act = self._w._frame_action
+        w = self._w
+        act = w._frame_action
         if act is None:
             return False
         spec = self.frame_spec(act)
@@ -227,7 +270,11 @@ class PetFrameTurnController:
             return False
         if not self.frame_facing_matches(spec):
             return False
-        return self.current_frame_pix() is not None
+        oid = self.current_outfit_id()
+        frames = self._active_frames_hit(oid, act)
+        if frames is None:
+            frames = self.frame_list(act)
+        return bool(frames)
 
     # ---------- 转向 ----------
     def turn_strength(self):

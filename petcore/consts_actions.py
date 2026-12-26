@@ -44,9 +44,9 @@ WORK_STATE_ORDER = ("thinking", "working", "waiting", "success", "error", "idle"
 WORK_RESULT_HOLD = 2.2
 
 # ===== 待机分级（tier）=====
-ANIMATION_TIERS_DEFAULT = {"small": 0.45, "medium": 0.38, "large": 0.17}
-TIER_COOLDOWN = {"small": 0.0, "medium": 12.0, "large": 45.0}
-TIER_GLOBAL_GAP = {"small": 0.0, "medium": 6.0, "large": 20.0}
+ANIMATION_TIERS_DEFAULT = {"small": 0.58, "medium": 0.30, "large": 0.12}
+TIER_COOLDOWN = {"small": 0.0, "medium": 24.0, "large": 90.0}
+TIER_GLOBAL_GAP = {"small": 0.0, "medium": 12.0, "large": 35.0}
 VALID_TIERS = ("small", "medium", "large")
 FRAME_CODE_WEIGHT = 0.40
 
@@ -92,7 +92,7 @@ def time_matches(tag, now=None):
 
 # ===== 帧序列动画（sprites/anim/<动作名>/0001.png ...） =====
 FRAME_ANIM_DIR = os.path.join(SPRITE_DIR, "anim")
-FRAME_ANIM_MAX_CACHE = 4
+FRAME_ANIM_MAX_CACHE = 12
 FRAME_ANIM_EXTS = (".png",)
 FRAME_ANIM_FPS_DEFAULT = 12.0
 FRAME_FIELDS = ("frames_dir", "fps", "loop", "hold_last", "facing")

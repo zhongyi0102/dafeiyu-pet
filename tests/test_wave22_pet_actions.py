@@ -302,8 +302,31 @@ def test_proc_action_does_not_interrupt_active_frame_anim_on_custom_outfit():
 
 
 def test_lively_tier_defaults_and_gaps():
-    """验证待机分级与冷却已调优为生动活泼档。"""
-    assert CA.TIER_GLOBAL_GAP["medium"] <= 8.0
-    assert CA.TIER_GLOBAL_GAP["large"] <= 25.0
-    assert CA.ANIMATION_TIERS_DEFAULT["medium"] >= 0.30
-    assert CA.ANIMATION_TIERS_DEFAULT["large"] >= 0.15
+    """验证待机分级与冷却已调优为丝滑不卡顿的平衡档。"""
+    assert CA.TIER_GLOBAL_GAP["medium"] <= 15.0
+    assert CA.TIER_GLOBAL_GAP["large"] <= 40.0
+    assert CA.ANIMATION_TIERS_DEFAULT["medium"] >= 0.25
+    assert CA.ANIMATION_TIERS_DEFAULT["large"] >= 0.10
+    assert CA.FRAME_ANIM_MAX_CACHE >= 10
+
+
+def test_outfit_frame_spec_cache_avoids_repeated_disk_scan(monkeypatch, tmp_path):
+    """同一 (oid, action) 第二次调用 _outfit_frame_spec 命中内存缓存，不再重复扫盘。"""
+    scans = []
+    monkeypatch.setattr("petcore.pet.frame_turn.SPRITE_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        "petcore.pet.outfits.outfit_has_action_frames",
+        lambda sd, oid, act: (scans.append((oid, act)) or True))
+    monkeypatch.setattr(
+        "petcore.pet.outfits.find_outfit",
+        lambda sd, oid: {"id": oid, "dir": str(tmp_path / oid)})
+    ctrl = _ctrl("chibi_winter")
+    spec1 = ctrl._outfit_frame_spec("chibi_winter", "happy_jump")
+    spec2 = ctrl._outfit_frame_spec("chibi_winter", "happy_jump")
+    assert spec1 is not None and spec2 is spec1
+    assert spec1["frames_dir"].replace("\\", "/").endswith("chibi_winter/anim/happy_jump")
+    assert scans == [("chibi_winter", "happy_jump")]
+    # 换装/停止动画后可显式清空本地缓存，下一次重新解析
+    ctrl.clear_local_cache()
+    ctrl._outfit_frame_spec("chibi_winter", "happy_jump")
+    assert scans == [("chibi_winter", "happy_jump")] * 2
