@@ -71,15 +71,25 @@ def generate_followup_chips(
     elif "sing_song" in tool_names or "🎵" in text or any(k in text for k in ("唱完啦", "这首歌", "歌词")):
         candidates = ["单曲循环", "再来一首", "换首轻快的"]
     elif "web_search" in tool_names or "fetch_url" in tool_names:
-        candidates = ["展开说说", "总结重点", "还有别的吗"]
+        candidates = ["再细说说", "总结重点", "还有别的吗"]
     elif "```" in text:
         candidates = ["给个例子", "怎么测试？", "有更简写法吗"]
-    elif esm in ("anxious", "sad", "tired", "stressed", "low"):
-        candidates = ["陪我聊聊", "抱抱我", "讲个笑话"]
+    elif esm in ("anxious", "sad", "tired", "stressed", "low") or any(
+        k in text for k in ("抱抱", "歇会儿", "别太累", "辛苦", "心疼", "早点睡", "喝点水")
+    ):
+        candidates = ["抱抱你", "刚歇下来", "陪我待会儿"]
     elif esm in ("excited", "happy", "playful"):
-        candidates = ["然后呢？", "细说细节！", "太棒啦"]
+        candidates = ["然后呢？", "快细说说", "嘿嘿开心"]
+    elif any(k in text for k in ("才没有", "哼", "夸我", "想你", "陪我", "撒娇")):
+        candidates = ["就夸你嘛", "真没有吗？", "摸摸头"]
+    elif any(k in text for k in ("吃", "饿", "奶茶", "咖啡", "晚饭", "午饭", "宵夜")):
+        candidates = ["想吃这个", "刚吃完呢", "你推荐啥"]
+    elif any(k in text for k in ("忙完", "工作", "代码", "加班", "项目", "学习")):
+        candidates = ["刚忙完", "还在忙呢", "摸会儿鱼"]
+    elif text.endswith(("？", "?", "吗", "呀", "呢")):
+        candidates = ["嗯嗯对呀", "才没有呢", "你猜猜看"]
     else:
-        candidates = ["继续说说", "举个例子", "换个角度"]
+        candidates = ["然后呢？", "哈哈真的吗", "聊点别的"]
 
     limit = max(1, min(MAX_CHIPS, int(max_chips)))
     out: list[str] = []

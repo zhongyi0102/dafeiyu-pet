@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """prompt_builder.py — System Prompt、上下文/天气注入、历史裁剪与多模态消息组装（零 Qt，从 chat/requests.py 拆出）。"""
+import threading
 import time
 
 from petcore.chat.chat_ops import filter_messages_for_llm
@@ -104,16 +105,20 @@ def _prepare_system_and_weather(self, sys_text, timeout_sec=None):
     except Exception:
         need_weather = False
 
-    t0 = time.monotonic()
-    ex = ThreadPoolExecutor(max_workers=2)
+    # 发消息零阻塞：天气只读内存缓存，若过期则在 daemon 后台静默刷新，绝不阻塞当前回复
+    if need_weather and svc is not None and city:
+        def _bg_refresh_weather(_svc=svc, _city=city):
+            try:
+                _svc.refresh_blocking(_city, timeout=5.0)
+            except Exception:
+                pass
+        threading.Thread(target=_bg_refresh_weather, daemon=True, name="dfy-weather-bg").start()
+
+    ex = ThreadPoolExecutor(max_workers=1)
     try:
         f_sys = ex.submit(
             self.pet.memory.system_content,
             sys_text, query=query, cfg=sem_cfg, digest_text=digest)
-        f_weather = (
-            ex.submit(svc.refresh_blocking, city, timeout=wait_sec)
-            if need_weather else None
-        )
         try:
             sys_content = f_sys.result(timeout=wait_sec)
         except Exception:
@@ -122,15 +127,6 @@ def _prepare_system_and_weather(self, sys_text, timeout_sec=None):
                 self._chat_runtime['logging'].WARNING)
             sys_content = self.pet.memory.system_content(
                 sys_text, query=query, cfg=None, digest_text=digest)
-
-        if f_weather is not None:
-            try:
-                rem = max(0.01, wait_sec - (time.monotonic() - t0))
-                fresh = f_weather.result(timeout=rem)
-                if fresh:
-                    weather = fresh
-            except Exception:
-                pass
     finally:
         ex.shutdown(wait=False)
 
@@ -222,14 +218,6 @@ def _append_persona_drift_anchor(self, msgs):
                 recent = "；".join(bullets)[:80]
         except Exception:
             recent = ""
-        if turns < 6 and not recent:
-            return
-
-        anchor = "\n[口吻锚点：保持你的短句口语与性格，别变AI客服腔"
-        if recent:
-            anchor += "；近期微调：" + recent
-        anchor += "]"
-
         idx = -1
         for i in range(len(msgs) - 1, -1, -1):
             if isinstance(msgs[i], dict) and msgs[i].get("role") == "user":
@@ -238,6 +226,37 @@ def _append_persona_drift_anchor(self, msgs):
         if idx < 0:
             return
         content = msgs[idx].get("content")
+        user_plain = (
+            " ".join(str(p.get("text") or "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+            if isinstance(content, list) else str(content or "")
+        )
+        empathy, warmth = "", ""
+        try:
+            from petcore.dialogue.empathy_bridge import (
+                build_cross_session_warmth,
+                build_empathy_guidance,
+            )
+            empathy = build_empathy_guidance(user_plain)
+            warmth = build_cross_session_warmth(
+                getattr(self, "sessions", None),
+                getattr(self, "current_id", ""),
+                current_msg_count=turns,
+            )
+        except Exception:
+            empathy, warmth = "", ""
+
+        if turns < 6 and not recent and not empathy and not warmth:
+            return
+
+        bits = ["保持你的短句口语与性格，别变AI客服腔"]
+        if recent:
+            bits.append("近期微调：" + recent)
+        if empathy:
+            bits.append(empathy)
+        if warmth:
+            bits.append(warmth)
+        anchor = "\n[口吻锚点：" + "；".join(bits) + "]"
+
         if isinstance(content, list):
             if any(isinstance(p, dict) and "[口吻锚点：" in str(p.get("text") or "") for p in content):
                 return

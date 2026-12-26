@@ -25,8 +25,8 @@ _PUNCT_ONLY_RE = re.compile(r"^[\s,，。！？!?、；;：:~～…—\-·.]+$")
 
 MIN_SPLIT_CHARS = 22
 MAX_BUBBLE_PARTS = 3
-DELAY_MIN_SEC = 0.4
-DELAY_MAX_SEC = 0.8
+DELAY_MIN_SEC = 0.35
+DELAY_MAX_SEC = 0.72
 
 
 def is_structured_or_technical(text: str) -> bool:

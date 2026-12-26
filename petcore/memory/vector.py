@@ -12,6 +12,8 @@
 import json
 import logging
 import threading
+import time
+import urllib.error
 import urllib.request
 
 from petcore.consts import log
@@ -89,6 +91,50 @@ def _conflict_guard(a, b):
 
 _lock = threading.Lock()
 _mem_cache = {}           # text -> list[float]，进程内短期缓存（避免重复请求）
+
+# 远端 embedding 熔断冷却（遇 429 立即冷却 10 分钟，避免每轮聊一句都撞 429 拖慢对话）
+EMBED_CB_COOLDOWN_SEC = 600.0
+EMBED_CB_ERR_COOLDOWN_SEC = 300.0
+EMBED_CB_ERR_THRESHOLD = 2
+_embed_cb_lock = threading.Lock()
+_embed_cb_fails = 0
+_embed_cb_open_until = 0.0
+
+
+def is_embed_circuit_open(now=None) -> bool:
+    """远端 embedding 是否处于熔断冷却期内（冷却期 0ms 跳过网络请求）。"""
+    t = time.monotonic() if now is None else float(now)
+    with _embed_cb_lock:
+        return t < _embed_cb_open_until
+
+
+def record_embed_success() -> None:
+    """记录远端 embedding 成功，重置连续失败计数与熔断状态。"""
+    global _embed_cb_fails, _embed_cb_open_until
+    with _embed_cb_lock:
+        _embed_cb_fails = 0
+        _embed_cb_open_until = 0.0
+
+
+def record_embed_failure(is_rate_limit: bool = False, now=None) -> bool:
+    """记录远端 embedding 失败；429 立即熔断 600s，其他连续失败 2 次熔断 300s。"""
+    global _embed_cb_fails, _embed_cb_open_until
+    t = time.monotonic() if now is None else float(now)
+    with _embed_cb_lock:
+        if is_rate_limit:
+            _embed_cb_fails = EMBED_CB_ERR_THRESHOLD
+            _embed_cb_open_until = t + EMBED_CB_COOLDOWN_SEC
+            return True
+        _embed_cb_fails += 1
+        if _embed_cb_fails >= EMBED_CB_ERR_THRESHOLD:
+            _embed_cb_open_until = t + EMBED_CB_ERR_COOLDOWN_SEC
+            return True
+        return False
+
+
+def reset_embed_circuit() -> None:
+    """重置远端 embedding 熔断状态（供测试或手动恢复使用）。"""
+    record_embed_success()
 
 
 # ---------- 配置读取 ----------
@@ -177,19 +223,29 @@ def embed_texts(cfg, texts, use_cache=True):
                 continue
         todo.append((i, s))
 
+    # 熔断期内 0ms 跳过远端 HTTP，避免每轮重复撞 429
+    if todo and is_embed_circuit_open():
+        return out
+
     # 分批请求
     for start in range(0, len(todo), EMBED_BATCH):
         chunk = todo[start:start + EMBED_BATCH]
         try:
             vecs = _post(base, key, model, [s for _i, s in chunk])
+            record_embed_success()
             for (i, s), v in zip(chunk, vecs):
                 if v:
                     out[i] = v
                     with _lock:
                         _mem_cache[s] = v
         except Exception as ex:
-            log("[记忆] embedding 请求失败（降级为字符串匹配）: %s: %s"
-                % (type(ex).__name__, ex), logging.WARNING)
+            is_429 = (
+                isinstance(ex, urllib.error.HTTPError) and getattr(ex, "code", 0) == 429
+            ) or ("429" in str(ex))
+            tripped = record_embed_failure(is_rate_limit=is_429)
+            log("[记忆] embedding 请求失败（降级为本地混合召回%s）: %s: %s"
+                % ("，已熔断冷却" if tripped else "", type(ex).__name__, ex),
+                logging.WARNING)
             break          # 后续批次不再尝试，避免连续超时拖慢对话
     return out
 

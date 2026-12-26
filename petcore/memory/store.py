@@ -459,40 +459,47 @@ class MemoryStore:
         except Exception:
             return None
 
-    def semantic_relevant(self, query, cfg, limit=5):
-        """语义相关检索：返回按相似度降序的 [记忆 dict]。
+    def _local_hybrid_relevant(self, query, limit=5):
+        """零延迟本地中文 2-gram + 同义词混合召回（不依赖网络与远端 embedding）。"""
+        from petcore.memory.local_recall import local_hybrid_relevant
+        return local_hybrid_relevant(self.items, query, limit=limit)
 
-        与 relevant_items 的区别：这个走向量，能命中「换个说法」的内容。
-        两者都不排除 core（由调用方去重）。
-        """
+    def semantic_relevant(self, query, cfg, limit=5):
+        """混合语义相关检索：先走 <3ms 本地混合召回保底，远端向量未熔断时做增强融合。"""
         _t0 = time.monotonic()
+        local_hits = self._local_hybrid_relevant(query, limit=limit)
+        vec_hits = []
         try:
             from petcore.memory import vector as MV
-            if not MV.available(cfg):
-                log("[语义检索] 跳过：向量检索不可用")
-                return []
-            cands = self._candidates_with_vec(cfg, ensure=True)
-            if not cands:
-                log("[语义检索] 跳过：无候选记忆")
-                return []
-            log("[语义检索] 开始：候选 %d 条" % len(cands))
-            ranked = MV.rank_by_similarity(cfg, query, cands)
-            out = []
-            for mid, score in ranked:
-                if score < MV.RELEVANT_THRESHOLD:
-                    break
-                m = self.get(mid)
-                if m and not m.get("superseded_by"):
-                    out.append(m)
-                if len(out) >= limit:
-                    break
-            log("[语义检索] 完成：命中 %d 条，耗时 %.0fms"
-                % (len(out), (time.monotonic() - _t0) * 1000.0))
-            return out
+            if MV.available(cfg) and not MV.is_embed_circuit_open():
+                cands = self._candidates_with_vec(cfg, ensure=True)
+                if cands:
+                    ranked = MV.rank_by_similarity(cfg, query, cands)
+                    for mid, score in ranked:
+                        if score < MV.RELEVANT_THRESHOLD:
+                            break
+                        m = self.get(mid)
+                        if m and not m.get("superseded_by"):
+                            vec_hits.append(m)
+                        if len(vec_hits) >= limit:
+                            break
         except Exception as ex:
             log("[记忆] 语义检索失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
-            return []
+
+        merged, seen = [], set()
+        for m in vec_hits + local_hits:
+            mid = m.get("id")
+            if mid and mid in seen:
+                continue
+            if mid:
+                seen.add(mid)
+            merged.append(m)
+            if len(merged) >= limit:
+                break
+        log("[语义检索] 完成：命中 %d 条（向量%d+本地%d），耗时 %.0fms"
+            % (len(merged), len(vec_hits), len(local_hits), (time.monotonic() - _t0) * 1000.0))
+        return merged
 
     def supersede(self, old_id, new_id):
         """冲突处理：旧记忆标记为「已被新记忆取代」，保留可查但不注入。"""
