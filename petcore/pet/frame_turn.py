@@ -2,12 +2,14 @@
 """PetWindow 帧动画与转向控制组件（组合注入，替代原 PetRenderMixin 的帧/转向部分）。"""
 import logging
 import math
+import os
 import random
 from PySide6.QtGui import QImage
 from petcore.consts import (
     ACTIONS,
     ACTION_STRENGTH_DEFAULT,
     FRAME_ANIM_FPS_DEFAULT,
+    SPRITE_DIR,
     TURN_STRENGTH_DEFAULT,
     TURN_STYLE,
     VALID_FACING,
@@ -16,6 +18,7 @@ from petcore.consts import (
     frame_anim_spec,
     log,
 )
+from petcore.pet import outfits as _OF
 
 
 class PetFrameTurnController:
@@ -48,17 +51,60 @@ class PetFrameTurnController:
         """当前朝向是否和帧素材朝向一致（不一致时退回三视图）。"""
         w = self._w
         want = self.frame_facing(spec)
-        cur = {"down": "front", "left": "side", "right": "side", "up": "back"}[w.dir]
-        if w.mode == "still":
-            cur = "front"
+        cur = self.frame_facing_of_dir(w.dir, w.mode)
         return want == cur
 
-    def frame_list(self, action):
-        """取（并按需加载）该动作的帧；全部皮肤均放开使用帧动画（皮肤专属帧优先，无则复用默认动作帧）。"""
-        spec = self.frame_spec(action)
-        if spec is None:
+    @staticmethod
+    def frame_facing_of_dir(d, mode=None):
+        """朝向目录 → 帧素材朝向（front / side / back）。"""
+        if mode == "still":
+            return "front"
+        return {"down": "front", "left": "side", "right": "side", "up": "back"}.get(d, "front")
+
+    def current_outfit_id(self):
+        """当前套装 id（优先问宿主，缺失/异常时回落默认套装）。"""
+        fn = getattr(self._w, "current_outfit_id", None)
+        try:
+            if callable(fn):
+                return str(fn() or _OF.DEFAULT_OUTFIT_ID)
+        except Exception:
+            pass
+        return _OF.DEFAULT_OUTFIT_ID
+
+    def _outfit_frame_spec(self, oid, action):
+        """非默认套装自带 anim/<action>/ 时的帧配置；没有返回 None。"""
+        if not oid or oid == _OF.DEFAULT_OUTFIT_ID:
             return None
-        frames, err = _FRAME_CACHE.get(action, spec, self._w.cur_h)
+        try:
+            if not _OF.outfit_has_action_frames(SPRITE_DIR, oid, action):
+                return None
+            info = _OF.find_outfit(SPRITE_DIR, oid)
+            if info["id"] == _OF.DEFAULT_OUTFIT_ID:
+                return None
+            adir = os.path.join(info["dir"], "anim", action)
+        except Exception:
+            return None
+        spec = dict(action_spec(action) or {})
+        spec["frames_dir"] = adir
+        return spec
+
+    def frame_list(self, action):
+        """取（并按需加载）该动作的帧；非默认套装严格防穿帮，只播自己的专属帧。"""
+        if not action or not self.frame_anim_on():
+            return None
+        oid = self.current_outfit_id()
+        if oid == _OF.DEFAULT_OUTFIT_ID:
+            spec = frame_anim_spec(action)
+            if spec is None:
+                return None
+            cache_key = action
+        else:
+            spec = self._outfit_frame_spec(oid, action)
+            if spec is None:
+                # 非默认套装没有专属帧：直接回退代码变形/程序化动作，绝不混播默认女仆装帧
+                return None
+            cache_key = "%s:%s" % (oid, action)
+        frames, err = _FRAME_CACHE.get(cache_key, spec, self._w.cur_h)
         if err:
             log("[帧动画] %s 加载失败，回退代码变形：%s" % (action, err), logging.WARNING)
             return None

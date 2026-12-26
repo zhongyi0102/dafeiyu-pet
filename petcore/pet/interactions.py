@@ -182,7 +182,7 @@ class PetInteractionMixin:
         self._proc_action = None
         self._proc_elapsed = 0.0
         self._proc_dur = 0.0
-        self._proc_ambient_cd = random.uniform(14.0, 26.0)
+        self._proc_ambient_cd = 8.0
         self._perch_timer = QTimer(self)
         self._perch_timer.setInterval(200)
         self._perch_timer.timeout.connect(self._tick_perch)
@@ -401,7 +401,8 @@ class PetInteractionMixin:
             return
         self._proc_ambient_cd = max(0.0, float(getattr(self, "_proc_ambient_cd", 20.0)) - dt)
         if self._proc_ambient_cd <= 0.0:
-            self._proc_ambient_cd = random.uniform(18.0, 34.0)
+            # 非默认套装日常更生动：环境程序化动作冷却 9~18s（首次 8s）
+            self._proc_ambient_cd = random.uniform(9.0, 18.0)
             self.play_proc_action(random.choice(_PA.AMBIENT_PROC_POOL))
 
     def _current_proc_pose(self):

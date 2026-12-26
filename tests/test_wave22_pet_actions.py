@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Wave 22：全皮肤解锁 90+ 帧动画、修复帧动画权重反写 Bug 与活泼待机冷却单测。"""
+"""Wave 22：非默认皮肤严格防穿帮（绝不混播女仆装帧）+ 语义程序化动作兜底 + 帧动画权重单测。"""
 from __future__ import annotations
 
 import random
@@ -11,27 +11,205 @@ from petcore.pet.action_scheduler import ActionScheduler
 from petcore.pet.frame_turn import PetFrameTurnController
 
 
-def test_non_default_outfit_can_load_frame_animations(monkeypatch):
-    """非默认皮肤（如 chibi_winter）不再被 frame_list() 屏蔽，直接放开全部 90+ 帧动画。"""
-    fake_frames = ["f1", "f2"]
-    called = []
-
-    def fake_get(action, spec, h):
-        called.append((action, h))
-        return fake_frames, ""
-
-    monkeypatch.setattr("petcore.pet.frame_turn._FRAME_CACHE.get", fake_get)
-    monkeypatch.setattr("petcore.pet.frame_turn.frame_anim_spec", lambda act: {"dir": act, "fps": 12})
-
+def _ctrl(oid):
+    """构造最小 PetFrameTurnController（窗口只提供帧动画所需的少量只读字段）。"""
     win = SimpleNamespace(
         app=SimpleNamespace(cfg={"frame_anim": {"enabled": True}}),
         cur_h=180,
-        current_outfit_id=lambda: "chibi_winter",
+        dir="down",
+        mode="wander",
+        current_outfit_id=lambda: oid,
     )
-    ctrl = PetFrameTurnController(win)
-    got = ctrl.frame_list("happy_jump")
-    assert got == fake_frames
-    assert called == [("happy_jump", 180)]
+    return PetFrameTurnController(win)
+
+
+def test_non_default_outfit_frame_list_blocks_default_frames(monkeypatch):
+    """核心红线：非默认皮肤（如 chibi_winter）无专属帧时必须返回 None，绝不穿帮变回女仆装。"""
+    called = []
+    ctrl = _ctrl("chibi_winter")
+    monkeypatch.setattr("petcore.pet.frame_turn._FRAME_CACHE.get",
+                        lambda key, spec, h: (called.append((key, h)) or (["bad"], "")))
+    # 没有专属帧目录 → 必须拒绝（不回落默认动画目录）
+    assert ctrl.frame_list("happy_jump") is None
+    assert ctrl.frame_list("idle_breath") is None
+    assert called == []
+
+
+def test_default_outfit_still_uses_default_frame_sequence(monkeypatch):
+    """默认女仆装仍走原 frame_anim_spec，缓存 key 为动作名本身。"""
+    called = []
+    monkeypatch.setattr("petcore.pet.frame_turn._FRAME_CACHE.get",
+                        lambda key, spec, h: (called.append((key, h)) or (["f1", "f2"], "")))
+    monkeypatch.setattr("petcore.pet.frame_turn.frame_anim_spec",
+                        lambda act: {"fps": 12} if act == "idle_dance" else None)
+    ctrl = _ctrl("default")
+    assert ctrl.frame_list("idle_dance") == ["f1", "f2"]
+    assert called == [("idle_dance", 180)]
+    assert ctrl.frame_list("no_such_action") is None
+
+
+def test_outfit_own_frames_load_with_scoped_cache_key(monkeypatch, tmp_path):
+    """非默认皮肤自带 anim/<action>/ 时加载专属帧，缓存 key 带 oid 前缀防串缓存。"""
+    called = []
+    monkeypatch.setattr("petcore.pet.frame_turn.SPRITE_DIR", str(tmp_path))
+    monkeypatch.setattr("petcore.pet.frame_turn._FRAME_CACHE.get",
+                        lambda key, spec, h: (called.append((key, spec.get("frames_dir"), h))
+                                              or (["of1"], "")))
+    monkeypatch.setattr("petcore.pet.outfits.outfit_has_action_frames",
+                        lambda sd, oid, act: oid == "chibi_winter" and act == "happy_jump")
+    monkeypatch.setattr("petcore.pet.outfits.find_outfit",
+                        lambda sd, oid: {"id": oid, "dir": str(tmp_path / oid)})
+    ctrl = _ctrl("chibi_winter")
+    assert ctrl.frame_list("happy_jump") == ["of1"]
+    assert called and called[0][0] == "chibi_winter:happy_jump"
+    assert called[0][1].replace("\\", "/").endswith("chibi_winter/anim/happy_jump")
+    # 同动作但没有专属帧目录 → 仍然拒绝
+    assert ctrl.frame_list("idle_dance") is None
+
+
+def test_semantic_map_action_to_proc_and_eval():
+    """语义映射覆盖开心/跳舞/傲娇/伸懒腰/吃喝/工作/特效等，且全部可被 eval 求值。"""
+    from petcore.proc_actions import PROC_ACTIONS, eval_proc_action, map_action_to_proc
+
+    cases = {
+        "happy_jump": "joy_bounce", "hop": "joy_bounce", "idle_play": "joy_bounce",
+        "idle_juggle": "joy_bounce", "idle_kite": "joy_bounce", "idle_balloon": "joy_bounce",
+        "idle_dance": "sway_dance", "idle_music": "sway_dance", "idle_hum": "sway_dance",
+        "idle_flute": "sway_dance", "listen_headphones": "sway_dance",
+        "idle_360": "spin_360", "idle_top": "spin_360", "idle_swing": "spin_360",
+        "blush_shy": "shy_shrink", "shy": "shy_shrink", "idle_shy2": "shy_shrink",
+        "tickle": "shy_shrink", "tsundere": "tsundere_turn",
+        "wave": "greet_nod", "idle_gift": "greet_nod", "idle_flower": "greet_nod",
+        "idle_stretch": "stretch_up",
+        "idle_yawn": "nap_sway", "idle_rubeye": "nap_sway", "idle_sleep": "nap_sway",
+        "idle_lie": "nap_sway",
+        "idle_look": "curious_tilt", "edge_peek_left": "curious_tilt",
+        "edge_peek_right": "curious_tilt", "idle_bfly": "curious_tilt",
+        "idle_cat": "curious_tilt", "idle_dove": "curious_tilt",
+        "idle_mad": "angry_stomp", "idle_kick": "angry_stomp", "idle_knock": "angry_stomp",
+        "work_think": "work_focus", "work_busy": "work_focus", "idle_code": "work_focus",
+        "idle_record": "work_focus", "idle_brush": "work_focus", "idle_chess": "work_focus",
+        "eat_cake": "cozy_sip", "eat_dango": "cozy_sip", "drink_milktea": "cozy_sip",
+        "idle_snack": "cozy_sip", "idle_water": "cozy_sip", "play_handheld": "cozy_sip",
+        "fx_firework": "excited_wiggle", "fx_xmas": "excited_wiggle", "work_ok": "excited_wiggle",
+        "idle_magic": "excited_wiggle", "idle_whale": "excited_wiggle",
+        # 其他 idle_* 兜底；idle_breath / 空串返回 None；自身为 PROC_ACTIONS 时原样返回
+        "idle_run": "curious_tilt", "idle_bubble": "curious_tilt", "idle_tail": "curious_tilt",
+        "spin_360": "spin_360", "cozy_sip": "cozy_sip",
+        "idle_breath": None, "": None, None: None, "walk": None,
+    }
+    for act, want in cases.items():
+        assert map_action_to_proc(act) == want, "(action=%r want=%r)" % (act, want)
+
+    # 新增 6 个动作已注册且参数符合规格
+    assert PROC_ACTIONS["stretch_up"]["duration"] == 1.9
+    assert PROC_ACTIONS["stretch_up"]["particle"] == "star"
+    assert PROC_ACTIONS["tsundere_turn"]["duration"] == 2.1
+    assert PROC_ACTIONS["tsundere_turn"]["particle"] == "heart"
+    assert PROC_ACTIONS["curious_tilt"]["duration"] == 1.6
+    assert PROC_ACTIONS["cozy_sip"]["duration"] == 2.2
+    assert PROC_ACTIONS["excited_wiggle"]["duration"] == 1.5
+    assert PROC_ACTIONS["work_focus"]["duration"] == 2.0
+    assert PROC_ACTIONS["work_focus"]["particle"] is None
+
+    # AMBIENT 池包含新增动作
+    from petcore.proc_actions import AMBIENT_PROC_POOL
+    for nm in ("stretch_up", "tsundere_turn", "curious_tilt",
+               "cozy_sip", "excited_wiggle", "work_focus"):
+        assert nm in AMBIENT_PROC_POOL
+
+    # 全部动作都能被 eval_proc_action 正常求值（起/中/末进度）
+    assert len(PROC_ACTIONS) >= 16
+    for nm in PROC_ACTIONS:
+        for p in (0.0, 0.3, 0.6, 1.0):
+            rot, sx, sy, dx, dy, view = eval_proc_action(nm, p, strength=1.0)
+            assert all(isinstance(v, float) for v in (rot, sx, sy, dx, dy))
+            assert view is None or (isinstance(view, tuple) and len(view) == 2)
+
+    # 傲娇背身：侧面 → 背面 → 侧面 → 正面
+    seq = [eval_proc_action("tsundere_turn", p)[5] for p in (0.1, 0.4, 0.7, 0.95)]
+    assert [v[0] for v in seq] == ["侧面", "背面", "侧面", "正面"]
+
+    # 伸懒腰有纵向拉伸 + 上抬
+    _, sx, sy, _, dy, _ = eval_proc_action("stretch_up", 0.3)
+    assert sy > 0.05 and sx < 0 and dy < -5.0
+
+
+def test_outfit_fallback_plays_proc_action_on_missing_frames():
+    """非默认套装帧动画启动失败时，自动映射并播放语义程序化动作。"""
+    from petcore.pet.action_playback import ActionPlayback
+
+    class _Host(ActionPlayback):
+        def __init__(self):
+            self.calls = []
+            self.chain_action = None
+            self.chain_dur = 0.0
+            self.chain_elapsed = 0.0
+            self.action = None
+            self.action_total = 0.0
+            self.action_t = 0.0
+            self._temp_resume_frame = None
+            self._squash_pending = False
+            self.prev_action_key = None
+            self.t = 0
+            self.last_speak_tick = 0
+            self.mode = "still"
+            self._combo = None
+            self._frame_index = 0
+            self._frame_elapsed = 0.0
+            self._frame_action = None
+            self._pet_runtime = {
+                "ACTIONS": {"happy_jump": {"duration": 1.4}, "pat": {"duration": 1.5}},
+                "COMBOS": {}, "TURN_DIRS": {}, "random": random.Random(7),
+                "log": lambda *_a: None, "LINES": [], "INNER_LINES": [],
+            }
+            self.app = SimpleNamespace(is_enabled=lambda _k: False, cfg={})
+
+        def current_outfit_id(self):
+            return "chibi_winter"
+
+        def _start_frame_anim(self, action, start_index=0, transition=True):
+            return False
+
+        def _stop_frame_anim(self, transition=True):
+            pass
+
+        def _begin_action_transition(self):
+            pass
+
+        def _interrupt_combo(self):
+            pass
+
+        def _turn_interrupt(self, transition=True):
+            pass
+
+        def _sprite_key(self):
+            return ("idle", 180, "front")
+
+        def _is_autonomous_speaker(self):
+            return False
+
+        def _record_action(self, name):
+            pass
+
+        def _set_dir(self, *a, **k):
+            pass
+
+        def play_proc_action(self, name, duration=None, **_kw):
+            self.calls.append((name, duration))
+            return True
+
+    host = _Host()
+    host._start_chain_action("happy_jump")
+    assert host.calls and host.calls[-1][0] == "joy_bounce"
+    assert 0.6 <= (host.calls[-1][1] or 0.0) <= 1.5 * 1.4
+
+    host._play_temp("pat", total=1.5)
+    # 无映射的动作不打扰（不抛错也不乱播）
+    assert len(host.calls) == 1
+
+    host._play_temp("idle_breath", total=1.0)
+    assert len(host.calls) == 1
 
 
 def test_framed_actions_are_prioritized_over_code_only_actions():
@@ -116,10 +294,11 @@ def test_proc_action_does_not_interrupt_active_frame_anim_on_custom_outfit():
     assert host.proc_calls == []
     assert host._proc_ambient_cd == 0.0
 
-    # 帧动画结束后才允许环境程序化动作注入
+    # 帧动画结束后才允许环境程序化动作注入，且新冷却落在 9~18s
     host.anim_active = False
     host._step_proc_action(0.1)
     assert len(host.proc_calls) == 1
+    assert 9.0 <= host._proc_ambient_cd <= 18.0
 
 
 def test_lively_tier_defaults_and_gaps():

@@ -64,6 +64,26 @@ class ActionPlayback:
         self._combo_step = 0
         self._combo_t = 0.0
 
+    def _proc_fallback_for(self, name, duration=None):
+        """非默认套装缺专属帧时，把帧动作名映射成全皮肤通用程序化动作播放。"""
+        try:
+            from petcore import proc_actions as _PA
+            from petcore.pet import outfits as _OF
+            cur = getattr(self, "current_outfit_id", None)
+            if not callable(cur) or cur() == _OF.DEFAULT_OUTFIT_ID:
+                return
+            if not hasattr(self, "play_proc_action"):
+                return
+            proc = _PA.map_action_to_proc(name)
+            if not proc:
+                return
+            dur = float(_PA.PROC_ACTIONS.get(proc, {}).get("duration", 1.5))
+            if duration:
+                dur = max(0.6, min(dur * 1.4, float(duration)))
+            self.play_proc_action(proc, duration=dur)
+        except Exception:
+            pass
+
     def _start_chain_action(self, name):
         spec = self._pet_runtime['ACTIONS'].get(name, {"duration": 1.0, "moves": False})
         self._begin_action_transition()
@@ -80,9 +100,10 @@ class ActionPlayback:
             _raw_dur = self._pet_runtime['random'].uniform(float(_raw_dur[0]), float(_raw_dur[1]))
         self.chain_dur = max(0.1, float(_raw_dur))
         self.chain_elapsed = 0.0
-        # 有帧序列就用帧播放，没有则沿用代码变形
+        # 有帧序列就用帧播放，没有则沿用代码变形（非默认套装改播语义程序化动作）
         if not self._start_frame_anim(name, transition=False):
             self._stop_frame_anim(transition=False)
+            self._proc_fallback_for(name, duration=self.chain_dur)
         # 待机时偶尔冒一句（替代原来 _maybe_idle_action 的说话分支）
         if (self._is_autonomous_speaker() and name.startswith("idle_")
                 and self.t - self.last_speak_tick >= 1500
@@ -121,9 +142,10 @@ class ActionPlayback:
         self.action_total = max(0.001, float(total))
         self.action_t = self.action_total
         self._squash_pending = bool(squash)
-        # 临时动作同样优先用帧序列
+        # 临时动作同样优先用帧序列（非默认套装缺专属帧时改播语义程序化动作）
         if not self._start_frame_anim(name, transition=False):
             self._stop_frame_anim(transition=False)
+            self._proc_fallback_for(name, duration=self.action_total)
 
     def _finish_temp_action(self):
         self._begin_action_transition()
