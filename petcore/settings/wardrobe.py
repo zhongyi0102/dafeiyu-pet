@@ -232,6 +232,10 @@ class WardrobeSection(QWidget):
         self.import_btn.clicked.connect(self._on_import_sheet)
         bar.addWidget(self.import_btn)
 
+        self.import_anim_btn = QPushButton("导入动作…")
+        self.import_anim_btn.clicked.connect(self._on_import_anim)
+        bar.addWidget(self.import_anim_btn)
+
         self.open_dir_btn = QPushButton("打开目录")
         self.open_dir_btn.clicked.connect(self._on_open_dir)
         bar.addWidget(self.open_dir_btn)
@@ -366,6 +370,30 @@ class WardrobeSection(QWidget):
                 self.sync_pet(self._pet)
             if ok:
                 self._schedule_post_outfit_avoid()
+
+    def _on_import_anim(self):
+        """为当前选中的非默认套装导入专属动作帧（视频/动图 → 抠底对齐）。"""
+        oid = str(self._pet.current_outfit_id() or "") if self._pet is not None else ""
+        if not oid or oid == _OF.DEFAULT_OUTFIT_ID:
+            if os.environ.get("DFY_TEST_MODE") != "1":
+                QMessageBox.information(self, "导入动作", "请先选中一个自定义（非默认）套装。")
+            return
+        info = _OF.find_outfit(_C.SPRITE_DIR, oid)
+        label = (info or {}).get("label") or oid
+
+        def _after_import():
+            from petcore.consts_actions import _FRAME_CACHE
+            _FRAME_CACHE.clear()
+            ft = getattr(self._pet, "_frame_turn", None)
+            if ft is not None and hasattr(ft, "clear_local_cache"):
+                ft.clear_local_cache()
+            if os.environ.get("DFY_TEST_MODE") != "1":
+                QMessageBox.information(self, "导入动作", "专属动作已热重载生效，无需重启。")
+
+        from petcore.settings.outfit_anim_dialog import OutfitAnimImportDialog
+        OutfitAnimImportDialog(
+            _C.SPRITE_DIR, oid, label, on_imported=_after_import, parent=self,
+        ).exec()
 
     def _on_grid_context_menu(self, pos):
         item = self.grid.itemAt(pos)

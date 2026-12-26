@@ -188,3 +188,55 @@ def test_frame_blend_smooth_tail_only(monkeypatch):
     cur, nxt, alpha = ctrl.current_frame_blend()
     assert cur == "f1" and nxt == "f2"
     assert abs(alpha - 0.5) < 1e-6
+
+
+def test_outfit_anim_import_dialog_offscreen_and_import(monkeypatch, tmp_path):
+    """衣橱「导入动作…」弹窗离屏可用：动作下拉框、模式切换、MP4 导入并触发热重载回调。"""
+    from tests.conftest import get_qapp
+    get_qapp()
+    monkeypatch.setenv("DFY_TEST_MODE", "1")
+
+    sprite_dir = tmp_path / "sprites"
+    _make_source_frames(sprite_dir / "anim" / "fx_winter")
+    _make_outfit_front(sprite_dir)
+    out_mp4 = tmp_path / "driving" / "fx_winter.mp4"
+    export_driving_video(str(sprite_dir), "fx_winter", str(out_mp4), fps=16)
+
+    from petcore.settings.outfit_anim_dialog import OutfitAnimImportDialog
+    called = []
+    dlg = OutfitAnimImportDialog(
+        str(sprite_dir), "chibi_winter", "Q 版 · 毛绒冬装",
+        on_imported=lambda: called.append(True),
+    )
+    try:
+        # 1) 动作下拉框有项且带中文名
+        assert dlg.action_box.count() >= 1
+        assert "fx_winter" in dlg.actions()
+        idx = dlg.action_box.findData("fx_winter")
+        assert "堆雪人" in dlg.action_box.itemText(idx)
+
+        # 2) 单文件 / 目录模式切换
+        assert dlg.mode() == "single"
+        dlg.set_mode("batch")
+        assert dlg.mode() == "batch"
+        assert dlg.batch_panel.isVisibleTo(dlg)
+        assert not dlg.single_panel.isVisibleTo(dlg)
+        dlg.set_mode("single")
+        assert dlg.mode() == "single"
+        assert dlg.single_panel.isVisibleTo(dlg)
+        assert not dlg.batch_panel.isVisibleTo(dlg)
+
+        # 3) 传入测试 MP4 导入，写入专属帧并触发 on_imported
+        assert dlg.select_action("fx_winter") is True
+        dlg.set_video_file(str(out_mp4))
+        assert dlg.start_import() is True
+        assert dlg.last_result is not None
+        assert dlg.last_result["ok"] == 1
+        assert called == [True]
+        first = os.path.join(
+            str(sprite_dir), "outfits", "chibi_winter", "anim", "fx_winter", "0001.webp")
+        assert os.path.isfile(first)
+        assert outfit_has_action_frames(str(sprite_dir), "chibi_winter", "fx_winter") is True
+    finally:
+        dlg.close()
+        dlg.deleteLater()
