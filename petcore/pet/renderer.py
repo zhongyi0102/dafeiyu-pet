@@ -19,6 +19,7 @@ from petcore.consts import (
     TURN_DIRS,
     log,
 )
+from petcore.pet.prop_overlay import draw_action_prop_overlay
 from petcore.pet.unread_badge import paint_unread_badge
 from petcore.text_layout import wrap_plain_text
 
@@ -405,6 +406,24 @@ class PetRenderer:
             draw_one(cur_key, 1.0 - fade)
         else:
             draw_one(cur_key, 1.0)
+        if frame_pix is None:
+            act = w.action if (w.action_t > 0 and w.action) else (w.chain_action or "")
+            if act:
+                pix = w.sprites.get((cur_key[0], cur_key[1])) if cur_key else None
+                if pix is not None and not pix.isNull():
+                    dx, dy, pw, ph, _feet = _place(pix)
+                else:
+                    dx, dy = 0.0, 0.0
+                    pw, ph = float(w.width()), float(w.cur_h + BUBBLE_H + MARGIN)
+                if w.action_t > 0 and w.action:
+                    elapsed = max(0.0, w.action_total - w.action_t)
+                    duration = w.action_total
+                else:
+                    elapsed = w.chain_elapsed
+                    duration = w.chain_dur
+                draw_action_prop_overlay(
+                    p, action_name=act, pet_rect=(dx, dy, pw, ph),
+                    elapsed=elapsed, duration=duration, facing=w.facing)
 
     def sprite_key(self):
         w = self._w
