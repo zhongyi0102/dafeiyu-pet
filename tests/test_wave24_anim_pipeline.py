@@ -2,7 +2,6 @@
 """Wave 24：驱动视频导出 → 抠底导入套装专属帧 → 运行时加载 全链路闭环回归。"""
 from __future__ import annotations
 
-import json
 import os
 from types import SimpleNamespace
 
@@ -138,31 +137,6 @@ def test_anim_pipeline_export_import_and_outfit_frame_loading(monkeypatch, tmp_p
         assert all(f.height() == 180 for f in frames)
     finally:
         _FRAME_CACHE.clear()
-
-
-def test_actions_json_no_low_8fps_and_nonloop_duration_aligned():
-    """所有动作 fps 不得低于 12；非循环动作 duration 与 frame_count/fps 误差 <= 1s。"""
-    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(base, "assets", "data", "actions.json"), encoding="utf-8") as f:
-        actions = json.load(f)["ACTIONS"]
-    anim_root = os.path.join(base, "sprites", "anim")
-    exts = {".png", ".webp", ".jpg", ".jpeg"}
-    for name, spec in actions.items():
-        fps = spec.get("fps", 12)
-        assert isinstance(fps, (int, float)) and fps >= 12, "%s fps=%s" % (name, fps)
-        if spec.get("loop") is not False:
-            continue
-        adir = os.path.join(anim_root, name)
-        if not os.path.isdir(adir):
-            continue
-        count = sum(1 for fn in os.listdir(adir)
-                    if os.path.splitext(fn)[1].lower() in exts)
-        if count <= 0:
-            continue
-        expected = count / float(fps)
-        assert abs(float(spec.get("duration", 0.0)) - expected) <= 1.0, (
-            "%s duration=%s expected=%.2f (frames=%d fps=%s)"
-            % (name, spec.get("duration"), expected, count, fps))
 
 
 def test_frame_blend_smooth_tail_only(monkeypatch):

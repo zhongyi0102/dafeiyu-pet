@@ -399,12 +399,7 @@ class PetRenderer:
             spec = ft.frame_spec(w._frame_action) or {}
             face = ft.frame_facing(spec)
             mirror = -1 if (face == "side" and w.facing < 0) else 1
-            blend_cur, blend_next, blend_a = ft.current_frame_blend()
-            if blend_next is not None and blend_a > 0.02:
-                draw_pix(blend_cur or frame_pix, mirror, 1.0 - blend_a * 0.45)
-                draw_pix(blend_next, mirror, blend_a)
-            else:
-                draw_pix(frame_pix, mirror, 1.0)
+            draw_pix(frame_pix, mirror, 1.0)
         elif fade > 0 and w.prev_key is not None:
             draw_one(w.prev_key, fade)
             draw_one(cur_key, 1.0 - fade)
