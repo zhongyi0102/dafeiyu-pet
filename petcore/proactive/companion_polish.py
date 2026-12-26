@@ -150,6 +150,30 @@ def _read_evolution_ctx(app: Any) -> str:
         return ""
 
 
+def _read_partner_style(app: Any) -> str:
+    """从 cfg['partner'] 安全提取精简人设口吻（<=220 字），异常返回空串。"""
+    try:
+        cfg = getattr(app, "cfg", None)
+        if not isinstance(cfg, dict):
+            return ""
+        partner = cfg.get("partner")
+        if not isinstance(partner, dict):
+            return ""
+        bits: list[str] = []
+        for key in ("personality", "speech", "rules"):
+            raw = partner.get(key)
+            if isinstance(raw, str) and raw.strip():
+                bits.append(raw.strip())
+            elif isinstance(raw, (list, tuple)):
+                items = [str(x).strip() for x in raw if str(x).strip()]
+                if items:
+                    bits.append("；".join(items))
+        return redact_sensitive("\n".join(bits))[:220]
+    except Exception as exc:
+        LOG.debug("[companion_polish] 读取 partner 人设失败: %s", redact_sensitive(str(exc)))
+        return ""
+
+
 def build_runtime_polish_callable(app: Any) -> Callable[[str, float], str] | None:
     """构造主动搭话轻量 LLM 润色回调；测试模式/离线/缺配置返回 None。"""
     explicit = getattr(app, "_companion_polish_fn", None)
@@ -256,6 +280,7 @@ def dispatch_companion_message(
 
     if not async_mode or llm_fn is None:
         evolution_ctx = _read_evolution_ctx(app) if llm_fn is not None else ""
+        partner_style = _read_partner_style(app) if llm_fn is not None else ""
         try:
             final_msg = polish_proactive_line(
                 base_msg,
@@ -265,6 +290,7 @@ def dispatch_companion_message(
                 llm_callable=llm_fn,
                 timeout_sec=eff_timeout,
                 preserve_facts=merged_facts,
+                partner_style=partner_style,
             ) or base_msg
         except Exception as exc:
             LOG.debug(
@@ -279,6 +305,7 @@ def dispatch_companion_message(
         done_ev = threading.Event()
         result_box = [base_msg]
         evolution_ctx = _read_evolution_ctx(app)
+        partner_style = _read_partner_style(app)
 
         def _worker() -> None:
             try:
@@ -290,6 +317,7 @@ def dispatch_companion_message(
                     llm_callable=llm_fn,
                     timeout_sec=eff_timeout,
                     preserve_facts=merged_facts,
+                    partner_style=partner_style,
                 )
                 if polished:
                     result_box[0] = polished

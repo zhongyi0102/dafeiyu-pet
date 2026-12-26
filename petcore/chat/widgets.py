@@ -556,7 +556,11 @@ class ChatBubble(VoiceCardMixin, QFrame):
         """在气泡顶部显示一个小灰标签（如「主动搭话」）。"""
         try:
             t = (text or "").strip()
-            if t:
+            # 主动搭话要像真人直接发微信，不顶机械标签头
+            if t in ("主动搭话", "主动打招呼"):
+                self.head_tag.setText("")
+                self.head_tag.hide()
+            elif t:
                 self.head_tag.setText(t)
                 self.head_tag.show()
             else:

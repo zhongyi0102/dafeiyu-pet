@@ -156,13 +156,17 @@ def has_ai_cliche(text: str) -> list[str]:
     return hits
 
 
-def build_style_guard_prompt(*, evolution_ctx: str = "") -> str:
+def build_style_guard_prompt(*, evolution_ctx: str = "", partner_style: str = "") -> str:
     """生成动态拼入运行时上下文的活人微信感约束（不触碰静态 system 前缀）。"""
     lines = [
         "[表达风格约束]",
         "像真人在微信上发消息：短句自然、有具体画面和克制的小别扭，不要端着。",
         "严禁：客服祝福套话、营销词、连续感叹号/波浪号、1.2.3.分点腔、刻板颜文字及脸谱化称呼复读。",
+        "严禁播报腔、客服腔，以及「要不要听我念叨两句」这类模板尾句。",
     ]
+    style = redact_sensitive((partner_style or "").strip())[:220]
+    if style:
+        lines.append(f"角色人设与口癖（润色须严格贴合）：{style}")
     evo = redact_sensitive((evolution_ctx or "").strip())
     if evo:
         lines.append(evo)
@@ -176,8 +180,14 @@ def _build_polish_prompt(
     context_hints: str,
     evolution_ctx: str,
     preserve_facts: Sequence[str],
+    partner_style: str = "",
 ) -> str:
-    parts = [build_style_guard_prompt(evolution_ctx=evolution_ctx)]
+    parts = [
+        build_style_guard_prompt(
+            evolution_ctx=evolution_ctx,
+            partner_style=partner_style,
+        )
+    ]
     if kind:
         parts.append(f"场景：{kind}")
     if context_hints:
@@ -199,6 +209,7 @@ def polish_proactive_line(
     llm_callable: Callable[[str, float], str] | None = None,
     timeout_sec: float = 3.0,
     preserve_facts: Sequence[str] = (),
+    partner_style: str = "",
 ) -> str:
     """清洗并可选轻润色主动消息；任何异常、超时或失真均回退清洗后的原句。"""
     base = clean_pet_text(draft)
@@ -212,6 +223,7 @@ def polish_proactive_line(
         context_hints=context_hints,
         evolution_ctx=evolution_ctx,
         preserve_facts=preserve_facts,
+        partner_style=partner_style,
     )
     t0 = time.monotonic()
     try:

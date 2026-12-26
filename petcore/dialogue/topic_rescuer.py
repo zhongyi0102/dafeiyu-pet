@@ -297,13 +297,13 @@ def _collect_living_candidates(
     if isinstance(arc, Mapping) and arc.get("title"):
         title = str(arc.get("title") or "").strip()
         update = str(arc.get("today_update") or "").strip().rstrip("。！？!?，, ")
-        line = f"我那件「{title}」今天有新进度，{update}，要不要听我念叨两句？"
+        line = f"刚折腾「{title}」，{update}……差点搞砸哈哈"
         candidates.append(
             {
                 "source": "daily_arc",
                 "topic_key": f"arc:{arc.get('arc_id', title)}:{day}",
                 "prompt_line": line,
-                "quick_options": ["说来听听", "后来呢", "先聊别的"],
+                "quick_options": ["给我讲讲", "后来咋样了", "换个话题"],
             }
         )
 
@@ -314,13 +314,13 @@ def _collect_living_candidates(
             or ""
         ).strip()
         if act:
-            line = f"我待会儿打算{act}，你手头忙完没，要不要偷会儿懒？"
+            line = f"待会儿打算{act}，你手头忙完没呀？"
             candidates.append(
                 {
                     "source": "daily_schedule",
                     "topic_key": f"schedule:{day}:{hour // 6}",
                     "prompt_line": line,
-                    "quick_options": ["刚忙完", "还在忙", "先歇会儿"],
+                    "quick_options": ["刚忙完", "还在忙呢", "摸会儿鱼"],
                 }
             )
 
@@ -329,13 +329,13 @@ def _collect_living_candidates(
         joke = jokes[idx]
         trigger = str(joke.get("trigger") or "").strip()
         if trigger:
-            line = f"刚莫名想到咱们那个「{trigger}」的梗，自己乐了半天，你还记得不？"
+            line = f"突然想起咱们那个「{trigger}」的梗，自己乐半天，你还记得不？"
             candidates.append(
                 {
                     "source": "inside_joke",
                     "topic_key": f"joke:{trigger}",
                     "prompt_line": line,
-                    "quick_options": ["当然记得", "展开说说", "先歇会儿"],
+                    "quick_options": ["当然记得", "哈哈展开说说", "先歇会儿"],
                 }
             )
 
@@ -350,7 +350,7 @@ def _collect_living_candidates(
                 "source": "weather_mood",
                 "topic_key": f"weather:{day}:{weather_text or 'season'}",
                 "prompt_line": line,
-                "quick_options": ["看看天气", "放首歌听", "先歇会儿"],
+                "quick_options": ["看看天气", "放首歌吧", "摸会儿鱼"],
             }
         )
     return candidates
@@ -379,7 +379,7 @@ def build_rescue_topic(
                 "source": "weather_mood",
                 "topic_key": f"weather:{day}:{weather_text}",
                 "prompt_line": f"看窗外是{weather_text}，手头不急的话歇两分钟？",
-                "quick_options": ["看看天气", "放首歌听", "先歇会儿"],
+                "quick_options": ["看看天气", "放首歌吧", "摸会儿鱼"],
             }
         )
 
@@ -392,7 +392,7 @@ def build_rescue_topic(
                 "source": "music_playlist",
                 "topic_key": f"music:{song}",
                 "prompt_line": f"这边挺安静的，要不要放首《{song}》当背景音？",
-                "quick_options": ["放这首", "换一首", "聊点别的"],
+                "quick_options": ["放来听听", "换首别的", "先聊聊"],
             }
         )
 
