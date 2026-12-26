@@ -264,6 +264,36 @@ class PetFrameTurnController:
         idx = max(0, min(len(frames) - 1, w._frame_index))
         return frames[idx]
 
+    def current_frame_blend(self):
+        """极轻亚帧过渡：(当前帧, 下一帧, alpha)；仅最后 30% 进度淡入下一帧。"""
+        w = self._w
+        if not self.frame_anim_active():
+            return None, None, 0.0
+        cur_pix = self.current_frame_pix()
+        if cur_pix is None:
+            return None, None, 0.0
+        try:
+            e = float(w._frame_elapsed)
+        except Exception:
+            return cur_pix, None, 0.0
+        if e < 0.70 or e >= 1.0:
+            return cur_pix, None, 0.0
+        act = w._frame_action
+        frames = self._active_frames_hit(self.current_outfit_id(), act)
+        if frames is None:
+            frames = self.frame_list(act)
+        if not frames:
+            return cur_pix, None, 0.0
+        idx = max(0, min(len(frames) - 1, w._frame_index))
+        if idx + 1 < len(frames):
+            nxt = frames[idx + 1]
+        elif w._frame_loop and len(frames) > 1:
+            nxt = frames[0]
+        else:
+            return cur_pix, None, 0.0
+        alpha = max(0.0, min(1.0, (e - 0.70) / 0.30))
+        return cur_pix, nxt, alpha
+
     def frame_anim_active(self):
         """当前是否应该用帧序列绘制（朝向匹配 + 有帧）。"""
         w = self._w

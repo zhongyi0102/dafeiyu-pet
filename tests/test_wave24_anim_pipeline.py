@@ -2,6 +2,7 @@
 """Wave 24：驱动视频导出 → 抠底导入套装专属帧 → 运行时加载 全链路闭环回归。"""
 from __future__ import annotations
 
+import json
 import os
 from types import SimpleNamespace
 
@@ -137,3 +138,53 @@ def test_anim_pipeline_export_import_and_outfit_frame_loading(monkeypatch, tmp_p
         assert all(f.height() == 180 for f in frames)
     finally:
         _FRAME_CACHE.clear()
+
+
+def test_actions_json_no_low_8fps_and_nonloop_duration_aligned():
+    """所有动作 fps 不得低于 12；非循环动作 duration 与 frame_count/fps 误差 <= 1s。"""
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(base, "assets", "data", "actions.json"), encoding="utf-8") as f:
+        actions = json.load(f)["ACTIONS"]
+    anim_root = os.path.join(base, "sprites", "anim")
+    exts = {".png", ".webp", ".jpg", ".jpeg"}
+    for name, spec in actions.items():
+        fps = spec.get("fps", 12)
+        assert isinstance(fps, (int, float)) and fps >= 12, "%s fps=%s" % (name, fps)
+        if spec.get("loop") is not False:
+            continue
+        adir = os.path.join(anim_root, name)
+        if not os.path.isdir(adir):
+            continue
+        count = sum(1 for fn in os.listdir(adir)
+                    if os.path.splitext(fn)[1].lower() in exts)
+        if count <= 0:
+            continue
+        expected = count / float(fps)
+        assert abs(float(spec.get("duration", 0.0)) - expected) <= 1.0, (
+            "%s duration=%s expected=%.2f (frames=%d fps=%s)"
+            % (name, spec.get("duration"), expected, count, fps))
+
+
+def test_frame_blend_smooth_tail_only(monkeypatch):
+    """current_frame_blend 仅最后 30% 进度混合下一帧，前 70% 无拖影。"""
+    frames = ["f1", "f2", "f3"]
+    monkeypatch.setattr("petcore.pet.frame_turn.frame_anim_spec",
+                        lambda act: {"fps": 12, "loop": True, "facing": "front"})
+    monkeypatch.setattr("petcore.pet.frame_turn._FRAME_CACHE.get",
+                        lambda key, spec, h: (frames, ""))
+    ctrl = _make_ctrl(
+        "default",
+        _frame_action="idle_dance",
+        _frame_index=0,
+        _frame_elapsed=0.3,
+        _frame_fps=12.0,
+        _frame_loop=True,
+        _frame_hold=False,
+    )
+    cur, nxt, alpha = ctrl.current_frame_blend()
+    assert cur == "f1"
+    assert nxt is None and alpha == 0.0
+    ctrl._w._frame_elapsed = 0.85
+    cur, nxt, alpha = ctrl.current_frame_blend()
+    assert cur == "f1" and nxt == "f2"
+    assert abs(alpha - 0.5) < 1e-6
