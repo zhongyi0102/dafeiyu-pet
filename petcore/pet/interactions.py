@@ -270,6 +270,8 @@ class PetInteractionMixin:
                 self._body_state()
             self.prev_key = None
             self.cross_t = 0.0
+            if getattr(self, "chain_action", None) and hasattr(self, "_start_frame_anim"):
+                self._start_frame_anim(self.chain_action, transition=False)
             self.update()
             from petcore.pet import tactile_feedback as _TF
             _ceremony = _TF.trigger_outfit_ceremony(self, oid, form=new_form, label=str(info.get("label") or ""))
@@ -371,6 +373,8 @@ class PetInteractionMixin:
 
     def _step_proc_action(self, dt: float):
         """推进程序化动作；被拖拽/甩抛/提醒打断时立刻清零防歪头；非默认套装空闲时自动轻播柔和动作。"""
+        if hasattr(self, "_frame_anim_active") and self._frame_anim_active():
+            return
         interrupted = (
             getattr(self, "dragging", False)
             or self._is_physics_busy(getattr(self, "body", None))

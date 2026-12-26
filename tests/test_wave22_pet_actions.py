@@ -82,6 +82,46 @@ def test_framed_actions_are_prioritized_over_code_only_actions():
     assert framed_cnt > code_cnt * 3
 
 
+def test_proc_action_does_not_interrupt_active_frame_anim_on_custom_outfit():
+    """非默认皮肤帧动画播放中，环境程序化动作不得掐断正在播放的帧动画。"""
+    from petcore.pet.interactions import PetInteractionMixin
+
+    class _Host(PetInteractionMixin):
+        def __init__(self):
+            self._proc_action = None
+            self._proc_ambient_cd = 0.0
+            self._idle_stage = "normal"
+            self.dragging = False
+            self.body = None
+            self.remind_text = ""
+            self.chain_action = "idle_breath"
+            self.anim_active = True
+            self.proc_calls = []
+
+        def current_outfit_id(self):
+            return "chibi_winter"
+
+        def _frame_anim_active(self):
+            return self.anim_active
+
+        def _is_music_playing(self):
+            return False
+
+        def play_proc_action(self, *args, **kwargs):
+            self.proc_calls.append((args, kwargs))
+            return True
+
+    host = _Host()
+    host._step_proc_action(0.1)
+    assert host.proc_calls == []
+    assert host._proc_ambient_cd == 0.0
+
+    # 帧动画结束后才允许环境程序化动作注入
+    host.anim_active = False
+    host._step_proc_action(0.1)
+    assert len(host.proc_calls) == 1
+
+
 def test_lively_tier_defaults_and_gaps():
     """验证待机分级与冷却已调优为生动活泼档。"""
     assert CA.TIER_GLOBAL_GAP["medium"] <= 8.0
