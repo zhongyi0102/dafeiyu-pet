@@ -185,6 +185,76 @@ def _deliver_cached_cover(self, track):
         self._finish_busy()
         self._chat_runtime['log']("[歌单] 聊天秒播失败: %s" % ex, self._chat_runtime['logging'].WARNING)
 
+def _persona_anchor_app_dir(self):
+    try:
+        rt = getattr(self, "_chat_runtime", None)
+        if isinstance(rt, dict) and rt.get("APP_DIR"):
+            return str(rt["APP_DIR"])
+        pet_rt = getattr(getattr(self, "pet", None), "_app_runtime", None)
+        if isinstance(pet_rt, dict) and pet_rt.get("APP_DIR"):
+            return str(pet_rt["APP_DIR"])
+        from petcore.consts import APP_DIR
+        return str(APP_DIR)
+    except Exception:
+        return ""
+
+
+def _append_persona_drift_anchor(self, msgs):
+    """长对话或存在近期微调时，仅在最后一条 user 消息末尾追加口吻锚点（绝不改 msgs[0]）。"""
+    try:
+        if not msgs:
+            return
+        turns = sum(
+            1 for m in msgs
+            if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+        )
+        recent = ""
+        try:
+            from petcore.memory.persona_evolution import PersonaEvolutionStore
+            app_dir = _persona_anchor_app_dir(self)
+            if app_dir:
+                ctx = PersonaEvolutionStore(app_dir).format_runtime_context(limit=4) or ""
+                bullets = [
+                    ln.strip().lstrip("- ").strip()
+                    for ln in ctx.splitlines()
+                    if ln.strip() and not ln.strip().endswith(("：", ":"))
+                ]
+                recent = "；".join(bullets)[:80]
+        except Exception:
+            recent = ""
+        if turns < 6 and not recent:
+            return
+
+        anchor = "\n[口吻锚点：保持你的短句口语与性格，别变AI客服腔"
+        if recent:
+            anchor += "；近期微调：" + recent
+        anchor += "]"
+
+        idx = -1
+        for i in range(len(msgs) - 1, -1, -1):
+            if isinstance(msgs[i], dict) and msgs[i].get("role") == "user":
+                idx = i
+                break
+        if idx < 0:
+            return
+        content = msgs[idx].get("content")
+        if isinstance(content, list):
+            if any(isinstance(p, dict) and "[口吻锚点：" in str(p.get("text") or "") for p in content):
+                return
+            for part in reversed(content):
+                if isinstance(part, dict) and part.get("type") == "text":
+                    part["text"] = (str(part.get("text") or "") + anchor)
+                    return
+            content.append({"type": "text", "text": anchor.lstrip("\n")})
+            return
+        if isinstance(content, str):
+            if "[口吻锚点：" in content:
+                return
+            msgs[idx]["content"] = content + anchor
+    except Exception:
+        return
+
+
 def _apply_voice_emotion_hint(self, msgs):
     """每轮仅消费一次语音语气提示与静默看屏图像，只注入发给模型的末尾用户消息（不污染 system 与气泡）。"""
     hint = (getattr(self, "_pending_voice_emotion_hint", "") or "").strip()
@@ -402,6 +472,7 @@ def _build_request_messages(self):
         rt_ctx = _collect_v2_runtime_context(self, _weather)
         if rt_ctx:
             msgs.append({"role": "user", "content": rt_ctx})
+        _append_persona_drift_anchor(self, msgs)
         return msgs
 
     _sys_content, _weather = self._prepare_system_and_weather(sys_text)
@@ -425,5 +496,6 @@ def _build_request_messages(self):
                 self._chat_runtime['logging'].WARNING)
         except Exception:
             pass
+    _append_persona_drift_anchor(self, msgs)
     return msgs
 

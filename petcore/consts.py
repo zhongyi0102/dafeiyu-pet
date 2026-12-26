@@ -81,6 +81,14 @@ PERSONA_FUNC_RULES = (
     "没有被告知的事不要编造。"
 )
 
+# 双轨人设锚定：静态固定段（不含任何动态变量，保证 system 前缀缓存稳定）。
+# 日常闲聊贴合性格短句口语；聊正事/干活时用伙伴口吻讲清干货，但禁止 AI 客服腔。
+DUAL_TRACK_PERSONA_RULES = (
+    "双轨表达：日常闲聊与情绪陪伴严格贴合伙伴性格，用短句口语；"
+    "聊正事、查资料或帮忙干活时，用你自己的自然口吻把干货讲清楚，"
+    "绝不冒出「首先/其次/根据我的分析/希望这有帮助」等AI客服腔。"
+)
+
 # 情绪标签规则：让模型在回复末尾输出一个情绪标签，语音合成按标签换参考音频。
 # 只用一条短指令，避免污染人设风格；解析后标签会从显示文本里剥掉。
 # 注意：规则必须写得足够强硬——实测 gemini-3.1-flash 会忽略「写」这种软措辞。
@@ -188,6 +196,9 @@ def build_system_prompt(persona=None, partner=None, app_dir=None, cfg=None):
     _joined = "\n".join(parts)
     if _rules and _rules not in _joined:
         parts.append(_rules)
+    # ③.5 双轨人设锚定（固定静态段，位于功能规则之后、情绪标签之前）
+    if DUAL_TRACK_PERSONA_RULES and DUAL_TRACK_PERSONA_RULES not in "\n".join(parts):
+        parts.append(DUAL_TRACK_PERSONA_RULES)
     # ④ 情绪标签（语音合成用：让回复自带情绪，TTS 按标签换参考音频）
     # 放在最后一块但独立成段：模型对末尾的强格式指令遵守率更高。
     if EMOTION_TAG_RULES and EMOTION_TAG_RULES not in _joined:

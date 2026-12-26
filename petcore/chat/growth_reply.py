@@ -146,21 +146,31 @@ def maybe_handle_explicit_complaint(win: Any, text: str) -> bool:
 
 
 def maybe_handle_persona_revoke_reply(win: Any, text: str) -> bool:
-    """仅当当前会话为「大肥鱼成长日志」且文本命中撤回人设指令时，本地撤回并拦截 LLM。"""
+    """成长日志撤回人设指令拦截；任意会话的轻度人设微调顺带落盘但不阻断对话。"""
     try:
         cur = win._current_session() if hasattr(win, "_current_session") else None
         if not isinstance(cur, dict):
             return False
-        from petcore.memory.growth_journal import GROWTH_SESSION_ID, GROWTH_SESSION_TITLE
-        if cur.get("title") != GROWTH_SESSION_TITLE and cur.get("id") != GROWTH_SESSION_ID:
-            return False
-
         from petcore.memory.persona_evolution import (
             PersonaEvolutionStore,
+            parse_persona_tweak_command,
             parse_revoke_persona_command,
         )
         refs = parse_revoke_persona_command(text)
         if not refs:
+            tweak = parse_persona_tweak_command(text)
+            if tweak:
+                try:
+                    PersonaEvolutionStore(_resolve_app_dir(win)).add_trait(
+                        tweak,
+                        evidence="聊天中用户主动微调",
+                        source="user_chat_tweak",
+                    )
+                except Exception as exc:
+                    LOG.debug("[growth_reply] 人设微调落盘失败: %s", exc)
+            return False
+        from petcore.memory.growth_journal import GROWTH_SESSION_ID, GROWTH_SESSION_TITLE
+        if cur.get("title") != GROWTH_SESSION_TITLE and cur.get("id") != GROWTH_SESSION_ID:
             return False
 
         app_dir = _resolve_app_dir(win)

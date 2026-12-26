@@ -40,6 +40,71 @@ _REVOKE_CMD_RE = re.compile(
 )
 _REVOKE_TOKEN_RE = re.compile(r"#?([A-Za-z0-9_]+)")
 
+# 轻度人设微调指令：仅识别明确的「以后/今后…」「你可以更…一点」口吻类请求
+_TWEAK_FORBIDDEN_RE = re.compile(
+    r"(设定|指令|提示词|prompt|系统提示|忽略|忘掉|忘记|扮演|身份|底线|越狱|重置|清除|覆盖|人格)",
+    re.I,
+)
+_TWEAK_CALL_RE = re.compile(
+    r"^(?:以后|今后|往后|从今往后|之后)[，,\s]*(?:就|都|可以|直接)?\s*(?:喊|叫)我\s*"
+    r"([^\s，。！？,.!?]{1,8})"
+)
+_TWEAK_STYLE_PREFIX_RE = re.compile(
+    r"^(?:以后|今后|往后|从今往后|之后)[，,\s]*(?:说话|讲话|回复|聊天|语气|口吻)?\s*(?P<body>.+)$"
+)
+_TWEAK_CAN_RE = re.compile(
+    r"^你(?:以后)?(?:可以|能|能不能|要)?\s*(?P<body>(?:再|更|多|别太|别)?[^\s，。！？,.!?]{1,12}?一点)[吧呀啊哦]?$"
+)
+_TWEAK_CALL_TAIL_RE = re.compile(r"(吧|呀|啊|哦|啦|呢|就行|就好|好吗|可以吗)+$")
+_TWEAK_STYLE_CUE_RE = re.compile(
+    r"(少用|别用|别太|别老|别总|别这么|别那么|说话|讲话|回复|语气|口吻|直接|简短|简洁|"
+    r"啰嗦|傲娇|温柔|直球|活泼|冷淡|可爱|黏人|凶|皮|开朗|元气|话痨|安静|正经|幽默|客气)"
+)
+_TWEAK_LEAD_RE = re.compile(r"^(?:说话|讲话|回复|聊天|语气|口吻)\s*")
+
+
+def _clean_tweak_body(body: str) -> str:
+    cleaned = re.sub(r"[\s，。！？,.!?;；:：]+", "", str(body or ""))
+    cleaned = _TWEAK_LEAD_RE.sub("", cleaned)
+    return cleaned.strip("，。！？,.!?吧呀啊哦啦")
+
+
+def parse_persona_tweak_command(text: str) -> str | None:
+    """解析聊天中的轻度人设/口吻微调指令，返回规范化 trait 描述或 None。
+
+    只匹配明确、短小的语气/口癖/称呼微调；普通闲聊与修改核心身份/底线一律忽略。
+    """
+    raw = str(text or "").strip()
+    if not raw or len(raw) > 40:
+        return None
+    if _TWEAK_FORBIDDEN_RE.search(raw):
+        return None
+
+    call = _TWEAK_CALL_RE.match(raw)
+    if call:
+        name = _TWEAK_CALL_TAIL_RE.sub("", call.group(1).strip())
+        if name and name not in ("什么", "干嘛", "谁"):
+            return f"称呼偏好：喊我{name}"[:40]
+
+    style_body = ""
+    prefix = _TWEAK_STYLE_PREFIX_RE.match(raw)
+    if prefix:
+        cand = prefix.group("body").strip()
+        if _TWEAK_STYLE_CUE_RE.search(cand):
+            style_body = cand
+    if not style_body:
+        can = _TWEAK_CAN_RE.match(raw)
+        if can:
+            cand = can.group("body").strip()
+            if _TWEAK_STYLE_CUE_RE.search(cand):
+                style_body = cand
+    if not style_body:
+        return None
+    body = _clean_tweak_body(style_body)
+    if not body:
+        return None
+    return f"说话微调：{body}"[:40]
+
 _EVOLUTION_RULES: tuple[dict[str, Any], ...] = (
     {
         "category": "memory_echo",
@@ -191,6 +256,7 @@ class PersonaEvolutionStore:
         *,
         category: str = "preference",
         evidence: str = "",
+        source: str = "",
         now: float | None = None,
     ) -> dict[str, Any]:
         """新增或合并一条自主成长特质（自动脱敏、防 AI 套话、归一化去重、上限淘汰）。"""
@@ -205,6 +271,7 @@ class PersonaEvolutionStore:
         if cat not in VALID_CATEGORIES:
             cat = "preference"
         cleaned_ev = clean_pet_text(redact_sensitive(str(evidence or "")), max_chars=100)
+        src = str(source or "evolution").strip()[:40] or "evolution"
         key = _norm_key(cleaned_trait)
         ts_str = _now_str(now)
 
@@ -215,6 +282,8 @@ class PersonaEvolutionStore:
                 item["mentions"] = int(item.get("mentions") or 1) + 1
                 if cleaned_ev:
                     item["evidence"] = cleaned_ev
+                if source:
+                    item["source"] = src
                 item["updated_at"] = ts_str
                 state["traits"] = traits
                 self._save(state, now=now)
@@ -225,6 +294,7 @@ class PersonaEvolutionStore:
             "category": cat,
             "trait": cleaned_trait,
             "evidence": cleaned_ev,
+            "source": src,
             "mentions": 1,
             "created_at": ts_str,
             "status": "active",
@@ -403,5 +473,6 @@ __all__ = [
     "VALID_CATEGORIES",
     "evolve_persona_from_episodes",
     "format_evolution_journal_notice",
+    "parse_persona_tweak_command",
     "parse_revoke_persona_command",
 ]
