@@ -93,7 +93,7 @@ def time_matches(tag, now=None):
 # ===== 帧序列动画（sprites/anim/<动作名>/0001.png ...） =====
 FRAME_ANIM_DIR = os.path.join(SPRITE_DIR, "anim")
 FRAME_ANIM_MAX_CACHE = 12
-FRAME_ANIM_EXTS = (".png",)
+FRAME_ANIM_EXTS = (".png", ".webp")
 FRAME_ANIM_FPS_DEFAULT = 12.0
 FRAME_FIELDS = ("frames_dir", "fps", "loop", "hold_last", "facing")
 VALID_FACING = ("front", "side", "back")

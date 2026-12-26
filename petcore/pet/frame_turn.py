@@ -240,6 +240,11 @@ class PetFrameTurnController:
                     return
                 elif w._frame_hold:
                     w._frame_index = n - 1
+                    # 倍速播完后尾帧不再干等整段动作时长，最多再定格 0.25s
+                    w.chain_dur = min(
+                        float(getattr(w, "chain_dur", 0.0)),
+                        float(getattr(w, "chain_elapsed", 0.0)) + 0.25,
+                    )
                     break
                 else:
                     self.stop_frame_anim()
