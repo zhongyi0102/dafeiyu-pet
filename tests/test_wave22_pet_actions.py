@@ -330,3 +330,35 @@ def test_outfit_frame_spec_cache_avoids_repeated_disk_scan(monkeypatch, tmp_path
     ctrl.clear_local_cache()
     ctrl._outfit_frame_spec("chibi_winter", "happy_jump")
     assert scans == [("chibi_winter", "happy_jump")] * 2
+
+
+def test_tick_move_always_calls_update_when_perched_or_locked():
+    """趴窗 / 锁位置 / 看屏避让下 _tick_move 提前返回前必须触发一次 update()，防止画面冻结。"""
+    from petcore.pet.window import PetWindow
+
+    def _dummy(**kw):
+        base = dict(
+            target=(123, 456),
+            cur_speed=5.0,
+            mode="wander",
+            pos_locked=lambda: False,
+            perch_enabled=lambda: False,
+            app=SimpleNamespace(screen_avoid_enabled=lambda: False),
+        )
+        calls = []
+        base["update"] = lambda: calls.append(1)
+        base.update(kw)
+        return SimpleNamespace(**base), calls
+
+    cases = [
+        ("pos_locked", dict(pos_locked=lambda: True)),
+        ("perch", dict(perch_enabled=lambda: True)),
+        ("screen_avoid", dict(mode="wander",
+                              app=SimpleNamespace(screen_avoid_enabled=lambda: True))),
+    ]
+    for name, kw in cases:
+        dummy, calls = _dummy(**kw)
+        PetWindow._tick_move(dummy)
+        assert len(calls) == 1, "%s: update() 调用次数=%d" % (name, len(calls))
+        assert dummy.target is None, name
+        assert dummy.cur_speed == 0.0, name

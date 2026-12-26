@@ -631,17 +631,20 @@ class PetWindow(PetRemindBubbleMixin, ActionPlayback, ActionScheduler, PetIntera
         if hasattr(self, "pos_locked") and self.pos_locked():
             self.target = None
             self.cur_speed = 0.0
+            self.update()
             return
         if self.perch_enabled():
             if getattr(self, "_perch_manual_hold_rect", None) is None or self.mode == "wander":
                 self.target = None
                 self.cur_speed = 0.0
+                self.update()
                 return
         if (self.mode == "wander"
                 and hasattr(self.app, "screen_avoid_enabled")
                 and self.app.screen_avoid_enabled()):
             self.target = None
             self.cur_speed = 0.0
+            self.update()
             return
         if self.mode == "follow":
             cursor = self.cursor().pos()
