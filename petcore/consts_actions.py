@@ -44,9 +44,9 @@ WORK_STATE_ORDER = ("thinking", "working", "waiting", "success", "error", "idle"
 WORK_RESULT_HOLD = 2.2
 
 # ===== 待机分级（tier）=====
-ANIMATION_TIERS_DEFAULT = {"small": 0.70, "medium": 0.25, "large": 0.05}
-TIER_COOLDOWN = {"small": 0.0, "medium": 30.0, "large": 180.0}
-TIER_GLOBAL_GAP = {"small": 0.0, "medium": 15.0, "large": 60.0}
+ANIMATION_TIERS_DEFAULT = {"small": 0.45, "medium": 0.38, "large": 0.17}
+TIER_COOLDOWN = {"small": 0.0, "medium": 12.0, "large": 45.0}
+TIER_GLOBAL_GAP = {"small": 0.0, "medium": 6.0, "large": 20.0}
 VALID_TIERS = ("small", "medium", "large")
 FRAME_CODE_WEIGHT = 0.40
 

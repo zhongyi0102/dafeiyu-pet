@@ -274,8 +274,10 @@ class ActionScheduler:
                 if not self._action_ready(name, now):
                     continue
                 w = cw * float(spec.get("weight", 1))
-                # 有帧动画的动作优先：代码变形版本权重打折
+                # 有帧动画的动作加权优先；无帧动画的代码变形版本权重打折
                 if self._pet_runtime['action_has_frames'](name):
+                    w *= 2.2
+                else:
                     w *= self._pet_runtime['FRAME_CODE_WEIGHT']
                 w *= (self._time_weight(name)
                       * self._idle_weight(name)

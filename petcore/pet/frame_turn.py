@@ -8,7 +8,6 @@ from petcore.consts import (
     ACTIONS,
     ACTION_STRENGTH_DEFAULT,
     FRAME_ANIM_FPS_DEFAULT,
-    SPRITE_DIR,
     TURN_STRENGTH_DEFAULT,
     TURN_STYLE,
     VALID_FACING,
@@ -55,16 +54,11 @@ class PetFrameTurnController:
         return want == cur
 
     def frame_list(self, action):
-        """取（并按需加载）该动作的帧；非默认套装无专属帧时返回 None 防穿帮。"""
-        from petcore.pet import outfits as _OF
-        w = self._w
-        oid = w.current_outfit_id()
-        if oid != _OF.DEFAULT_OUTFIT_ID and not _OF.outfit_has_action_frames(SPRITE_DIR, oid, action):
-            return None
+        """取（并按需加载）该动作的帧；全部皮肤均放开使用帧动画（皮肤专属帧优先，无则复用默认动作帧）。"""
         spec = self.frame_spec(action)
         if spec is None:
             return None
-        frames, err = _FRAME_CACHE.get(action, spec, w.cur_h)
+        frames, err = _FRAME_CACHE.get(action, spec, self._w.cur_h)
         if err:
             log("[帧动画] %s 加载失败，回退代码变形：%s" % (action, err), logging.WARNING)
             return None
