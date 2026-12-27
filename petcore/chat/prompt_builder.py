@@ -516,5 +516,21 @@ def _build_request_messages(self):
         except Exception:
             pass
     _append_persona_drift_anchor(self, msgs)
+    # 交互卡意图按需动态注入（置于尾部，绝不改动 system 静态前缀）
+    try:
+        from petcore.cards.schema import build_card_protocol_hint, detect_card_intent
+        last_user = ""
+        for m in reversed(msgs):
+            if isinstance(m, dict) and m.get("role") == "user":
+                c = m.get("content", "")
+                last_user = c if isinstance(c, str) else ""
+                break
+        card_intent = detect_card_intent(last_user)
+        if card_intent:
+            hint = build_card_protocol_hint(card_intent)
+            if hint:
+                msgs.append({"role": "system", "content": hint})
+    except Exception:
+        pass
     return msgs
 

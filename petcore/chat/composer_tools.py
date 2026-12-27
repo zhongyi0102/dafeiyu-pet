@@ -22,6 +22,9 @@ SKILL_ICON_MAP: dict[str, str] = {
 # (命令, 显示标签, 说明, 补全前缀, 无参直接执行)
 SLASH_COMMANDS = (
     ("/look", "/look", "看看当前屏幕", "/look", True),
+    ("/timer", "/timer 25", "开启专注番茄钟卡片", "/timer ", False),
+    ("/checklist", "/checklist 睡前 喝水 刷牙", "创建每日勾选清单卡", "/checklist ", False),
+    ("/calc", "/calc 攒钱计划", "创建滑块实时计算卡", "/calc ", False),
     ("/cancel", "/cancel", "取消当前翻唱任务", "/cancel", True),
     ("/clear", "/clear", "清除上下文分隔线", "/clear", True),
 )
@@ -224,6 +227,16 @@ def dispatch_slash_command(win, text: str) -> bool:
         insert_context_break(win)
         return True
 
+    if cmd == "/timer":
+        return _spawn_local_timer_card(win, arg)
+
+    if cmd == "/checklist":
+        return _spawn_local_checklist_card(win, arg)
+
+    if cmd == "/calc":
+        from petcore.cards.schema import build_local_calc_card
+        return _append_local_card(win, build_local_calc_card(title=arg or "每日小目标计算器"))
+
     if cmd == "/songs":
         if hasattr(win, "open_song_library"):
             win.open_song_library()
@@ -259,6 +272,43 @@ def dispatch_slash_command(win, text: str) -> bool:
         return True
 
     return False
+
+
+def _append_local_card(win, card_md: str) -> bool:
+    if hasattr(win, "_add_bubble"):
+        win._add_bubble("assistant", card_md)
+    if isinstance(getattr(win, "messages", None), list):
+        import time
+        win.messages.append({"role": "assistant", "content": card_md, "ts": time.time()})
+    if callable(getattr(win, "save_history", None)):
+        win.save_history()
+    return True
+
+
+def _spawn_local_timer_card(win, arg: str) -> bool:
+    from petcore.cards.schema import build_local_timer_card
+    parts = arg.split(None, 1) if arg else []
+    minutes = 25
+    title = "专注番茄钟"
+    if parts and parts[0].isdigit():
+        minutes = max(1, min(180, int(parts[0])))
+        if len(parts) > 1 and parts[1].strip():
+            title = parts[1].strip()
+    elif arg:
+        title = arg
+    return _append_local_card(win, build_local_timer_card(minutes=minutes, title=title))
+
+
+def _spawn_local_checklist_card(win, arg: str) -> bool:
+    from petcore.cards.schema import build_local_checklist_card
+    tokens = [t.strip() for t in arg.replace("，", " ").replace(",", " ").split() if t.strip()]
+    if len(tokens) >= 2:
+        title, items = tokens[0], tokens[1:]
+    elif len(tokens) == 1:
+        title, items = tokens[0], ["开始第一步", "中途休息一下", "收尾打卡"]
+    else:
+        title, items = "今日小清单", ["喝一杯温水", "活动肩颈 2 分钟", "完成当前小目标"]
+    return _append_local_card(win, build_local_checklist_card(title=title, items=items))
 
 
 def on_skill_triggered(win, skill_id: str) -> None:

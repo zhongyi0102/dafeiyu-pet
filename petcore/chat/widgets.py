@@ -486,6 +486,8 @@ class ChatBubble(VoiceCardMixin, QFrame):
         try:
             t = theme if theme is not None else _CHAT_THEME
             self.setStyleSheet(chat_bubble_qss(self.role, t))
+            from petcore.cards.bubble_host import refresh_bubble_cards_theme
+            refresh_bubble_cards_theme(self, t)
         except Exception as ex:
             log("[聊天] 气泡样式失败: %s: %s" % (type(ex).__name__, ex),
                 logging.WARNING)
@@ -611,16 +613,17 @@ class ChatBubble(VoiceCardMixin, QFrame):
                     self.label.show()
             elif self._md_enabled():
                 self.label.setTextFormat(Qt.TextFormat.RichText)
+                cap = chat_text_width("W" * 100, self.label.font())
+                from petcore.cards.bubble_host import render_bubble_with_live_cards
+                if render_bubble_with_live_cards(self, self._plain, _CHAT_THEME, cap):
+                    self._refresh_song_label()
+                    return
                 out, ideal = chat_render_markdown(
                     self._plain, self.label.font(), _CHAT_THEME)
                 if not out:
-                    # Markdown 产出为空（极端输入）→ 退回纯文本，不能白屏
                     out = chat_render_html(self._plain)
                 self.label.setText(out)
                 w = chat_text_width(self._plain, self.label.font())
-                # 气泡宽度上限（与 chat_text_width 内部同一条规则）。
-                # 用超长串喂进去必然饱和到上限，等于直接取到那个 cap。
-                cap = chat_text_width("W" * 100, self.label.font())
                 from petcore.chat.code_block_widget import render_bubble_with_code_blocks
                 if render_bubble_with_code_blocks(self, self._plain, _CHAT_THEME, cap):
                     self._refresh_song_label()
