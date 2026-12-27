@@ -24,13 +24,23 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
+from petcore.memory.solar_terms import normalize_season_mode, solar_term_for_season
 from petcore.room.stage_artwork import (
     draw_ceramic_mug,
     draw_companion_speech_bubble,
     draw_cover_pixmap,
     draw_layered_plant,
     draw_pet_floor_shadow,
-    load_custom_room_bg,
+)
+from petcore.room.stage_atmosphere import (
+    draw_lofi_controls,
+    draw_seasonal_particles,
+    draw_solar_term_pill,
+    draw_souvenir_drawer,
+    draw_time_atmosphere,
+    load_seasonal_room_bg,
+    prop_reaction_line,
+    stage_hotspots,
 )
 from petcore.room.theme_tokens import RoomPalette, resolve_room_palette
 
@@ -54,6 +64,7 @@ class CompanionRoomStage(QWidget):
 
     pet_patted = Signal()
     call_toggle_requested = Signal()
+    prop_interacted = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -62,10 +73,19 @@ class CompanionRoomStage(QWidget):
         self._hour = 12
         self._weather = ""
         self._dark = False
+        self._season_mode = "auto"
+        self._solar_term = solar_term_for_season("auto")
         self._palette: RoomPalette = resolve_room_palette(False, 12, "")
         self._pixmap: QPixmap | None = None
         self._subtitle = ""
         self._arc_summary = ""
+        self._souvenirs: list[str] = []
+        self._shelf_open = False
+        self._arc_rect = QRectF()
+        self._lofi_rain = False
+        self._lofi_lamp = False
+        self._now_playing = ""
+        self._lofi_rects: dict[str, QRectF] = {}
         self._show_call_btn = True
         self._bg_dir = ""
         self._bubble_rect = QRectF()
@@ -142,15 +162,43 @@ class CompanionRoomStage(QWidget):
         self._bg_dir = str(bg_dir or "").strip()
         self.update()
 
+    def set_season_mode(self, mode: str) -> None:
+        self._season_mode = normalize_season_mode(mode)
+        self._solar_term = solar_term_for_season(self._season_mode)
+        self.update()
+
+    def season_mode(self) -> str:
+        return self._season_mode
+
+    def active_season(self) -> str:
+        return self._solar_term.season
+
+    def solar_term_info(self):
+        return self._solar_term
+
+    def set_souvenirs(self, items: list[str]) -> None:
+        self._souvenirs = [str(x).strip() for x in (items or []) if str(x).strip()][:7]
+        self.update()
+
+    def set_now_playing(self, title: str) -> None:
+        self._now_playing = str(title or "").strip()
+        self.update()
+
+    def is_shelf_open(self) -> bool:
+        return self._shelf_open
+
+    def lofi_state(self) -> tuple[bool, bool]:
+        return (self._lofi_rain, self._lofi_lamp)
+
     def call_state(self) -> tuple[str, str]:
         return (self._call_state, self._call_label)
 
     # ---------- 几何 ----------
     def pet_rect(self) -> QRectF:
         w, h = float(self.width()), float(self.height())
-        size = min(w * 0.42, h * 0.40)
+        size = min(w * 0.42, h * 0.42)
         cx = w * 0.5 + self._par_x * 14.0
-        cy = h * 0.57 + self._par_y * 10.0 - self._bounce * 12.0
+        cy = h * 0.66 + self._par_y * 8.0 - self._bounce * 12.0
         return QRectF(cx - size * 0.5, cy - size * 0.5, size, size)
 
     def call_button_rect(self) -> QRectF:
@@ -179,10 +227,18 @@ class CompanionRoomStage(QWidget):
     def mouseMoveEvent(self, event) -> None:
         w = max(1, self.width())
         h = max(1, self.height())
-        nx = (event.position().x() - w * 0.5) / (w * 0.5)
-        ny = (event.position().y() - h * 0.5) / (h * 0.5)
+        pos = event.position()
+        nx = (pos.x() - w * 0.5) / (w * 0.5)
+        ny = (pos.y() - h * 0.5) / (h * 0.5)
         self._par_tx = max(-1.0, min(1.0, nx))
         self._par_ty = max(-1.0, min(1.0, ny))
+        interactive = (
+            self.pet_rect().contains(pos)
+            or (not self._arc_rect.isEmpty() and self._arc_rect.contains(pos))
+            or any(r.contains(pos) for r in self._lofi_rects.values())
+            or any(r.contains(pos) for r in stage_hotspots(float(w), float(h)).values())
+        )
+        self.setCursor(Qt.CursorShape.PointingHandCursor if interactive else Qt.CursorShape.ArrowCursor)
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event) -> None:
@@ -210,26 +266,66 @@ class CompanionRoomStage(QWidget):
                 self.pet_patted.emit()
                 event.accept()
                 return
+            if not self._arc_rect.isEmpty() and self._arc_rect.contains(pos):
+                self._shelf_open = not self._shelf_open
+                self.update()
+                event.accept()
+                return
+            for key, r in self._lofi_rects.items():
+                if r.contains(pos):
+                    if key == "rain":
+                        self._lofi_rain = not self._lofi_rain
+                    elif key == "lamp":
+                        self._lofi_lamp = not self._lofi_lamp
+                    elif key == "vinyl" and self._now_playing:
+                        self._subtitle = f"正在一起听《{self._now_playing}》呢。"
+                    self.update()
+                    event.accept()
+                    return
+            for key, r in stage_hotspots(float(self.width()), float(self.height())).items():
+                if r.contains(pos):
+                    self._shelf_open = False
+                    self._subtitle = prop_reaction_line(self._solar_term.season, key, self._solar_term.name)
+                    self.update()
+                    self.prop_interacted.emit(key)
+                    event.accept()
+                    return
+            if self._shelf_open:
+                self._shelf_open = False
+                self.update()
+                event.accept()
+                return
         super().mousePressEvent(event)
 
     # ---------- 绘制入口 ----------
     def paintEvent(self, event) -> None:
+        del event
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         w, h = float(self.width()), float(self.height())
-        custom_bg = load_custom_room_bg(self._bg_dir, self._palette.env_key)
+        custom_bg = load_seasonal_room_bg(self._bg_dir, self._solar_term.season, self._palette.env_key)
         if custom_bg is not None:
             draw_cover_pixmap(p, custom_bg, w, h, self._par_x, self._par_y)
+            draw_time_atmosphere(p, w, h, self._palette.env_key, self._dark, self._lofi_lamp)
         else:
             self._draw_wall(p, w, h)
             self._draw_window(p, w, h)
             self._draw_desk(p, w, h)
+        draw_seasonal_particles(p, w, h, self._solar_term.season, self._phase, self._palette.env_key, self._lofi_rain)
         self._draw_halo(p)
-        draw_pet_floor_shadow(p, self.pet_rect(), h * 0.76, self._dark)
+        draw_pet_floor_shadow(p, self.pet_rect(), h * 0.88, self._dark)
         self._draw_pet(p)
         self._draw_ripples(p)
+        draw_solar_term_pill(p, self._palette, self.font(), self._solar_term.stamp_label, self._solar_term.accent_hex)
+        self._lofi_rects = draw_lofi_controls(
+            p, w, h, self._palette, self.font(), self._lofi_rain, self._lofi_lamp, self._now_playing, self._phase,
+        )
         self._draw_arc_capsule(p)
+        if self._shelf_open:
+            draw_souvenir_drawer(
+                p, w, h, self._palette, self.font(), self._arc_summary, self._souvenirs, self._solar_term.poetic_cue,
+            )
         self._draw_subtitle(p, w, h)
         if self._show_call_btn:
             self._draw_call_button(p)
@@ -416,22 +512,26 @@ class CompanionRoomStage(QWidget):
             p.drawEllipse(QPointF(x, y), radius * 0.72, radius * 0.72)
 
     def _draw_arc_capsule(self, p: QPainter) -> None:
-        if not self._arc_summary:
+        summary = self._arc_summary or self._solar_term.poetic_cue
+        if not summary:
+            self._arc_rect = QRectF()
             return
         pal = self._palette
         font = QFont(self.font())
         font.setPointSize(9)
         p.setFont(font)
         fm = QFontMetrics(font)
-        max_text_w = max(90, min(self.width() * 0.58, 340))
-        text = fm.elidedText(self._arc_summary, Qt.TextElideMode.ElideRight, int(max_text_w))
+        suffix = f" · 置物架({len(self._souvenirs)})" if self._souvenirs else " · 置物架"
+        max_text_w = max(90, min(self.width() * 0.56, 330))
+        text = fm.elidedText(summary, Qt.TextElideMode.ElideRight, int(max_text_w)) + suffix
         tw = fm.horizontalAdvance(text)
-        rect = QRectF(16.0, float(self.height()) - 40.0, tw + 34.0, 28.0)
+        rect = QRectF(16.0, float(self.height()) - 40.0, min(self.width() - 32.0, tw + 34.0), 28.0)
+        self._arc_rect = rect
         p.setPen(QPen(_c(pal.overlay_border, 200), 1.0))
         p.setBrush(_c(pal.overlay_bg, 228))
         p.drawRoundedRect(rect, 14.0, 14.0)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(pal.accent))
+        p.setBrush(QColor(self._solar_term.accent_hex or pal.accent))
         p.drawEllipse(QPointF(rect.left() + 14.0, rect.center().y()), 3.5, 3.5)
         p.setPen(QColor(pal.text_secondary))
         p.drawText(QRectF(rect.left() + 24.0, rect.top(), rect.width() - 30.0, rect.height()),

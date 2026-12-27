@@ -99,22 +99,36 @@ class CompanionRoomBridge:
         self._mic_level = 0.0
         self._play_level = 0.0
         self._voice_bound_ids: set[int] = set()
+        self._polishing_days: set[str] = set()
         self._anim_timer = QTimer(hub)
         self._anim_timer.setInterval(120)
         self._anim_timer.timeout.connect(self._sync_live_pet_frame)
         self._hub.set_embedded_in_chat(True)
         self._hub.stage().set_background_dir(_resolve_room_bg_dir())
+        self._restore_saved_season()
         self._wire_hub_signals()
+
+    def _restore_saved_season(self) -> None:
+        try:
+            cfg = getattr(getattr(self._win, "pet", None), "cfg", None)
+            mode = (cfg.get("room") or {}).get("season_mode", "auto") if isinstance(cfg, dict) else "auto"
+            self._hub.set_season_mode(str(mode or "auto"), emit=False)
+        except Exception:
+            pass
 
     def _wire_hub_signals(self) -> None:
         h = self._hub
         h.back_to_chat_requested.connect(self.close_room)
         h.immersive_toggled.connect(self.set_immersive)
         h.tab_changed.connect(self._sync_tab_input_visibility)
+        h.season_changed.connect(self._on_season_changed)
         h.call_toggle_requested.connect(self._on_call_toggle)
         h.collect_toggled.connect(self._on_collect_toggled)
+        h.postcard_replied.connect(self._on_postcard_replied)
+        h.send_today_postcard_requested.connect(self._on_send_today_postcard)
         h.memory_edited.connect(self._on_memory_edited)
         h.memory_forgotten.connect(self._on_memory_forgotten)
+        h.memory_added.connect(self._on_memory_added)
         h.pet_patted.connect(self._on_pet_patted)
 
     def _sync_live_pet_frame(self) -> None:
@@ -221,8 +235,38 @@ class CompanionRoomBridge:
         hour = datetime.datetime.now().hour
         arc_summary = self._load_arc_summary(app_dir, weather, advance=advance_arc)
         self._hub.set_room_context(hour, weather, arc_summary, _resolve_avatar(self._win))
+        self._hub.set_now_playing(self._resolve_now_playing())
+        self._hub.set_companion_days(self._resolve_companion_days())
         self._refresh_postcards(app_dir)
         self._refresh_memories(app_dir)
+
+    def _resolve_now_playing(self) -> str:
+        mp = getattr(self._win, "mini_player", None)
+        if mp is not None:
+            for attr in ("current_title", "_title", "track_title"):
+                val = getattr(mp, attr, None)
+                if callable(val):
+                    try:
+                        val = val()
+                    except Exception:
+                        val = ""
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+        return ""
+
+    def _resolve_companion_days(self) -> int:
+        pet = getattr(self._win, "pet", None)
+        care = getattr(pet, "_care", None)
+        for attr in ("days_together", "companion_days", "streak_days"):
+            val = getattr(care, attr, None)
+            if callable(val):
+                try:
+                    val = val()
+                except Exception:
+                    val = 0
+            if isinstance(val, (int, float)) and val > 0:
+                return int(val)
+        return 0
 
     def _load_arc_summary(self, app_dir: str, weather: str, *, advance: bool) -> str:
         if not app_dir:
@@ -233,6 +277,9 @@ class CompanionRoomBridge:
             entry = store.advance_on_return(weather=weather) if advance else None
             if advance and entry is not None:
                 self._maybe_schedule_arc_polish(store, entry, app_dir, weather)
+                self._hub.set_postcard_badge(True)
+            souvenirs = store.souvenirs() if callable(getattr(store, "souvenirs", None)) else []
+            self._hub.set_souvenirs(souvenirs)
             recent = store.recent_entries(limit=1)
             if recent:
                 return f"{recent[0].title} · {recent[0].summary}"
@@ -275,7 +322,12 @@ class CompanionRoomBridge:
                 )
             except Exception:
                 pass
+            finally:
+                self._polishing_days.discard(entry.date_str)
 
+        if entry.date_str in self._polishing_days:
+            return
+        self._polishing_days.add(entry.date_str)
         import threading
         threading.Thread(target=_worker, name="dfy-arc-polish", daemon=True).start()
 
@@ -353,6 +405,67 @@ class CompanionRoomBridge:
         try:
             from petcore.memory.companion_memory_view import CompanionMemoryView
             CompanionMemoryView(mem_store, app_dir).forget_entry(mem_id)
+            self._refresh_memories(app_dir)
+        except Exception:
+            pass
+
+    def _on_season_changed(self, mode: str) -> None:
+        pet = getattr(self._win, "pet", None)
+        cfg = getattr(pet, "cfg", None)
+        if isinstance(cfg, dict):
+            room_cfg = cfg.setdefault("room", {})
+            if isinstance(room_cfg, dict):
+                room_cfg["season_mode"] = str(mode or "auto")
+            save_fn = getattr(pet, "save_cfg", None)
+            if callable(save_fn):
+                try:
+                    save_fn()
+                except Exception:
+                    pass
+
+    def _on_postcard_replied(self, card_id: str, reply_text: str) -> None:
+        app_dir = _resolve_app_dir(self._win)
+        if app_dir and card_id and reply_text:
+            try:
+                from petcore.memory.postcard_store import PostcardStore
+                PostcardStore(app_dir).record_reply(card_id, reply_text)
+                self._refresh_postcards(app_dir)
+            except Exception:
+                pass
+        # 同步温和发一句到聊天流（不强行切页，也不打断正忙轮次）
+        try:
+            if not getattr(self._win, "busy", False) and hasattr(self._win, "input") and hasattr(self._win, "send_message"):
+                if not (self._win.input.toPlainText() or "").strip():
+                    self._win.input.setPlainText(f"我给你的明信片写了回信：{reply_text}")
+                    self._win.send_message()
+        except Exception:
+            pass
+
+    def _on_send_today_postcard(self) -> None:
+        app_dir = _resolve_app_dir(self._win)
+        if not app_dir:
+            return
+        try:
+            from petcore.memory.postcard_store import PostcardStore
+            msgs = list(getattr(self._win, "messages", []) or [])[-12:]
+            weather = _resolve_weather(self._win)
+            arc_summary = self._load_arc_summary(app_dir, weather, advance=False)
+            PostcardStore(app_dir).send_today_postcard(
+                recent_messages=msgs, weather=weather, arc_summary=arc_summary,
+            )
+            self._refresh_postcards(app_dir)
+        except Exception:
+            pass
+
+    def _on_memory_added(self, sentence: str) -> None:
+        app_dir = _resolve_app_dir(self._win)
+        pet = getattr(self._win, "pet", None)
+        mem_store = getattr(pet, "memory", None)
+        if not app_dir or mem_store is None or not sentence.strip():
+            return
+        try:
+            from petcore.memory.companion_memory_view import CompanionMemoryView
+            CompanionMemoryView(mem_store, app_dir).add_entry(sentence, cfg=getattr(pet, "cfg", None))
             self._refresh_memories(app_dir)
         except Exception:
             pass

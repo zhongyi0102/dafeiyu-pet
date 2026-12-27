@@ -1,379 +1,42 @@
 # -*- coding: utf-8 -*-
 """门廊纸艺明信片手账（纯 Qt 原生绘制）。
 
-接收 PostcardItem 或同字段 dict，顶部筛选胶囊（全部 / 日记 / 梦境 / 日常 / 已收藏），
-每张纸艺卡片可点击平滑翻面（正面氛围渐变 + 邮戳 + 天气徽标 + 一句短语，
-背面完整手记与日期落款），右上星标收藏。无数据时展示柔色纸卡空状态。
+聚合日记 / 梦境 / 故事线 / 今日来信，支持二十四节气邮票翻面、
+顶部筛选胶囊、一键「寄一张今日明信片」与背面回信留痕。
 """
 from __future__ import annotations
 
-import math
-
-from PySide6.QtCore import (
-    Property,
-    QEasingCurve,
-    QPointF,
-    QPropertyAnimation,
-    QRectF,
-    Qt,
-    Signal,
-)
-from PySide6.QtGui import (
-    QColor,
-    QFont,
-    QFontMetrics,
-    QLinearGradient,
-    QPainter,
-    QPainterPath,
-    QPen,
-)
+from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import (
     QButtonGroup,
     QGridLayout,
     QHBoxLayout,
+    QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
-from petcore.room.theme_tokens import (
-    RoomPalette,
-    kind_filter_key,
-    kind_label,
-    mood_gradient,
-    resolve_room_palette,
-)
+from petcore.room.postcard_card import _EmptyPostcards, _PostcardCard, normalize_postcard
+from petcore.room.theme_tokens import RoomPalette, kind_filter_key, resolve_room_palette
 
-_FIELDS = ("card_id", "kind", "date_str", "title", "front_caption", "back_text",
-           "mood", "weather", "collected")
 _FILTERS = (
     ("all", "全部"),
     ("diary", "日记"),
     ("dream", "梦境"),
-    ("life_arc", "日常"),
-    ("collected", "已收藏"),
+    ("life_arc", "故事"),
+    ("collected", "已珍藏"),
 )
 
 
-def _c(hex_color: str, alpha: int = 255) -> QColor:
-    col = QColor(hex_color)
-    col.setAlpha(max(0, min(255, int(alpha))))
-    return col
-
-
-def _star_path(cx: float, cy: float, r_outer: float, r_inner: float) -> QPainterPath:
-    path = QPainterPath()
-    for i in range(10):
-        angle = -math.pi / 2 + i * math.pi / 5
-        r = r_outer if i % 2 == 0 else r_inner
-        pt = QPointF(cx + math.cos(angle) * r, cy + math.sin(angle) * r)
-        if i == 0:
-            path.moveTo(pt)
-        else:
-            path.lineTo(pt)
-    path.closeSubpath()
-    return path
-
-
-def normalize_postcard(item) -> dict:
-    """把 PostcardItem / dict / 任意鸭子类型统一成内部 dict。"""
-    out: dict = {}
-    for f in _FIELDS:
-        if isinstance(item, dict):
-            val = item.get(f, "")
-        else:
-            val = getattr(item, f, "")
-        out[f] = val
-    out["card_id"] = str(out["card_id"] or out["title"] or out["date_str"] or "")
-    out["kind"] = str(out["kind"] or "diary")
-    out["date_str"] = str(out["date_str"] or "")
-    out["title"] = str(out["title"] or "未命名手记")
-    out["front_caption"] = str(out["front_caption"] or "")
-    out["back_text"] = str(out["back_text"] or out["front_caption"] or "")
-    out["mood"] = str(out["mood"] or "calm")
-    out["weather"] = str(out["weather"] or "")
-    out["collected"] = bool(out["collected"])
-    return out
-
-
-class _PostcardCard(QWidget):
-    collect_toggled = Signal(str)
-
-    def __init__(self, data: dict, palette: RoomPalette, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.data = data
-        self._palette = palette
-        self._flip = 0.0
-        self._press_pos: QPointF | None = None
-        self.setFixedSize(232, 164)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self._anim = QPropertyAnimation(self, b"flip", self)
-        self._anim.setDuration(240)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-    def _get_flip(self) -> float:
-        return self._flip
-
-    def _set_flip(self, value: float) -> None:
-        self._flip = max(0.0, min(1.0, float(value)))
-        self.update()
-
-    flip = Property(float, _get_flip, _set_flip)
-
-    def set_palette(self, palette: RoomPalette) -> None:
-        self._palette = palette
-        self.update()
-
-    def toggle_flip(self, animated: bool = True) -> None:
-        target = 1.0 if self._flip < 0.5 else 0.0
-        self._anim.stop()
-        if animated and self.isVisible():
-            self._anim.setStartValue(self._flip)
-            self._anim.setEndValue(target)
-            self._anim.start()
-        else:
-            self._set_flip(target)
-
-    def is_back_showing(self) -> bool:
-        return self._flip >= 0.5
-
-    def star_rect(self) -> QRectF:
-        return QRectF(self.width() - 36, 10, 26, 26)
-
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._press_pos = event.position()
-            event.accept()
-            return
-        super().mousePressEvent(event)
-
-    def mouseReleaseEvent(self, event) -> None:
-        if event.button() != Qt.MouseButton.LeftButton or self._press_pos is None:
-            super().mouseReleaseEvent(event)
-            return
-        pos = event.position()
-        moved = (pos - self._press_pos).manhattanLength()
-        self._press_pos = None
-        if moved <= 6:
-            if not self.is_back_showing() and self.star_rect().contains(pos):
-                self.data["collected"] = not bool(self.data.get("collected"))
-                self.update()
-                self.collect_toggled.emit(self.data["card_id"])
-            elif self.rect().contains(pos.toPoint()):
-                self.toggle_flip(True)
-        event.accept()
-
-    def paintEvent(self, event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        w, h = float(self.width()), float(self.height())
-        p.translate(w / 2, h / 2)
-        sx = abs(math.cos(math.pi * self._flip))
-        if sx > 0.04:
-            p.scale(max(sx, 0.04), 1.0)
-            p.translate(-w / 2, -h / 2)
-            if self._flip < 0.5:
-                self._paint_front(p, w, h)
-            else:
-                self._paint_back(p, w, h)
-        p.end()
-
-    def _paint_front(self, p: QPainter, w: float, h: float) -> None:
-        pal = self._palette
-        card = QRectF(4, 4, w - 8, h - 8)
-        self._paint_shadow(p, card)
-        top, bottom = mood_gradient(self.data.get("mood", "calm"), pal.dark)
-        grad = QLinearGradient(card.topLeft(), card.bottomRight())
-        grad.setColorAt(0.0, QColor(top))
-        grad.setColorAt(1.0, QColor(bottom))
-        path = QPainterPath()
-        path.addRoundedRect(card, 12, 12)
-        p.save()
-        p.setClipPath(path)
-        p.fillPath(path, grad)
-        p.setPen(QPen(_c(pal.paper_line, 70), 1.0))
-        for i in range(1, 7):
-            y = card.top() + card.height() * i / 7.0
-            p.drawLine(QPointF(card.left() + 12, y), QPointF(card.right() - 12, y))
-        p.restore()
-        p.setPen(QPen(_c(pal.paper_card_edge, 230), 1.2))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(card, 12, 12)
-        # 邮戳圆章 + 日期
-        stamp = QPointF(card.left() + 34, card.top() + 34)
-        p.setPen(QPen(_c(pal.stamp_color, 170), 1.6))
-        p.setBrush(_c(pal.stamp_color, 22))
-        p.drawEllipse(stamp, 20, 20)
-        p.setPen(QPen(_c(pal.stamp_color, 110), 1.0))
-        p.drawEllipse(stamp, 15, 15)
-        small = QFont(self.font())
-        small.setPointSize(7)
-        small.setBold(True)
-        p.setFont(small)
-        p.setPen(_c(pal.stamp_color, 220))
-        p.drawText(QRectF(stamp.x() - 19, stamp.y() - 19, 38, 38),
-                   Qt.AlignmentFlag.AlignCenter, self._stamp_text())
-        # 类型 + 天气徽标
-        badge_font = QFont(self.font())
-        badge_font.setPointSize(8)
-        p.setFont(badge_font)
-        p.setPen(_c(pal.text_tertiary, 235))
-        kind_text = kind_label(self.data.get("kind", "diary"))
-        p.drawText(QRectF(card.left() + 62, card.top() + 16, 100, 20),
-                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, kind_text)
-        self._paint_weather_badge(p, card, badge_font)
-        self._paint_star(p)
-        # 标题与短语
-        title_font = QFont(self.font())
-        title_font.setPointSize(12)
-        title_font.setBold(True)
-        p.setFont(title_font)
-        p.setPen(QColor(pal.text_primary))
-        fm_t = QFontMetrics(title_font)
-        title = fm_t.elidedText(self.data.get("title", ""), Qt.TextElideMode.ElideRight, int(w - 44))
-        p.drawText(QRectF(card.left() + 18, card.bottom() - 82, card.width() - 36, 24),
-                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title)
-        cap_font = QFont(self.font())
-        cap_font.setPointSize(9)
-        p.setFont(cap_font)
-        p.setPen(QColor(pal.text_secondary))
-        fm_c = QFontMetrics(cap_font)
-        cap = fm_c.elidedText(self.data.get("front_caption", ""), Qt.TextElideMode.ElideRight,
-                               int((w - 44) * 1.9))
-        p.drawText(QRectF(card.left() + 18, card.bottom() - 56, card.width() - 36, 40),
-                   int(Qt.TextFlag.TextWordWrap) | int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
-                   cap)
-
-    def _stamp_text(self) -> str:
-        digits = "".join(ch for ch in self.data.get("date_str", "") if ch.isdigit())
-        if len(digits) >= 8:
-            return f"{digits[4:6]}\n{digits[6:8]}"
-        raw = self.data.get("date_str", "").strip()
-        return raw[-5:] if raw else "·"
-
-    def _paint_weather_badge(self, p: QPainter, card: QRectF, font: QFont) -> None:
-        pal = self._palette
-        weather = self.data.get("weather", "").strip()
-        if not weather:
-            return
-        p.setFont(font)
-        fm = QFontMetrics(font)
-        text = fm.elidedText(weather, Qt.TextElideMode.ElideRight, 54)
-        bw = fm.horizontalAdvance(text) + 16.0
-        rect = QRectF(card.left() + 62, card.top() + 38, bw, 18)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(_c(pal.paper_card, 150))
-        p.drawRoundedRect(rect, 9, 9)
-        p.setPen(_c(pal.text_secondary, 235))
-        p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
-
-    def _paint_star(self, p: QPainter) -> None:
-        pal = self._palette
-        rect = self.star_rect()
-        collected = bool(self.data.get("collected"))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(_c(pal.paper_card, 145))
-        p.drawEllipse(rect)
-        star = _star_path(rect.center().x(), rect.center().y(), 8.5, 3.8)
-        if collected:
-            p.setPen(QPen(_c(pal.accent_text, 220), 1.2))
-            p.setBrush(QColor(pal.accent))
-        else:
-            p.setPen(QPen(_c(pal.text_tertiary, 220), 1.3))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(star)
-
-    def _paint_back(self, p: QPainter, w: float, h: float) -> None:
-        pal = self._palette
-        card = QRectF(4, 4, w - 8, h - 8)
-        self._paint_shadow(p, card)
-        p.setPen(QPen(QColor(pal.paper_card_edge), 1.2))
-        p.setBrush(QColor(pal.paper_back))
-        p.drawRoundedRect(card, 12, 12)
-        p.setPen(QPen(_c(pal.paper_line, 140), 1.0))
-        for i in range(1, 5):
-            y = card.bottom() - 12 - i * 16
-            p.drawLine(QPointF(card.left() + 16, y), QPointF(card.right() - 16, y))
-        head_font = QFont(self.font())
-        head_font.setPointSize(8)
-        p.setFont(head_font)
-        p.setPen(_c(pal.text_tertiary, 240))
-        head = f"{kind_label(self.data.get('kind', 'diary'))} · {self.data.get('date_str', '')}"
-        p.drawText(QRectF(card.left() + 16, card.top() + 10, card.width() - 32, 18),
-                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, head)
-        body_font = QFont(self.font())
-        body_font.setPointSize(9)
-        p.setFont(body_font)
-        fm = QFontMetrics(body_font)
-        body = fm.elidedText(self.data.get("back_text", ""), Qt.TextElideMode.ElideRight,
-                             int((w - 40) * 5.6))
-        p.setPen(QColor(pal.text_primary))
-        p.drawText(QRectF(card.left() + 16, card.top() + 32, card.width() - 32, card.height() - 66),
-                   int(Qt.TextFlag.TextWordWrap) | int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
-                   body)
-        p.setPen(_c(pal.text_secondary, 235))
-        sign = f"— {self.data.get('date_str', '')}"
-        p.drawText(QRectF(card.left() + 16, card.bottom() - 30, card.width() - 32, 18),
-                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, sign)
-
-    def _paint_shadow(self, p: QPainter, card: QRectF) -> None:
-        shadow = QColor(self._palette.paper_shadow)
-        shadow.setAlpha(60 if self._palette.dark else 46)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(shadow)
-        p.drawRoundedRect(card.translated(0, 4), 12, 12)
-
-
-class _EmptyPostcards(QWidget):
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._palette = resolve_room_palette(False, 12, "")
-        self.setMinimumHeight(240)
-
-    def set_palette(self, palette: RoomPalette) -> None:
-        self._palette = palette
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        pal = self._palette
-        cx, cy = self.width() / 2.0, self.height() / 2.0 - 18.0
-        p.save()
-        p.translate(cx, cy)
-        p.rotate(-6)
-        p.setPen(QPen(_c(pal.paper_card_edge, 220), 1.6))
-        p.setBrush(_c(pal.paper_card, 235))
-        p.drawRoundedRect(QRectF(-62, -40, 124, 80), 10, 10)
-        p.setPen(QPen(_c(pal.stamp_color, 170), 1.5))
-        p.setBrush(_c(pal.stamp_color, 24))
-        p.drawEllipse(QPointF(36, -18), 15, 15)
-        p.setPen(QPen(_c(pal.paper_line, 220), 1.5))
-        for i in range(3):
-            p.drawLine(QPointF(-42, -12 + i * 14), QPointF(10 - i * 12, -12 + i * 14))
-        p.restore()
-        font = QFont(self.font())
-        font.setPointSize(10)
-        p.setFont(font)
-        p.setPen(QColor(pal.text_secondary))
-        p.drawText(QRectF(0, cy + 54, self.width(), 26), Qt.AlignmentFlag.AlignCenter,
-                   "还没有明信片，等一段日子慢慢长出来")
-        small = QFont(self.font())
-        small.setPointSize(8)
-        p.setFont(small)
-        p.setPen(QColor(pal.text_tertiary))
-        p.drawText(QRectF(0, cy + 80, self.width(), 22), Qt.AlignmentFlag.AlignCenter,
-                   "日记、梦境与一起走过的日常，会在这里变成纸片")
-        p.end()
-
-
 class PostcardDeckWidget(QWidget):
-    """门廊纸艺明信片手账：筛选 + 可翻转卡片网格 + 精致空状态。"""
+    """门廊纸艺明信片手账：筛选 + 二十四节气可翻转卡片网格 + 回信抽屉 + 今日寄卡。"""
 
     collect_toggled = Signal(str)
+    reply_submitted = Signal(str, str)
+    send_today_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -381,10 +44,16 @@ class PostcardDeckWidget(QWidget):
         self._items: list[dict] = []
         self._cards: list[_PostcardCard] = []
         self._filter = "all"
+        self._reply_target_id = ""
+        self._last_cols = 0
+        self.setObjectName("postcardDeckRoot")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setMinimumSize(320, 300)
+
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
+        root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(10)
+
         self._filter_row = QHBoxLayout()
         self._filter_row.setSpacing(6)
         self._group = QButtonGroup(self)
@@ -401,7 +70,15 @@ class PostcardDeckWidget(QWidget):
             self._filter_buttons[key] = btn
         self._filter_buttons["all"].setChecked(True)
         self._filter_row.addStretch(1)
+
+        self._send_today_btn = QPushButton("+ 寄今日明信片", self)
+        self._send_today_btn.setObjectName("sendTodayBtn")
+        self._send_today_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._send_today_btn.setToolTip("融合今日聊天与节气，寄一张今日专属明信片")
+        self._send_today_btn.clicked.connect(self.send_today_requested.emit)
+        self._filter_row.addWidget(self._send_today_btn)
         root.addLayout(self._filter_row)
+
         self._scroll = QScrollArea(self)
         self._scroll.setWidgetResizable(True)
         self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -414,9 +91,38 @@ class PostcardDeckWidget(QWidget):
         self._grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self._scroll.setWidget(self._container)
         root.addWidget(self._scroll, 1)
+
         self._empty = _EmptyPostcards(self)
         root.addWidget(self._empty, 1)
         self._empty.hide()
+
+        # 底部轻量回信条（点明信片背面「回一句」展开）
+        self._reply_bar = QWidget(self)
+        self._reply_bar.setObjectName("postcardReplyBar")
+        self._reply_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        rb = QHBoxLayout(self._reply_bar)
+        rb.setContentsMargins(12, 8, 12, 8)
+        rb.setSpacing(8)
+        self._reply_title = QLabel("写一句回信：", self._reply_bar)
+        self._reply_title.setObjectName("replyTargetLabel")
+        rb.addWidget(self._reply_title)
+        self._reply_input = QLineEdit(self._reply_bar)
+        self._reply_input.setPlaceholderText("写一句留在这张明信片背面，同时告诉大肥鱼…")
+        self._reply_input.returnPressed.connect(self._submit_reply)
+        rb.addWidget(self._reply_input, 1)
+        self._reply_send_btn = QPushButton("寄出回信", self._reply_bar)
+        self._reply_send_btn.setObjectName("replySendBtn")
+        self._reply_send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._reply_send_btn.clicked.connect(self._submit_reply)
+        rb.addWidget(self._reply_send_btn)
+        self._reply_close_btn = QPushButton("取消", self._reply_bar)
+        self._reply_close_btn.setObjectName("replyCancelBtn")
+        self._reply_close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._reply_close_btn.clicked.connect(self._close_reply_bar)
+        rb.addWidget(self._reply_close_btn)
+        self._reply_bar.hide()
+        root.addWidget(self._reply_bar)
+
         self._apply_styles()
 
     def palette(self) -> RoomPalette:
@@ -443,6 +149,38 @@ class PostcardDeckWidget(QWidget):
         self._items = [normalize_postcard(it) for it in (items or [])]
         self._rebuild()
 
+    def open_reply_for(self, card_id: str) -> None:
+        target = next((it for it in self._items if it["card_id"] == card_id), None)
+        if target is None:
+            return
+        self._reply_target_id = card_id
+        self._reply_title.setText(f"回信《{target['title'][:12]}》")
+        self._reply_input.setText(target.get("note") or "")
+        self._reply_bar.show()
+        self._reply_input.setFocus()
+
+    def _close_reply_bar(self) -> None:
+        self._reply_target_id = ""
+        self._reply_input.clear()
+        self._reply_bar.hide()
+
+    def _submit_reply(self) -> None:
+        cid = self._reply_target_id
+        text = self._reply_input.text().strip()
+        if not cid or not text:
+            return
+        for it in self._items:
+            if it["card_id"] == cid:
+                it["note"] = text
+                break
+        for c in self._cards:
+            if c.data.get("card_id") == cid:
+                c.data["note"] = text
+                c.update()
+                break
+        self._close_reply_bar()
+        self.reply_submitted.emit(cid, text)
+
     def _set_filter(self, key: str) -> None:
         self._filter = key
         btn = self._filter_buttons.get(key)
@@ -458,16 +196,30 @@ class PostcardDeckWidget(QWidget):
             return bool(item.get("collected"))
         return kind_filter_key(item.get("kind", "")) == key
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        cols = self._calc_cols()
+        if cols != self._last_cols and self._items:
+            self._rebuild()
+
+    def _calc_cols(self) -> int:
+        w = max(self.width(), self._scroll.viewport().width())
+        if w >= 780:
+            return 3
+        return 2 if w >= 510 else 1
+
     def _rebuild(self) -> None:
         for card in self._cards:
             card.setParent(None)
             card.deleteLater()
         self._cards = []
         visible = 0
-        cols = 2 if self.width() >= 500 else 1
-        for idx, item in enumerate(self._items):
+        cols = self._calc_cols()
+        self._last_cols = cols
+        for item in self._items:
             card = _PostcardCard(item, self._palette, self._container)
             card.collect_toggled.connect(self._on_card_collect)
+            card.reply_clicked.connect(self.open_reply_for)
             self._cards.append(card)
             if self._matches(item):
                 self._grid.addWidget(card, visible // cols, visible % cols)
@@ -483,19 +235,33 @@ class PostcardDeckWidget(QWidget):
             self._scroll.show()
 
     def _on_card_collect(self, card_id: str) -> None:
-        if self._filter == "collected":
-            self._rebuild()
         self.collect_toggled.emit(card_id)
+        if self._filter == "collected":
+            QTimer.singleShot(0, self._rebuild)
 
     def _apply_styles(self) -> None:
         pal = self._palette
+        page_bg = "#131722" if pal.dark else "#F8FAFC"
         self._container.setStyleSheet("background: transparent;")
-        self._scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         self.setStyleSheet(
+            f"#postcardDeckRoot {{ background: {page_bg}; }}"
             f"QPushButton[roomChip='true'] {{ background: {pal.chip_bg}; color: {pal.text_secondary};"
-            f" border: none; border-radius: 13px; padding: 5px 14px; font-size: 12px; }}"
-            f"QPushButton[roomChip='true']:hover {{ background: {pal.accent_soft};"
-            f" color: {pal.accent_text}; }}"
-            f"QPushButton[roomChip='true']:checked {{ background: {pal.chip_active_bg};"
-            f" color: {pal.chip_active_text}; }}"
+            f" border: none; border-radius: 13px; padding: 5px 13px; font-size: 12px; }}"
+            f"QPushButton[roomChip='true']:hover {{ background: {pal.accent_soft}; color: {pal.accent_text}; }}"
+            f"QPushButton[roomChip='true']:checked {{ background: {pal.chip_active_bg}; color: {pal.chip_active_text}; }}"
+            f"#sendTodayBtn {{ background: {pal.accent_soft}; color: {pal.accent_text};"
+            f" border: 1px solid {pal.overlay_border}; border-radius: 13px; padding: 5px 12px; font-size: 12px; font-weight: 600; }}"
+            f"#sendTodayBtn:hover {{ background: {pal.accent}; color: {pal.text_on_accent}; }}"
+            f"#postcardReplyBar {{ background: {pal.surface}; border: 1px solid {pal.overlay_border}; border-radius: 12px; }}"
+            f"#replyTargetLabel {{ color: {pal.text_secondary}; font-size: 12px; font-weight: 600; }}"
+            f"#postcardReplyBar QLineEdit {{ background: {pal.surface_alt}; color: {pal.text_primary};"
+            f" border: 1px solid {pal.divider}; border-radius: 9px; padding: 5px 10px; font-size: 12px; }}"
+            f"#replySendBtn {{ background: {pal.accent}; color: {pal.text_on_accent};"
+            f" border: none; border-radius: 10px; padding: 5px 12px; font-size: 12px; font-weight: 600; }}"
+            f"#replyCancelBtn {{ background: {pal.chip_bg}; color: {pal.text_secondary};"
+            f" border: none; border-radius: 10px; padding: 5px 10px; font-size: 12px; }}"
         )
+
+
+__all__ = ["PostcardDeckWidget", "_PostcardCard", "normalize_postcard"]

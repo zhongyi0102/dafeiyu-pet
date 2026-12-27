@@ -19,6 +19,32 @@ _PREFIX_RE = re.compile(r"^(?:[-*•·]\s*|(?:记住|记忆|备注|remember)\s*[
 _PUNCT_RE = re.compile(r"[\s,，。.!！?？、;；:：\"'“”‘’()（）\[\]【】~～-]+")
 _MAX_SENTENCE_LEN = 120
 
+MEMORY_CATEGORIES: tuple[tuple[str, str], ...] = (
+    ("all", "全部"),
+    ("about_you", "关于你"),
+    ("preference", "喜好习惯"),
+    ("promise", "共同约定"),
+    ("recent", "近期印象"),
+)
+
+_PROMISE_KW = ("约定", "一起", "打算", "计划", "周末", "下次", "以后", "明天", "周五", "要去", "记得", "答应", "提醒")
+_PREF_KW = ("喜欢", "爱吃", "不吃", "讨厌", "偏好", "习惯", "常喝", "最爱", "忌口", "口味", "听歌", "喝", "咖啡", "奶茶", "辣", "甜")
+_ABOUT_KW = ("名字", "叫", "生日", "住在", "老家", "工作", "职业", "专业", "猫", "狗", "宠物", "家人", "朋友", "公司", "学校", "今年", "属")
+
+
+def classify_memory_category(sentence: str) -> str:
+    """纯本地零耗时启发式归类：about_you / preference / promise / recent。"""
+    s = str(sentence or "").strip()
+    if not s:
+        return "recent"
+    if any(k in s for k in _PROMISE_KW):
+        return "promise"
+    if any(k in s for k in _PREF_KW):
+        return "preference"
+    if any(k in s for k in _ABOUT_KW):
+        return "about_you"
+    return "recent"
+
 
 @dataclass(frozen=True)
 class NaturalMemoryEntry:
@@ -26,6 +52,7 @@ class NaturalMemoryEntry:
     sentence: str
     updated_at: float
     source: str
+    category: str = "recent"
 
 
 def _clean_sentence(text: Any, limit: int = _MAX_SENTENCE_LEN) -> str:
@@ -93,6 +120,17 @@ class CompanionMemoryView:
 
     # ---------- 墓碑 ----------
 
+    def _backup_corrupt_tombstones(self) -> None:
+        """把损坏的墓碑文件备份，避免静默丢失遗忘记录。"""
+        backup = f"{self.tombstone_path}.corrupt.{int(time.time())}"
+        try:
+            with open(self.tombstone_path, "rb") as src:
+                raw = src.read()
+            with open(backup, "wb") as dst:
+                dst.write(raw)
+        except OSError:
+            pass
+
     def _load_tombstones(self) -> dict[str, list[str]]:
         blank: dict[str, list[str]] = {"ids": [], "fingerprints": []}
         if not os.path.isfile(self.tombstone_path):
@@ -101,11 +139,13 @@ class CompanionMemoryView:
             with open(self.tombstone_path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
             if not isinstance(data, dict):
+                self._backup_corrupt_tombstones()
                 return blank
             ids = [str(x) for x in (data.get("ids") or []) if str(x).strip()]
             fps = [str(x) for x in (data.get("fingerprints") or []) if str(x).strip()]
             return {"ids": ids, "fingerprints": fps}
         except Exception:
+            self._backup_corrupt_tombstones()
             return blank
 
     def _record_tombstone(self, mem_id: str, text: str) -> None:
@@ -197,6 +237,7 @@ class CompanionMemoryView:
                 sentence=sentence,
                 updated_at=updated,
                 source=source,
+                category=classify_memory_category(sentence),
             ))
             if len(entries) >= lim:
                 break
@@ -224,9 +265,12 @@ class CompanionMemoryView:
         if not cleaned:
             return False
         try:
-            return bool(self.memory_store.update(target, cleaned))
+            ok = bool(self.memory_store.update(target, cleaned))
         except Exception:
             return False
+        if ok:
+            self._clear_tombstone_fp(cleaned)
+        return ok
 
     def forget_entry(self, mem_id: str) -> bool:
         """遗忘一条记忆，并写入幂等墓碑避免复活。"""
@@ -242,3 +286,112 @@ class CompanionMemoryView:
             removed = False
         self._record_tombstone(_logical_id(target), text)
         return removed
+
+    def _clear_tombstone_fp(self, text: str) -> None:
+        fp = _fingerprint(text)
+        if not fp:
+            return
+        fps = [x for x in (self._tomb.get("fingerprints") or []) if x != fp]
+        if len(fps) != len(self._tomb.get("fingerprints") or []):
+            self._tomb["fingerprints"] = fps
+            try:
+                _atomic_write(self.tombstone_path, {"version": 1, **self._tomb})
+            except OSError:
+                pass
+
+    def add_entry(self, sentence: str, cfg: Any = None) -> NaturalMemoryEntry | None:
+        """在记忆本手动新增一条自然短句并同步写入主记忆库。"""
+        cleaned = _clean_sentence(sentence, limit=200)
+        if not cleaned or self.memory_store is None:
+            return None
+        self._clear_tombstone_fp(cleaned)
+        add_fn = getattr(self.memory_store, "add", None)
+        if not callable(add_fn):
+            return None
+        try:
+            res = add_fn(cleaned, cfg=cfg) if cfg is not None else add_fn(cleaned)
+        except TypeError:
+            try:
+                res = add_fn(cleaned)
+            except Exception:
+                return None
+        except Exception:
+            return None
+        raw_id = 0
+        if isinstance(res, dict):
+            raw_id = int(res.get("id") or 0)
+        elif isinstance(res, int):
+            raw_id = res
+        if raw_id <= 0:
+            raw_id = self._find_latest_id_by_text(cleaned)
+        if raw_id <= 0:
+            return None
+        return NaturalMemoryEntry(
+            mem_id=_logical_id(raw_id),
+            sentence=cleaned,
+            updated_at=time.time(),
+            source="manual",
+            category=classify_memory_category(cleaned),
+        )
+
+    def _find_latest_id_by_text(self, cleaned: str) -> int:
+        """在原始条目中查找匹配 cleaned 的最新项 id，找不到返回 0。"""
+        best_id = 0
+        best_ts = -1.0
+        for m in self._raw_items():
+            try:
+                raw_id = int(m.get("id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if raw_id <= 0:
+                continue
+            if _clean_sentence(m.get("text"), limit=200) != cleaned:
+                continue
+            ts = _parse_ts(m.get("last_access") or m.get("time") or 0)
+            if ts > best_ts or (ts == best_ts and raw_id > best_id):
+                best_ts = ts
+                best_id = raw_id
+        return best_id
+
+
+def build_memory_profile(entries: list[Any], *, companion_days: int = 0) -> dict[str, Any]:
+    """构建记忆本顶部「大肥鱼眼中的你」扉页小档案。"""
+    norm_list: list[tuple[str, str]] = []
+    counts = {"about_you": 0, "preference": 0, "promise": 0, "recent": 0}
+    for e in entries or []:
+        sent = str(e.get("sentence") if isinstance(e, dict) else getattr(e, "sentence", "") or "").strip()
+        if not sent:
+            continue
+        cat = str(e.get("category") if isinstance(e, dict) else getattr(e, "category", "") or "").strip()
+        if cat not in counts:
+            cat = classify_memory_category(sent)
+        counts[cat] += 1
+        norm_list.append((sent, cat))
+    total = len(norm_list)
+    days = max(1, int(companion_days or 0)) if total > 0 or companion_days > 0 else 0
+    tags: list[str] = []
+    for kw_label, kws in (
+        ("爱美食", ("吃", "喝", "奶茶", "咖啡", "辣", "甜")),
+        ("爱听歌", ("听歌", "音乐", "歌单", "唱")),
+        ("重约定", ("约定", "周末", "计划", "一起", "要去")),
+        ("有小宠", ("猫", "狗", "宠物")),
+        ("爱熬夜", ("深夜", "熬夜", "睡前", "晚睡")),
+        ("温柔细腻", ("喜欢", "开心", "放松", "散步")),
+    ):
+        if any(any(k in s for k in kws) for s, _ in norm_list):
+            tags.append(kw_label)
+        if len(tags) >= 4:
+            break
+    if total == 0:
+        line = "刚翻开的新手账页，聊着聊着就会慢慢写满你的样子。"
+    elif days > 1:
+        line = f"相伴第 {days} 天，悄悄记下了关于你的 {total} 件小事。"
+    else:
+        line = f"已经记下了关于你的 {total} 件小事，随时可以增删或改写。"
+    return {
+        "total_count": total,
+        "companion_days": days,
+        "keywords": tags,
+        "category_counts": counts,
+        "summary_line": line,
+    }

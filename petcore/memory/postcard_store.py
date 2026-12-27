@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -17,6 +18,7 @@ from typing import Any
 from petcore.memory.diary import Diary
 from petcore.memory.dream_engine import DreamConsolidationEngine
 from petcore.memory.life_arc import LifeArcStore
+from petcore.memory.solar_terms import resolve_solar_term
 
 _VALID_KINDS = ("diary", "dream", "life_arc")
 _VALID_MOODS = ("warm", "calm", "playful", "sleepy", "rainy")
@@ -45,6 +47,8 @@ class PostcardItem:
     mood: str
     weather: str
     collected: bool
+    note: str = ""
+    solar_term: str = ""
 
 
 def _norm_mood(raw: Any) -> str:
@@ -106,20 +110,35 @@ class PostcardStore:
 
     # ---------- 元数据 ----------
 
+    def _backup_corrupt_meta(self) -> None:
+        """把损坏的元数据文件备份，避免静默丢失用户收藏与回信。"""
+        backup = f"{self.meta_path}.corrupt.{int(time.time())}"
+        try:
+            with open(self.meta_path, "rb") as src:
+                raw = src.read()
+            with open(backup, "wb") as dst:
+                dst.write(raw)
+        except OSError:
+            pass
+
     def _load_meta(self) -> dict[str, Any]:
-        blank: dict[str, Any] = {"collected": {}, "notes": {}}
+        blank: dict[str, Any] = {"collected": {}, "notes": {}, "custom": []}
         if not os.path.isfile(self.meta_path):
             return blank
         try:
             with open(self.meta_path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
             if not isinstance(data, dict):
+                self._backup_corrupt_meta()
                 return blank
             for key in ("collected", "notes"):
                 if not isinstance(data.get(key), dict):
                     data[key] = {}
+            if not isinstance(data.get("custom"), list):
+                data["custom"] = []
             return data
         except Exception:
+            self._backup_corrupt_meta()
             return blank
 
     def _save_meta(self) -> None:
@@ -189,7 +208,7 @@ class PostcardStore:
             if not ent.date_str or not (ent.chapter or ent.summary):
                 continue
             items.append(self._make_item(
-                card_id=f"arc:{ent.date_str}:{ent.arc_id}:{_short_hash(ent.chapter)[:6]}",
+                card_id=f"arc:{ent.date_str}:{ent.arc_id}:{_short_hash(str(ent.chapter or ent.summary or ''))[:6]}",
                 kind="life_arc",
                 date_str=ent.date_str,
                 title=ent.title or "小日常",
@@ -197,6 +216,27 @@ class PostcardStore:
                 back_text=ent.summary or ent.chapter,
                 mood=_norm_mood(ent.mood),
                 weather=ent.weather,
+            ))
+        return items
+
+    def _from_custom(self) -> list[PostcardItem]:
+        items: list[PostcardItem] = []
+        for raw in list(self._meta.get("custom") or []):
+            if not isinstance(raw, dict):
+                continue
+            cid = str(raw.get("card_id") or "").strip()
+            day = str(raw.get("date_str") or "").strip()
+            if not cid or not day:
+                continue
+            items.append(self._make_item(
+                card_id=cid,
+                kind=str(raw.get("kind") or "diary"),
+                date_str=day,
+                title=str(raw.get("title") or f"{day} 的明信片"),
+                front_caption=str(raw.get("front_caption") or ""),
+                back_text=str(raw.get("back_text") or raw.get("front_caption") or ""),
+                mood=_norm_mood(raw.get("mood") or "warm"),
+                weather=str(raw.get("weather") or ""),
             ))
         return items
 
@@ -213,6 +253,8 @@ class PostcardStore:
         weather: str,
     ) -> PostcardItem:
         collected = bool((self._meta.get("collected") or {}).get(card_id))
+        note = str((self._meta.get("notes") or {}).get(card_id) or "").strip()
+        term_name = resolve_solar_term(date_str).name if date_str else ""
         return PostcardItem(
             card_id=card_id,
             kind=kind,
@@ -223,6 +265,8 @@ class PostcardStore:
             mood=_norm_mood(mood),
             weather=str(weather or "").strip(),
             collected=collected,
+            note=note,
+            solar_term=term_name,
         )
 
     # ---------- 对外接口 ----------
@@ -235,7 +279,7 @@ class PostcardStore:
         limit: int = 120,
     ) -> list[PostcardItem]:
         """按日期倒序返回统一明信片列表；空数据返回空列表。"""
-        all_items = self._from_diary() + self._from_dreams() + self._from_life_arc()
+        all_items = self._from_custom() + self._from_diary() + self._from_dreams() + self._from_life_arc()
         k = str(kind or "").strip().lower()
         if k:
             all_items = [it for it in all_items if it.kind == k]
@@ -294,3 +338,71 @@ class PostcardStore:
         if not cid:
             return ""
         return str((self._meta.get("notes") or {}).get(cid) or "")
+
+    def record_reply(self, card_id: str, reply_text: str) -> bool:
+        """在明信片背面记录用户的回信留痕。"""
+        text = _WS_RE.sub(" ", str(reply_text or "")).strip()
+        if not text:
+            return False
+        return self.set_note(card_id, text[:200])
+
+    def send_today_postcard(
+        self,
+        *,
+        recent_messages: list[dict[str, Any]] | None = None,
+        weather: str = "",
+        arc_summary: str = "",
+        date_str: str = "",
+    ) -> PostcardItem:
+        """即时寄出一张今日专属明信片（融合今日聊天片段/节气/故事线，避免空洞模板）。"""
+        import datetime as _dt
+        day = str(date_str or "").strip() or _dt.date.today().strftime("%Y-%m-%d")
+        term = resolve_solar_term(day)
+        snippets: list[str] = []
+        for m in reversed(list(recent_messages or [])):
+            if not isinstance(m, dict):
+                continue
+            role = str(m.get("role") or "")
+            if role not in ("user", "assistant"):
+                continue
+            raw = str(m.get("content") or "").strip()
+            if not raw or raw.startswith("[") or "```" in raw:
+                continue
+            sent = _clip(_first_sentence(raw), 32)
+            if sent and sent not in snippets:
+                snippets.append(sent)
+            if len(snippets) >= 2:
+                break
+        parts: list[str] = [f"{term.name}时节，{term.poetic_cue}。"]
+        if snippets:
+            parts.append("今天我们聊到：「" + "」「".join(reversed(snippets)) + "」。")
+        if str(arc_summary or "").strip():
+            parts.append(f"小屋这边也在慢慢推进：{str(arc_summary).strip()}。")
+        else:
+            parts.append("虽然日子平平淡淡，能和你一起度过这一小段就很安心。")
+        front = snippets[0] if snippets else term.poetic_cue
+        back = "\n".join(parts)
+        cid = f"today:{day}:{_short_hash(back)[:6]}"
+        custom = [c for c in list(self._meta.get("custom") or []) if isinstance(c, dict) and c.get("card_id") != cid]
+        custom.insert(0, {
+            "card_id": cid,
+            "kind": "diary",
+            "date_str": day,
+            "title": f"{term.name} · 今日来信",
+            "front_caption": _clip(front, 42),
+            "back_text": back,
+            "mood": "warm",
+            "weather": str(weather or "").strip() or term.season_cn,
+        })
+        self._meta["custom"] = custom[:60]
+        self._save_meta()
+        return self._make_item(
+            card_id=cid,
+            kind="diary",
+            date_str=day,
+            title=f"{term.name} · 今日来信",
+            front_caption=_clip(front, 42),
+            back_text=back,
+            mood="warm",
+            weather=str(weather or "").strip() or term.season_cn,
+        )
