@@ -92,7 +92,7 @@ FILE_EXEMPT = {
     "petcore/chat/window.py": 1050,
     "petcore/consts.py": 1100,
     "petcore/pet/window.py": 950,
-    "petcore/settings/window.py": 1100,
+    "petcore/settings/window.py": 700,
 }
 
 # 纯逻辑层：必须不依赖 Qt，且能被单独 import
@@ -334,7 +334,7 @@ FILE_SIZE_RATCHET = {
     "petcore/consts.py": 43 * 1024,
     "petcore/pet/window.py": 38 * 1024,
     "petcore/settings/chat.py": 27 * 1024,
-    "petcore/app/controls.py": 44 * 1024,
+    "petcore/app/controls.py": 22 * 1024,
     "petcore/settings/vision.py": 43 * 1024,
     "petcore/settings/proactive.py": 38 * 1024,
     "桌宠.py": 56 * 1024,
@@ -344,7 +344,7 @@ FILE_SIZE_RATCHET = {
     "petcore/todo/form.py": 33 * 1024,
     "petcore/pet/interactions.py": 32 * 1024,
     "petcore/proactive/engine.py": 47 * 1024,
-    "petcore/settings/window.py": 44 * 1024,
+    "petcore/settings/window.py": 28 * 1024,
     "petcore/proactive/app_proactive.py": 42 * 1024,
     "petcore/chat/widgets.py": 40 * 1024,
     "petcore/persona_lines.py": 33 * 1024,
@@ -450,6 +450,24 @@ def check_layered_dependencies():
     return bad
 
 
+def check_no_wildcard_or_globals_runtime():
+    """红线 8：入口禁止通配导入（import *）与任意 globals() 注入（防 AnnAssign/别名绕过）。"""
+    bad = []
+    path = os.path.join(BASE, "桌宠.py")
+    src = io.open(path, "r", encoding="utf-8", errors="replace").read()
+    tree = _parse_or_none(src)
+    if tree is None:
+        return ["桌宠.py 解析失败"]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                if a.name == "*":
+                    bad.append("桌宠.py:%d 禁止通配导入 from %s import *" % (node.lineno, node.module or ""))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "globals":
+            bad.append("桌宠.py:%d 禁止调用 globals() 注入运行时" % node.lineno)
+    return bad
+
+
 def main():
     checks = [
         ("红线1 纯逻辑层不依赖 Qt", check_no_qt_in_pure_logic),
@@ -459,6 +477,7 @@ def main():
         ("红线5 禁止新增 Mixin 文件", check_frozen_mixins),
         ("红线6 业务文件体积棘轮(<=25KB)", check_file_size_ratchet),
         ("红线7 底层领域子包依赖方向", check_layered_dependencies),
+        ("红线8 入口禁止通配导入与 globals 注入", check_no_wildcard_or_globals_runtime),
         ("附加 豁免清单有效性", check_exempt_entries_valid),
     ]
     failed = 0

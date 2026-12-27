@@ -44,9 +44,9 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QSystemTrayIcon,
                                QAbstractItemView)
 
 # ===== 常量 / 配置 / 工具（已拆分到 petcore.consts）=====
-from petcore.consts import *          # noqa: F401,F403
-# import * 不会导入下划线开头的名字，这里显式补全
-from petcore.consts import mask_secrets, is_default_vision_system  # noqa: F401
+from petcore import consts as _consts  # noqa: E402
+from petcore.consts import log  # noqa: E402
+from petcore.app.context import build_app_context  # noqa: E402
 
 # 看看屏幕增强模块（场景分类 / OCR / 预处理 / 看屏记忆 / 视觉模型排序）
 from petcore.vision import screen_vision as SV  # noqa: E402
@@ -70,7 +70,7 @@ from petcore.config.transactions import ConfigTransactions
 from petcore.balance_coordinator import BalanceCoordinator
 from petcore.voice.coordinator import VoiceCoordinator
 
-from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
+from petcore.consts import (LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa: F401
                             CONFIG_PATH, CHAT_PATH, MEMORY_PATH, LOG_PATH,
                             DATA_DIR, DATA_STATE_DIR, DATA_CHAT_DIR,
                             DATA_VOICE_DIR, DATA_MEMORY_DIR, DATA_PERSONA_DIR,
@@ -84,7 +84,13 @@ from petcore.consts import (log, LOG, APP_DIR, BUNDLE_DIR, SPRITE_DIR,   # noqa:
                             _excepthook, _html_escape_text, _is_number,
                             _merge_remind_extras, _migrate_legacy_features,
                             _setup_logging, _thread_excepthook, _valid_hhmm,
-                            _user_data_dir, _extract_bundled_sprites)
+                            _user_data_dir, _extract_bundled_sprites,
+                            CARE_KINDS, CARE_STATE_NAME, DEFAULT_REMINDS_MIN,
+                            DEFAULT_REMIND_MIN_BY_KIND, FESTIVAL_WINDOW_DEFAULT,
+                            PARTICLE_MAX, PET_HIDDEN, PET_STATE_TEXT,
+                            PROACTIVE_CHECK_SEC, SEASONAL_ASSETS,
+                            SEASONAL_EFFECTS, TEST_MODE, load_config_safe,
+                            mask_secrets, is_default_vision_system)
 
 
 # ===== 宠物窗口（已拆分到 petcore.pet_window）=====
@@ -409,7 +415,17 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
     用量。持有 1~N 个 PetWindow。"""
 
     def __init__(self):
-        self._app_runtime = globals()
+        self.ctx = build_app_context(overrides={
+            "PetWindow": PetWindow, "ChatWindow": ChatWindow,
+            "SettingsWindow": SettingsWindow, "MemoryDialog": MemoryDialog,
+            "SeasonalEffect": SeasonalEffect,
+            "PRO": PRO, "PS": PS, "SV": SV, "TE": TE, "P": PRO,
+            "log": log, "time": time, "TEST_MODE": TEST_MODE,
+            "APP_DIR": APP_DIR, "BUNDLE_DIR": BUNDLE_DIR,
+            "CONFIG_PATH": CONFIG_PATH, "CHAT_PATH": CHAT_PATH,
+            "DATA_STATE_DIR": DATA_STATE_DIR,
+        })
+        self._app_runtime = self.ctx
         self.cfg, migrated = load_config_safe()
         super().__init__()
         self._init_services()
@@ -1327,6 +1343,13 @@ def main():
     finally:
         release_single_instance()
     sys.exit(result)
+
+
+def __getattr__(name: str):
+    """PEP 562：兼容外部脚本通过模块属性读取 petcore.consts 符号。"""
+    if hasattr(_consts, name):
+        return getattr(_consts, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":
