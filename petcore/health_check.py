@@ -91,6 +91,135 @@ def prune_voice_cache(
     return res
 
 
+# 翻唱成品音频后缀：绝对受保护，任何情况下都不允许清理
+_PROTECTED_AUDIO_EXTS = (".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus")
+# 仅允许清理的临时残留后缀与中间产物子目录
+_TEMP_EXTS = (".tmp", ".part", ".partial", ".download")
+_TEMP_DIRS = ("sep_cache",)
+
+
+def _is_cover_protected(name: str, rel_path: str) -> bool:
+    """正式翻唱成品音频一律受保护；其余视为可清理的临时残留。"""
+    return name.lower().endswith(_PROTECTED_AUDIO_EXTS)
+
+
+def _is_cover_cleanable(name: str, rel_path: str) -> bool:
+    """仅临时残留文件（.tmp/.part/.partial/.download）与 sep_cache 中间产物允许清理。"""
+    if _is_cover_protected(name, rel_path):
+        return False
+    if name.lower().endswith(_TEMP_EXTS):
+        return True
+    return any(seg.lower() == "sep_cache" for seg in rel_path.split(os.sep))
+
+
+def prune_cover_cache(
+    cover_dir: str,
+    max_mb: float = 500.0,
+    max_age_days: int = 30,
+    protected_paths=None,
+    now_ts: float | None = None,
+) -> dict:
+    """清理翻唱曲库中的临时残留文件，绝不动正式翻唱成品音频。"""
+    res = {"removed": 0, "freed_bytes": 0, "kept": 0, "remaining_mb": 0.0}
+    if not cover_dir or not os.path.isdir(cover_dir):
+        return res
+    now = float(now_ts if now_ts is not None else time.time())
+    cutoff = now - max(1, int(max_age_days)) * 86400.0
+    max_bytes = max(0.0, float(max_mb)) * 1048576.0
+    prot = {os.path.normcase(os.path.abspath(p)) for p in (protected_paths or []) if p}
+
+    entries = []
+    for cur, _dirs, files in os.walk(cover_dir, followlinks=False):
+        for name in files:
+            rel = os.path.relpath(cur, cover_dir)
+            if not _is_cover_cleanable(name, rel):
+                continue
+            path = os.path.join(cur, name)
+            try:
+                st = os.stat(path, follow_symlinks=False)
+                entries.append((st.st_mtime, st.st_size, os.path.abspath(path)))
+            except OSError:
+                pass
+
+    entries.sort(key=lambda x: x[0])
+    kept_bytes = sum(x[1] for x in entries)
+    kept_count = len(entries)
+    for mtime, size, path in entries:
+        if os.path.normcase(path) in prot:
+            continue
+        # 10 分钟内新生成的文件绝不删
+        if now - mtime < 600.0:
+            continue
+        expired = mtime < cutoff
+        over_size = kept_bytes > max_bytes
+        if not (expired or over_size):
+            continue
+        try:
+            os.remove(path)
+            res["removed"] += 1
+            res["freed_bytes"] += size
+            kept_count -= 1
+            kept_bytes -= size
+        except OSError:
+            pass
+
+    _remove_empty_subdirs(cover_dir)
+    res["kept"] = kept_count
+    res["remaining_mb"] = round(max(0, kept_bytes) / 1048576.0, 2)
+    return res
+
+
+def _remove_empty_subdirs(root: str) -> None:
+    """自底向上清理 root 下已变空的子目录（不删 root 本身）。"""
+    for cur, dirs, files in os.walk(root, topdown=False, followlinks=False):
+        if os.path.abspath(cur) == os.path.abspath(root):
+            continue
+        try:
+            if not os.listdir(cur):
+                os.rmdir(cur)
+        except OSError:
+            pass
+
+
+def collect_runtime_rss_mb() -> float:
+    """读取当前进程 RSS（WorkingSetSize）并转为 MB；非 Windows 或失败返回 0.0。"""
+    if os.name != "nt":
+        return 0.0
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _PMC(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        pmc = _PMC()
+        pmc.cb = ctypes.sizeof(_PMC)
+        kernel32 = ctypes.windll.kernel32
+        psapi = ctypes.windll.psapi
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi.GetProcessMemoryInfo.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(_PMC), wintypes.DWORD]
+        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+        handle = kernel32.GetCurrentProcess()
+        ok = psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb)
+        if not ok:
+            return 0.0
+        return round(float(pmc.WorkingSetSize) / 1048576.0, 1)
+    except Exception:
+        return 0.0
+
+
 def _check_9882(url: str) -> tuple[str, str]:
     try:
         health_url = (url or "http://127.0.0.1:9882").rstrip("/") + "/health"

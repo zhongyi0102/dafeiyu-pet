@@ -19,7 +19,7 @@ from petcore.memory.life_arc import LifeArcStore
 from petcore.memory.postcard_store import PostcardStore
 from petcore.memory.store import MemoryStore
 from petcore.room import CompanionHubWidget, bind_companion_hub_to_window
-from petcore.room.window_bridge import is_dark_theme_dict
+from petcore.room.window_bridge import bind_lazy_companion_hub_to_window, is_dark_theme_dict
 
 
 def _ensure_app() -> QApplication:
@@ -162,6 +162,34 @@ class TestWave2RoomIntegration(unittest.TestCase):
                 self.assertFalse(pix.isNull())
                 self.assertGreater(pix.width(), 100)
                 self.assertGreater(pix.height(), 100)
+
+    def test_lazy_companion_hub_mounts_only_on_first_open(self) -> None:
+        win = _FakeChatWindow(self.tmp)
+        win.companion_hub = None
+        proxy = bind_lazy_companion_hub_to_window(win, win)
+        try:
+            self.assertIsNone(win.companion_hub)
+            self.assertFalse(proxy.is_room_open())
+            proxy.sync_theme({"bg": "#f7f8fc"})
+            self.assertIsNone(win.companion_hub)
+            win.toggle_companion_room()
+            hub = win.companion_hub
+            self.assertIsInstance(hub, CompanionHubWidget)
+            self.assertIs(win.body_stack.currentWidget(), hub)
+            self.assertTrue(proxy.is_room_open())
+            win.toggle_companion_room()
+            self.assertFalse(proxy.is_room_open())
+            self.assertFalse(hub.stage()._timer.isActive())
+
+            # 顶栏信号连续触发：打开 → 关闭 → 再打开，状态严格按 True -> False -> True
+            win.top_bar.room_toggled.emit()
+            self.assertTrue(proxy.is_room_open())
+            win.top_bar.room_toggled.emit()
+            self.assertFalse(proxy.is_room_open())
+            win.top_bar.room_toggled.emit()
+            self.assertTrue(proxy.is_room_open())
+        finally:
+            win.close()
 
 
 if __name__ == "__main__":

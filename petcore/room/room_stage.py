@@ -107,7 +107,6 @@ class CompanionRoomStage(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(33)
         self._timer.timeout.connect(self._tick)
-        self._timer.start()
 
     # ---------- 外部接口 ----------
     def palette(self) -> RoomPalette:
@@ -245,6 +244,17 @@ class CompanionRoomStage(QWidget):
         self._par_tx = 0.0
         self._par_ty = 0.0
         super().leaveEvent(event)
+
+    def showEvent(self, event) -> None:
+        """小屋可见时才启动 33ms 重绘；隐藏/未打开期间零动画开销。"""
+        super().showEvent(event)
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def hideEvent(self, event) -> None:
+        """小屋隐藏即停表，避免不可见时仍空转重绘。"""
+        self._timer.stop()
+        super().hideEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:

@@ -480,7 +480,112 @@ class CompanionRoomBridge:
                 pass
 
 
-def bind_companion_hub_to_window(win, hub) -> CompanionRoomBridge | None:
+class _LazyRoomBridgeProxy:
+    """小屋未展开时的轻代理：缓存主题/引擎，展开时再交给真实桥接器。"""
+
+    def __init__(self, win, parent) -> None:
+        self._win = win
+        self._parent = parent
+        self._hub = None
+        self._theme_dict = None
+        self._voice_engine = None
+
+    def _ensure(self):
+        if self._hub is not None:
+            return self._hub
+        from petcore.room import CompanionHubWidget, bind_companion_hub_to_window
+
+        hub = CompanionHubWidget(self._parent)
+        self._win.body_stack.addWidget(hub)
+        self._win.companion_hub = hub
+        bridge = bind_companion_hub_to_window(self._win, hub, connect_topbar=False)
+        if bridge is not None:
+            # 顶栏 room_toggled 可能已绑定本代理 toggle_room：先断开，避免重复绑定导致双槽抵消
+            try:
+                sig = getattr(self._win, "top_bar", None)
+                sig = getattr(sig, "room_toggled", None) if sig is not None else None
+                if sig is not None and hasattr(sig, "disconnect"):
+                    sig.disconnect(self.toggle_room)
+            except Exception:
+                pass
+            bridge.sync_theme(self._theme_dict)
+            bridge.bind_voice_engine(self._voice_engine)
+            # 顶栏 room_toggled 改绑真实桥接器，保证每次点击只触发一次切换
+            try:
+                tb = getattr(self._win, "top_bar", None)
+                sig = getattr(tb, "room_toggled", None) if tb is not None else None
+                if sig is not None and hasattr(sig, "connect"):
+                    sig.connect(bridge.toggle_room)
+            except Exception:
+                pass
+        self._hub = hub
+        return hub
+
+    def open_room(self, tab: str = "room") -> None:
+        self._ensure()
+        bridge = getattr(self._win, "_companion_room_bridge", None)
+        if bridge is not None and hasattr(bridge, "open_room"):
+            bridge.open_room(tab)
+
+    def close_room(self) -> None:
+        bridge = getattr(self._win, "_companion_room_bridge", None)
+        if bridge is not None and hasattr(bridge, "close_room"):
+            bridge.close_room()
+
+    def toggle_room(self) -> None:
+        if self.is_room_open():
+            self.close_room()
+        else:
+            self.open_room()
+
+    def sync_theme(self, theme_dict: Any) -> None:
+        """未展开时只记下主题，展开时刻由真实桥接器应用。"""
+        if self._hub is not None:
+            bridge = getattr(self._win, "_companion_room_bridge", None)
+            if bridge is not None and hasattr(bridge, "sync_theme"):
+                bridge.sync_theme(theme_dict)
+            return
+        self._theme_dict = theme_dict
+
+    def bind_voice_engine(self, eng) -> None:
+        """未展开时只记下引擎，展开时刻由真实桥接器绑定。"""
+        if self._hub is not None:
+            bridge = getattr(self._win, "_companion_room_bridge", None)
+            if bridge is not None and hasattr(bridge, "bind_voice_engine"):
+                bridge.bind_voice_engine(eng)
+            return
+        self._voice_engine = eng
+
+    def is_room_open(self) -> bool:
+        if self._hub is None:
+            return False
+        bridge = getattr(self._win, "_companion_room_bridge", None)
+        if bridge is not None and hasattr(bridge, "is_room_open"):
+            return bridge.is_room_open()
+        return False
+
+
+def bind_lazy_companion_hub_to_window(win, parent) -> _LazyRoomBridgeProxy:
+    """懒挂载：聊天窗启动不实例化 CompanionHubWidget，首次打开小屋才创建。"""
+    if win is None:
+        return None
+    proxy = _LazyRoomBridgeProxy(win, parent)
+    win._companion_room_bridge = proxy
+    win.open_companion_room = proxy.open_room
+    win.close_companion_room = proxy.close_room
+    win.toggle_companion_room = proxy.toggle_room
+    tb = getattr(win, "top_bar", None)
+    if tb is not None and hasattr(tb, "room_toggled"):
+        tb.room_toggled.connect(proxy.toggle_room)
+    return proxy
+
+
+def bind_companion_hub_to_window(
+    win,
+    hub,
+    *,
+    connect_topbar: bool = True,
+) -> CompanionRoomBridge | None:
     """将 CompanionHubWidget 绑定到 ChatWindow 并挂载公开快捷方法。"""
     if win is None or hub is None:
         return None
@@ -489,9 +594,10 @@ def bind_companion_hub_to_window(win, hub) -> CompanionRoomBridge | None:
     win.open_companion_room = bridge.open_room
     win.close_companion_room = bridge.close_room
     win.toggle_companion_room = bridge.toggle_room
-    tb = getattr(win, "top_bar", None)
-    if tb is not None and hasattr(tb, "room_toggled"):
-        tb.room_toggled.connect(bridge.toggle_room)
+    if connect_topbar:
+        tb = getattr(win, "top_bar", None)
+        if tb is not None and hasattr(tb, "room_toggled"):
+            tb.room_toggled.connect(bridge.toggle_room)
     eng = getattr(win, "call_engine", None)
     if eng is not None:
         bridge.bind_voice_engine(eng)

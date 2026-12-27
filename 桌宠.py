@@ -440,25 +440,26 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
                 QTimer.singleShot(2000, self._voice_coordinator.ensure_voice_service_async)
                 QTimer.singleShot(5000, self._bg_prune_voice_cache)
                 QTimer.singleShot(12000, self._check_daily_ritual)
+                QTimer.singleShot(60000, self._log_runtime_baseline)
                 self._ritual_timer = QTimer(self)
                 self._ritual_timer.setInterval(600000)
                 self._ritual_timer.timeout.connect(self._check_daily_ritual)
                 self._ritual_timer.start()
             except Exception:
                 pass
-        # 后台静默定位一次城市：设置页「自动定位」点击时秒回（跨区出口
-        # 实测要 2-6 秒，点击才等就太慢）。定位失败不影响任何功能。
+        # 城市定位改为设置页按需触发，保留缓存属性兼容旧调用
         self._located_city = None
+
+    def _log_runtime_baseline(self):
+        """启动 60 秒后打印一次性能基线日志（RSS / OCR 就绪 / 语音开关）。"""
         try:
-            from petcore.geo_locate import locate_city
-            def _bg_locate():
-                try:
-                    city = locate_city()
-                    if city:
-                        self._located_city = {"city": city, "ts": time.time()}
-                except Exception:
-                    pass
-            threading.Thread(target=_bg_locate, daemon=True).start()
+            from petcore import health_check as _HC
+            rss = _HC.collect_runtime_rss_mb()
+            ocr = getattr(self, "_ocr_service", None)
+            ocr_ready = bool(getattr(ocr, "ready", False))
+            voice_enabled = bool((self.cfg.get("voice") or {}).get("enabled"))
+            log("[性能基线] RSS=%.1fMB ocr_ready=%s voice_enabled=%s"
+                % (rss, ocr_ready, voice_enabled))
         except Exception:
             pass
 
@@ -471,6 +472,12 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
                 if r.get("removed"):
                     log("[维护] 语音缓存自动瘦身：删除 %d 个旧文件，释放 %.1f MB"
                         % (r["removed"], r["freed_bytes"] / 1048576.0))
+                rc = _HC.prune_cover_cache(
+                    os.path.join(_C.DATA_VOICE_DIR, "cover"),
+                    max_mb=500.0, max_age_days=30)
+                if rc.get("removed"):
+                    log("[维护] 翻唱缓存自动瘦身：删除 %d 个旧文件，释放 %.1f MB"
+                        % (rc["removed"], rc["freed_bytes"] / 1048576.0))
             except Exception:
                 pass
         threading.Thread(target=_job, daemon=True, name="voice-cache-prune").start()
@@ -491,13 +498,17 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
             log("[看看屏幕] 初始化 ScreenMemory 失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)
             self._screen_memory = None
-        # OCR 引擎首次加载很慢，后台预热（不阻塞界面线程）
+        # OCR 默认按需懒加载：仅当配置显式开启 ocr_warmup_on_boot 才启动预热
         try:
-            if SV.ocr_available():
-                SV.warmup_ocr(blocking=False)
-                log("[看看屏幕] OCR 后台预热已启动")
+            warm = bool((self.cfg.get("vision") or {}).get("ocr_warmup_on_boot", False))
+            if warm:
+                if SV.ocr_available():
+                    SV.warmup_ocr(blocking=False)
+                    log("[看看屏幕] OCR 后台预热已启动")
+                else:
+                    log("[看看屏幕] 未安装 rapidocr，OCR 已跳过（功能照常）")
             else:
-                log("[看看屏幕] 未安装 rapidocr，OCR 已跳过（功能照常）")
+                log("[看看屏幕] OCR 按需懒加载（首次看屏自动预热）")
         except Exception as ex:
             log("[看看屏幕] OCR 预热失败: %s: %s"
                 % (type(ex).__name__, ex), logging.WARNING)

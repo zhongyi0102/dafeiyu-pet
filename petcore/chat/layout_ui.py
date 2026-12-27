@@ -187,12 +187,11 @@ def _build_right_pane(self):
     rlay.removeWidget(_body)
     self.body_stack.addWidget(_body)
     self.body_stack.addWidget(self.song_library_overlay)
-    from petcore.room import CompanionHubWidget, bind_companion_hub_to_window
-    self.companion_hub = CompanionHubWidget(right)
-    self.body_stack.addWidget(self.companion_hub)
+    from petcore.room.window_bridge import bind_lazy_companion_hub_to_window
+    self.companion_hub = None
+    bind_lazy_companion_hub_to_window(self, right)
     rlay.addWidget(self.body_stack, 1)
     bind_song_library_to_window(self, self.song_library_overlay)
-    bind_companion_hub_to_window(self, self.companion_hub)
     self.open_sing_dialog = lambda: _open_sing_dialog(self)
     from petcore.chat.music_player import MiniPlayerBar
     self.mini_player = MiniPlayerBar(right)
