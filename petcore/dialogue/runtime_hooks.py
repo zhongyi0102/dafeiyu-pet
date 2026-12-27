@@ -20,6 +20,7 @@ from typing import Any, Dict, Sequence
 
 from petcore.dialogue.context_builder import build_runtime_context
 from petcore.dialogue.esm_state import ESMStateMachine
+from petcore.dialogue.mind_state import CompanionMindState, build_companion_mind_state
 from petcore.dialogue.style_bank import record_preference_pair, retrieve_style_examples
 from petcore.dialogue.style_router import detect_ai_slop, route_style_hint
 from petcore.dialogue.topic_spine import TopicSpineTracker
@@ -93,6 +94,16 @@ def get_runtime_relationship_engine(app_dir: str) -> RelationshipStageEngine:
 def get_runtime_visual_timeline(app_dir: str) -> VisualEventTimeline:
     """获取当前 app_dir 绑定的轻视觉时间线（纯 Python，零 Qt）。"""
     return _get_bundle(app_dir).visual_timeline
+
+
+def get_runtime_mind_state(app_dir: str) -> CompanionMindState:
+    """只读汇总人格与情绪单一运行时快照（ESM + 关系阶梯 + 触觉 + 生活线）。"""
+    b = _get_bundle(app_dir)
+    esm_snap = b.esm.apply_decay()
+    rel_view = b.relationship.get_state()
+    return build_companion_mind_state(
+        b.app_dir, esm_state=esm_snap, relationship_view=rel_view,
+    )
 
 
 def flush_runtime_hooks(app_dir: str = "") -> int:
@@ -175,6 +186,31 @@ def _safe_intent_hint(user_query: str) -> str:
         return ""
 
 
+def _collect_mind_state(b: _AppRuntimeBundle) -> tuple[str, Dict[str, Any]]:
+    if not _env_flag("DFY_MIND_STATE_HOOK", True):
+        return "", {}
+    try:
+        ms = get_runtime_mind_state(b.app_dir)
+        return ms.format_runtime_tag(), ms.to_dict()
+    except Exception:
+        return "", {}
+
+
+def _collect_facts_and_esm(b: _AppRuntimeBundle, user_query: str) -> tuple[str, str]:
+    facts_text = ""
+    try:
+        facts_text = b.recall_router.build_runtime_facts_block(user_query, limit=16)
+    except Exception:
+        facts_text = ""
+    esm_tag = ""
+    if _env_flag("DFY_ESM_ENABLED", True):
+        try:
+            esm_tag = b.esm.format_runtime_tag()
+        except Exception:
+            esm_tag = ""
+    return facts_text, esm_tag
+
+
 def build_turn_runtime_context(
     app_dir: str,
     session_id: str,
@@ -195,6 +231,8 @@ def build_turn_runtime_context(
         "partner_stage_tag": "",
         "visual_context": "",
         "intent_hint": "",
+        "mind_state_tag": "",
+        "mind_state": {},
         "elapsed_ms": 0.0,
     }
     if not _env_flag("DFY_RUNTIME_HOOKS", True):
@@ -206,21 +244,15 @@ def build_turn_runtime_context(
     style_hint = ""
     partner_stage_tag = ""
     visual_context = ""
+    mind_state_tag = ""
+    mind_state: Dict[str, Any] = {}
     intent_hint = _safe_intent_hint(user_query)
     try:
         b = _get_bundle(app_dir)
-        # 1) 双时间线有效事实（<5ms 只读 valid_until IS NULL）
-        try:
-            facts_text = b.recall_router.build_runtime_facts_block(user_query, limit=16)
-        except Exception:
-            facts_text = ""
-
-        # 2) ESM 1 行情绪标签
-        if _env_flag("DFY_ESM_ENABLED", True):
-            try:
-                esm_tag = b.esm.format_runtime_tag()
-            except Exception:
-                esm_tag = ""
+        # 1) 有效事实 + ESM 标签
+        facts_text, esm_tag = _collect_facts_and_esm(b, user_query)
+        # 2) 人格情绪单一快照
+        mind_state_tag, mind_state = _collect_mind_state(b)
 
         # 3) 话题脉络锚点
         if _env_flag("DFY_TOPIC_SPINE", True):
@@ -243,11 +275,13 @@ def build_turn_runtime_context(
                 pass
         style_hint = "\n".join(p for p in style_parts if p).strip()
 
-        # 5) 关系阶段、懂你上下文、真实生活快照与轻视觉时间线（仅尾段注入，不污染静态 system 前缀）
+        # 5) 关系阶段、懂你上下文、真实生活快照与轻视觉时间线（仅尾段注入）
         partner_stage_tag, visual_context = _collect_companion_tags(b, privacy_blocked=privacy_blocked)
+        has_mind = bool(mind_state_tag)
         env_parts = _collect_dynamic_env_parts(
             b.app_dir, user_query, _extract_mood_from_tag(esm_tag),
-            partner_stage_tag, visual_context, topic_spine, extra_context,
+            "" if has_mind else partner_stage_tag, visual_context, topic_spine, extra_context,
+            include_stage_line=not has_mind,
         )
         runtime_ctx = build_runtime_context(
             env_text="\n\n".join(env_parts),
@@ -255,6 +289,7 @@ def build_turn_runtime_context(
             esm_tag=esm_tag,
             style_hint=style_hint,
             intent_hint=intent_hint,
+            mind_state_tag=mind_state_tag,
         )
     except Exception:
         runtime_ctx = ""
@@ -268,6 +303,8 @@ def build_turn_runtime_context(
         "partner_stage_tag": partner_stage_tag,
         "visual_context": visual_context,
         "intent_hint": intent_hint,
+        "mind_state_tag": mind_state_tag,
+        "mind_state": mind_state,
         "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
     }
 
@@ -325,6 +362,8 @@ def _collect_dynamic_env_parts(
     visual_context: str,
     topic_spine: str,
     extra_context: str,
+    *,
+    include_stage_line: bool = True,
 ) -> list[str]:
     """汇总动态环境与记忆段（全部仅注入末尾 `<runtime_context>`，不改静态 system 前缀）。"""
     parts = (
@@ -333,7 +372,7 @@ def _collect_dynamic_env_parts(
         _collect_life_ctx(app_dir),
         _collect_daily_living_ctx(app_dir, user_query),
         _collect_habits_ctx(app_dir),
-        _collect_memory_warmth_ctx(app_dir, user_query),
+        _collect_memory_warmth_ctx(app_dir, user_query, include_stage_line=include_stage_line),
         _collect_persona_style_ctx(app_dir),
         visual_context,
         topic_spine,
@@ -421,23 +460,26 @@ def _match_relevant_memory_clues(app_dir: str, user_query: str, *, limit: int = 
     return [text for _score, text in scored[:limit]]
 
 
-def _collect_memory_warmth_ctx(app_dir: str, user_query: str) -> str:
+def _collect_memory_warmth_ctx(
+    app_dir: str, user_query: str, *, include_stage_line: bool = True
+) -> str:
     """结合触觉亲密温度与当前问句高相关记忆线索，拼入动态环境段。"""
     if not _env_flag("DFY_MEMORY_WARMTH_HOOK", True) or not app_dir:
         return ""
     lines: list[str] = []
-    try:
-        from petcore.pet.tactile_feedback import TactileAffinityStore
+    if include_stage_line:
+        try:
+            from petcore.pet.tactile_feedback import TactileAffinityStore
 
-        snap = TactileAffinityStore(app_dir).snapshot()
-        stage = str(snap.get("stage") or "guarded")
-        score = float(snap.get("affinity_score") or 0.0)
-        tmpl = _WARMTH_TONE_BY_STAGE.get(stage, _WARMTH_TONE_BY_STAGE["guarded"])
-        lines.append(tmpl.format(score=score))
-    except Exception as exc:
-        import logging
+            snap = TactileAffinityStore(app_dir).snapshot()
+            stage = str(snap.get("stage") or "guarded")
+            score = float(snap.get("affinity_score") or 0.0)
+            tmpl = _WARMTH_TONE_BY_STAGE.get(stage, _WARMTH_TONE_BY_STAGE["guarded"])
+            lines.append(tmpl.format(score=score))
+        except Exception as exc:
+            import logging
 
-        logging.getLogger(__name__).debug("memory_warmth_ctx affinity skipped: %s", exc)
+            logging.getLogger(__name__).debug("memory_warmth_ctx affinity skipped: %s", exc)
 
     clues = _match_relevant_memory_clues(app_dir, user_query, limit=3)
     if clues:

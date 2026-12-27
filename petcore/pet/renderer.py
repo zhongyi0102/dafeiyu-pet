@@ -21,6 +21,7 @@ from petcore.consts import (
 )
 from petcore.pet.unread_badge import paint_unread_badge
 from petcore.text_layout import wrap_plain_text
+from petcore.voice.voice_profile import compute_speech_motion
 
 
 class PetRenderer:
@@ -219,6 +220,30 @@ class PetRenderer:
             painter.end()
         p.drawPixmap(0, 0, canvas)
 
+    def _speech_level(self):
+        """当前播放语音电平 [0.0, 1.0]：拖动/睡眠时静默，支持 w._speech_level 覆盖。"""
+        w = self._w
+        try:
+            if getattr(w, "dragging", False) or getattr(w, "chain_action", None) == "idle_sleep":
+                return 0.0
+            override = getattr(w, "_speech_level", None)
+            if override is not None:
+                return max(0.0, min(1.0, float(override)))
+            app = getattr(w, "app", None)
+            fn = getattr(getattr(app, "_voice_coordinator", None), "speech_level", None)
+            if callable(fn):
+                try:
+                    return max(0.0, min(1.0, float(fn())))
+                except Exception:
+                    pass
+            engine = getattr(getattr(app, "chat_window", None), "call_engine", None)
+            lvl = getattr(engine, "play_level", None)
+            if lvl is not None:
+                return max(0.0, min(1.0, float(lvl)))
+        except Exception:
+            pass
+        return 0.0
+
     def character_transform_ctx(self):
         """算出这一帧的位移/缩放/旋转参数，返回绘制上下文 dict。"""
         w = self._w
@@ -243,6 +268,17 @@ class PetRenderer:
             act_sy += p_sy
             act_dx += p_dx
             act_dy += p_dy
+        lvl = 0.0
+        anim = getattr(w, "_anim_enabled", None)
+        anim_on = anim() if callable(anim) else True
+        if anim_on:
+            lvl = self._speech_level()
+        if lvl > 0.02:
+            s_rot, s_sx, s_sy, s_dy = compute_speech_motion(lvl, now, enabled=anim_on)
+            act_rot += s_rot
+            act_sx += s_sx
+            act_sy += s_sy
+            act_dy += s_dy
         sq_x, sq_y = self.squash_amount()
         scale = breath
         t_sx, t_sy, t_hop = ft.turn_scale()
@@ -254,7 +290,7 @@ class PetRenderer:
             "cx": cx, "sway": sway, "bob": bob, "jump": jump,
             "scale": scale, "sx": sx, "sy": sy,
             "act_rot": act_rot, "act_dx": act_dx, "act_dy": act_dy,
-            "shade_amt": ft.turn_shade(),
+            "shade_amt": ft.turn_shade(), "speech_level": lvl,
         }
 
     def action_deform(self):

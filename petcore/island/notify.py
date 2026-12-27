@@ -9,25 +9,25 @@ import time
 LOG = logging.getLogger(__name__)
 
 
-def pet_gentle_alert(window, text):
-    """桌宠轻提醒出口：严格受免打扰与 TEST_MODE 保护，语音自动播开启时顺口念一句。"""
+def pet_gentle_alert(window, text, *, source: str = "island_notify", urgent: bool = False):
+    """桌宠轻提醒出口：统一走入口静默裁决（TEST_MODE/免打扰/一键安静），语音自动播开启时顺口念一句。"""
     app = getattr(getattr(window, "owner", None), "app", None) or getattr(window, "app", None)
     if app is None or not text:
         return
     try:
-        if getattr(app, "_app_runtime", {}).get("TEST_MODE"):
-            return
-        in_dnd = getattr(app, "_in_dnd", None)
-        if callable(in_dnd) and in_dnd():
+        from petcore.app import entry_sync
+        suppressed, _reason = entry_sync.should_suppress_proactive_entry(app, source=source, urgent=urgent)
+        if suppressed:
             return
         if hasattr(app, "say_main"):
             app.say_main(text)
         vcfg = app.voice_cfg() if hasattr(app, "voice_cfg") else {}
-        cw = getattr(app, "chat_window", None) or getattr(app, "chat_win", None)
+        cw = entry_sync.resolve_chat_window(app)
         covering = bool(cw is not None and getattr(cw, "_cover_session_id", None))
         if vcfg.get("enabled") and vcfg.get("chat_voice_autoplay", True) and not covering:
             if hasattr(app, "speak_voice"):
                 app.speak_voice(text)
+        entry_sync.record_proactive_entry_fire(app, source)
     except Exception as exc:
         LOG.debug("[island.notify] 轻提醒发送失败: %s", exc)
 
@@ -69,8 +69,12 @@ def maybe_alert_severe_weather(controller, snapshot):
         return
     hist[key] = now
     window = getattr(controller, "window", None)
-    if window is not None and hasattr(window, "_pet_gentle_alert"):
-        window._pet_gentle_alert(msg)
+    alert = getattr(window, "_pet_gentle_alert", None)
+    if callable(alert):
+        try:
+            alert(msg, source="island_weather")
+        except TypeError:
+            alert(msg)
 
 
 def maybe_alert_low_battery(window, devices):
@@ -93,5 +97,5 @@ def maybe_alert_low_battery(window, devices):
             continue
         if 0 < pct <= 15 and (now - hist.get(name, 0.0)) >= 7200.0:
             hist[name] = now
-            pet_gentle_alert(window, "%s 电量只剩 %d%% 啦，记得充一下电哦～" % (name, pct))
+            pet_gentle_alert(window, "%s 电量只剩 %d%% 啦，记得充一下电哦～" % (name, pct), source="island_battery")
             break

@@ -54,10 +54,14 @@ def build_runtime_context(
     esm_tag: str = "",
     style_hint: str = "",
     intent_hint: str = "",
+    mind_state_tag: str = "",
 ) -> str:
     """组装 Block C 末尾 `<runtime_context>` 文本块；全空时返回空字符串。"""
     sections: List[str] = []
-    if esm_tag and esm_tag.strip():
+    has_mind = bool(mind_state_tag and mind_state_tag.strip())
+    if has_mind:
+        sections.append(mind_state_tag.strip())
+    if not has_mind and esm_tag and esm_tag.strip():
         sections.append(esm_tag.strip())
     if style_hint and style_hint.strip():
         sections.append(style_hint.strip())

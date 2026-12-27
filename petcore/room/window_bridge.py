@@ -9,6 +9,8 @@ from typing import Any
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor
 
+from petcore.app import entry_sync
+
 
 def is_dark_theme_dict(theme: Any) -> bool:
     """根据主题字典背景色亮度判断当前是否为深色主题。"""
@@ -367,6 +369,15 @@ class CompanionRoomBridge:
     def _on_play_level(self, lvl: float) -> None:
         self._play_level = float(lvl or 0.0)
         self._hub.set_voice_levels(self._mic_level, self._play_level)
+        push = getattr(getattr(getattr(self._win, "pet", None), "_voice_coordinator", None), "push_speech_level", None)
+        if callable(push):
+            try:
+                push(self._play_level)
+            except Exception:
+                pass
+
+    def get_shared_entry_state(self):
+        return entry_sync.snapshot_entry_state(getattr(self._win, "pet", None), self._win)
 
     def _on_call_toggle(self) -> None:
         tb = getattr(self._win, "top_bar", None)
@@ -432,14 +443,12 @@ class CompanionRoomBridge:
                 self._refresh_postcards(app_dir)
             except Exception:
                 pass
-        # 同步温和发一句到聊天流（不强行切页，也不打断正忙轮次）
-        try:
-            if not getattr(self._win, "busy", False) and hasattr(self._win, "input") and hasattr(self._win, "send_message"):
-                if not (self._win.input.toPlainText() or "").strip():
-                    self._win.input.setPlainText(f"我给你的明信片写了回信：{reply_text}")
-                    self._win.send_message()
-        except Exception:
-            pass
+        # 同步温和发一句到聊天流（统一入口：不强行切页，也不打断正忙轮次）
+        entry_sync.dispatch_shared_session_message(
+            getattr(self._win, "pet", None),
+            f"我给你的明信片写了回信：{reply_text}",
+            chat_win=self._win, respect_busy=True, skip_if_input_nonempty=True,
+        )
 
     def _on_send_today_postcard(self) -> None:
         app_dir = _resolve_app_dir(self._win)

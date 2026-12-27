@@ -10,6 +10,7 @@ from PySide6.QtCore import QAbstractNativeEventFilter, QRect
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication
 
+from petcore.app import entry_sync
 from petcore.pet.quick_talk import PetQuickTalkPopup
 
 _WM_HOTKEY = 0x0312
@@ -122,14 +123,10 @@ class PetQuickTalkBridge:
         return self._popup
 
     def _ensure_chat_window(self):
-        cw = getattr(self._app, "chat_window", None)
-        if cw is None:
-            rt = getattr(self._app, "_app_runtime", None) or {}
-            cls = rt.get("ChatWindow")
-            if callable(cls):
-                cw = cls(self._app)
-                self._app.chat_window = cw
-        return cw
+        return entry_sync.resolve_chat_window(self._app, create=True)
+
+    def get_shared_entry_state(self):
+        return entry_sync.snapshot_entry_state(self._app)
 
     def is_visible(self) -> bool:
         return self._popup is not None and self._popup.isVisible()
@@ -148,8 +145,12 @@ class PetQuickTalkBridge:
     def open_near_pet(self, pet_win=None, *, seed_bubble: str = "") -> PetQuickTalkPopup:
         pop = self._ensure_popup()
         pop.set_dark_mode(_resolve_is_dark(self._app))
-        pop.set_header(_pet_name(self._app), "原地聊 · 共用主会话")
-        cw = getattr(self._app, "chat_window", None)
+        cw = entry_sync.resolve_chat_window(self._app)
+        snap = entry_sync.snapshot_entry_state(self._app, cw)
+        pop.set_header(
+            _pet_name(self._app),
+            entry_sync.format_entry_status_badge(snap, "原地聊 · 共用主会话"),
+        )
         msgs = getattr(cw, "messages", None) if cw is not None else None
         if isinstance(msgs, list):
             pop.set_messages(msgs)
@@ -170,16 +171,18 @@ class PetQuickTalkBridge:
         if cw is None:
             return
         pop = self._ensure_popup()
-        if self._pending_seed:
-            self._inject_seed_if_needed(cw, self._pending_seed)
-            self._pending_seed = ""
+        if getattr(cw, "busy", False):
+            pop.set_busy(True)
+            return
+        seed = self._pending_seed
+        self._pending_seed = ""
         pop.append_or_update_stream("user", msg)
         pop.set_busy(True)
-        try:
-            cw.input.setPlainText(msg)
-            cw.send_message()
-        except Exception:
-            pop.set_busy(False)
+        ok = entry_sync.dispatch_shared_session_message(
+            self._app, msg, chat_win=cw, seed_assistant=seed, respect_busy=True,
+        )
+        if not ok:
+            pop.set_busy(bool(getattr(cw, "busy", False)))
 
     @staticmethod
     def _inject_seed_if_needed(cw, seed: str) -> None:

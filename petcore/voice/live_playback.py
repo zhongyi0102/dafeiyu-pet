@@ -160,11 +160,26 @@ class LiveAudioPlayer:
         self._fade_ms = float(DEFAULT_FADE_MS)
         self._done_ev: Optional[threading.Event] = None
         self._pcm_observer: Optional[Callable[[bytes, int], None]] = None
+        self._level_observer: Optional[Callable[[float], None]] = None
 
     def set_pcm_observer(self, fn: Optional[Callable[[bytes, int], None]]) -> None:
         """注册/注销扬声器参考 PCM 回调 fn(pcm16_bytes, sample_rate)。"""
         with self._lock:
             self._pcm_observer = fn if callable(fn) else None
+
+    def set_level_observer(self, fn: Optional[Callable[[float], None]]) -> None:
+        """注册/注销播放电平回调 fn(level)，与 AEC PCM 回调彼此独立。"""
+        with self._lock:
+            self._level_observer = fn if callable(fn) else None
+
+    def _notify_level_observer(self, level: float) -> None:
+        obs = self._level_observer
+        if obs is None:
+            return
+        try:
+            obs(float(level))
+        except Exception:
+            pass
 
     def _notify_pcm_observer(self, pcm16: bytes, sample_rate: int) -> None:
         obs = self._pcm_observer
@@ -251,6 +266,12 @@ class LiveAudioPlayer:
                 pcm16 = np.round(np.clip(mono, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
                 self._notify_pcm_observer(pcm16, sr)
 
+            if written_n > 0 and self._level_observer is not None:
+                blk = outdata[:written_n]
+                mono = blk[:, 0] if blk.shape[1] == 1 else np.mean(blk, axis=1)
+                lvl = min(1.0, float(np.sqrt(np.mean(mono * mono))) * 3.5)
+                self._notify_level_observer(lvl)
+
             state["pos"] = pos
             with self._lock:
                 self._played_frames = pos
@@ -315,6 +336,7 @@ class LiveAudioPlayer:
                 pass
             return False
         finally:
+            self._notify_level_observer(0.0)
             with self._lock:
                 if self._total_frames > 0:
                     self._last_ratio = min(
@@ -351,6 +373,10 @@ class LiveAudioPlayer:
                         arr = np.frombuffer(out_bytes, dtype="<i2").reshape(-1, ch)
                         ref_bytes = np.mean(arr, axis=1).astype("<i2").tobytes()
                     self._notify_pcm_observer(ref_bytes, sr)
+                if self._level_observer is not None:
+                    arr = np.frombuffer(out_bytes, dtype="<i2").astype(np.float64) / 32768.0
+                    lvl = min(1.0, float(np.sqrt(np.mean(arr * arr))) * 3.5)
+                    self._notify_level_observer(lvl)
                 with self._lock:
                     self._played_frames += n_written
             if done:
@@ -433,6 +459,7 @@ class LiveAudioPlayer:
         except Exception:
             return False
         finally:
+            self._notify_level_observer(0.0)
             close_it = getattr(it, "close", None)
             if callable(close_it):
                 try:

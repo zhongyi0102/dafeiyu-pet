@@ -161,6 +161,26 @@ def detect_offline_fallback(win) -> bool:
     return False
 
 
+def get_call_entry_state(win):
+    """返回当前共享入口快照（会话/主音色/安静态），委托 entry_sync 统一采集。"""
+    try:
+        from petcore.app.entry_sync import snapshot_entry_state
+        return snapshot_entry_state(getattr(win, "pet", None), win)
+    except Exception:
+        return None
+
+
+def resolve_call_fallback_subtitle(win) -> str:
+    """解析通话副标题降级提示：优先兼容 Fish->本地 yin1，其次统一入口降级提示。"""
+    if detect_offline_fallback(win):
+        return "离线本地李诗雅"
+    try:
+        from petcore.app.entry_sync import sync_entry_voice_notice
+        return str(sync_entry_voice_notice(getattr(win, "pet", None), win) or "")
+    except Exception:
+        return ""
+
+
 def poll_call_state(win, eng, panel, overlay) -> None:
     """周期同步播放态、翻唱软暂停收麦态与离线本地音色温和提示。"""
     pet = getattr(win, "pet", None)
@@ -170,18 +190,27 @@ def poll_call_state(win, eng, panel, overlay) -> None:
         (p is not None and callable(getattr(p, "is_playing", None)) and p.is_playing())
         or (vc is not None and callable(getattr(vc, "is_live_playing", None)) and vc.is_live_playing())
     )
+    if vc is not None and callable(getattr(vc, "push_speech_level", None)):
+        lvl = float(getattr(eng, "play_level", 0.0) or 0.0)
+        if playing and lvl > 0.0:
+            try:
+                vc.push_speech_level(lvl)
+            except Exception:
+                pass
     singing = bool(getattr(win, "_cover_session_id", None))
     eng.sync_playback_state(busy=bool(getattr(win, "busy", False)), playing=playing, singing=singing)
     fb = detect_offline_fallback(win)
     if panel is not None and hasattr(panel, "set_offline_fallback"):
         panel.set_offline_fallback(fb)
     if overlay is not None and hasattr(overlay, "set_subtitle"):
-        prev = getattr(overlay, "_last_offline_fb", False)
-        if fb != prev:
-            overlay._last_offline_fb = fb
-            if fb:
-                overlay.set_subtitle("离线本地李诗雅")
-            elif "离线本地李诗雅" in str(getattr(overlay, "_sub", "")):
+        sub = resolve_call_fallback_subtitle(win)
+        prev = str(getattr(overlay, "_last_fallback_sub", "") or "")
+        if sub != prev:
+            overlay._last_fallback_sub = sub
+            overlay._last_offline_fb = bool(sub)
+            if sub:
+                overlay.set_subtitle(sub)
+            elif prev and str(getattr(overlay, "_sub", "")) == prev:
                 overlay.set_subtitle("随时说话或插嘴打断")
 
 

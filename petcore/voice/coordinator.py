@@ -1,15 +1,12 @@
 # -*- coding: utf-8 -*-
-"""语音配置、聊天音频文件与播放转交，不实现合成算法或界面。
-
-配置和播放器仍由PetApp持有；后端工厂与数据路径由主入口注入，
-保持原语音服务、自动启动重试和缓存清理行为。
-"""
+"""语音配置、聊天音频文件与播放转交（不实现合成算法或界面）。"""
 import logging
 import time
 
 from petcore.consts import log
 from petcore.timeouts import PROBE_TCP
 from petcore.voice.night_mode import effective_voice_volume, select_polish_preset
+from petcore.voice.voice_profile import SpeechEnvelopeTracker, build_fallback_notice, resolve_voice_profile
 
 
 def _wav_duration_sec(wav_bytes):
@@ -55,6 +52,19 @@ class VoiceCoordinator:
         self._touch_reactions = None
         self.last_fallback_engine = ""
         self.last_fallback_ts = 0.0
+        self._speech_envelope = SpeechEnvelopeTracker()
+
+    def push_speech_level(self, level: float) -> float:
+        return self._speech_envelope.set_level(level)
+
+    def speech_level(self) -> float:
+        return self._speech_envelope.current_level()
+
+    def voice_profile(self) -> dict:
+        return resolve_voice_profile(self.voice_cfg(), fallback_engine=self.last_fallback_engine, fallback_ts=self.last_fallback_ts).to_dict()
+
+    def fallback_notice(self, err: str = "") -> str:
+        return build_fallback_notice(self.voice_cfg().get("engine") or "", self.last_fallback_engine, err)
 
     def _effective_volume(self, cfg=None) -> int:
         c = self.voice_cfg() if cfg is None else cfg
@@ -68,7 +78,6 @@ class VoiceCoordinator:
                 shared = getter()
                 if shared is not None:
                     self._live_player = shared
-                    return shared
             except Exception:
                 pass
         if self._live_player is None:
@@ -78,7 +87,13 @@ class VoiceCoordinator:
                     volume_getter=self._effective_volume)
             except Exception:
                 self._live_player = False
-        return self._live_player or None
+        lp = self._live_player or None
+        if lp is not None:
+            try:
+                lp.set_level_observer(self.push_speech_level)
+            except Exception:
+                pass
+        return lp
 
     def is_live_playing(self) -> bool:
         lp = self._live_player if self._live_player else None
@@ -106,7 +121,7 @@ class VoiceCoordinator:
         return 0.0
 
     def play_touch_reaction(self, kind: str = "click") -> str:
-        """桌宠触摸互动瞬响微反应（<10ms 0-UVR 真人短应声/轻笑，受冷却/免打扰保护）。"""
+        """桌宠触摸互动瞬响微反应。"""
         try:
             if self._touch_reactions is None:
                 from petcore.voice.touch_reactions import TouchReactionPlayer
@@ -117,7 +132,7 @@ class VoiceCoordinator:
 
     @property
     def live_bridge(self):
-        """懒加载 live 语音桥接（纯逻辑，无 Qt；失败则永久降级为 None）。"""
+        """懒加载 live 语音桥接（纯逻辑无 Qt；失败永久降级为 None）。"""
         if self._live_bridge is not None:
             return self._live_bridge
         if self._live_bridge_failed:
@@ -137,7 +152,7 @@ class VoiceCoordinator:
         return self._live_bridge
 
     def _live_play(self, item):
-        """live 桥接的播放落点：优先自定义 play_fn，否则走 sounddevice 真实播放。"""
+        """live 桥接播放落点：优先自定义 play_fn，否则 sounddevice 真实播放。"""
         try:
             p = getattr(self.app, "_voice_player", None)
             fn = getattr(p, "play_fn", None)
@@ -151,7 +166,8 @@ class VoiceCoordinator:
             pass
 
     def _live_stop(self, fade_ms=80.0):
-        """live 桥接的打断落点：按 fade_ms 80ms 余弦淡出停播。"""
+        """live 桥接打断落点：按 fade_ms 余弦淡出停播。"""
+        self._speech_envelope.reset()
         try:
             lp = self._live_player if self._live_player else None
             if lp is not None:
@@ -172,7 +188,7 @@ class VoiceCoordinator:
     def barge_in_voice(self, fade_ms=80.0):
         """打断当前语音播放（80ms 淡出清队列）。返回 True 表示已通知打断。
 
-        防打扰/测试模式（DFY_TEST_MODE=1）下绝对安全：不触达声卡，安静返回 False。
+        测试模式（DFY_TEST_MODE=1）下不触达声卡，安静返回 False。
         """
         try:
             import os as _os
@@ -207,7 +223,7 @@ class VoiceCoordinator:
         return self.app.cfg["voice"]
 
     def _try_stream_fish_to_wav(self, cfg, text, emotion="", instruct="", speed=None):
-        """Fish Audio 流式边收 PCM 边播放，并返回完整 WAV 字节供落盘回放。"""
+        """Fish Audio 流式边收边播，返回完整 WAV。"""
         from petcore.voice import tts_engines
         if tts_engines.fish_circuit_open():
             log("[语音] Fish 熔断冷却中，跳过流式直走兜底", logging.WARNING)
@@ -243,7 +259,7 @@ class VoiceCoordinator:
         return None, err
 
     def _try_stream_to_wav(self, cfg, text, emotion="", speed=None, segments=None, instruct=""):
-        """GPT-SoVITS / Fish Audio 流式边合成边播放，并返回完整 WAV 字节供落盘回放。"""
+        """流式边合成边播放，返回完整 WAV。"""
         eng = cfg.get("engine")
         if not cfg.get("stream", True):
             return None, ""
@@ -315,7 +331,7 @@ class VoiceCoordinator:
         return res
 
     def _maybe_polish_wav(self, wav):
-        """日常对话去合成味母带微润色 + 深夜近讲模式（DFY_VOICE_POLISH=0 可关）。"""
+        """对话去合成味微润色 + 深夜近讲模式（DFY_VOICE_POLISH=0 可关）。"""
         import os as _os
         if not wav or str(_os.environ.get("DFY_VOICE_POLISH", "1")).strip() == "0":
             return wav
@@ -332,7 +348,7 @@ class VoiceCoordinator:
             return wav
 
     def save_wav_bytes(self, wav):
-        """将已合成的 WAV 字节润色落盘，返回 (path, sec, err)（不重复合成与播放）。"""
+        """润色落盘已合成 WAV，返回 (path, sec, err)。"""
         if not wav:
             return "", 0.0, "空音频"
         try:
@@ -360,12 +376,7 @@ class VoiceCoordinator:
             return "", 0.0, str(ex)
 
     def make_voice_file(self, text, emotion="", stream_play=False, instruct="", speed=None, segments=None):
-        """生成语音文件供聊天里的语音条播放。返回 (path, 秒数, err)。
-
-        stream_play=True 时优先走 /tts_stream 边合成边播，播完落盘保留语音条；
-        否则只落盘由用户手动点播。
-        emotion/instruct/speed/segments：情绪、中文语气指令、语速与逐句韵律脚本。
-        """
+        """生成语音文件供聊天语音条播放，返回 (path, 秒数, err)。"""
         try:
             cfg = self.app.voice_cfg()
             if not cfg.get("enabled"):
@@ -395,8 +406,6 @@ class VoiceCoordinator:
                         and ("refused" in (err or "") or "ConnectionError" in (err or "")
                              or "Max retries" in (err or ""))):
                     # 先做一次极短探测：服务已在启动中就别再等一轮。
-                    # 原来无条件 wait=60，服务起不来时会把整轮回复卡 60 秒，
-                    # 用户看到的是「语音条迟迟不出来」。
                     if self._service_reachable(cfg, _eng):
                         log("[语音] 服务可达，直接重试一次")
                         wav, err = self.voice.synthesize(cfg, t, emotion=emotion)
@@ -428,7 +437,6 @@ class VoiceCoordinator:
                     return "", 0.0, err or "空音频"
             import os as _os
             wav = self._maybe_polish_wav(wav)
-            # 语音文件放 data\voice\cache（集中数据目录，便于备份/迁移）
             d = getattr(self, "_voice_cache_dir", "") or ""
             if not d:
                 try:
@@ -478,11 +486,7 @@ class VoiceCoordinator:
             pass
 
     def _service_reachable(self, cfg, engine):
-        """快速探测语音服务是否已经在跑（不阻塞）。
-
-        只发一个 TCP 连接 + 短超时，不调 /tts，避免又等一轮合成超时。
-        返回 True 表示端口通，可以立刻重试合成。
-        """
+        """快速探测语音服务是否已在跑（不阻塞）。"""
         try:
             import socket as _sock
             from urllib.parse import urlparse as _urlparse
@@ -544,7 +548,7 @@ class VoiceCoordinator:
         return True
 
     def speak_voice(self, text, emotion=""):
-        """让宠物把这句话说出来（免打扰/会议/全屏静默；9882 未启时自动后台拉起再说）。"""
+        """让宠物把这句话说出来（免打扰/静默保护；9882 未启时自动拉起）。"""
         try:
             in_dnd = getattr(self.app, "_in_dnd", None)
             if callable(in_dnd) and in_dnd():
