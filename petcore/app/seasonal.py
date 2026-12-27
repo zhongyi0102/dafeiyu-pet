@@ -53,6 +53,11 @@ class SeasonalDomain:
         """判断此刻是否允许说节日台词。返回 (allowed, state, reason)。"""
         today = now.strftime("%Y-%m-%d")
         state = self._festival_state_load()
+        allow = getattr(self, "allow_proactive_attention", None)
+        if callable(allow):
+            dec = allow("festival")
+            if not dec.allowed:
+                return False, state, dec.reason
         if state["date"] != today:
             return True, {"date": today, "count": 0, "last_ts": 0.0}, ""
         if state["count"] >= self.FESTIVAL_DAILY_MAX:
@@ -79,6 +84,9 @@ class SeasonalDomain:
             "count": count + 1,
             "last_ts": ts,
         })
+        rec = getattr(self, "record_proactive_attention", None)
+        if callable(rec):
+            rec("festival")
 
     def _fx_cfg(self):
         f = self.cfg.get("seasonal_fx")

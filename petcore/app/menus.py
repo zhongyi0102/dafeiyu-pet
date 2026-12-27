@@ -1,6 +1,42 @@
 # -*- coding: utf-8 -*-
 """menus.py — 桌宠右键菜单、换装子菜单与系统托盘菜单构造（从 app/controls.py 拆出）。"""
 
+def _add_quiet_mode_menu(self, menu):
+    """安静模式子菜单：宿主没实现一键安静相关方法时静默跳过。
+
+    菜单项：
+      1) 安静 1 小时（只动不冒泡）→ set_quiet_hours(1.0)
+      2) 安静到明天（08:00）    → set_quiet_until_tomorrow()
+      3) 恢复主动陪伴            → clear_quiet_mode()
+    """
+    for _name in ("set_quiet_hours", "set_quiet_until_tomorrow", "clear_quiet_mode"):
+        if not callable(getattr(self, _name, None)):
+            return
+    label = getattr(self, "quiet_mode_label", None)
+    if callable(label):
+        try:
+            label = label()
+        except Exception:
+            label = None
+    is_quiet = False
+    checker = getattr(self, "is_quiet_mode", None)
+    if callable(checker):
+        try:
+            is_quiet = bool(checker())
+        except Exception:
+            is_quiet = False
+    title = "安静模式（%s）" % label if (is_quiet and label) else "安静模式"
+    sub = menu.addMenu(title)
+    a1 = sub.addAction("安静 1 小时（只动不冒泡）")
+    a1.triggered.connect(lambda: self.set_quiet_hours(1.0))
+    a2 = sub.addAction("安静到明天（08:00）")
+    a2.triggered.connect(lambda: self.set_quiet_until_tomorrow())
+    a3 = sub.addAction("恢复主动陪伴")
+    a3.triggered.connect(lambda: self.clear_quiet_mode())
+    if not is_quiet:
+        a3.setEnabled(False)
+
+
 def build_menu(self, pet=None):
     """宠物右键菜单：只保留常用项，其余全部进「设置…」。
 
@@ -45,6 +81,7 @@ def build_menu(self, pet=None):
     self._build_outfit_menu(m, pet)
 
     m.addSeparator()
+    _add_quiet_mode_menu(self, m)
     m.addAction("设置…", lambda: self.open_settings())
     m.addAction("退出", self.quit_app)
     return m
@@ -158,6 +195,7 @@ def build_tray_menu(self):
     # 本地取字：一眼看到状态，点它直接取字（不用先进设置页确认）
     self._add_tray_ocr_action(m)
     m.addAction("回到屏幕内", lambda: pet.snap_into_screen())
+    _add_quiet_mode_menu(self, m)
     m.addSeparator()
     # 「别吵我」：全局静默，不影响待办/日程（那是约定）
     _mute_left = 0

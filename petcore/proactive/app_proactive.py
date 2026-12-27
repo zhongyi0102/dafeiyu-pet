@@ -75,7 +75,12 @@ class ProactiveDomain:
             except Exception:
                 pass
             try:
-                # 复用上面已取的 pet，不重复取 main_pet
+                if self.is_quiet_mode():
+                    quiet = True
+                    quiet_reasons.append("手动安静")
+            except Exception:
+                pass
+            try:
                 if pet is not None and getattr(pet, "_idle_stage", "normal") == "sleep":
                     quiet = True
                     quiet_reasons.append("待机睡觉")
@@ -645,6 +650,9 @@ class ProactiveDomain:
         三段式：组装请求（_pro_fire_compose）→ 后台线程（_pro_fire_work）
         → 主线程弹气泡（_on_proactive_say，原有）。
         """
+        _allow = getattr(self, "allow_proactive_attention", None)
+        if callable(_allow) and not _allow("proactive_chat").allowed:
+            return
         ready, base, key, model = self._proactive_chat_ready()
         if not ready:
             return
@@ -869,6 +877,9 @@ class ProactiveDomain:
         pet = self.main_pet
         if pet is None:
             return
+        _quiet = getattr(self, "is_quiet_mode", None)
+        if callable(_quiet) and _quiet():
+            return
         try:
             pet.say(line)
             pet.bubble_until = pet.t * self._app_runtime['TICK'] / 1000.0 + 15.0
@@ -880,6 +891,9 @@ class ProactiveDomain:
             self._app_runtime['log']("[主动] 显示失败: %s: %s" % (type(ex).__name__, ex),
                 self._app_runtime['logging'].WARNING)
             return
+        _rec = getattr(self, "record_proactive_attention", None)
+        if callable(_rec):
+            _rec("proactive_chat")
         st = self._pro_state
         try:
             st.roll_day()

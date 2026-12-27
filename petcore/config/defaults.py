@@ -211,6 +211,12 @@ def default_config():
             "cooldown_min": 15,
             "daily_max": 8,
         },
+        # 主动触达注意力门禁（手动安静 / 全局冷却 / 每小时预算 / 全屏自动安静）
+        "attention_gate": {
+            "min_gap_sec": 300,
+            "max_per_hour": 4,
+            "fullscreen_auto_quiet": True,
+        },
         # 语音（引擎可选：Edge-TTS+RVC / VoxCPM2 / GPT-SoVITS 直出）
         "voice": _default_voice_cfg(),
         # 「主动搭话」（模型生成，工作时间段内发呆时触发）

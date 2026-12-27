@@ -56,6 +56,25 @@ def open_island_settings(window):
     return False
 
 
+def _add_island_quiet_menu(menu, window):
+    """灵动岛右键菜单的「安静模式」子菜单；宿主 app 未实现时静默跳过。"""
+    app = getattr(getattr(window, "owner", None), "app", None)
+    if not callable(getattr(app, "set_quiet_hours", None)):
+        return
+    if not callable(getattr(app, "set_quiet_until_tomorrow", None)):
+        return
+    if not callable(getattr(app, "clear_quiet_mode", None)):
+        return
+    sub = menu.addMenu("安静模式")
+    a1 = sub.addAction("安静 1 小时（只动不冒泡）")
+    a1.triggered.connect(lambda: app.set_quiet_hours(1.0))
+    a2 = sub.addAction("安静到明天（08:00）")
+    a2.triggered.connect(lambda: app.set_quiet_until_tomorrow())
+    a3 = sub.addAction("恢复主动陪伴")
+    a3.triggered.connect(lambda: app.clear_quiet_mode())
+    return sub
+
+
 def build_dock_menu(window):
     """构造右键快捷菜单（不弹出，供事件处理与单测复用）。"""
     menu = QMenu(window)
@@ -78,6 +97,8 @@ def build_dock_menu(window):
         lambda _checked=False: apply_display_changes(window, {"custom_width": 0, "custom_height": 0}))
     center = menu.addAction(CENTER_LABEL)
     center.triggered.connect(lambda _checked=False: apply_display_changes(window, {"offset": 0}))
+    if _add_island_quiet_menu(menu, window) is not None:
+        menu.addSeparator()
     settings = menu.addAction(SETTINGS_LABEL)
     settings.triggered.connect(lambda _checked=False: open_island_settings(window))
     return menu

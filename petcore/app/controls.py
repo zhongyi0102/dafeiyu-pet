@@ -1,4 +1,4 @@
-from petcore.app import capture_guard, menus
+from petcore.app import attention_controls, capture_guard, menus
 # -*- coding: utf-8 -*-
 """现有PetApp领域方法；配置/窗口/运行状态仍由宿主持有。
 
@@ -878,9 +878,7 @@ class ControlsDomain:
     def restart_app(self):
         """先确认允许退出，再启动新进程并清理旧进程。
 
-        新进程带 --restart 参数，会轮询等待本进程释放单实例 Mutex，
-        因此不会因「已有实例」而启动失败。
-        源码启动器、直接运行源码和独立打包版均使用各自入口。
+        新进程带 --restart 参数，轮询等待本进程释放单实例 Mutex。
         """
         if getattr(self, "_exit_pending", False):
             return False
@@ -1012,3 +1010,7 @@ class ControlsDomain:
         if target is not None:
             return getattr(getattr(self, target[0]), target[1])
         raise AttributeError(name)
+
+
+for _name, _fn in attention_controls.EXPORT.items():
+    setattr(ControlsDomain, _name, _fn)
