@@ -165,11 +165,35 @@ def time_slot_key(now: float | None = None) -> tuple[str, str]:
     return dt.strftime("%Y-%m-%d"), _slot_from_hour(dt.hour)
 
 
+def _resolve_arc_hint(
+    *,
+    now: float | None = None,
+    weather: str = "",
+    app_dir: str | None = None,
+    arc_hint: str = "",
+) -> str:
+    """解析连续生活故事线提示；无记录或失败时返回空串（无损回退）。"""
+    hint = " ".join(str(arc_hint or "").split())
+    if hint:
+        return hint
+    root = str(app_dir or "").strip()
+    if not root:
+        return ""
+    try:
+        from petcore.memory.life_arc import LifeArcStore
+
+        return " ".join(LifeArcStore(root).build_arc_prompt_hint(now=now, weather=weather).split())
+    except Exception:
+        return ""
+
+
 def describe_companion_slice(
     *,
     now: float | None = None,
     weather: str = "",
     pet_action: str = "",
+    app_dir: str | None = None,
+    arc_hint: str = "",
 ) -> str:
     """生成当前 2 小时块内稳定自洽的伴侣日常状态描述。"""
     dt = _local_datetime(now)
@@ -187,8 +211,13 @@ def describe_companion_slice(
         base = _pick_deterministic(seed, _SLOT_ACTIVITIES[slot])
 
     cue = _weather_cue(weather, seed)
+    arc_part = _resolve_arc_hint(now=now, weather=weather, app_dir=app_dir, arc_hint=arc_hint)
+    if cue and arc_part:
+        return f"{base}，{cue}，{arc_part}"
     if cue:
         return f"{base}，{cue}"
+    if arc_part:
+        return f"{base}，{arc_part}"
     return base
 
 
@@ -197,9 +226,17 @@ def build_living_rhythm_hint(
     now: float | None = None,
     weather: str = "",
     pet_action: str = "",
+    app_dir: str | None = None,
+    arc_hint: str = "",
 ) -> str:
     """构建单行动态用户侧小日常提示。"""
-    slice_text = describe_companion_slice(now=now, weather=weather, pet_action=pet_action)
+    slice_text = describe_companion_slice(
+        now=now,
+        weather=weather,
+        pet_action=pet_action,
+        app_dir=app_dir,
+        arc_hint=arc_hint,
+    )
     slice_text = " ".join(slice_text.split())
     max_body = 140 - len(_HINT_PREFIX) - len(_HINT_SUFFIX)
     if len(slice_text) > max_body:
