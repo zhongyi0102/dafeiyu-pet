@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -17,9 +18,14 @@ from petcore.proactive.capability_router import (
 )
 from petcore.proactive.companion_bridge import (
     CAP_CARE_FOLLOWUP,
+    CAP_KNOW_ME_QUIZ,
     CAP_MILESTONE_GREETING,
     CAP_MORNING_RITUAL,
     CAP_NIGHT_RITUAL,
+    CAP_TIME_CAPSULE,
+    CAP_TOPIC_RESCUE,
+    CAP_WATCH_ALONG,
+    RITUAL_CAPABILITIES,
     CompanionProactiveBridge,
 )
 
@@ -110,7 +116,7 @@ def test_care_followup_from_signals_and_disk_threads(tmp_path: Path) -> None:
     bridge2 = CompanionProactiveBridge(str(tmp_path))
     res2 = bridge2.evaluate_proactive_tick(
         {"today_str": "2026-12-24", "hour": 15},
-        now=1_700_000_000.0,
+        now=1_700_002_000.0,
     )
     assert len(res2) == 1
     assert res2[0]["name"] == CAP_CARE_FOLLOWUP
@@ -196,10 +202,18 @@ def test_cooldown_prevents_repeated_care_spam(tmp_path: Path) -> None:
     second = bridge.evaluate_proactive_tick(signals, now=1_700_000_300.0)
     assert second == []
 
-    # 冷却期满后允许再次触发
+    # 冷却期满后同一惦记条目仍在 24h 防复读冷却中，不再重复追问
     third = bridge.evaluate_proactive_tick(signals, now=1_700_002_000.0)
-    assert len(third) == 1
-    assert third[0]["name"] == CAP_CARE_FOLLOWUP
+    assert third == []
+
+    # 换一条新的惦记事项则允许触发
+    other = bridge.evaluate_proactive_tick(
+        {"today_str": "2026-12-24", "hour": 14, "care_items": ["明天要早起"]},
+        now=1_700_002_100.0,
+    )
+    assert len(other) == 1
+    assert other[0]["name"] == CAP_CARE_FOLLOWUP
+    assert "明天要早起" in other[0]["message"]
 
 
 def test_exception_isolation_corrupt_json_and_bad_inputs(tmp_path: Path) -> None:
@@ -245,3 +259,167 @@ def test_exception_isolation_broken_custom_handler_falls_through(tmp_path: Path)
     assert len(res) == 1
     assert res[0]["name"] == CAP_CARE_FOLLOWUP
     assert "有点累" in res[0]["message"]
+
+
+def _local_noon_ts(year: int, month: int, day: int, hour: int = 12, minute: int = 0) -> float:
+    return time.mktime((year, month, day, hour, minute, 0, 0, 0, -1))
+
+
+def test_ritual_and_care_state_persist_across_restart(tmp_path: Path) -> None:
+    day = "2026-12-24"
+    base = _local_noon_ts(2026, 12, 24)
+
+    ritual_dir = tmp_path / "ritual"
+    b1 = CompanionProactiveBridge(str(ritual_dir))
+    morning = b1.evaluate_proactive_tick(
+        {"today_str": day, "hour": 8, "minute": 30, "city": "上海"},
+        now=base,
+    )
+    assert len(morning) == 1 and morning[0]["name"] == CAP_MORNING_RITUAL
+    assert (ritual_dir / "data" / "state" / "companion_bridge_state.json").exists()
+    assert (ritual_dir / "data" / "state" / "capability_router_state.json").exists()
+    assert not list((ritual_dir / "data" / "state").glob("*.tmp"))
+
+    b2 = CompanionProactiveBridge(str(ritual_dir))
+    assert b2.last_morning_date == day
+    assert b2.evaluate_proactive_tick(
+        {"today_str": day, "hour": 8, "minute": 45, "city": "上海"},
+        now=base + 600.0,
+    ) == []
+
+    night = b2.evaluate_proactive_tick(
+        {"today_str": day, "hour": 23, "minute": 45, "todo_undone": 2},
+        now=base + 12 * 3600.0,
+    )
+    assert len(night) == 1 and night[0]["name"] == CAP_NIGHT_RITUAL
+    b3 = CompanionProactiveBridge(str(ritual_dir))
+    assert b3.last_night_date == day
+    assert b3.evaluate_proactive_tick(
+        {"today_str": day, "hour": 23, "minute": 55, "todo_undone": 2},
+        now=base + 12 * 3600.0 + 600.0,
+    ) == []
+
+    care_dir = tmp_path / "care"
+    c1 = CompanionProactiveBridge(str(care_dir))
+    care_sig = {
+        "today_str": day,
+        "hour": 14,
+        "care_items": [{"id": "c1", "topic": "头疼", "category": "health", "status": "open"}],
+    }
+    first = c1.evaluate_proactive_tick(care_sig, now=base)
+    assert len(first) == 1 and first[0]["name"] == CAP_CARE_FOLLOWUP
+    c2 = CompanionProactiveBridge(str(care_dir))
+    assert c2.evaluate_proactive_tick(care_sig, now=base + 2000.0) == []
+    other = c2.evaluate_proactive_tick(
+        {
+            "today_str": day,
+            "hour": 14,
+            "care_items": [{"id": "c2", "topic": "赶报告", "category": "work", "status": "open"}],
+        },
+        now=base + 2100.0,
+    )
+    assert len(other) == 1 and other[0]["name"] == CAP_CARE_FOLLOWUP
+    assert "赶报告" in other[0]["message"]
+
+
+def test_capsule_watch_and_rescue_anti_repeat_across_restart(tmp_path: Path) -> None:
+    day = "2026-12-24"
+    base = _local_noon_ts(2026, 12, 24)
+
+    capsule_dir = tmp_path / "capsule"
+    c1 = CompanionProactiveBridge(str(capsule_dir))
+    cap_sig = {
+        "today_str": day,
+        "hour": 14,
+        "due_capsule": {"id": "cap_1", "title": "给年底的自己"},
+    }
+    first = c1.evaluate_proactive_tick(cap_sig, now=base)
+    assert len(first) == 1 and first[0]["name"] == CAP_TIME_CAPSULE
+    assert "「" not in first[0]["message"]
+    c2 = CompanionProactiveBridge(str(capsule_dir))
+    assert "cap_1" in c2._reminded_capsules
+    assert c2.evaluate_proactive_tick(cap_sig, now=base + 4000.0) == []
+
+    watch_dir = tmp_path / "watch"
+    w1 = CompanionProactiveBridge(str(watch_dir))
+    watch_sig = {
+        "today_str": day,
+        "hour": 14,
+        "music_title": "晴天",
+        "music_artist": "周杰伦",
+        "music_app": "网易云音乐",
+    }
+    w_first = w1.evaluate_proactive_tick(watch_sig, now=base)
+    assert len(w_first) == 1 and w_first[0]["name"] == CAP_WATCH_ALONG
+    w2 = CompanionProactiveBridge(str(watch_dir))
+    assert "晴天" in w2._recent_watch_titles
+    assert w2.evaluate_proactive_tick(watch_sig, now=base + 2000.0) == []
+
+    rescue_dir = tmp_path / "rescue"
+    r1 = CompanionProactiveBridge(str(rescue_dir))
+    rescue_sig = {
+        "today_str": day,
+        "hour": 14,
+        "recent_messages": [
+            {"role": "user", "content": "嗯"},
+            {"role": "user", "content": "哈哈"},
+        ],
+    }
+    r_first = r1.evaluate_proactive_tick(rescue_sig, now=base)
+    assert len(r_first) == 1 and r_first[0]["name"] == CAP_TOPIC_RESCUE
+    assert r1._recent_rescue_topics
+    first_key = r1._recent_rescue_topics[-1]
+    r2 = CompanionProactiveBridge(str(rescue_dir))
+    assert first_key in r2._recent_rescue_topics
+    r_second = r2.evaluate_proactive_tick(rescue_sig, now=base + 2000.0)
+    if r_second:
+        assert r_second[0]["name"] == CAP_TOPIC_RESCUE
+        assert r_second[0]["result"]["topic_key"] != first_key
+    assert "「" not in r_first[0]["message"]
+
+
+def test_quiz_pending_slot_skipped_after_restart(tmp_path: Path) -> None:
+    day = "2026-12-24"
+    base = _local_noon_ts(2026, 12, 24)
+    bridge_dir = tmp_path / "quiz"
+    b1 = CompanionProactiveBridge(str(bridge_dir))
+    sig = {"today_str": day, "hour": 12, "allow_know_me_quiz": True}
+    first = b1.evaluate_proactive_tick(sig, now=base)
+    assert len(first) == 1 and first[0]["name"] == CAP_KNOW_ME_QUIZ
+    first_qid = first[0]["result"].get("question_id")
+    assert first_qid == "taste"
+
+    b2 = CompanionProactiveBridge(str(bridge_dir))
+    later = b2.evaluate_proactive_tick(sig, now=base + 15000.0)
+    assert len(later) == 1 and later[0]["name"] == CAP_KNOW_ME_QUIZ
+    assert later[0]["result"].get("question_id") != "taste"
+
+
+def test_allowed_capabilities_filters_candidates(tmp_path: Path) -> None:
+    assert RITUAL_CAPABILITIES == frozenset(
+        {CAP_MORNING_RITUAL, CAP_NIGHT_RITUAL, CAP_MILESTONE_GREETING, CAP_TIME_CAPSULE}
+    )
+    day = "2026-12-24"
+    base = _local_noon_ts(2026, 12, 24)
+    bridge = CompanionProactiveBridge(str(tmp_path))
+    signals = {
+        "today_str": day,
+        "hour": 8,
+        "minute": 30,
+        "care_items": [{"topic": "赶方案", "category": "work", "status": "open"}],
+    }
+    only_morning = bridge.evaluate_proactive_tick(
+        signals,
+        now=base,
+        allowed_capabilities={CAP_MORNING_RITUAL},
+    )
+    assert len(only_morning) == 1
+    assert only_morning[0]["name"] == CAP_MORNING_RITUAL
+
+    other_dir = tmp_path / "empty_allowed"
+    bridge2 = CompanionProactiveBridge(str(other_dir))
+    assert bridge2.evaluate_proactive_tick(
+        signals,
+        now=base,
+        allowed_capabilities=[],
+    ) == []

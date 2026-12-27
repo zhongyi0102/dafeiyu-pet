@@ -578,6 +578,12 @@ def handle_quick_chip_click(win: Any, chip_text: str) -> bool:
     res = execute_chip_action(win, text, context_kind=kind, context_payload=payload)
     if res.get("handled"):
         _append_local_chat_turn(win, text, str(res.get("reply") or "").strip())
+        try:
+            from petcore.chat.message_view import _notify_user_replied
+
+            _notify_user_replied(win)
+        except Exception as exc:
+            LOG.debug("[chip_actions] 解锁未回应刹车失败: %s", exc)
         bar = getattr(win, "quick_chips_bar", None)
         clear_fn = getattr(bar, "clear_chips", None)
         if callable(clear_fn):

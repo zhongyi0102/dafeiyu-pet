@@ -237,7 +237,7 @@ def test_handle_island_companion_click_proactive_growth_and_noop(isolated_env: P
     assert host.chat_opened == 1
     assert host.main_pet.proactive_unread_count == 0
     assert host.chat_window.quick_chips_bar.chips == ["刚忙完", "在摸鱼"]
-    assert host._pro_state.clicked == 1
+    assert host._pro_state.clicked == 0
     assert host._pro_state.adopted == 1
     assert host._island.window.summary == "大肥鱼 · 待办 0 · 健康提醒"
 
@@ -254,6 +254,7 @@ def test_handle_island_companion_click_proactive_growth_and_noop(isolated_env: P
 
 def test_deliver_and_clear_proactive_sync_island_header(isolated_env: Path) -> None:
     host = _FakeHost(isolated_env)
+    host._companion_polish_fn = lambda _p, _t: "先歇会儿喝口温水呀"
 
     ok = deliver_companion_item(
         host,
@@ -277,6 +278,7 @@ def test_deliver_and_clear_proactive_sync_island_header(isolated_env: Path) -> N
 
 def test_no_island_or_none_host_is_exception_free(isolated_env: Path) -> None:
     host = _FakeHost(isolated_env, with_island=False)
+    host._companion_polish_fn = lambda _p, _t: "刚突然想起一件有意思的小事"
 
     assert refresh_island_companion_header(None) is False
     assert refresh_island_companion_header(host) is False

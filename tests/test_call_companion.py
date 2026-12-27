@@ -191,3 +191,64 @@ def test_proactive_context_injects_call_mood_into_user_only():
     assert ctx_with["system"] == ctx_without["system"]
     assert "用户语气偏低落" in ctx_with["user"]
     assert "用户语气偏低落" not in ctx_without["user"]
+
+
+def test_awaiting_reply_strict_single_message_brake(tmp_path):
+    from petcore.proactive.engine import RuntimeState
+
+    st = RuntimeState(str(tmp_path / "proactive_state.json"))
+    st.mark_fire("早呀")
+    st.mark_ignored("chat")
+    st.mark_ignored("chat")
+    st.mark_ignored("chat")
+    st.mark_ignored("chat")
+    st.mark_ignored("chat")
+    # 累计无视再高也保持严格刹车，不再按上限解除静默
+    assert st.awaiting_reply() is True
+    assert st.awaiting_reply(max_unanswered=None) is True
+    assert st.awaiting_reply(max_unanswered=4) is True
+    st.mark_clicked()
+    assert st.awaiting_reply(max_unanswered=None) is False
+
+
+def test_mark_fire_rolls_day_before_counting(tmp_path):
+    import json
+
+    from petcore.proactive.engine import RuntimeState
+
+    path = tmp_path / "proactive_state.json"
+    path.write_text(
+        json.dumps({"day": "2000-01-01", "used": 17, "last_fire_ts": 0.0}),
+        encoding="utf-8",
+    )
+    st = RuntimeState(str(path))
+    assert st.used == 17
+    st.mark_fire("早呀")
+    assert st.used == 1
+
+
+def test_on_user_chat_replied_unlocks_brake(monkeypatch, tmp_path):
+    monkeypatch.setenv("DFY_APP_DIR", str(tmp_path))
+    monkeypatch.setenv("DFY_TEST_MODE", "1")
+
+    class _State:
+        def __init__(self):
+            self.clicked = 0
+
+        def mark_clicked(self):
+            self.clicked += 1
+
+    class _Bridge:
+        def __init__(self):
+            self.reactions = []
+
+        def record_user_reaction(self, engaged):
+            self.reactions.append(engaged)
+
+    app = ProactiveDomain()
+    app._pro_state = _State()
+    app._companion_bridge = _Bridge()
+    app._last_companion_cap = "morning_ritual"
+    app._on_user_chat_replied()
+    assert app._pro_state.clicked == 1
+    assert app._companion_bridge.reactions == [True]

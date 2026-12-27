@@ -3,9 +3,82 @@
 
 原模块全局通过宿主引用读取，保留主题更新与测试替换入口；不反向导入宿主。
 """
+import os
+
+from petcore import json_store
 
 
 class SeasonalDomain:
+
+    # 节日台词：同一天最多 2 次，且两次间隔至少 4 小时
+    FESTIVAL_DAILY_MAX = 2
+    FESTIVAL_MIN_INTERVAL_SEC = 14400
+
+    def _festival_state_path(self):
+        app_dir = self._app_runtime['APP_DIR']
+        return os.path.join(app_dir, "data", "state", "festival_state.json")
+
+    def _festival_state_load(self):
+        data = json_store.load(self._festival_state_path(), {})
+        if not isinstance(data, dict):
+            data = {}
+        try:
+            count = max(0, int(data.get("count") or 0))
+        except Exception:
+            count = 0
+        try:
+            last_ts = float(data.get("last_ts") or 0.0)
+        except Exception:
+            last_ts = 0.0
+        return {"date": str(data.get("date") or ""),
+                "count": count, "last_ts": last_ts}
+
+    def _festival_state_save(self, state):
+        try:
+            return json_store.save(self._festival_state_path(), state)
+        except Exception:
+            return False
+
+    def _festival_debug(self, msg):
+        try:
+            level = self._app_runtime['logging'].DEBUG
+        except Exception:
+            level = 10
+        try:
+            self._app_runtime['log'](msg, level)
+        except Exception:
+            pass
+
+    def _festival_allowed(self, now):
+        """判断此刻是否允许说节日台词。返回 (allowed, state, reason)。"""
+        today = now.strftime("%Y-%m-%d")
+        state = self._festival_state_load()
+        if state["date"] != today:
+            return True, {"date": today, "count": 0, "last_ts": 0.0}, ""
+        if state["count"] >= self.FESTIVAL_DAILY_MAX:
+            return False, state, "今日已达 %d 次上限" % self.FESTIVAL_DAILY_MAX
+        if state["last_ts"] > 0:
+            try:
+                elapsed = float(now.timestamp()) - state["last_ts"]
+            except Exception:
+                elapsed = 0.0
+            if elapsed < self.FESTIVAL_MIN_INTERVAL_SEC:
+                return False, state, "距上次不足 4 小时"
+        return True, state, ""
+
+    def _festival_record_say(self, now):
+        today = now.strftime("%Y-%m-%d")
+        state = self._festival_state_load()
+        count = state["count"] if state["date"] == today else 0
+        try:
+            ts = float(now.timestamp())
+        except Exception:
+            ts = 0.0
+        self._festival_state_save({
+            "date": today,
+            "count": count + 1,
+            "last_ts": ts,
+        })
 
     def _fx_cfg(self):
         f = self.cfg.get("seasonal_fx")
@@ -141,7 +214,12 @@ class SeasonalDomain:
                 pass
         return names
 
-    def _festival_say(self):
+    def _festival_say(self, now=None):
+        now = now or self._app_runtime['datetime'].datetime.now()
+        allowed, _state, why = self._festival_allowed(now)
+        if not allowed:
+            self._festival_debug("[节日] 跳过：%s" % why)
+            return False
         names = self._festival_names_today()
         if not names:
             return False
@@ -155,13 +233,15 @@ class SeasonalDomain:
             self.main_pet._play_temp("sway", total=1.0)
             self.main_pet.jump_t = 0.6
         self.say_main(text)
+        self._festival_record_say(now)
         return True
 
     def _festival_startup_say(self):
         if not self.is_enabled("festival_lines"):
             return
-        self._last_festival_hour = self._app_runtime['datetime'].datetime.now().hour
-        self._festival_say()
+        now = self._app_runtime['datetime'].datetime.now()
+        self._last_festival_hour = now.hour
+        self._festival_say(now)
 
     def _festival_hourly_check(self):
         if not self.is_enabled("festival_lines"):
@@ -169,10 +249,10 @@ class SeasonalDomain:
         now = self._app_runtime['datetime'].datetime.now()
         if now.minute > 2:
             return
-        if self._last_festival_hour == now.hour:
+        if getattr(self, "_last_festival_hour", None) == now.hour:
             return
         self._last_festival_hour = now.hour
-        self._festival_say()
+        self._festival_say(now)
 
     def _fx_screens_for_pet(self, pet):
         """特效区域：**宠物窗口周围一圈**（不是整屏）。

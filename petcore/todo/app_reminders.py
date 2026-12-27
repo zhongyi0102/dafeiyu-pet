@@ -5,6 +5,12 @@
 """
 from petcore.consts import REMIND_ACK_HOLD
 
+# 记忆回访实时生成禁词：出现即判定不合格，回落自然短句模板。
+_REVISIT_BANNED_WORDS = (
+    "作为AI", "作为一个AI", "人工智能", "语言模型", "AI助手",
+    "提示词", "系统提示",
+)
+
 
 from petcore.todo.app_reminder_delivery import ReminderDeliveryMixin
 
@@ -268,18 +274,10 @@ class ReminderDomain(ReminderDeliveryMixin):
         记忆回访也作为普通候选交给 pick_next 统一判定（静音/连续忽略/顺延）。
         """
         out = []
-        # 主动搭话（阶段⑤）：由 proactive 自己判断时段/状态，
-        # 这里只提供候选以便引擎统一冷却与上限。
-        try:
-            if self.proactive_cfg().get("enabled"):
-                spec_c = self._app_runtime['CARE_KINDS'].get("chat") or {}
-                cd_c = max(60, int(float(self.proactive_cfg().get(
-                    "cooldown_min") or 20) * 60))
-                out.append(("chat", cd_c, int(spec_c.get("daily_max") or 8)))
-        except Exception:
-            pass
         # 记忆回访（阶段④）：模板拼接，每天最多 2 次，冷却 240 分钟。
         # 只在确实有待回访记忆时才作为候选，避免它挤占优先级高于健康类。
+        # 主动搭话不在此处独立产出候选，避免与关心提醒双发打扰；
+        # "chat" 冷却桶仍保留在 _care 中供主动搭话共享使用。
         try:
             if self.memory is not None and self.memory.pending_revisits():
                 spec_m = self._app_runtime['CARE_KINDS'].get("memory") or {}
@@ -342,11 +340,13 @@ class ReminderDomain(ReminderDeliveryMixin):
                     continue
                 pool = (self._app_runtime['REVISIT_TODAY_LINES'] if delta == 0
                         else self._app_runtime['REVISIT_YESTERDAY_LINES'])
-                line = self._pick_line(
-                    pool, "revisit",
-                    pool_name=("REVISIT_TODAY_LINES" if delta == 0
-                               else "REVISIT_YESTERDAY_LINES"),
-                ).replace("{what}", what)
+                line = self._care_revisit_live_line(what, delta)
+                if not line:
+                    line = self._pick_line(
+                        pool, "revisit",
+                        pool_name=("REVISIT_TODAY_LINES" if delta == 0
+                                   else "REVISIT_YESTERDAY_LINES"),
+                    ).replace("{what}", what)
                 return (line, m)
             return None
         except Exception as ex:
@@ -354,46 +354,65 @@ class ReminderDomain(ReminderDeliveryMixin):
                 % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
             return None
 
+    def _care_revisit_live_line(self, what, delta):
+        """按人设实时生成一句记忆回访；失败返回空串。"""
+        try:
+            if not self.is_enabled("care_live_generate"):
+                return ""
+            from petcore import persona_lines as PL
+            from petcore.consts import persona_from_cfg
+            p = persona_from_cfg(self.cfg)
+            _b, _k, _m = self._chat_cfg()
+            if not (p and _b and _k and _m):
+                return ""
+            when = "今天" if delta == 0 else "昨天"
+            kind = "REVISIT_TODAY_LINES" if delta == 0 else "REVISIT_YESTERDAY_LINES"
+            scene = "用户%s的经历是「%s」，自然问一句%s怎么样，必须保留「%s」" % (when, what, when, what)
+            ok, line, why = PL.live_generate_one(
+                kind, p, (_b, _k, _m), self._app_runtime['APP_DIR'],
+                scene=scene, required_info=what, timeout=10.0)
+            line = (line or "").strip() if ok else ""
+            bad_word = bool(line) and any(w.lower() in line.lower() for w in _REVISIT_BANNED_WORDS)
+            if not line or what not in line or bad_word:
+                reason = why if not ok else ("含禁词" if bad_word else "缺事件关键词")
+                tag = "回落" if not ok else "校验未通过"
+                self._app_runtime['log']("[记忆] 回访实时生成%s（%s）" % (tag, reason))
+                return ""
+            return line
+        except Exception as ex:
+            self._app_runtime['log']("[记忆] 回访实时生成异常: %s: %s" % (type(ex).__name__, ex),
+                self._app_runtime['logging'].WARNING)
+            return ""
+
     def _care_revisit_say(self, line, mem_item):
-        """把回访消息写进最近活跃的会话。成功返回 True。"""
+        """把回访消息写进最近活跃的会话。"""
         try:
             sid = self._most_recent_session_id()
             if not sid:
                 return False
-            # 标记已回访（先标记，避免失败后重复）
             self.memory.mark_revisited(mem_item.get("id"))
             cw = self.chat_window
             if cw is not None:
                 cw.append_external_to_session(sid, "assistant", line)
             else:
-                # 聊天窗口没开：直接写文件
                 self._append_to_session_file(sid, line)
             try:
                 self._care.mark_fired("memory")
             except Exception:
                 pass
-            self._app_runtime['log']("[记忆] 已回访记忆 #%s（会话 %s）"
-                % (mem_item.get("id"), sid))
+            self._app_runtime['log']("[记忆] 已回访记忆 #%s（会话 %s）" % (mem_item.get("id"), sid))
             try:
                 self.say_main(self._first_sentence(line))
             except Exception:
                 pass
             return True
         except Exception as ex:
-            self._app_runtime['log']("[记忆] 回访写入失败: %s: %s"
-                % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
+            self._app_runtime['log']("[记忆] 回访写入失败: %s: %s" % (type(ex).__name__, ex),
+                self._app_runtime['logging'].WARNING)
             return False
 
     def _care_live_line(self, kind):
-        """实时生成一句提醒台词。返回句子或空串（空 = 回落固定台词）。
-
-        约束：
-          - 开关关闭 → 直接返回空
-          - 人设为空 → 直接返回空（无风格可生成）
-          - 达到每日上限 → 返回空
-          - 3 秒超时 / 请求失败 / 校验不通过 → 返回空
-        只替换「说什么」，不影响冷却、上限、静默、启动保护。
-        """
+        """实时生成一句提醒台词；失败返回空串。"""
         try:
             if not self.is_enabled("care_live_generate"):
                 return ""
@@ -402,28 +421,26 @@ class ReminderDomain(ReminderDeliveryMixin):
             p = persona_from_cfg(self.cfg)
             if not p:
                 return ""
-            if self._care is not None:
-                if self._care.live_gen_left(daily_max=LIVE_GEN_DAILY_MAX) <= 0:
-                    self._app_runtime['log']("[提醒] 实时生成已达今日上限，回落固定台词")
-                    return ""
+            if self._care is not None and self._care.live_gen_left(daily_max=LIVE_GEN_DAILY_MAX) <= 0:
+                self._app_runtime['log']("[提醒] 实时生成已达今日上限，回落固定台词")
+                return ""
             _b, _k, _m = self._chat_cfg()
             if not (_b and _k and _m):
                 return ""
             okk, line, why = PL.live_generate_one(
                 "%s_LINES" % kind.upper(), p, (_b, _k, _m), self._app_runtime['APP_DIR'],
-                scene=self._app_runtime['REMINDERS'].get(kind, kind))
+                scene=self._app_runtime['REMINDERS'].get(kind, kind), timeout=10.0)
             if not okk:
                 self._app_runtime['log']("[提醒] 实时生成回落（%s）" % why)
                 return ""
             if self._care is not None:
                 self._care.note_live_generate()
             self._app_runtime['log']("[提醒] 实时生成成功（今日第 %d 次）"
-                % (self._care.live_gen_used_today()
-                   if self._care is not None else 0))
+                % (self._care.live_gen_used_today() if self._care is not None else 0))
             return line
         except Exception as ex:
-            self._app_runtime['log']("[提醒] 实时生成异常: %s: %s"
-                % (type(ex).__name__, ex), self._app_runtime['logging'].WARNING)
+            self._app_runtime['log']("[提醒] 实时生成异常: %s: %s" % (type(ex).__name__, ex),
+                self._app_runtime['logging'].WARNING)
             return ""
 
     def _care_check_ignored(self, now=None):

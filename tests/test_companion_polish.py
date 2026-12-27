@@ -287,3 +287,181 @@ def test_deliver_companion_item_async_live_integration(monkeypatch, tmp_path):
         ev.get("cap_name") == "morning_ritual" and ev.get("outcome") == "shown"
         for ev in events
     )
+
+
+def test_dispatch_no_fallback_drops_when_llm_unavailable(monkeypatch, tmp_path):
+    app_dir = _isolate_env(monkeypatch, tmp_path, test_mode=True)
+    delivered: list[str] = []
+    host = _DummyHost(app_dir, test_mode=True)
+
+    res = dispatch_companion_message(
+        host,
+        "「早呀」，先喝口水",
+        cap_name="bored_check",
+        deliver_fn=delivered.append,
+        async_mode=False,
+        fallback_on_fail=False,
+    )
+    assert res == ""
+    assert delivered == []
+
+    res2 = dispatch_companion_message(
+        host,
+        "「早呀」，先喝口水",
+        cap_name="bored_check",
+        deliver_fn=delivered.append,
+        async_mode=True,
+        fallback_on_fail=False,
+    )
+    assert res2 == ""
+    assert delivered == []
+
+
+def test_dispatch_fallback_strips_book_quotes(monkeypatch, tmp_path):
+    app_dir = _isolate_env(monkeypatch, tmp_path, test_mode=True)
+    delivered: list[str] = []
+    host = _DummyHost(app_dir, test_mode=True)
+
+    res = dispatch_companion_message(
+        host,
+        "「早安呀」，今天也要加油",
+        cap_name="morning_ritual",
+        deliver_fn=delivered.append,
+        async_mode=False,
+        fallback_on_fail=True,
+    )
+    assert "「" not in res and "」" not in res
+    assert delivered == [res]
+
+
+def test_dispatch_context_hints_includes_oral_requirement(monkeypatch, tmp_path):
+    app_dir = _isolate_env(monkeypatch, tmp_path, test_mode=True)
+    prompts: list[str] = []
+
+    def _polish(prompt: str, _timeout: float) -> str:
+        prompts.append(prompt)
+        return "先歇一会儿吧，别硬撑"
+
+    host = _DummyHost(app_dir, test_mode=True, polish_fn=_polish)
+    res = dispatch_companion_message(
+        host,
+        "忙半天了，起来歇会儿",
+        cap_name="rest_care",
+        deliver_fn=lambda _m: None,
+        async_mode=False,
+        fallback_on_fail=False,
+    )
+    assert res == "先歇一会儿吧，别硬撑"
+    assert prompts and "自然口语" in prompts[0]
+
+
+def test_dispatch_async_timeout_no_fallback_silent_drop(monkeypatch, tmp_path):
+    app_dir = _isolate_env(monkeypatch, tmp_path, test_mode=True)
+    delivered: list[str] = []
+
+    def _very_slow(_prompt: str, _timeout: float) -> str:
+        time.sleep(0.6)
+        return "迟到的回复"
+
+    host = _DummyHost(app_dir, test_mode=True, polish_fn=_very_slow)
+    dispatch_companion_message(
+        host,
+        "「忙半天了」，喝口水吧",
+        cap_name="rest_care",
+        deliver_fn=delivered.append,
+        async_mode=True,
+        timeout_sec=0.1,
+        fallback_on_fail=False,
+    )
+    time.sleep(0.35)
+    assert delivered == []
+
+
+def test_deliver_companion_item_ritual_vs_casual_boundary(monkeypatch, tmp_path):
+    app_dir = _isolate_env(monkeypatch, tmp_path, test_mode=True)
+    host = _DummyHost(app_dir, test_mode=True)
+    fired: list[str] = []
+    host._care = SimpleNamespace(used_today=lambda _k: 0, mark_fired=fired.append)
+
+    # 随缘搭话无 LLM → 静默放弃，不播报也不记冷却
+    assert deliver_companion_item(
+        host, {"capability": "bored_check", "message": "在忙吗"}
+    ) is False
+    assert host.said == []
+    assert fired == []
+
+    # 定时仪式允许兜底送达，不占随缘冷却
+    assert deliver_companion_item(
+        host, {"capability": "time_capsule", "message": "去年的今天你在写代码"}
+    ) is True
+    assert host.said == [("去年的今天你在写代码", False)]
+    assert fired == []
+
+    # 随缘搭话 LLM 成功润色 → 播报并同步全局冷却
+    host._companion_polish_fn = lambda _p, _t: "刚忙完吗，歇一会儿吧"
+    assert deliver_companion_item(
+        host, {"capability": "bored_check", "message": "刚忙完吗，要不要歇会儿"}
+    ) is True
+    assert host.said[-1] == ("刚忙完吗，歇一会儿吧", False)
+    assert fired == ["chat"]
+
+
+def test_tick_core_shared_gate_blocks_casual_but_allows_ritual(monkeypatch, tmp_path):
+    from petcore.proactive import companion_tick as ct
+
+    app_dir = _isolate_env(monkeypatch, tmp_path, test_mode=True)
+
+    class _St:
+        def __init__(self, awaiting: bool) -> None:
+            self.used = 0
+            self.ignored_streak = 0
+            self._awaiting = awaiting
+
+        def roll_day(self) -> None:
+            pass
+
+        def awaiting_reply(self, max_unanswered=None) -> bool:
+            return self._awaiting
+
+    class _Bridge:
+        def __init__(self, items, accept_kw: bool = True) -> None:
+            self.items = items
+            self.accept_kw = accept_kw
+            self.calls: list[dict] = []
+
+        def evaluate_proactive_tick(self, signals, **kw):
+            if kw and not self.accept_kw:
+                raise TypeError("unexpected keyword")
+            self.calls.append(kw)
+            return list(self.items)
+
+    said: list[tuple[str, bool]] = []
+    host = _DummyHost(app_dir, test_mode=True)
+    host._on_proactive_say = lambda line, welcome: said.append((line, welcome))
+    host._in_dnd = lambda: False
+    host._app_runtime["time"] = time
+    host._pro_state = _St(awaiting=True)
+
+    bridge = _Bridge([{"capability": "morning_ritual", "message": "早呀，新的一天"}])
+    host._companion_bridge = bridge
+    assert ct._tick_core(host, {}, 30.0, {}) is True
+    assert bridge.calls[-1].get("allowed_capabilities") == ct._RITUAL_CAPABILITIES
+    assert said[-1][0] == "早呀，新的一天"
+
+    # 旧签名 TypeError 兼容：无参评估后仅保留仪式项
+    bridge_old = _Bridge([
+        {"capability": "bored_check", "message": "在忙吗"},
+        {"capability": "time_capsule", "message": "那年今日"},
+    ], accept_kw=False)
+    host._companion_bridge = bridge_old
+    assert ct._tick_core(host, {}, 30.0, {}) is True
+    assert said[-1][0] == "那年今日"
+
+    # 随缘闸门放行时正常评估全部能力（随缘搭话需 LLM 成功才播报）
+    host._pro_state = _St(awaiting=False)
+    host._companion_polish_fn = lambda _p, _t: "在忙吗，说句话呗"
+    bridge_open = _Bridge([{"capability": "bored_check", "message": "在忙吗"}])
+    host._companion_bridge = bridge_open
+    assert ct._tick_core(host, {}, 30.0, {}) is True
+    assert bridge_open.calls[-1] == {}
+    assert said[-1][0] == "在忙吗，说句话呗"

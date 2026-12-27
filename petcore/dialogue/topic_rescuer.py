@@ -129,6 +129,16 @@ def _normalize_messages(
     return items
 
 
+def _is_proactive_placeholder(text: str) -> bool:
+    """识别系统注入的主动搭话占位消息，避免被当成用户真实发言。"""
+    stripped = str(text or "").strip()
+    if not stripped:
+        return False
+    if stripped.startswith(("[主动", "[宠物主动", "【主动", "【宠物主动", "（主动", "(主动")):
+        return True
+    return bool(re.match(r"^[\[【(（]\s*(?:宠物)?主动[^\]】)）]{0,16}[\]】)）]$", stripped))
+
+
 def _is_short_reply(text: str) -> bool:
     stripped = text.strip()
     if not stripped:
@@ -161,10 +171,14 @@ def detect_awkward_silence(
     short_limit = max(1, int(short_reply_threshold))
 
     if proactive_ignored:
-        return {"needed": True, "reason": "proactive_ignored", "intensity": "light"}
+        return {"needed": False, "reason": "proactive_ignored_backoff", "intensity": "none"}
 
     msgs = _normalize_messages(recent_messages)
-    user_msgs = [text for role, text in msgs if role == "user"]
+    user_msgs = [
+        text for role, text in msgs if role == "user" and not _is_proactive_placeholder(text)
+    ]
+    if msgs and msgs[-1][0] == "assistant" and not user_msgs:
+        return {"needed": False, "reason": "assistant_only_no_user", "intensity": "none"}
 
     consecutive_short = 0
     for text in reversed(user_msgs):
@@ -297,12 +311,14 @@ def _collect_living_candidates(
     if isinstance(arc, Mapping) and arc.get("title"):
         title = str(arc.get("title") or "").strip()
         update = str(arc.get("today_update") or "").strip().rstrip("。！？!?，, ")
-        line = f"刚折腾「{title}」，{update}……差点搞砸哈哈"
+        line = f"刚在忙{title}，{update}" if update else f"今天在忙{title}"
+        raw_fact = f"今天在忙{title}：{update}" if update else f"今天在忙{title}"
         candidates.append(
             {
                 "source": "daily_arc",
                 "topic_key": f"arc:{arc.get('arc_id', title)}:{day}",
                 "prompt_line": line,
+                "raw_fact": raw_fact,
                 "quick_options": ["给我讲讲", "后来咋样了", "换个话题"],
             }
         )
@@ -320,6 +336,7 @@ def _collect_living_candidates(
                     "source": "daily_schedule",
                     "topic_key": f"schedule:{day}:{hour // 6}",
                     "prompt_line": line,
+                    "raw_fact": f"待会儿打算{act}",
                     "quick_options": ["刚忙完", "还在忙呢", "摸会儿鱼"],
                 }
             )
@@ -329,12 +346,13 @@ def _collect_living_candidates(
         joke = jokes[idx]
         trigger = str(joke.get("trigger") or "").strip()
         if trigger:
-            line = f"突然想起咱们那个「{trigger}」的梗，自己乐半天，你还记得不？"
+            line = f"突然想起咱们那个{trigger}的梗，自己乐半天，你还记得不？"
             candidates.append(
                 {
                     "source": "inside_joke",
                     "topic_key": f"joke:{trigger}",
                     "prompt_line": line,
+                    "raw_fact": f"我们之间的内部梗：{trigger}",
                     "quick_options": ["当然记得", "哈哈展开说说", "先歇会儿"],
                 }
             )
@@ -350,6 +368,7 @@ def _collect_living_candidates(
                 "source": "weather_mood",
                 "topic_key": f"weather:{day}:{weather_text or 'season'}",
                 "prompt_line": line,
+                "raw_fact": f"外面{weather_text}，{mood_part}" if weather_text else mood_part,
                 "quick_options": ["看看天气", "放首歌吧", "摸会儿鱼"],
             }
         )
@@ -364,7 +383,8 @@ def build_rescue_topic(
     recent_topics: Sequence[str] | None = None,
     date_str: str = "",
     hour: int | None = None,
-) -> dict[str, Any]:
+    allow_repeat: bool = False,
+) -> dict[str, Any] | None:
     """聚合多源生活素材，生成不尴尬的轻话题与 2–3 个短点击选项。"""
     now_dt = datetime.now()
     day = (date_str or "").strip() or now_dt.strftime("%Y-%m-%d")
@@ -379,6 +399,7 @@ def build_rescue_topic(
                 "source": "weather_mood",
                 "topic_key": f"weather:{day}:{weather_text}",
                 "prompt_line": f"看窗外是{weather_text}，手头不急的话歇两分钟？",
+                "raw_fact": f"窗外是{weather_text}",
                 "quick_options": ["看看天气", "放首歌吧", "摸会儿鱼"],
             }
         )
@@ -391,7 +412,8 @@ def build_rescue_topic(
             {
                 "source": "music_playlist",
                 "topic_key": f"music:{song}",
-                "prompt_line": f"这边挺安静的，要不要放首《{song}》当背景音？",
+                "prompt_line": f"这边挺安静的，要不要放首{song}当背景音？",
+                "raw_fact": f"歌单里有{song}",
                 "quick_options": ["放来听听", "换首别的", "先聊聊"],
             }
         )
@@ -401,6 +423,7 @@ def build_rescue_topic(
             "source": "fallback",
             "topic_key": f"fallback:{day}",
             "prompt_line": "干坐着也挺舒服，不过你要是无聊了，随时戳我一声就行。",
+            "raw_fact": "",
             "quick_options": ["随便聊聊", "听首歌吧", "先歇会儿"],
         }
     )
@@ -412,7 +435,7 @@ def build_rescue_topic(
         rotated = candidates
 
     recent_set = {str(x).strip() for x in (recent_topics or ()) if str(x).strip()}
-    chosen = rotated[0]
+    chosen: dict[str, Any] | None = None
     for cand in rotated:
         prompt_preview = _trim_text(cand["prompt_line"], MAX_PROMPT_CHARS)
         if (
@@ -422,11 +445,16 @@ def build_rescue_topic(
         ):
             chosen = cand
             break
+    if chosen is None:
+        if not allow_repeat:
+            return None
+        chosen = rotated[0]
 
     return {
         "source": str(chosen["source"]),
         "topic_key": str(chosen["topic_key"]),
         "prompt_line": _trim_text(chosen["prompt_line"], MAX_PROMPT_CHARS),
+        "raw_fact": str(chosen.get("raw_fact") or ""),
         "quick_options": _sanitize_chips(chosen["quick_options"]),
     }
 

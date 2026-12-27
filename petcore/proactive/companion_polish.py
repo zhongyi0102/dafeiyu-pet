@@ -256,6 +256,122 @@ def _safe_deliver(
     _run()
 
 
+_ORAL_HINT = "用自然口语表达，不要用书名号或「」套话"
+
+
+def _strip_quotes(text: str) -> str:
+    return str(text or "").replace("「", "").replace("」", "")
+
+
+def _run_sync_polish(
+    app: Any,
+    base_msg: str,
+    cap_name: str,
+    hints: str,
+    merged_facts: Sequence[str],
+    llm_fn: Any,
+    eff_timeout: float,
+    deliver_fn: Callable[[str], None],
+    fallback_on_fail: bool,
+) -> str:
+    if llm_fn is None:
+        if not fallback_on_fail:
+            LOG.info("[主动] 模型不可用/超时，静默放弃本次搭话（cap=%s）", cap_name)
+            return ""
+        fb = _strip_quotes(base_msg)
+        _safe_deliver(app, deliver_fn, fb, via_main=False)
+        return fb
+    llm_state = [False]
+
+    def _tracked_llm(prompt: str, timeout: float) -> str:
+        out = llm_fn(prompt, timeout)
+        if str(out or "").strip():
+            llm_state[0] = True
+        return out
+
+    try:
+        polished = polish_proactive_line(
+            base_msg,
+            kind=cap_name,
+            context_hints=hints,
+            evolution_ctx=_read_evolution_ctx(app),
+            llm_callable=_tracked_llm,
+            timeout_sec=eff_timeout,
+            preserve_facts=merged_facts,
+            partner_style=_read_partner_style(app),
+        )
+    except Exception as exc:
+        LOG.debug("[companion_polish] 同步轻润色异常: %s", redact_sensitive(str(exc)))
+        polished = ""
+    if llm_state[0] and polished and polished != base_msg:
+        _safe_deliver(app, deliver_fn, polished, via_main=False)
+        return polished
+    if not fallback_on_fail:
+        LOG.info("[主动] 模型不可用/超时，静默放弃本次搭话（cap=%s）", cap_name)
+        return ""
+    fb = _strip_quotes(base_msg)
+    _safe_deliver(app, deliver_fn, fb, via_main=False)
+    return fb
+
+
+def _start_async_polish(
+    app: Any,
+    base_msg: str,
+    cap_name: str,
+    hints: str,
+    merged_facts: Sequence[str],
+    llm_fn: Any,
+    eff_timeout: float,
+    deliver_fn: Callable[[str], None],
+    fallback_on_fail: bool,
+) -> None:
+    def _coordinator() -> None:
+        done_ev = threading.Event()
+        result_box: list[str | None] = [None]
+        llm_state = [False]
+        evolution_ctx = _read_evolution_ctx(app)
+        partner_style = _read_partner_style(app)
+
+        def _tracked_llm(prompt: str, timeout: float) -> str:
+            out = llm_fn(prompt, timeout)
+            if str(out or "").strip():
+                llm_state[0] = True
+            return out
+
+        def _worker() -> None:
+            try:
+                polished = polish_proactive_line(
+                    base_msg,
+                    kind=cap_name,
+                    context_hints=hints,
+                    evolution_ctx=evolution_ctx,
+                    llm_callable=_tracked_llm,
+                    timeout_sec=eff_timeout,
+                    preserve_facts=merged_facts,
+                    partner_style=partner_style,
+                )
+                if llm_state[0] and polished and polished != base_msg:
+                    result_box[0] = polished
+            except Exception as exc:
+                LOG.debug("[companion_polish] 后台润色线程异常: %s", redact_sensitive(str(exc)))
+            finally:
+                done_ev.set()
+
+        worker = threading.Thread(target=_worker, name="dfy-companion-polish-worker", daemon=True)
+        worker.start()
+        finished = done_ev.wait(timeout=eff_timeout)
+        if finished and result_box[0]:
+            final_msg = result_box[0]
+        else:
+            if not fallback_on_fail:
+                LOG.info("[主动] 模型不可用/超时，静默放弃本次搭话（cap=%s）", cap_name)
+                return
+            final_msg = _strip_quotes(base_msg)
+        _safe_deliver(app, deliver_fn, final_msg, via_main=True)
+
+    threading.Thread(target=_coordinator, name="dfy-companion-polish", daemon=True).start()
+
+
 def dispatch_companion_message(
     app: Any,
     raw_msg: str,
@@ -264,91 +380,27 @@ def dispatch_companion_message(
     quick_options: list[str] | None = None,
     deliver_fn: Callable[[str], None],
     async_mode: bool = True,
-    timeout_sec: float = 3.0,
+    timeout_sec: float = 10.0,
     preserve_facts: Sequence[str] = (),
     context_hints: str = "",
+    fallback_on_fail: bool = True,
 ) -> str:
-    """对主动搭话消息执行同步或后台异步轻润色，并确保超时秒退本地活人短句。"""
+    """对主动搭话消息执行同步或后台异步轻润色。"""
     _ = quick_options
     base_msg = clean_pet_text(raw_msg)
     if not base_msg:
         return ""
-
     merged_facts = _merge_facts(base_msg, cap_name, preserve_facts)
     llm_fn = build_runtime_polish_callable(app)
-    eff_timeout = max(0.05, float(timeout_sec or 3.0))
-
+    eff_timeout = max(0.05, float(timeout_sec or 10.0))
+    hints = (context_hints + "；" if context_hints else "") + _ORAL_HINT
     if not async_mode or llm_fn is None:
-        evolution_ctx = _read_evolution_ctx(app) if llm_fn is not None else ""
-        partner_style = _read_partner_style(app) if llm_fn is not None else ""
-        try:
-            final_msg = polish_proactive_line(
-                base_msg,
-                kind=cap_name,
-                context_hints=context_hints,
-                evolution_ctx=evolution_ctx,
-                llm_callable=llm_fn,
-                timeout_sec=eff_timeout,
-                preserve_facts=merged_facts,
-                partner_style=partner_style,
-            ) or base_msg
-        except Exception as exc:
-            LOG.debug(
-                "[companion_polish] 同步轻润色异常，已回退原句: %s",
-                redact_sensitive(str(exc)),
-            )
-            final_msg = base_msg
-        _safe_deliver(app, deliver_fn, final_msg, via_main=False)
-        return final_msg
-
-    def _coordinator() -> None:
-        done_ev = threading.Event()
-        result_box = [base_msg]
-        evolution_ctx = _read_evolution_ctx(app)
-        partner_style = _read_partner_style(app)
-
-        def _worker() -> None:
-            try:
-                polished = polish_proactive_line(
-                    base_msg,
-                    kind=cap_name,
-                    context_hints=context_hints,
-                    evolution_ctx=evolution_ctx,
-                    llm_callable=llm_fn,
-                    timeout_sec=eff_timeout,
-                    preserve_facts=merged_facts,
-                    partner_style=partner_style,
-                )
-                if polished:
-                    result_box[0] = polished
-            except Exception as exc:
-                LOG.debug(
-                    "[companion_polish] 后台润色线程异常，已回退原句: %s",
-                    redact_sensitive(str(exc)),
-                )
-            finally:
-                done_ev.set()
-
-        worker = threading.Thread(
-            target=_worker,
-            name="dfy-companion-polish-worker",
-            daemon=True,
+        return _run_sync_polish(
+            app, base_msg, cap_name, hints, merged_facts, llm_fn, eff_timeout, deliver_fn, fallback_on_fail
         )
-        worker.start()
-        finished = done_ev.wait(timeout=eff_timeout)
-        if not finished:
-            LOG.debug("[companion_polish] 润色超过 %.2fs，已秒退本地活人短句", eff_timeout)
-            final_msg = base_msg
-        else:
-            final_msg = result_box[0] or base_msg
-        _safe_deliver(app, deliver_fn, final_msg, via_main=True)
-
-    coordinator = threading.Thread(
-        target=_coordinator,
-        name="dfy-companion-polish",
-        daemon=True,
+    _start_async_polish(
+        app, base_msg, cap_name, hints, merged_facts, llm_fn, eff_timeout, deliver_fn, fallback_on_fail
     )
-    coordinator.start()
     return base_msg
 
 

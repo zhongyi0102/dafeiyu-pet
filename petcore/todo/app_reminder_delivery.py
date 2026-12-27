@@ -35,6 +35,16 @@ class ReminderDeliveryMixin:
                                      self._app_runtime['logging'].WARNING)
             return False
 
+        if not text:
+            # 生活关心实时生成未成功：静默跳过，不弹气泡也不回落固定台词。
+            self._remind_firing = False
+            try:
+                self._app_runtime['log']("[提醒] %s 台词为空，静默跳过" % kind,
+                                         self._app_runtime['logging'].DEBUG)
+            except Exception:
+                pass
+            return False
+
         # 内置岛只承接已选种类；不移动宠物、不同时显示第二份气泡。
         # 仍在原队列里记账，失败不能消耗 due / 冷却 / 每日次数。
         island = getattr(self, "_island", None)
@@ -121,16 +131,35 @@ class ReminderDeliveryMixin:
         return True
 
     def _fire_prepare_line(self, kind, text, icon, test):
-        """准备台词与图标。返回 (text, icon)。"""
+        """准备台词与图标。返回 (text, icon)。
+
+        四层红线：
+          - 待办/日程/外部已给 text：原样使用，绝不漏提醒；
+          - 生活关心（water/stand/eyes）+ 非测试 + 开启实时生成：
+            生成失败返回空串，由调用方静默跳过，不回落固定台词；
+          - 测试按钮（test=True）或未开启实时生成：沿用固定台词池。
+        """
+        icon = icon or self._app_runtime['REMIND_ICONS'].get(
+            kind, self._app_runtime['REMIND_ICON_CLOCK'])
         if text is None:
-            # 先试实时生成；失败/超时/超限仍沿用原有固定台词回落。
-            text = None if test else self._care_live_line(kind)
-            if not text:
+            care_kinds = ("water", "stand", "eyes")
+            if kind in care_kinds and not test:
+                if self.is_enabled("care_live_generate"):
+                    text = self._care_live_line(kind) or ""
+                    if not text:
+                        self._app_runtime['log'](
+                            "[提醒] %s 实时生成未成功，静默跳过（不发固定台词）" % kind,
+                            self._app_runtime['logging'].INFO)
+                        return "", icon
+                else:
+                    pool = self._app_runtime['REMIND_LINES'].get(kind) or ["该休息一下了。"]
+                    text = self._pick_line(pool, "remind_" + kind,
+                                           pool_name="%s_LINES" % kind.upper())
+            else:
+                # 待办/日程/测试/其他类型：固定台词兜底，必须送达。
                 pool = self._app_runtime['REMIND_LINES'].get(kind) or ["该休息一下了。"]
                 text = self._pick_line(pool, "remind_" + kind,
                                        pool_name="%s_LINES" % kind.upper())
-        icon = icon or self._app_runtime['REMIND_ICONS'].get(
-            kind, self._app_runtime['REMIND_ICON_CLOCK'])
         self._app_runtime['log']("[提醒] %s -> %s"
             % (self._app_runtime['REMINDERS'].get(kind, kind), text))
         return text, icon

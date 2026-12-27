@@ -238,7 +238,7 @@ def test_click_unread_badge_opens_chat_clears_trace_and_populates_chips(monkeypa
     assert host.chat_window is None
 
     item = {
-        "capability": "bored_check",
+        "capability": "morning_ritual",
         "message": "刚发呆呢？要不要聊聊？",
         "quick_options": ["在摸鱼", "刚忙完", "先不聊"],
     }
@@ -270,7 +270,8 @@ def test_click_unread_badge_opens_chat_clears_trace_and_populates_chips(monkeypa
     assert host.main_pet.proactive_unread_count == 0
     assert host.main_pet._unread_badge_rect is None
     assert host.chat_window.quick_chips_bar.received == [["在摸鱼", "刚忙完", "先不聊"]]
-    assert host._pro_state.clicked == 1
+    # 点桌面气泡只记采纳统计，不调用 mark_clicked 解锁未回应刹车
+    assert host._pro_state.clicked == 0
     assert host._pro_state.adopted == 1
 
 
@@ -281,7 +282,7 @@ def test_open_chat_directly_clears_unread_and_carries_quick_options_once(monkeyp
     deliver_companion_item(
         host,
         {
-            "capability": "weather_care",
+            "capability": "night_ritual",
             "message": "外面起风了记得加件外套",
             "quick_options": ["穿上了", "在室内", "谢啦"],
         },
@@ -298,3 +299,54 @@ def test_open_chat_directly_clears_unread_and_carries_quick_options_once(monkeyp
     # 再次打开聊天窗不会重复注入已消费的短选项
     host._open_chat()
     assert host.chat_window.quick_chips_bar.received == [["穿上了", "在室内", "谢啦"]]
+
+
+def test_callback_gates_fullscreen_paused_awaiting_reply_and_lock(monkeypatch, tmp_path):
+    from petcore.proactive import companion_tick as ct
+    from petcore.proactive import engine as pro_engine
+
+    app_dir = _isolate_env(monkeypatch, tmp_path)
+    base_ts = 1_760_000_000.0
+
+    class _FakePet:
+        def __init__(self):
+            self.app_dir = app_dir
+            self._voice_call_active = False
+            self._pro_last_info = {}
+            self.chat_paused = False
+            self._pro_state = None
+
+        def _in_dnd(self):
+            return False
+
+        def show_incoming_callback_card(self):
+            self.shown = getattr(self, "shown", 0) + 1
+
+    pet = _FakePet()
+    monkeypatch.setattr(pro_engine, "screen_locked", lambda: False)
+    assert ct.maybe_trigger_companion_callback(
+        pet, now=base_ts, force_allow_test=True) is True
+
+    pet2 = _FakePet()
+    pet2._pro_last_info = {"fullscreen": True}
+    assert ct.maybe_trigger_companion_callback(
+        pet2, now=base_ts, force_allow_test=True) is False
+
+    pet3 = _FakePet()
+    pet3.chat_paused = True
+    assert ct.maybe_trigger_companion_callback(
+        pet3, now=base_ts, force_allow_test=True) is False
+
+    class _Awaiting:
+        def awaiting_reply(self, max_unanswered=None):
+            return True
+
+    pet4 = _FakePet()
+    pet4._pro_state = _Awaiting()
+    assert ct.maybe_trigger_companion_callback(
+        pet4, now=base_ts, force_allow_test=True) is False
+
+    pet5 = _FakePet()
+    monkeypatch.setattr(pro_engine, "screen_locked", lambda: True)
+    assert ct.maybe_trigger_companion_callback(
+        pet5, now=base_ts, force_allow_test=True) is False

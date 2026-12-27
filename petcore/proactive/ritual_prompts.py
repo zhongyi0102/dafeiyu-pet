@@ -11,10 +11,12 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Mapping
+import time
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from petcore.dialogue.text_polish import clean_pet_text
+from petcore.memory import curiosity_engine, know_me_quiz
 from petcore.memory.know_me_quiz import next_question as next_know_me_question
 
 LOG = logging.getLogger(__name__)
@@ -65,21 +67,49 @@ def _is_capsule_opened(item: Mapping[str, Any]) -> bool:
     return bool(item.get("opened") or item.get("unsealed") or item.get("read_flag"))
 
 
+def _normalize_skip_ids(skip_ids: Sequence[str] | set[str] | str | None) -> set[str]:
+    if not skip_ids:
+        return set()
+    if isinstance(skip_ids, str):
+        raw = [skip_ids]
+    else:
+        raw = list(skip_ids)
+    return {str(item).strip() for item in raw if str(item or "").strip()}
+
+
+def _capsule_skipped(item: Mapping[str, Any] | None, skip: set[str]) -> bool:
+    if not skip:
+        return False
+    if not isinstance(item, Mapping):
+        return False
+    for key in ("id", "capsule_id", "title", "name"):
+        value = str(item.get(key) or "").strip()
+        if value and value in skip:
+            return True
+    return False
+
+
 def pick_due_capsule(
     signals: Mapping[str, Any],
     app_dir: str,
     ts: float,
+    skip_ids: Sequence[str] | set[str] | None = None,
 ) -> dict[str, Any] | None:
     """优先读 signals['due_capsule']，否则安全检查本地未拆封到期胶囊。"""
+    skip = _normalize_skip_ids(skip_ids)
     if "due_capsule" in signals:
         raw = signals.get("due_capsule")
         if not raw:
             return None
         if isinstance(raw, str):
             title = raw.strip()
-            return {"title": title} if title else None
+            if not title or title in skip:
+                return None
+            return {"title": title}
         if isinstance(raw, Mapping):
             if _is_capsule_opened(raw):
+                return None
+            if _capsule_skipped(raw, skip):
                 return None
             due_at = _safe_float(raw.get("due_at") or raw.get("unlock_at"), 0.0)
             if due_at > 0.0 and ts < due_at:
@@ -101,6 +131,8 @@ def pick_due_capsule(
                 if not isinstance(item, Mapping):
                     continue
                 if _is_capsule_opened(item):
+                    continue
+                if _capsule_skipped(item, skip):
                     continue
                 due_at = _safe_float(item.get("due_at") or item.get("unlock_at"), 0.0)
                 if due_at > 0.0 and ts < due_at:
@@ -125,7 +157,11 @@ def pick_due_capsule(
                 )
                 if due_at > 0.0 and ts < due_at:
                     continue
-                return {"id": str(entry.id), "title": entry.title, "source": "life_ledger"}
+                entry_id = str(entry.id)
+                entry_title = str(entry.title or "").strip()
+                if skip and (entry_id in skip or (entry_title and entry_title in skip)):
+                    continue
+                return {"id": entry_id, "title": entry.title, "source": "life_ledger"}
         except Exception as exc:
             LOG.debug("[ritual_prompts] 查询本地时光胶囊失败: %s", exc)
         finally:
@@ -142,7 +178,7 @@ def build_time_capsule_message(params: Mapping[str, Any]) -> dict[str, Any]:
         if preset:
             raw_msg = preset
         elif title:
-            raw_msg = f"之前封起来的「{title}」时光胶囊到期了，要不要现在拆开看看？"
+            raw_msg = f"之前封起来的{title}时光胶囊到期了，要不要现在拆开看看？"
         else:
             raw_msg = "之前封起来的时光胶囊今天到期了，要不要现在拆开看看？"
         msg = clean_pet_text(raw_msg, max_chars=96) or "之前封起来的时光胶囊今天到期了，要不要现在拆开看看？"
@@ -163,6 +199,30 @@ def build_time_capsule_message(params: Mapping[str, Any]) -> dict[str, Any]:
         }
 
 
+def _blocked_quiz_ids(app_dir: str, now_ts: float | None = None) -> set[str]:
+    """返回待答悬空与仍在冷却中的维度 id，避免连续追问同一题。"""
+    try:
+        state = curiosity_engine.load_curiosity_state(app_dir)
+    except Exception as exc:
+        LOG.debug("[ritual_prompts] 读取好奇心状态失败: %s", exc)
+        return set()
+    ts = time.time() if now_ts is None else float(now_ts)
+    blocked: set[str] = set()
+    pending = str(state.get("pending_slot") or "").strip()
+    if pending:
+        blocked.add(pending)
+    cooldowns = state.get("cooldown_until")
+    if isinstance(cooldowns, Mapping):
+        for qid, until in cooldowns.items():
+            try:
+                until_ts = float(until)
+            except (TypeError, ValueError):
+                continue
+            if until_ts > ts:
+                blocked.add(str(qid))
+    return blocked
+
+
 def pick_quiz_candidate(signals: Mapping[str, Any], app_dir: str) -> dict[str, Any] | None:
     """按显式提示、allow_know_me_quiz 或长空闲条件挑选一条了解你小问答。"""
     explicit = signals.get("quiz_prompt")
@@ -181,11 +241,28 @@ def pick_quiz_candidate(signals: Mapping[str, Any], app_dir: str) -> dict[str, A
     )
     if not (allow_flag or long_idle):
         return None
+    blocked = _blocked_quiz_ids(app_dir)
     try:
-        return next_know_me_question(app_dir)
+        first = next_know_me_question(app_dir)
     except Exception as exc:
         LOG.debug("[ritual_prompts] 读取了解你小问答题目失败: %s", exc)
         return None
+    if first is None:
+        return None
+    if str(first.get("id") or "").strip() not in blocked:
+        return first
+    try:
+        progress = know_me_quiz.quiz_progress(app_dir)
+        for qid in progress.get("remaining_ids") or []:
+            sid = str(qid).strip()
+            if not sid or sid in blocked:
+                continue
+            question = know_me_quiz.get_question(sid)
+            if question is not None:
+                return question
+    except Exception as exc:
+        LOG.debug("[ritual_prompts] 跳过冷却题目失败: %s", exc)
+    return None
 
 
 def build_know_me_quiz_message(params: Mapping[str, Any]) -> dict[str, Any]:

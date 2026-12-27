@@ -146,7 +146,7 @@ def test_runtime_context_injects_style_guard_and_respects_revoked_traits(monkeyp
 
 def test_handle_proactive_clicked_does_not_duplicate_messages(monkeypatch, tmp_path):
     app_dir = _isolate_env(monkeypatch, tmp_path)
-    host = _DummyHost(app_dir)
+    host = _DummyHost(app_dir, polish_fn=lambda _p, _t: "今晚街上灯肯定很亮，你要不要出去逛逛呀")
 
     assert deliver_companion_item(
         host,
@@ -169,7 +169,7 @@ def test_handle_proactive_clicked_does_not_duplicate_messages(monkeypatch, tmp_p
     assert host._opened_chat == 1
     assert host.main_pet.proactive_unread_count == 0
     assert host.main_pet.cleared == 1
-    assert host._pro_state.clicked == 1
+    assert host._pro_state.clicked == 0
     assert host._pro_state.adopted == 1
     assert host._companion_bridge.reactions == [True]
     assert host.chat_window.quick_chips_bar.received[-1] == ["出去逛逛", "宅家休息"]
@@ -180,15 +180,20 @@ def test_deliver_companion_item_cleans_and_supports_optional_polish_fn(monkeypat
     store = PersonaEvolutionStore(app_dir)
     store.add_trait("爱用很短的句子提醒人歇会儿", category="speech")
 
-    # 1) 无自定义回调：仅本地 clean_pet_text 清洗病句（零阻塞）
+    # 1) 定时仪式无自定义回调：本地 clean_pet_text 清洗病句并兜底送达（随缘搭话无模型则静默）
     host_plain = _DummyHost(app_dir)
     assert deliver_companion_item(
         host_plain,
-        {"capability": "rest_care", "message": "忙好久了。，起来走两步吧！！！"},
+        {"capability": "morning_ritual", "message": "早安呀。，起来伸个懒腰吧！！！"},
     ) is True
     delivered_plain = host_plain.said[0][0]
     assert "。，" not in delivered_plain
     assert "！！！" not in delivered_plain
+
+    assert deliver_companion_item(
+        host_plain,
+        {"capability": "rest_care", "message": "忙好久了。，起来走两步吧！！！"},
+    ) is False
 
     # 2) 自定义 _companion_polish_fn 成功润色，且收到 evolution_ctx 与 preserve_facts
     captured: list[tuple[str, float]] = []
@@ -210,18 +215,22 @@ def test_deliver_companion_item_cleans_and_supports_optional_polish_fn(monkeypat
     assert len(captured) == 1
     assert "爱用很短的句子提醒人歇会儿" in captured[0][0]
     assert "22:30" in captured[0][0]
-    assert captured[0][1] == 3.0
+    assert captured[0][1] == 10.0
 
-    # 3) 自定义 _companion_polish_fn 抛异常时，无痛回退本地清洗原句
+    # 3) 定时仪式润色抛异常时无痛回退本地清洗原句；随缘搭话抛异常则静默放弃
     def _broken_polish(_prompt: str, _timeout: float) -> str:
         raise RuntimeError("llm timeout")
 
     host_err = _DummyHost(app_dir, polish_fn=_broken_polish)
     assert deliver_companion_item(
         host_err,
-        {"capability": "late_night", "message": "夜深了。，早点睡吧"},
+        {"capability": "night_ritual", "message": "夜深了。，早点睡吧"},
     ) is True
     assert host_err.said[0][0] == "夜深了，早点睡吧"
+    assert deliver_companion_item(
+        host_err,
+        {"capability": "late_night", "message": "夜深了。，早点睡吧"},
+    ) is False
 
 
 def test_growth_journal_revoke_persona_command_and_normal_session_isolation(monkeypatch, tmp_path):

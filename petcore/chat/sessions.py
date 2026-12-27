@@ -592,12 +592,17 @@ class ChatSessionDomain:
             if sid == self.current_id:
                 self.messages = s["messages"]
                 try:
-                    self.render_message(role, text,
-                                        image_path=image_path,
-                                        voice_path=voice_path,
-                                        voice_sec=voice_sec,
-                                        voice_text=voice_text,
-                                        ts=msg["ts"])
+                    if role == "user" and self._chat_runtime['_is_proactive_placeholder'](text):
+                        from petcore.chat.format import _proactive_notice_text as _nt
+                        from petcore.chat.message_view import _add_proactive_divider as _ad
+                        _ad(self, _nt(text))
+                    else:
+                        self.render_message(role, text,
+                                            image_path=image_path,
+                                            voice_path=voice_path,
+                                            voice_sec=voice_sec,
+                                            voice_text=voice_text,
+                                            ts=msg["ts"])
                     self._scroll_bottom()
                 except Exception as ex:
                     self._chat_runtime['log']("[记忆] 渲染回访消息失败: %s: %s"
@@ -626,32 +631,26 @@ class ChatSessionDomain:
             self._relink_cover_songs()
         except Exception:
             pass
-        # 渲染时：跳过「[主动搭话]」占位用户消息（历史里保留，用于 API 角色交替），
-        # 紧随其后的宠物气泡顶部加一个小灰标签
-        _pro_label = ""
+        # 跳过占位 user 消息（历史保留供 API 角色交替），改插居中灰色提示条
         for m in self.messages[self._render_from:]:
             _role = m.get("role", "assistant")
             _content = m.get("content", "")
             if _role == "user" and self._chat_runtime['_is_proactive_placeholder'](_content):
-                _pro_label = self._chat_runtime['_proactive_label_text'](_content)
+                from petcore.chat.format import _proactive_notice_text as _nt
+                from petcore.chat.message_view import _add_proactive_divider as _ad
+                _ad(self, _nt(_content))
                 continue        # 不渲染占位气泡
-            _b = self.render_message(_role, _content,
-                                     image_path=m.get("image"),
-                                     voice_path=m.get("voice"),
-                                     voice_sec=m.get("voice_sec") or 0.0,
-                                     voice_text=m.get("voice_text") or "",
-                                     ts=m.get("ts"),
-                                     attachments=m.get("attachments"),
-                                     msg_ref=m,
-                                     traces=m.get("traces"),
-                                     quote=m.get("quote"),
-                                     sticker=m.get("sticker"))
-            if _pro_label and _role == "assistant" and _b is not None:
-                try:
-                    _b.set_head_tag(_pro_label)
-                except Exception:
-                    pass
-                _pro_label = ""
+            self.render_message(_role, _content,
+                                image_path=m.get("image"),
+                                voice_path=m.get("voice"),
+                                voice_sec=m.get("voice_sec") or 0.0,
+                                voice_text=m.get("voice_text") or "",
+                                ts=m.get("ts"),
+                                attachments=m.get("attachments"),
+                                msg_ref=m,
+                                traces=m.get("traces"),
+                                quote=m.get("quote"),
+                                sticker=m.get("sticker"))
         # 若翻唱任务仍在跑、且当前渲染的正是发起会话，补回状态气泡
         self._restore_cover_status()
         self._update_empty_state()

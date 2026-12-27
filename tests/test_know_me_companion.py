@@ -120,13 +120,22 @@ def test_curiosity_engine_daily_cap_cooldown_and_guards(tmp_path):
     assert nudge1.startswith("[好奇心轻提示]")
     assert "夜宵" in nudge1 or "口味" in nudge1
 
-    # 同一天最多触发 1 次
+    # 45 分钟间隔内再次调用不触发
     nudge1_again = curiosity_engine.maybe_pick_nudge(
-        app_dir, user_query="哈哈哈哈", mood="happy", now=_ts(2026, 6, 1, 18, 0)
+        app_dir, user_query="哈哈哈哈", mood="happy", now=_ts(2026, 6, 1, 15, 10)
     )
     assert nudge1_again == ""
 
-    # 跨天且 taste 未被填补 -> taste 自动进入 3 天冷却，次日改挑下一个空白维度（music_taste）
+    # 同一天达到每日配额后不再触发
+    state_full = curiosity_engine.load_curiosity_state(app_dir)
+    state_full["daily_date"] = "2026-06-01"
+    state_full["daily_count"] = curiosity_engine.MAX_DAILY_NUDGES
+    curiosity_engine.save_curiosity_state(app_dir, state_full)
+    assert curiosity_engine.maybe_pick_nudge(
+        app_dir, user_query="哈哈哈哈", mood="happy", now=_ts(2026, 6, 1, 18, 0)
+    ) == ""
+
+    # 跨天配额重置，且不重复追问仍悬空的 taste，改挑下一个空白维度（music_taste）
     day2_afternoon = _ts(2026, 6, 2, 15, 0)
     nudge2 = curiosity_engine.maybe_pick_nudge(
         app_dir, user_query="下午摸会鱼", mood="neutral", now=day2_afternoon
@@ -135,7 +144,7 @@ def test_curiosity_engine_daily_cap_cooldown_and_guards(tmp_path):
     assert "歌" in nudge2 or "曲风" in nudge2
 
     state_day2 = curiosity_engine.load_curiosity_state(app_dir)
-    assert state_day2["cooldown_until"].get("taste", 0.0) >= day2_afternoon + 2.9 * 86400
+    assert state_day2["pending_slot"] == "music_taste"
 
     # 用户显式跳过 music_taste -> 进入 3 天冷却
     assert curiosity_engine.mark_nudge_ignored(app_dir, "music_taste", now=day2_afternoon) is True

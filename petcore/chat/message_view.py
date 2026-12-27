@@ -4,7 +4,9 @@ import logging
 import time
 from PySide6.QtCore import Qt, QTimer
 from petcore.consts import *  # noqa: F401,F403
-from petcore.chat.format import _needs_time_divider
+from petcore.chat.format import (
+    _is_proactive_placeholder, _needs_time_divider, _proactive_notice_text,
+)
 from petcore.chat.requests import ChatRequestDomain
 from petcore.chat.widgets import ChatBubble, TimeDivider
 
@@ -189,6 +191,50 @@ def _add_bubble(self, role, text, image_path=None, voice_path=None,
         self._scroll_bottom_if_follow()
     return b
 
+def _add_proactive_divider(self, text):
+    """主动搭话：插入一条居中灰色系统提示条（无气泡、无头像）。"""
+    from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel
+    wrap = QWidget()
+    lay = QHBoxLayout(wrap)
+    lay.setContentsMargins(0, 10, 0, 10)
+    lay.setSpacing(8)
+    left = QFrame()
+    left.setObjectName("TimeDividerLine")
+    left.setFrameShape(QFrame.Shape.HLine)
+    right = QFrame()
+    right.setObjectName("TimeDividerLine")
+    right.setFrameShape(QFrame.Shape.HLine)
+    label = QLabel(text or "")
+    label.setObjectName("TimeDividerLabel")
+    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    label.setWordWrap(True)
+    lay.addWidget(left, 1)
+    lay.addWidget(label, 0)
+    lay.addWidget(right, 1)
+    self._last_role = "system_notice"
+    self.msg_layout.insertWidget(self.msg_layout.count() - 1, wrap)
+    self._update_empty_state()
+    self._scroll_bottom_if_follow()
+    return wrap
+
+
+def _notify_user_replied(self):
+    """用户真的发出了消息：解除主动搭话的未回应刹车。"""
+    try:
+        app = getattr(self, "app", None) or getattr(self, "pet", None)
+        fn = getattr(app, "_on_user_chat_replied", None)
+        if callable(fn):
+            fn()
+            return
+        st = getattr(app, "_pro_state", None)
+        if st is not None and hasattr(st, "mark_clicked"):
+            st.mark_clicked()
+        from petcore.proactive.companion_tick import notify_companion_reaction
+        notify_companion_reaction(app, True)
+    except Exception:
+        pass
+
+
 def _is_grouped_with_prev(self, role, ts):
     """这条消息是否该与上一条合并（不重复头像）。
 
@@ -270,6 +316,12 @@ def append_external(self, role, text, notice=None, image_path=None,
     self.messages.append(msg)
     if notice:
         self._add_bubble("note", notice)
+    if role == "user" and _is_proactive_placeholder(text):
+        # 历史里保留占位 user 消息（维持 API 角色交替），界面只显示灰色提示条
+        _add_proactive_divider(self, _proactive_notice_text(text))
+        self.save_history()
+        self._update_empty_state()
+        return msg
     self._add_bubble(role, text, image_path=image_path,
                      voice_path=voice_path, voice_sec=voice_sec, ts=ts,
                      voice_text=voice_text)

@@ -400,6 +400,59 @@ def test_tier2_confirm_checks_daily_limit(tmp_path):
     assert len(calls) == 1
 
 
+def test_router_state_persists_daily_count_and_cooldown_across_restart(tmp_path):
+    state_path = tmp_path / "router_state.json"
+    pacer_path = tmp_path / "pacer.json"
+    router = CapabilityRouter(pacer=AdaptivePacer(str(pacer_path)), state_path=str(state_path))
+    calls = []
+    router.register(
+        CapabilitySpec(
+            "query_todos",
+            1,
+            "查待办",
+            lambda p: calls.append(1) or "ok",
+            daily_limit=2,
+            cooldown_sec=3600.0,
+        )
+    )
+    t0 = 1_700_000_000.0
+    assert router.request_invoke("query_todos", now=t0).status == "executed"
+    assert state_path.exists()
+    assert not (tmp_path / "router_state.json.tmp").exists()
+
+    restarted = CapabilityRouter(
+        pacer=AdaptivePacer(str(pacer_path)),
+        state_path=str(state_path),
+    )
+    restarted.register(
+        CapabilitySpec(
+            "query_todos",
+            1,
+            "查待办",
+            lambda p: calls.append(2) or "ok",
+            daily_limit=2,
+            cooldown_sec=3600.0,
+        )
+    )
+    blocked = restarted.request_invoke("query_todos", now=t0 + 10.0)
+    assert blocked.status == "cooldown"
+    assert restarted.request_invoke("query_todos", now=t0 + 3600.0).status == "executed"
+    limited = restarted.request_invoke("query_todos", now=t0 + 7200.0)
+    assert limited.status == "daily_limit"
+    assert limited.daily_used == 2
+    assert len(calls) == 2
+
+    # 损坏状态文件安全回落，不抛异常
+    bad_path = tmp_path / "bad_router_state.json"
+    bad_path.write_text("{broken json", encoding="utf-8")
+    safe = CapabilityRouter(
+        pacer=AdaptivePacer(str(tmp_path / "pacer2.json")),
+        state_path=str(bad_path),
+    )
+    safe.register(CapabilitySpec("query_todos", 1, "查待办", lambda p: "ok", cooldown_sec=0.0))
+    assert safe.request_invoke("query_todos", now=t0).status == "executed"
+
+
 def test_router_accepts_state_path_and_modules_have_no_qt(tmp_path):
     state_path = tmp_path / "router_pacer.json"
     router = CapabilityRouter(str(state_path))

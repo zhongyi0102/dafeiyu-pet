@@ -193,6 +193,7 @@ def test_deliver_companion_item_triggers_pet_motion(tmp_path: Path) -> None:
         app_dir = str(tmp_path)
         main_pet = pet
         cfg = {"companion_polish_async": False}
+        _companion_polish_fn = staticmethod(lambda _p, _t: "这首歌的副歌真的越听越上头呀")
 
         def _in_dnd(self) -> bool:
             return False

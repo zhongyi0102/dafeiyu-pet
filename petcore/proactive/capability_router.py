@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from petcore import json_store
 from petcore.proactive.adaptive_pacer import AdaptivePacer
 
 LOG = logging.getLogger(__name__)
@@ -202,12 +203,14 @@ class CapabilityRouter:
         min_hard_sec: float = DEFAULT_MIN_HARD_SEC,
     ) -> None:
         self.pacer = self._build_pacer(pacer, state_path)
+        self._state_path = os.fspath(state_path) if state_path else ""
         self.min_hard_sec = _coerce_min_hard(min_hard_sec)
         self._lock = threading.RLock()
         self._specs: dict[str, CapabilitySpec] = {}
         self._daily: dict[str, dict[str, Any]] = {}
         self._last_at: dict[str, float] = {}
         self._pending: dict[str, dict[str, Any]] = {}
+        self._load_state()
         if specs is not None:
             values = specs.values() if isinstance(specs, Mapping) else specs
             for spec in values:
@@ -225,6 +228,46 @@ class CapabilityRouter:
         if state_path is not None:
             return AdaptivePacer(state_path)
         return AdaptivePacer(None)
+
+    def _load_state(self) -> None:
+        """安全加载持久化状态（每日计数与最近执行时间），坏文件不抛异常。"""
+        if not self._state_path:
+            return
+        raw = json_store.load(self._state_path, {})
+        if not isinstance(raw, Mapping):
+            return
+        daily = raw.get("daily")
+        if isinstance(daily, Mapping):
+            for name, entry in daily.items():
+                if not isinstance(entry, Mapping):
+                    continue
+                day = str(entry.get("day") or "").strip()
+                if not day:
+                    continue
+                self._daily[str(name)] = {
+                    "day": day,
+                    "count": _safe_int(entry.get("count"), 0),
+                }
+        last_at = raw.get("last_at")
+        if isinstance(last_at, Mapping):
+            for name, value in last_at.items():
+                try:
+                    num = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(num) and num > 0.0:
+                    self._last_at[str(name)] = num
+
+    def _save_state_locked(self) -> None:
+        """原子写回每日计数与最近执行时间；失败仅记日志。"""
+        if not self._state_path:
+            return
+        payload = {
+            "daily": self._daily,
+            "last_at": self._last_at,
+        }
+        if not json_store.save(self._state_path, payload):
+            LOG.debug("[capability_router] 持久化状态失败: %s", self._state_path)
 
     def register(self, spec: CapabilitySpec) -> bool:
         """注册或替换一个能力。"""
@@ -537,6 +580,7 @@ class CapabilityRouter:
             count = _safe_int(entry.get("count"), 0)
         self._daily[name] = {"day": day, "count": count + 1}
         self._last_at[name] = ts
+        self._save_state_locked()
 
     def _pacer_feedback(self, method: str) -> None:
         fn = getattr(self.pacer, method, None)

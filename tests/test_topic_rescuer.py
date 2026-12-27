@@ -42,10 +42,11 @@ def test_detect_awkward_silence_patterns() -> None:
     assert r1["reason"] == "consecutive_short_replies"
     assert r1["intensity"] == "medium"
 
-    # 2. 主动搭话刚被冷落
+    # 2. 上次主动搭话被冷落：必须退避，绝不再当成冷场继续救场
     r2 = detect_awkward_silence([], proactive_ignored=True)
-    assert r2["needed"] is True
-    assert r2["reason"] == "proactive_ignored"
+    assert r2["needed"] is False
+    assert r2["reason"] == "proactive_ignored_backoff"
+    assert r2["intensity"] == "none"
 
     # 3. 空闲超过阈值
     r3 = detect_awkward_silence([], idle_sec=240.0, idle_threshold_sec=180.0)
@@ -72,6 +73,68 @@ def test_detect_awkward_silence_patterns() -> None:
     )
     assert r5["needed"] is False
     assert r5["intensity"] == "none"
+
+    # 6. 仅主动占位消息 + assistant 最后一条：不因空闲伪造冷场
+    placeholder = detect_awkward_silence(
+        [
+            {"role": "user", "content": "[主动搭话]"},
+            {"role": "assistant", "content": "在忙吗？"},
+        ],
+        idle_sec=240.0,
+        idle_threshold_sec=180.0,
+    )
+    assert placeholder["needed"] is False
+    assert placeholder["intensity"] == "none"
+
+    assistant_only = detect_awkward_silence(
+        [{"role": "assistant", "content": "早安呀"}],
+        idle_sec=240.0,
+    )
+    assert assistant_only["needed"] is False
+
+
+def test_build_rescue_topic_no_repeat_and_natural_fact(tmp_path: Path) -> None:
+    engine = DailyLivingEngine(str(tmp_path))
+    arc = engine.get_or_advance_arc("2026-12-24")
+    topic = build_rescue_topic(str(tmp_path), date_str="2026-12-24", hour=15)
+    assert topic is not None
+    assert topic["raw_fact"]
+    # 不再使用生硬引号与固定机器人套话
+    assert "「" not in topic["prompt_line"]
+    assert "差点搞砸" not in topic["prompt_line"]
+
+    # 候选全被近期用过且 allow_repeat=False 时返回 None，避免复读
+    all_markers: list[str] = []
+    for _ in range(12):
+        probe = build_rescue_topic(
+            str(tmp_path),
+            weather_snap={"description": "小雨", "temperature": 16},
+            recent_topics=all_markers,
+            date_str="2026-12-24",
+            hour=15,
+        )
+        if probe is None:
+            break
+        all_markers.extend(
+            [probe["topic_key"], probe["source"], probe["prompt_line"]]
+        )
+    assert build_rescue_topic(
+        str(tmp_path),
+        weather_snap={"description": "小雨", "temperature": 16},
+        recent_topics=all_markers,
+        date_str="2026-12-24",
+        hour=15,
+    ) is None
+    repeated = build_rescue_topic(
+        str(tmp_path),
+        weather_snap={"description": "小雨", "temperature": 16},
+        recent_topics=all_markers,
+        date_str="2026-12-24",
+        hour=15,
+        allow_repeat=True,
+    )
+    assert repeated is not None
+    assert arc.get("title")
 
 
 def test_build_rescue_topic_aggregates_sources_and_limits_lengths(tmp_path: Path) -> None:

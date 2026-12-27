@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from petcore.life.life_ledger import LifeLedger
+from petcore.memory import curiosity_engine
 from petcore.memory.dream_engine import DreamConsolidationEngine
 from petcore.memory.growth_journal import GROWTH_SESSION_ID, GrowthJournal
 from petcore.memory.idea_catcher import IdeaCatcher
@@ -159,8 +161,8 @@ def test_know_me_quiz_trigger_options_cooldown_and_priority(tmp_path: Path) -> N
     bridge = CompanionProactiveBridge(str(tmp_path))
     spec = bridge.router.get(CAP_KNOW_ME_QUIZ)
     assert spec is not None
-    assert spec.daily_limit == 1
-    assert spec.cooldown_sec == 14400.0
+    assert spec.daily_limit == curiosity_engine.MAX_DAILY_NUDGES
+    assert spec.cooldown_sec == float(curiosity_engine.MIN_NUDGE_GAP_SEC)
 
     # 1. 情绪关怀优先于小问答
     care_first = bridge.evaluate_proactive_tick(
@@ -232,6 +234,49 @@ def test_know_me_quiz_trigger_options_cooldown_and_priority(tmp_path: Path) -> N
         now=1_700_001_000.0,
     )
     assert repeat_blocked == []
+
+
+def test_pick_quiz_candidate_skips_pending_and_cooling_slots(tmp_path: Path) -> None:
+    from petcore.proactive.ritual_prompts import pick_due_capsule, pick_quiz_candidate
+
+    app_dir = str(tmp_path)
+    # 首次悬空 taste 后，再挑题应跳过 pending_slot，改问下一维度
+    curiosity_engine.record_nudge_triggered(app_dir, slot_id="taste", now=1_700_000_000.0)
+    cand = pick_quiz_candidate({"allow_know_me_quiz": True}, app_dir)
+    assert cand is not None and cand["id"] == "taboo"
+
+    # taste 与 taboo 都在冷却中，继续顺延到 sleep_routine
+    state = curiosity_engine.load_curiosity_state(app_dir)
+    state["pending_slot"] = "taboo"
+    state["cooldown_until"]["taste"] = time.time() + 3600.0
+    state["cooldown_until"]["taboo"] = time.time() + 3600.0
+    curiosity_engine.save_curiosity_state(app_dir, state)
+    cand2 = pick_quiz_candidate({"allow_know_me_quiz": True}, app_dir)
+    assert cand2 is not None and cand2["id"] == "sleep_routine"
+
+    # 全部可冷却维度都在冷却/pending 时返回 None（先跳过不在好奇心维度表里的称呼题）
+    from petcore.memory import know_me_quiz
+
+    know_me_quiz.skip_question(app_dir, "nickname")
+    all_ids = ["taste", "taboo", "sleep_routine", "music_taste", "media_taste",
+               "comfort_mode", "little_ritual"]
+    state = curiosity_engine.load_curiosity_state(app_dir)
+    state["pending_slot"] = "taste"
+    state["cooldown_until"] = {qid: time.time() + 3600.0 for qid in all_ids}
+    curiosity_engine.save_curiosity_state(app_dir, state)
+    assert pick_quiz_candidate({"allow_know_me_quiz": True}, app_dir) is None
+
+    # 胶囊 skip_ids 跳过今日已提醒过的 id
+    caps = [
+        {"id": "cap_1", "title": "第一封", "due_at": 1.0},
+        {"id": "cap_2", "title": "第二封", "due_at": 1.0},
+    ]
+    cap_path = tmp_path / "data" / "memory" / "time_capsules.json"
+    cap_path.parent.mkdir(parents=True, exist_ok=True)
+    cap_path.write_text(json.dumps(caps, ensure_ascii=False), encoding="utf-8")
+    due = pick_due_capsule({}, app_dir, 100.0, skip_ids={"cap_1"})
+    assert due is not None and due["id"] == "cap_2"
+    assert pick_due_capsule({}, app_dir, 100.0, skip_ids={"cap_1", "cap_2"}) is None
 
 
 def test_evening_idea_digest_silent_delivery_and_same_day_dedup(tmp_path: Path) -> None:

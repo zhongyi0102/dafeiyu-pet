@@ -169,6 +169,14 @@ def _proactive_label_text(text):
     return "主动搭话"
 
 
+def _proactive_notice_text(text):
+    """主动占位符 → 居中灰色系统提示条文案（不渲染用户气泡）。"""
+    t = (text or "").strip()
+    if t == "[主动打招呼]":
+        return "大肥鱼主动打了个招呼"
+    return "大肥鱼主动找你聊了句"
+
+
 
 
 def _fmt_size(n):

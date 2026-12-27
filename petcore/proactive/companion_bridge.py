@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from petcore.dialogue.topic_rescuer import build_rescue_topic, detect_awkward_silence
@@ -53,7 +53,17 @@ CAP_CARE_FOLLOWUP = "care_followup"
 CAP_MILESTONE_GREETING = "milestone_greeting"
 CAP_TOPIC_RESCUE = "topic_rescue"
 
+RITUAL_CAPABILITIES = frozenset(
+    {
+        CAP_MORNING_RITUAL,
+        CAP_NIGHT_RITUAL,
+        CAP_MILESTONE_GREETING,
+        CAP_TIME_CAPSULE,
+    }
+)
+
 _OPEN_CARE_STATUSES = frozenset(("", "open", "pending", "active"))
+_CARE_FOLLOWUP_COOLDOWN_SEC = 24 * 3600.0
 _CARE_CATEGORY_PRIORITY = {"health": 0, "work": 1, "event": 2, "mood": 3}
 _QUIZ_BLOCK_KEYS = (
     "quiet", "fullscreen", "is_fullscreen", "privacy_blocked", "boot_guard",
@@ -163,10 +173,24 @@ def _extract_care_candidate(raw: Any, ts: float) -> tuple[int, dict[str, Any]] |
     return prio, {"id": str(raw.get("id") or ""), "topic": topic, "category": category}
 
 
+def _care_item_key(item: Mapping[str, Any] | None) -> str:
+    if not isinstance(item, Mapping):
+        return ""
+    raw_id = str(item.get("id") or "").strip()
+    if raw_id:
+        return f"id:{raw_id}"
+    topic = " ".join(str(item.get("topic") or "").split())
+    if not topic:
+        return ""
+    category = str(item.get("category") or "").strip().lower()
+    return f"topic:{category}:{topic}"
+
+
 def _pick_care_item(
     signals: Mapping[str, Any],
     app_dir: str,
     ts: float,
+    cooldowns: Mapping[str, float] | None = None,
 ) -> dict[str, Any] | None:
     """从 signals['care_items'] 或 care_threads.json 选出优先级最高的一条待跟进项。"""
     if "care_items" in signals and signals.get("care_items") is not None:
@@ -180,6 +204,14 @@ def _pick_care_item(
         if cand is None:
             continue
         prio, item = cand
+        key = _care_item_key(item)
+        if cooldowns and key:
+            try:
+                until = float(cooldowns.get(key, 0.0) or 0.0)
+            except (TypeError, ValueError):
+                until = 0.0
+            if until > ts:
+                continue
         if best is None or (prio, idx) < (best[0], best[1]):
             best = (prio, idx, item)
     return best[2] if best is not None else None
@@ -193,11 +225,11 @@ def _build_care_message(params: Mapping[str, Any]) -> dict[str, Any]:
         if not topic:
             msg = "最近过得怎么样呀？有空记得好好照顾自己哦～"
         elif category == "health":
-            msg = f"顺嘴关心一下，之前提到的「{topic}」现在好点了吗？记得多休息哦～"
+            msg = f"顺嘴关心一下，之前提到的{topic}现在好点了吗？记得多休息哦～"
         elif category == "mood":
-            msg = f"一直惦记着你之前说的「{topic}」，现在心情有轻松一点吗？我都在的～"
+            msg = f"一直惦记着你之前说的{topic}，现在心情有轻松一点吗？我都在的～"
         else:
-            msg = f"顺嘴问一句，之前提到的「{topic}」现在进展怎么样啦？别太累着自己哦～"
+            msg = f"顺嘴问一句，之前提到的{topic}现在进展怎么样啦？别太累着自己哦～"
         return {"kind": CAP_CARE_FOLLOWUP, "message": msg, "topic": topic, "category": category}
     except Exception as exc:
         LOG.debug("[companion_bridge] 生成情绪关怀文案异常: %s", exc)
@@ -210,7 +242,7 @@ def _build_milestone_message(params: Mapping[str, Any]) -> dict[str, Any]:
         hit = params.get("milestone_hit")
         if isinstance(hit, str):
             title = hit.strip()
-            msg = f"祝贺呀！今天是「{title}」纪念日，谢谢你一直陪在身边～" if title else "纪念日快乐呀！"
+            msg = f"祝贺呀！今天是{title}纪念日，谢谢你一直陪在身边～" if title else "纪念日快乐呀！"
             return {"kind": CAP_MILESTONE_GREETING, "message": msg, "title": title}
         if isinstance(hit, Mapping):
             preset = str(hit.get("message") or hit.get("greeting") or "").strip()
@@ -226,7 +258,7 @@ def _build_milestone_message(params: Mapping[str, Any]) -> dict[str, Any]:
             if title and days not in (None, ""):
                 msg = f"祝贺呀！{title}（第 {days} 天），感谢一路相伴～"
             elif title:
-                msg = f"祝贺呀！今天迎来了「{title}」，感谢一路相伴～"
+                msg = f"祝贺呀！今天迎来了{title}，感谢一路相伴～"
             else:
                 msg = "今天是个值得庆祝的小纪念日，谢谢你一直都在～"
             return {"kind": CAP_MILESTONE_GREETING, "message": msg, "title": title}
@@ -262,6 +294,11 @@ class CompanionProactiveBridge:
         pacer: AdaptivePacer | None = None,
     ) -> None:
         self.app_dir = os.fspath(app_dir) if app_dir is not None else ""
+        self._state_path = (
+            os.path.join(self.app_dir, "data", "state", "companion_bridge_state.json")
+            if self.app_dir
+            else ""
+        )
         if pacer is not None:
             self.pacer = pacer
         elif router is not None and getattr(router, "pacer", None) is not None:
@@ -269,34 +306,90 @@ class CompanionProactiveBridge:
         else:
             pacer_path = os.path.join(self.app_dir, "data", "memory", "adaptive_pacer.json")
             self.pacer = AdaptivePacer(pacer_path)
-        self.router = router if router is not None else CapabilityRouter(pacer=self.pacer)
+        if router is not None:
+            self.router = router
+        elif self.app_dir:
+            router_state_path = os.path.join(
+                self.app_dir, "data", "state", "capability_router_state.json"
+            )
+            self.router = CapabilityRouter(pacer=self.pacer, state_path=router_state_path)
+        else:
+            self.router = CapabilityRouter(pacer=self.pacer)
         self.last_morning_date: str = ""
         self.last_night_date: str = ""
+        self._recent_rescue_day: str = ""
         self._recent_rescue_topics: list[str] = []
         self._recent_watch_titles: list[str] = []
+        self._reminded_capsules_day: str = ""
+        self._reminded_capsules: list[str] = []
+        self._care_followup_cooldowns: dict[str, float] = {}
+        self._load_state()
         self._register_capabilities()
+
+    @staticmethod
+    def _clean_str_list(value: Any, limit: int) -> list[str]:
+        from petcore.proactive.companion_bridge_state import clean_str_list
+
+        return clean_str_list(value, limit)
+
+    def _load_state(self) -> None:
+        from petcore.proactive.companion_bridge_state import load_bridge_state
+
+        load_bridge_state(self)
+
+    def _save_state(self) -> None:
+        from petcore.proactive.companion_bridge_state import save_bridge_state
+
+        save_bridge_state(self)
+
+    def _sync_day(self, today_str: str) -> None:
+        if not today_str:
+            return
+        changed = False
+        if self._recent_rescue_day != today_str:
+            self._recent_rescue_day = today_str
+            self._recent_rescue_topics = []
+            changed = True
+        if self._reminded_capsules_day != today_str:
+            self._reminded_capsules_day = today_str
+            self._reminded_capsules = []
+            changed = True
+        if changed:
+            self._save_state()
+
+    def _build_rescue_topic_for_params(
+        self,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        recent = list(self._recent_rescue_topics)
+        extra_recent = params.get("recent_topics")
+        if isinstance(extra_recent, (list, tuple)):
+            recent.extend(str(x) for x in extra_recent if x)
+        weather = params.get("weather_snap")
+        signals = params.get("signals")
+        return build_rescue_topic(
+            self.app_dir,
+            weather_snap=weather if isinstance(weather, Mapping) else None,
+            signals=signals if isinstance(signals, Mapping) else None,
+            recent_topics=recent,
+            date_str=str(params.get("today_str") or ""),
+            hour=params.get("hour") if isinstance(params.get("hour"), int) else None,
+            allow_repeat=False,
+        )
 
     def _topic_rescue_handler(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """生成冷场救场轻话题及 2–3 个短点击选项，绝不抛异常。"""
         try:
-            recent = list(self._recent_rescue_topics)
-            extra_recent = params.get("recent_topics")
-            if isinstance(extra_recent, (list, tuple)):
-                recent.extend(str(x) for x in extra_recent if x)
-            topic = build_rescue_topic(
-                self.app_dir,
-                weather_snap=params.get("weather_snap") if isinstance(params.get("weather_snap"), Mapping) else None,
-                signals=params.get("signals") if isinstance(params.get("signals"), Mapping) else None,
-                recent_topics=recent,
-                date_str=str(params.get("today_str") or ""),
-                hour=params.get("hour") if isinstance(params.get("hour"), int) else None,
-            )
+            topic = self._build_rescue_topic_for_params(params)
+            if topic is None:
+                return {"kind": CAP_TOPIC_RESCUE, "message": "", "skip": True}
             return {
                 "kind": CAP_TOPIC_RESCUE,
                 "message": topic["prompt_line"],
                 "quick_options": list(topic["quick_options"]),
                 "source": topic["source"],
                 "topic_key": topic["topic_key"],
+                "raw_fact": str(topic.get("raw_fact") or ""),
             }
         except Exception as exc:
             LOG.debug("[companion_bridge] 生成冷场救场话题异常: %s", exc)
@@ -386,12 +479,18 @@ class CompanionProactiveBridge:
         """按优先级（里程碑 > 早晚仪式 > 情绪关怀）构建本轮候选调用列表。"""
         candidates: list[tuple[str, dict[str, Any], str]] = []
         today_str, hour, minute = _resolve_time_fields(signals, ts)
+        self._sync_day(today_str)
 
         milestone_hit = signals.get("milestone_hit")
         if milestone_hit:
             candidates.append((CAP_MILESTONE_GREETING, {"milestone_hit": milestone_hit}, today_str))
 
-        due_capsule = pick_due_capsule(signals, self.app_dir, ts)
+        due_capsule = pick_due_capsule(
+            signals,
+            self.app_dir,
+            ts,
+            skip_ids=set(self._reminded_capsules),
+        )
         if due_capsule is not None:
             candidates.append((CAP_TIME_CAPSULE, due_capsule, today_str))
 
@@ -416,7 +515,12 @@ class CompanionProactiveBridge:
                 )
             )
 
-        care_item = _pick_care_item(signals, self.app_dir, ts)
+        care_item = _pick_care_item(
+            signals,
+            self.app_dir,
+            ts,
+            cooldowns=self._care_followup_cooldowns,
+        )
         if care_item is not None:
             candidates.append((CAP_CARE_FOLLOWUP, care_item, today_str))
 
@@ -443,20 +547,21 @@ class CompanionProactiveBridge:
                 proactive_ignored=bool(signals.get("proactive_ignored", False)),
             )
             if rescue_check.get("needed"):
-                candidates.append(
-                    (
-                        CAP_TOPIC_RESCUE,
-                        {
-                            "today_str": today_str,
-                            "hour": hour,
-                            "weather_snap": signals.get("weather_snap"),
-                            "signals": signals,
-                            "recent_topics": signals.get("recent_topics"),
-                            "rescue_reason": rescue_check.get("reason", ""),
-                        },
-                        today_str,
-                    )
-                )
+                rescue_params = {
+                    "today_str": today_str,
+                    "hour": hour,
+                    "weather_snap": signals.get("weather_snap"),
+                    "signals": signals,
+                    "recent_topics": signals.get("recent_topics"),
+                    "rescue_reason": rescue_check.get("reason", ""),
+                }
+                try:
+                    prefetched = self._build_rescue_topic_for_params(rescue_params)
+                except Exception as exc:
+                    LOG.debug("[companion_bridge] 预检冷场救场话题异常: %s", exc)
+                    prefetched = None
+                if prefetched is not None:
+                    candidates.append((CAP_TOPIC_RESCUE, rescue_params, today_str))
         return candidates
 
     def evaluate_proactive_tick(
@@ -464,6 +569,7 @@ class CompanionProactiveBridge:
         signals: dict[str, Any],
         *,
         now: float | None = None,
+        allowed_capabilities: Collection[str] | None = None,
     ) -> list[dict[str, Any]]:
         """评估一次主动心跳，过硬门禁后按优先级至多触发 1 条主动消息。"""
         if not isinstance(signals, Mapping):
@@ -474,6 +580,14 @@ class CompanionProactiveBridge:
             LOG.debug("[companion_bridge] 命中硬门禁 %s，跳过主动触发", guard)
             return []
 
+        allowed: set[str] | None = None
+        if allowed_capabilities is not None:
+            allowed = {
+                str(name).strip()
+                for name in allowed_capabilities
+                if str(name or "").strip()
+            }
+
         ts = _resolve_now(now)
         context = {key: bool(signals.get(key)) for key in GUARD_KEYS}
         try:
@@ -481,6 +595,8 @@ class CompanionProactiveBridge:
         except Exception as exc:
             LOG.debug("[companion_bridge] 构建候选主动任务失败: %s", exc)
             return []
+        if allowed is not None:
+            candidates = [cand for cand in candidates if cand[0] in allowed]
 
         for cap_name, params, today_str in candidates:
             try:
@@ -493,33 +609,28 @@ class CompanionProactiveBridge:
             except Exception as exc:
                 LOG.debug("[companion_bridge] 调用能力 %s 异常: %s", cap_name, exc)
                 continue
-            if decision.status == STATUS_EXECUTED:
-                if cap_name == CAP_MORNING_RITUAL:
-                    self.last_morning_date = today_str
-                elif cap_name == CAP_NIGHT_RITUAL:
-                    self.last_night_date = today_str
-                elif cap_name == CAP_KNOW_ME_QUIZ:
-                    qid = str(params.get("id") or "")
-                    if isinstance(decision.result, Mapping):
-                        qid = str(decision.result.get("question_id") or qid)
-                    curiosity_engine.record_nudge_triggered(
-                        self.app_dir, slot_id=qid, now=ts
-                    )
-                elif cap_name == CAP_WATCH_ALONG and isinstance(decision.result, Mapping):
-                    w_title = str(decision.result.get("title") or "").strip()
-                    if w_title:
-                        self._recent_watch_titles = (self._recent_watch_titles + [w_title])[-16:]
-                elif cap_name == CAP_TOPIC_RESCUE and isinstance(decision.result, Mapping):
-                    t_key = str(decision.result.get("topic_key") or "").strip()
-                    if t_key:
-                        self._recent_rescue_topics = (self._recent_rescue_topics + [t_key])[-10:]
-                item = decision.to_dict()
-                if isinstance(decision.result, Mapping):
-                    if "message" in decision.result:
-                        item["message"] = decision.result["message"]
-                    if "quick_options" in decision.result:
-                        item["quick_options"] = list(decision.result["quick_options"])
-                return [item]
+            if decision.status != STATUS_EXECUTED:
+                continue
+            result = decision.result
+            if isinstance(result, Mapping):
+                if result.get("skip") is True:
+                    continue
+                if "message" in result and not str(result.get("message") or "").strip():
+                    continue
+            from petcore.proactive.companion_bridge_state import record_executed_capability
+
+            record_executed_capability(
+                self, cap_name, params, result, today_str, ts, _care_item_key
+            )
+            item = decision.to_dict()
+            if isinstance(result, Mapping):
+                if "message" in result:
+                    item["message"] = result["message"]
+                if "quick_options" in result:
+                    item["quick_options"] = list(result["quick_options"])
+                if "raw_fact" in result:
+                    item["raw_fact"] = result["raw_fact"]
+            return [item]
         return []
 
     def record_user_reaction(self, engaged: bool) -> float:

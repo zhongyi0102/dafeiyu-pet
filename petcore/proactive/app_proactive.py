@@ -328,8 +328,7 @@ class ProactiveDomain:
         两者判断的是同一件事，所以不需要单独的门控。
         """
         try:
-            _mu = cfg.get("max_unanswered")
-            if st.awaiting_reply(max_unanswered=_mu):
+            if st.awaiting_reply(max_unanswered=None):
                 # 判定「上一条被无视」：未回应就算无视一次。
                 # 这里只在「从有回应变成没回应」的边界记一次，
                 # 靠 last_user_act_ts 已经前移来判断是否重复记。
@@ -736,17 +735,8 @@ class ProactiveDomain:
         """后台线程主体：看图 + 说话（能合并就合并，否则两步）。"""
         text, err, user2, merged_ok = self._pro_call_model(ctx)
         if err:
-            # 请求失败/超时 → 从兜底池抽一句（仍计入次数与冷却，
-            # 计数在 _proactive_tick 里已经 mark_fired 了）
-            self._app_runtime['log']("[主动] 调用失败，改用兜底池：%s" % err)
-            line = self._pro_fallback_line(welcome)
-            if line:
-                self.pro_active_say.emit(line, bool(welcome))
-            else:
-                # 兜底池也空 → 这次什么都不说。
-                # qq-bridge 的取舍：主动轮失败**不弹错误提示**，
-                # 因为根本没人问过她，那句「出错了」只是噪音。
-                self._pro_mark_fire_silent()
+            self._app_runtime['log']("[主动] 调用失败，静默放弃：%s" % err)
+            self._pro_mark_fire_silent()
             return
         line = self._app_runtime['PRO'].clean_reply(text)
         if not line:
@@ -891,6 +881,10 @@ class ProactiveDomain:
                 self._app_runtime['logging'].WARNING)
             return
         st = self._pro_state
+        try:
+            st.roll_day()
+        except Exception:
+            pass
         st.mark_fire(line)
         try:
             st.mark_shown()
@@ -935,6 +929,18 @@ class ProactiveDomain:
         except Exception as ex:
             self._app_runtime['log']("[主动] 语音轻播报跳过: %s" % ex,
                                      self._app_runtime['logging'].DEBUG)
+
+    def _on_user_chat_replied(self):
+        """用户在聊天框发消息或点快捷回复：解锁未回应刹车。"""
+        try:
+            self._pro_state.mark_clicked()
+        except Exception:
+            pass
+        try:
+            from petcore.proactive.companion_tick import notify_companion_reaction
+            notify_companion_reaction(self, True)
+        except Exception:
+            pass
 
     def _on_proactive_clicked(self):
         """用户点了主动搭话气泡/留痕：消痕、进聊天页并带入短选项。"""

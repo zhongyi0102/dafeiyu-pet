@@ -15,22 +15,27 @@ from petcore.voice.live_voice_bridge import LiveVoiceBridge, LiveVoiceSession
 
 
 def test_live_voice_bridge_fast_first_sentence_default() -> None:
+    from petcore.voice.speech_chunker import IncrementalSpeechChunker
+
     session = LiveVoiceBridge(play_fn=lambda _item: None)
     assert isinstance(session, LiveVoiceSession)
-    assert isinstance(session._splitter, FastFirstSentenceSplitter)
+    assert isinstance(session._splitter, IncrementalSpeechChunker)
     assert session.fast_first_sentence is True
+    legacy = LiveVoiceBridge(play_fn=lambda _item: None, fast_first_chunk=False)
+    assert isinstance(legacy._splitter, FastFirstSentenceSplitter)
 
     turn = session.begin_turn(False)
-    first = session.on_stream_chunk(turn, "今天好开心，")
-    assert first == ["今天好开心，"]
+    first = session.on_stream_chunk(turn, "今天真的特别好开心，")
+    assert first == ["今天真的特别好开心，"]
     assert session._first_sentence is True
     assert session.on_stream_chunk(turn, "我们晚点再聊") == []
     assert session.finish_turn(turn) == ["我们晚点再聊"]
 
     # begin_turn 必须 reset 分句器，新一轮仍能首句抢跑
     turn2 = session.begin_turn(False)
-    assert session.on_stream_chunk(turn2, "今天真好，") == ["今天真好，"]
+    assert session.on_stream_chunk(turn2, "今天天气真是太好啦，") == ["今天天气真是太好啦，"]
     session.close()
+    legacy.close()
 
 
 def test_live_voice_bridge_legacy_splitter_when_disabled() -> None:

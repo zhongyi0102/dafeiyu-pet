@@ -918,6 +918,7 @@ class RuntimeState:
             return 0.0
 
     def mark_fire(self, line):
+        self.roll_day()
         self.last_fire_ts = time.time()
         self.used += 1
         # 记录「这条主动消息发出时，最后一次用户互动是什么时候」。
@@ -987,37 +988,13 @@ class RuntimeState:
             return time.time()
 
     def awaiting_reply(self, max_unanswered=None):
-        """上次主动之后主人一直没互动 → True（完全静默）。
-
-        判定用「互动时间是否晚于主动时间」：只要用户在那之后有任何
-        动作（点她 / 拖她 / 发消息），mark_clicked() 会把时间戳更新到
-        主动时间之后，本方法立刻转 False。
-
-        max_unanswered（P0-1）：
-          连续被无视达到这个次数后，不再完全静默 —— 返回 False，
-          由调用方按降频方式继续（见 reply_penalty）。这样用户去忙
-          一天回来，她不会一句都不说，显得像坏了。
-
-        传 None 表示沿用旧行为（无限静默）。
-        """
+        """严格 1 条未回应刹车：上次主动后主人未互动 → True 彻底安静，
+        直到 mark_clicked() 把 last_user_act_ts 更新到主动之后才解锁。"""
         if not self.last_fire_ts:
             return False
         try:
             act = float(getattr(self, "last_user_act_ts", 0.0) or 0.0)
-            if not act:
-                return False
-            # 严格大于：用户互动时间晚于主动时间 = 已回应
-            if act > float(self.last_fire_ts):
-                return False
-            # 未回应：检查是否已超过上限
-            if max_unanswered is not None:
-                try:
-                    cap = int(max_unanswered)
-                except Exception:
-                    cap = 0
-                if cap > 0 and self.unanswered_total("chat") >= cap:
-                    return False        # 忍够了，不再完全静默
-            return True
+            return act <= float(self.last_fire_ts)
         except Exception:
             return False
 

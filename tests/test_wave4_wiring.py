@@ -143,6 +143,7 @@ def test_proactive_tick_companion_delivers_message_and_chips(tmp_path, monkeypat
     monkeypatch.setenv("DFY_APP_DIR", str(tmp_path))
     monkeypatch.setenv("DFY_TEST_MODE", "1")
     host = _DummyProHost(str(tmp_path))
+    host._companion_polish_fn = lambda _p, _t: "安安静静待着也挺舒服的，想聊点什么呀？"
     bridge = _FakeBridge(items=[{
         "capability": "topic_rescue",
         "message": "安静待着也挺舒服，想聊点啥？",
@@ -153,7 +154,7 @@ def test_proactive_tick_companion_delivers_message_and_chips(tmp_path, monkeypat
     host._proactive_tick()
 
     assert len(bridge.eval_calls) == 1
-    assert host.said == [("安静待着也挺舒服，想聊点啥？", False)]
+    assert host.said == [("安安静静待着也挺舒服的，想聊点什么呀？", False)]
     assert host.chat_window.quick_chips_bar.received == [["随便聊聊", "听首歌吧"]]
     # 命中 companion 后本 tick 直接返回，不重复进入屏幕观察主链路
     assert host.track_called == 0
@@ -178,6 +179,10 @@ def test_proactive_bridge_exception_is_isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("DFY_APP_DIR", str(tmp_path))
     monkeypatch.setenv("DFY_TEST_MODE", "1")
     host = _DummyProHost(str(tmp_path))
+    host._app_runtime["PRO"] = SimpleNamespace(
+        in_work_session=lambda _c: (True, None),
+        StateTracker=lambda: SimpleNamespace(reset=lambda: None),
+    )
     host._companion_bridge = _FakeBridge(raise_err=True)
 
     host._proactive_tick()

@@ -211,6 +211,7 @@ def test_chip_action_music_next_and_fallback_and_wiring(tmp_path, monkeypatch):
         chat_window=win,
         cfg={"companion_polish_async": False},
         _pro_pending={},
+        _companion_polish_fn=lambda _p, _t: "顺口问问你平时更偏爱哪种口味呀",
         _on_proactive_say=lambda msg, welcome: None,
         _app_runtime={"APP_DIR": str(tmp_path)},
     )

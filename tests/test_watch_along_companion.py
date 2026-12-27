@@ -290,6 +290,7 @@ def test_companion_tick_collects_media_and_delivers(tmp_path: Path) -> None:
                 quick_chips_bar=_FakeBar(),
             )
             self._companion_polish_async = False
+            self._companion_polish_fn = lambda _p, _t: "你在听反方向的钟呀，这首前奏一响就很有感觉"
 
         def _in_dnd(self) -> bool:
             return False
