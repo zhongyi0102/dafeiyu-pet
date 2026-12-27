@@ -72,12 +72,19 @@ class ChatRequestDomain:
         text = self.input.toPlainText().strip()
         atts = list(getattr(self, "_pending_atts", []) or [])
         # 有附件时允许只发附件、不写字
-        if (not text and not atts) or self.busy or self._current_session() is None:
+        if (not text and not atts) or self._current_session() is None:
             return
-        # 有图片：首次确认一次
-        if any(a.get("kind") == "image" for a in atts):
-            if not self._ensure_image_privacy_ok():
-                return
+        if self.busy:
+            # 生成中途发送非空纯文本：平滑打断旧轮次并立刻续发（不吞消息）
+            if text and not atts and not getattr(self, "_steering_in_progress", False):
+                from petcore.chat import steering as _steering
+                if _steering.steer_active_turn(self, text):
+                    return
+            return
+        if any(a.get("kind") == "image" for a in atts) and not self._ensure_image_privacy_ok():
+            return
+        from petcore.chat.message_view import _notify_user_replied
+        _notify_user_replied(self)
         self.input.clear()
         self._pending_atts = []
         self._refresh_attach_bar()
@@ -105,34 +112,9 @@ class ChatRequestDomain:
 
         if cover_cancel.maybe_cancel_cover_on_text(self, text):
             return
-        # 「提醒我 X 分钟后 xxx」→ 本地解析成待办（不调用模型）
-        try:
-            if self.pet.handle_remind_chat(text):
-                self._add_notice("⏰ 已设置提醒")
-                call_fast_tools.handle_call_reminder_voice(
-                    self, call_fast_tools.resolve_reminder_reply(self, text))
-                self._finish_busy()
-                return
-        except Exception as _ex:
-            self._chat_runtime['log']("解析提醒指令失败: %s" % _ex, self._chat_runtime['logging'].WARNING)
-
-        # 「记住 xxx」→ 写入长期记忆（会拼进 system 消息固定位置）
-        mem_text = self._extract_memory(text)
-        if mem_text:
-            self.pet.memory.add(mem_text, cfg=self.pet.cfg)
-            self._add_notice("✅ 已记住：" + mem_text)
-
-        # 视觉工具意图：通话或已挂看屏图时直通多模态，否则走本地拦截
-        if not (getattr(getattr(self, "call_engine", None), "active", False)
-                or getattr(self, "_pending_call_screen_images", None)):
-            try:
-                from petcore.vision import intent as _VI
-                _vi, _vt = _VI.detect_intent(text)
-            except Exception:
-                _vi, _vt = "", ""
-            if _vi:
-                self._run_vision_tool_async(_vi, _vt)
-                return
+        from petcore.chat import steering as _steering
+        if _steering.dispatch_local_chat_intercepts(self, text, call_fast_tools):
+            return
 
         if call_fast_tools.maybe_handle_voice_control(self, text):
             self._finish_busy()

@@ -160,6 +160,7 @@ def _default_voice_cfg():
         "tts_mastering": True,
         "tts_real_breath": True,
         "tts_segmented_prosody": True,
+        "call_barge_in_sensitivity": "normal",
     }
 
 

@@ -8,16 +8,8 @@ import threading
 import time
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import (
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QVBoxLayout,
-)
 
 from petcore.chat.voice_call_helpers import (
-    _CallSpectrum,
     bind_call_aec_observer as _bind_call_aec_observer,
     capture_call_screen_jpeg as _capture_call_screen_jpeg,
     ensure_call_voice_cfg as _ensure_call_voice_cfg,
@@ -45,14 +37,19 @@ from petcore.voice.voice_input import (
     VoiceInputConfig,
 )
 
-_STATE_META = {
-    "listening": ("#3b82f6", "聆听中 · 直接说话即可"),
-    "hearing": ("#e85d5d", "听到你在说…"),
-    "thinking": ("#8b5cf6", "大肥鱼思考中…"),
-    "speaking": ("#14b8a6", "大肥鱼正在说 · 随时可插嘴"),
-    "singing": ("#f59e0b", "翻唱中 · 已自动暂停收麦"),
-    "muted": ("#94a3b8", "麦克风已静音"),
+BARGE_IN_PRESETS = {
+    "quick": {"frames": 3, "vad_threshold": 0.58, "rms_floor": 650.0},
+    "normal": {"frames": 5, "vad_threshold": 0.65, "rms_floor": 820.0},
+    "patient": {"frames": 8, "vad_threshold": 0.75, "rms_floor": 1150.0},
 }
+_PLAY_LEVEL_QUIET = 0.08
+_PLAY_LEVEL_RELAX = 0.75
+_PLAY_LEVEL_MIN_FLOOR = 450.0
+_PLAY_LEVEL_EMIT_INTERVAL = 0.05
+_THINKING_BARGE_IN_GRACE_SEC = 0.55
+_THINKING_BARGE_IN_MIN_FLOOR = 1150.0
+
+from petcore.chat.voice_call_panel import VoiceCallPanel, _STATE_META  # noqa: F401
 
 
 class VoiceCallEngine(QObject):
@@ -60,6 +57,7 @@ class VoiceCallEngine(QObject):
 
     state_changed = Signal(str, str)        # (state, label)
     level_changed = Signal(float)           # 0.0 ~ 1.0
+    play_level_changed = Signal(float)      # 0.0 ~ 1.0 AI 播放电平（AEC 参考信号）
     utterance_ready = Signal(str, str)      # (text, prompt_hint)
     barge_in_triggered = Signal()           # 检测到用户插嘴打断
     stop_llm_requested = Signal()           # 主线程安全停止 LLM 流式生成
@@ -75,6 +73,7 @@ class VoiceCallEngine(QObject):
         stop_llm_fn=None,
         barge_in_frames: int = 8,
         barge_in_vad_threshold: float | None = None,
+        barge_in_sensitivity: str | None = None,
         asr_backend_getter=None,
         aec_binder=None,
     ) -> None:
@@ -106,6 +105,11 @@ class VoiceCallEngine(QObject):
             vad_threshold=0.03,
         ))
         self._echo.barge_in_rms_floor = 1150.0
+        self._barge_in_rms_floor_base = 1150.0
+        self._barge_in_sensitivity: str | None = None
+        self._play_level = 0.0
+        self._last_play_level_ts = 0.0
+        self._thinking_since = 0.0
         self._aec = _make_speaker_aec(SAMPLE_RATE)
         self._preroll = BargeInPrerollBuffer(sample_rate=SAMPLE_RATE)
         self._tail_guard = TailEchoGuard()
@@ -114,6 +118,46 @@ class VoiceCallEngine(QObject):
         self._pcm_queue: list[bytes] = []
         self._wake = threading.Event()
         self._worker: threading.Thread | None = None
+        if barge_in_sensitivity is not None:
+            self.set_barge_in_sensitivity(barge_in_sensitivity)
+
+    @property
+    def play_level(self) -> float:
+        return self._play_level
+
+    @property
+    def barge_in_sensitivity(self) -> str | None:
+        return self._barge_in_sensitivity
+
+    def set_barge_in_sensitivity(self, mode: str) -> bool:
+        """按预设档位切换打断灵敏度（quick / normal / patient）。"""
+        key = str(mode or "").strip().lower()
+        preset = BARGE_IN_PRESETS.get(key)
+        if preset is None:
+            return False
+        with self._lock:
+            self._barge_in_sensitivity = key
+            self._barge_in_need = max(1, int(preset["frames"]))
+            self._barge_in_vad_threshold = float(preset["vad_threshold"])
+            self._barge_in_rms_floor_base = float(preset["rms_floor"])
+            self._barge_streak = 0
+        self._echo.barge_in_rms_floor = self._barge_in_rms_floor_base
+        self._enforce_callable_vad = True
+        return True
+
+    def effective_barge_in_rms_floor(self) -> float:
+        """AI 播放电平很低（句间停顿）时动态放宽有效打断能量门限。"""
+        floor = self._barge_in_rms_floor_base
+        if self._play_level < _PLAY_LEVEL_QUIET:
+            return max(_PLAY_LEVEL_MIN_FLOOR, floor * _PLAY_LEVEL_RELAX)
+        return floor
+
+    def _emit_play_level_zero(self) -> None:
+        with self._lock:
+            was = self._play_level != 0.0
+            self._play_level = 0.0
+        if was:
+            self.play_level_changed.emit(0.0)
 
     @property
     def active(self) -> bool:
@@ -145,6 +189,7 @@ class VoiceCallEngine(QObject):
             self._singing_paused = False
             self._state = "listening"
             self._barge_streak = 0
+            self._thinking_since = 0.0
             self._pcm_queue.clear()
             self._wake.clear()
         self._preroll.clear()
@@ -178,6 +223,8 @@ class VoiceCallEngine(QObject):
             self._aec.reset()
         if callable(self._aec_binder):
             self._aec_binder(self.feed_aec_reference)
+        log("[语音通话] 通话已开启 (asr=%s, sensitivity=%s)" % (
+            self._recognizer_backend, self._barge_in_sensitivity or "default"))
         self._emit_state("listening")
         return True
 
@@ -200,7 +247,9 @@ class VoiceCallEngine(QObject):
         self._wake.set()
         self._close_stream(stream)
         self._echo.set_tts_playing(False)
+        self._emit_play_level_zero()
         if was:
+            log("[语音通话] 通话已挂断")
             self.level_changed.emit(0.0)
             self.state_changed.emit("idle", "")
 
@@ -249,6 +298,8 @@ class VoiceCallEngine(QObject):
                 self._echo.set_tts_playing(True, tts_rms=0.0)
                 if self._state not in ("thinking", "hearing"):
                     self._state = "thinking"
+                    self._thinking_since = time.monotonic()
+                    self._barge_streak = 0
                     emit = "thinking"
             else:
                 if self._state == "speaking":
@@ -260,6 +311,8 @@ class VoiceCallEngine(QObject):
                     emit = "listening"
         if emit:
             self._emit_state(emit)
+        if not playing:
+            self._emit_play_level_zero()
 
     def _emit_state(self, st: str) -> None:
         _, label = _STATE_META.get(st, ("#3b82f6", ""))
@@ -343,6 +396,9 @@ class VoiceCallEngine(QObject):
             self.level_changed.emit(emit_lvl)
 
     def _fire_barge_in(self, *, replay_preroll: bool = False) -> None:
+        with self._lock:
+            prev_st = self._state
+        log("[语音通话] 触发打断: state=%s replay_preroll=%s" % (prev_st, bool(replay_preroll)))
         if callable(self._barge_in_fn):
             try:
                 self._barge_in_fn()
@@ -356,6 +412,7 @@ class VoiceCallEngine(QObject):
                 pass
         self._echo.set_tts_playing(False)
         self._tail_guard.reset()
+        self._emit_play_level_zero()
         with self._lock:
             self._barge_streak = 0
             if self._active and not self._muted and not self._singing_paused:
@@ -415,6 +472,15 @@ class VoiceCallEngine(QObject):
     def feed_aec_reference(self, pcm16_bytes: bytes, sample_rate: int = SAMPLE_RATE) -> None:
         if self._aec is not None:
             self._aec.feed_reference_pcm16(pcm16_bytes, sample_rate=sample_rate)
+        now = time.monotonic()
+        if now - self._last_play_level_ts < _PLAY_LEVEL_EMIT_INTERVAL:
+            return
+        self._last_play_level_ts = now
+        lvl = pcm16_rms_norm(pcm16_bytes) if pcm16_bytes else 0.0
+        lvl = max(0.0, min(1.0, float(lvl or 0.0)))
+        with self._lock:
+            self._play_level = lvl
+        self.play_level_changed.emit(lvl)
 
     def _handle_frame(self, pcm: bytes) -> None:
         with self._lock:
@@ -427,8 +493,16 @@ class VoiceCallEngine(QObject):
         # 播放或思考态：缓存 AEC 后 clean_pcm 供打断回灌，防吞开头字
         if st in ("speaking", "thinking"):
             self._preroll.push(pcm)
+            if st == "thinking":
+                if (time.monotonic() - self._thinking_since) < _THINKING_BARGE_IN_GRACE_SEC:
+                    self._barge_streak = 0
+                    return
+                self._echo.barge_in_rms_floor = max(
+                    self._barge_in_rms_floor_base, _THINKING_BARGE_IN_MIN_FLOOR)
+            else:
+                self._echo.barge_in_rms_floor = self.effective_barge_in_rms_floor()
             triggered, _rms = self._echo.measure(pcm)
-            if triggered and st == "speaking":
+            if triggered:
                 triggered = self._eval_barge_in_vad(pcm)
             if triggered:
                 self._barge_streak += 1
@@ -469,135 +543,10 @@ class VoiceCallEngine(QObject):
                 if not self._active:
                     return
                 self._state = "thinking"
+                self._thinking_since = time.monotonic()
+                self._barge_streak = 0
             self._emit_state("thinking")
             self.utterance_ready.emit(txt, hint)
-
-
-class VoiceCallPanel(QFrame):
-    """豆包风格全双工语音通话面板（嵌入聊天顶栏下方，不挡聊天与工具）。"""
-
-    mute_toggled = Signal(bool)
-    screen_toggled = Signal(bool)
-    barge_in_clicked = Signal()
-    hangup_clicked = Signal()
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("VoiceCallPanel")
-        self._muted = False
-        self._screen_on = False
-        self._offline_fallback = False
-        self._base_status = "聆听中 · 直接说话即可"
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(14, 10, 14, 10)
-        root.setSpacing(6)
-
-        top = QHBoxLayout()
-        top.setSpacing(10)
-
-        self._spec = _CallSpectrum(self)
-        top.addWidget(self._spec, 0)
-
-        txt_col = QVBoxLayout()
-        txt_col.setSpacing(2)
-        self._status = QLabel("聆听中 · 直接说话即可")
-        self._status.setObjectName("CallStatusLabel")
-        self._sub = QLabel("支持随时插嘴打断 · 看屏 / 记待办 / 聊天全互通")
-        self._sub.setObjectName("CallSubLabel")
-        txt_col.addWidget(self._status)
-        txt_col.addWidget(self._sub)
-        top.addLayout(txt_col, 1)
-
-        self._screen_btn = QPushButton("🖥 看屏")
-        self._screen_btn.setObjectName("CallScreenBtn")
-        self._screen_btn.setProperty("active", "false")
-        self._screen_btn.setFixedHeight(28)
-        self._screen_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._screen_btn.setToolTip("开启后每次说话自动静默截屏发给大肥鱼看")
-        self._screen_btn.clicked.connect(self._on_screen)
-        top.addWidget(self._screen_btn, 0)
-
-        self._mute_btn = QPushButton("🎙 静音")
-        self._mute_btn.setObjectName("CallMuteBtn")
-        self._mute_btn.setFixedHeight(28)
-        self._mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._mute_btn.clicked.connect(self._on_mute)
-        top.addWidget(self._mute_btn, 0)
-
-        self._cut_btn = QPushButton("✋ 打断")
-        self._cut_btn.setObjectName("CallCutBtn")
-        self._cut_btn.setFixedHeight(28)
-        self._cut_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._cut_btn.clicked.connect(self.barge_in_clicked.emit)
-        top.addWidget(self._cut_btn, 0)
-
-        self._hang_btn = QPushButton("挂断")
-        self._hang_btn.setObjectName("CallHangBtn")
-        self._hang_btn.setFixedHeight(28)
-        self._hang_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._hang_btn.clicked.connect(self.hangup_clicked.emit)
-        top.addWidget(self._hang_btn, 0)
-
-        root.addLayout(top)
-
-    @property
-    def screen_enabled(self) -> bool:
-        return bool(self._screen_on)
-
-    def _refresh_screen_btn(self) -> None:
-        self._screen_btn.setText("🖥 看屏中" if self._screen_on else "🖥 看屏")
-        self._screen_btn.setProperty("active", "true" if self._screen_on else "false")
-        st = self._screen_btn.style()
-        if st is not None:
-            st.unpolish(self._screen_btn)
-            st.polish(self._screen_btn)
-
-    def _on_screen(self) -> None:
-        self._screen_on = not self._screen_on
-        self._refresh_screen_btn()
-        self.screen_toggled.emit(self._screen_on)
-
-    def _on_mute(self) -> None:
-        self._muted = not self._muted
-        self._mute_btn.setText("🔇 已静音" if self._muted else "🎙 静音")
-        self.mute_toggled.emit(self._muted)
-
-    def _render_status(self) -> None:
-        base = self._base_status or "聆听中 · 直接说话即可"
-        txt = f"{base} · 离线本地李诗雅" if self._offline_fallback else base
-        self._status.setText(txt)
-
-    def set_offline_fallback(self, active: bool) -> None:
-        flag = bool(active)
-        if flag == self._offline_fallback:
-            return
-        self._offline_fallback = flag
-        self._render_status()
-
-    def set_call_state(self, state: str, label: str) -> None:
-        color, default_label = _STATE_META.get(state, ("#3b82f6", label))
-        self._spec.set_color(color)
-        self._base_status = label or default_label
-        self._render_status()
-        self._cut_btn.setVisible(state in ("speaking", "thinking"))
-
-    def set_subtitle(self, text: str) -> None:
-        s = (text or "").strip()
-        if s:
-            self._sub.setText(s[:48] + ("…" if len(s) > 48 else ""))
-
-    def set_level(self, lvl: float) -> None:
-        self._spec.push_level(lvl)
-
-    def reset_ui(self) -> None:
-        self._muted = False
-        self._screen_on = False
-        self._offline_fallback = False
-        self._mute_btn.setText("🎙 静音")
-        self._refresh_screen_btn()
-        self.set_call_state("listening", "聆听中 · 直接说话即可")
-        self._sub.setText("支持随时插嘴打断 · 看屏 / 记待办 / 聊天全互通")
 
 
 def attach_voice_call_to_chat(win) -> VoiceCallEngine:
@@ -675,6 +624,7 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
         panel.mute_toggled.connect(eng.set_muted)
         panel.barge_in_clicked.connect(eng.trigger_manual_barge_in)
         panel.hangup_clicked.connect(_toggle_call)
+        _wire_call_sensitivity(win, eng, panel)
         eng.state_changed.connect(
             lambda st, lbl: panel.set_call_state(st, lbl) if st != "idle" else None)
         eng.level_changed.connect(panel.set_level)
@@ -688,4 +638,40 @@ def attach_voice_call_to_chat(win) -> VoiceCallEngine:
         lambda: panel.set_subtitle("已打断，请直接说…") if panel is not None else None)
     eng.error_occurred.connect(
         lambda m: win._add_notice("📞 " + str(m)) if hasattr(win, "_add_notice") else None)
+    room_bridge = getattr(win, "_companion_room_bridge", None)
+    if room_bridge is not None and callable(getattr(room_bridge, "bind_voice_engine", None)):
+        room_bridge.bind_voice_engine(eng)
     return eng
+
+
+def _wire_call_sensitivity(win, eng: VoiceCallEngine, panel) -> None:
+    """绑定通话面板三档打断灵敏度到引擎并持久化到配置。"""
+    saved = "normal"
+    try:
+        vcfg = win.pet.voice_cfg() if hasattr(win, "pet") and callable(getattr(win.pet, "voice_cfg", None)) else {}
+        saved = str((vcfg or {}).get("call_barge_in_sensitivity") or "normal").strip().lower()
+    except Exception:
+        saved = "normal"
+    if saved not in BARGE_IN_PRESETS:
+        saved = "normal"
+    eng.set_barge_in_sensitivity(saved)
+    if hasattr(panel, "set_sensitivity"):
+        panel.set_sensitivity(saved, emit=False)
+
+    def _on_sens(mode: str) -> None:
+        norm = mode if mode in BARGE_IN_PRESETS else "normal"
+        eng.set_barge_in_sensitivity(norm)
+        try:
+            cfg = getattr(getattr(win, "pet", None), "cfg", None)
+            if isinstance(cfg, dict):
+                v = cfg.setdefault("voice", {})
+                if isinstance(v, dict):
+                    v["call_barge_in_sensitivity"] = norm
+                save = getattr(win.pet, "save_cfg", None)
+                if callable(save):
+                    save()
+        except Exception:
+            pass
+
+    if hasattr(panel, "sensitivity_changed"):
+        panel.sensitivity_changed.connect(_on_sens)

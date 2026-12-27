@@ -116,9 +116,9 @@ def test_first_sentence_before_delay_cancels_think_filler():
     try:
         tid = sess.begin_turn(True)
         clock.advance(0.4)
-        # 首句（4 个字 + 逗号）到达即抢跑
+        # 首句（>=8 字 + 逗号）到达即抢跑
         sent = []
-        for ch in "我马上就到了，":
+        for ch in "我马上就到了呀，":
             out = sess.on_stream_chunk(tid, ch)
             sent.extend(out)
             if out:

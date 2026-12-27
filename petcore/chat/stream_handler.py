@@ -20,12 +20,18 @@ def _ensure_live_synth_worker(self, turn_id):
     from petcore.voice.live_playback import LiveTurnSynthWorker, stream_fish_to_player
 
     def _clean(sent):
+        txt = sent or ""
         try:
             from petcore.vision.screen_hud import extract_hud_regions
-            sent, _ = extract_hud_regions(sent)
+            txt, _ = extract_hud_regions(txt)
         except Exception:
             pass
-        return (sent or "").strip()
+        try:
+            from petcore.voice.speech_chunker import speakable_text
+            txt = speakable_text(txt)
+        except Exception:
+            pass
+        return (txt or "").strip()
 
     def _synth(sent):
         cfg = self.pet.voice_cfg()
@@ -79,17 +85,30 @@ def _live_finish_async(self, turn_id):
 
 
 def _sync_call_overlay_subtitle(self):
+    txt = self.current_text
+    try:
+        from petcore.vision.screen_hud import extract_hud_regions
+        txt, _ = extract_hud_regions(txt)
+    except Exception:
+        pass
     ov = getattr(self, "call_overlay", None)
     if ov is not None and callable(getattr(ov, "set_assistant_subtitle", None)):
         try:
             if ov.isVisible():
-                txt = self.current_text
-                try:
-                    from petcore.vision.screen_hud import extract_hud_regions
-                    txt, _ = extract_hud_regions(txt)
-                except Exception:
-                    pass
                 ov.set_assistant_subtitle(txt)
+        except Exception:
+            pass
+    hub = getattr(self, "companion_hub", None)
+    if hub is not None and callable(getattr(hub, "set_assistant_subtitle", None)):
+        try:
+            if hub.isVisible():
+                hub.set_assistant_subtitle(txt)
+        except Exception:
+            pass
+    qtb = getattr(getattr(self, "pet", None), "_quick_talk_bridge", None)
+    if qtb is not None and callable(getattr(qtb, "on_stream_chunk", None)):
+        try:
+            qtb.on_stream_chunk(txt)
         except Exception:
             pass
 
@@ -469,6 +488,19 @@ def _done_tail(self, full, usage, turn_user):
     first = self._first_sentence(full)
     if first:
         self.pet.say(first)
+    hub = getattr(self, "companion_hub", None)
+    if hub is not None and callable(getattr(hub, "set_assistant_subtitle", None)):
+        try:
+            if hub.isVisible():
+                hub.set_assistant_subtitle(full)
+        except Exception:
+            pass
+    qtb = getattr(getattr(self, "pet", None), "_quick_talk_bridge", None)
+    if qtb is not None and callable(getattr(qtb, "on_stream_done", None)):
+        try:
+            qtb.on_stream_done(full)
+        except Exception:
+            pass
     # 情绪反馈
     try:
         self.pet._mood_action(turn_user, full)

@@ -383,8 +383,10 @@ def dispatch_call_utterance(win, panel, screen_mem, mood_tracker, text: str, hin
         )
         from petcore.chat.call_fast_tools import enrich_call_turn_context
         win._pending_voice_emotion_hint = enrich_call_turn_context(win, text, base_hint)
-        if not getattr(win, "busy", False) and hasattr(win, "send_message"):
-            win.send_message()
+        if hasattr(win, "send_message"):
+            if not getattr(win, "busy", False) or hasattr(win, "stop_stream"):
+                log("[语音通话] 派发识别句 (%d字, busy=%s)" % (len(text), bool(getattr(win, "busy", False))))
+                win.send_message()
     except Exception as ex:
         log("[语音通话] 发送识别句失败: %s" % ex, logging.WARNING)
 

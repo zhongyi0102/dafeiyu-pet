@@ -35,6 +35,7 @@ from petcore.voice.live_dialogue import (
     ThinkingFillerController,
 )
 from petcore.voice.micro_reactions import MicroReactionPool
+from petcore.voice.speech_chunker import IncrementalSpeechChunker
 from petcore.voice.stream_audio import StreamingAudioAssembler
 
 # 垫词轮询粒度（秒）：取 timeouts.PORT_CHECK(1.0s) 的 5%，打断/关闭最迟约 50ms 内退出
@@ -54,6 +55,8 @@ class LiveVoiceSession:
         pause_ms: float = 150.0,
         clock=None,
         fast_first_sentence: bool = True,
+        fast_first_chunk: bool = True,
+        splitter: Optional[object] = None,
     ) -> None:
         self.fade_ms = float(fade_ms if fade_ms is not None else DEFAULT_FADE_MS)
         self.think_delay_sec = float(think_delay_sec)
@@ -67,11 +70,9 @@ class LiveVoiceSession:
         self._first_sentence = False
         self._filler_played = False
         self._thinker_stop = threading.Event()
-        self._splitter = (
-            FastFirstSentenceSplitter()
-            if self.fast_first_sentence
-            else StreamingSentenceSplitter()
-        )
+        self.fast_first_chunk = bool(fast_first_chunk)
+        self._splitter = self._build_splitter(
+            splitter, self.fast_first_sentence, self.fast_first_chunk)
         self._assembler = StreamingAudioAssembler(pause_ms=self.pause_ms)
         self._thinker = ThinkingFillerController(
             delay_sec=self.think_delay_sec, clock=clock or time.monotonic)
@@ -82,6 +83,19 @@ class LiveVoiceSession:
         )
 
     # ------------------------------------------------------------------ 基础
+    @staticmethod
+    def _build_splitter(splitter, fast_first_sentence: bool,
+                        fast_first_chunk: bool):
+        """显式注入优先；默认启用 ≥8 字首片抢跑分句器，关闭时回退旧分句器。"""
+        if splitter is not None:
+            return splitter
+        if not fast_first_sentence:
+            return StreamingSentenceSplitter()
+        if fast_first_chunk:
+            return IncrementalSpeechChunker(
+                first_min_chars=8, target_chars=40, max_chars=280)
+        return FastFirstSentenceSplitter()
+
     @staticmethod
     def _noop(_item) -> None:
         return None
@@ -209,6 +223,8 @@ class LiveVoiceSession:
             self._stop_thinker()
             gen = int(self._queue.barge_in(fade_ms=float(fade_ms)))
             self._turn_id = gen
+            self._first_sentence = False
+            self._splitter.reset()
             return gen
 
     def close(self) -> None:
