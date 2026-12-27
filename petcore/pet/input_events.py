@@ -179,6 +179,10 @@ def mousePressEvent(self, e):
                 return      # 已处理，不再触发拖拽/戳脸
         except Exception as ex:
             log("[主动] 点击气泡或留痕失败: %s" % ex, logging.DEBUG)
+        btxt = str(getattr(self, "bubble_text", "") or "").strip()
+        if btxt and callable(getattr(self.app, "open_quick_talk", None)):
+            self.app.open_quick_talk(self, seed_bubble=btxt)
+            return
     # 提醒中被拖拽 → 取消回位，以用户拖到的位置为准
     if self.remind_origin is not None and e.button() == Qt.MouseButton.LeftButton:
         self.remind_user_moved = True

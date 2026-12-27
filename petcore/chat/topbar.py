@@ -25,6 +25,7 @@ class ChatTopBar(QWidget):
     voice_status_clicked = Signal()     # 顶栏语音未启动提示被点击（触发一键拉起）
     call_toggled = Signal()             # 顶栏「📞 通话」全双工语音通话开关
     call_active_changed = Signal(bool)  # 通话态变化通知（联动 AudioArbiter）
+    room_toggled = Signal()             # 顶栏「小屋」二合一伴侣小屋切换
     search_requested = Signal()         # 顶栏 ⋯ 菜单「搜索本会话」
     growth_journal_requested = Signal()  # 顶栏 ⋯ 菜单「大肥鱼成长日志」
 
@@ -72,6 +73,17 @@ class ChatTopBar(QWidget):
         self.sub.installEventFilter(self)
         slay.addWidget(self.sub, 1)
         lay.addWidget(self.status_wrap, 1)
+
+        # 元素 3a：伴侣小屋切换按钮（二合一模式）
+        self.room_btn = QPushButton("小屋", self)
+        self.room_btn.setObjectName("RoomModeBtn")
+        self.room_btn.setProperty("active", "false")
+        self.room_btn.setFixedHeight(PILL_HEIGHT)
+        self.room_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.room_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.room_btn.setToolTip("打开伴侣小屋 / 门廊明信片 / 自然记忆本")
+        self.room_btn.clicked.connect(self.room_toggled.emit)
+        lay.addWidget(self.room_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         # 元素 3：通话按钮（Lucide 线性 phone SVG + 纯净文字）
         self.call_btn = QPushButton("通话", self)
@@ -166,6 +178,16 @@ class ChatTopBar(QWidget):
         """外部同步设置页「启用语音」总开关状态。"""
         self._voice_master_on = bool(enabled)
         self._sync_mode_btn()
+
+    def set_room_active(self, active: bool):
+        """同步顶栏「小屋」按钮的激活态。"""
+        on = bool(active)
+        self.room_btn.setProperty("active", "true" if on else "false")
+        self.room_btn.setText("返回聊天" if on else "小屋")
+        st = self.room_btn.style()
+        if st is not None:
+            st.unpolish(self.room_btn)
+            st.polish(self.room_btn)
 
     def set_call_active(self, active: bool):
         """同步顶栏「通话」按钮高亮状态与图标色。"""

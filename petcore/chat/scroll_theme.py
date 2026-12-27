@@ -30,6 +30,12 @@ def _apply_theme(self):
     for b in self.findChildren(ChatBubble):
         b._style(t)              # 用当前主题刷新底色
         b._refresh_voice_theme(t)   # 卡片内联样式/歌名色/波形
+    bridge = getattr(self, "_companion_room_bridge", None)
+    if bridge is not None and callable(getattr(bridge, "sync_theme", None)):
+        try:
+            bridge.sync_theme(t)
+        except Exception:
+            pass
 
 def _load_avatar(self):
     for name in ("正面.png", "icon.png"):

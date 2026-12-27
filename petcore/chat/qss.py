@@ -50,6 +50,19 @@ def _ptt_qss():
         border-radius: 11px; font-size: 11.5px; padding: 0 10px;
     }
     QPushButton#PttCancelBtn:hover { background: #f2cfcf; }
+    QPushButton#RoomModeBtn {
+        background: rgba(100, 116, 139, 0.09); color: #475569;
+        border: 1px solid rgba(100, 116, 139, 0.22); border-radius: 10px;
+        font-size: 12px; font-weight: 600; padding: 0 11px;
+    }
+    QPushButton#RoomModeBtn:hover {
+        background: rgba(79, 125, 243, 0.12); color: #4F7DF3;
+        border-color: rgba(79, 125, 243, 0.30);
+    }
+    QPushButton#RoomModeBtn[active="true"] {
+        background: rgba(79, 125, 243, 0.14); color: #4F7DF3;
+        border-color: rgba(79, 125, 243, 0.36);
+    }
     QPushButton#CallModeBtn {
         background: rgba(79, 125, 243, 0.10); color: #4F7DF3;
         border: 1px solid rgba(79, 125, 243, 0.22); border-radius: 10px;

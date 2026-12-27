@@ -721,6 +721,12 @@ class PetApp(AppActionDomain, ProactiveDomain, ReminderDomain, VisionDomain,
         if hasattr(self, "shutdown_screen_avoid"):
             QApplication.instance().aboutToQuit.connect(self.shutdown_screen_avoid)
         self._weather_service.changed.connect(self._publish_weather_state)
+        try:
+            from petcore.pet.quick_talk_bridge import attach_quick_talk_bridge
+            _qtb = attach_quick_talk_bridge(self)
+            QApplication.instance().aboutToQuit.connect(_qtb.shutdown)
+        except Exception:
+            pass
 
     def _init_island(self):
         """发布初始状态快照 + 建灵动岛。"""
