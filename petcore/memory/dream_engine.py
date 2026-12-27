@@ -442,6 +442,32 @@ class DreamConsolidationEngine:
         except Exception:
             return []
 
+    def get_readonly_summary(self) -> Dict[str, Any]:
+        """只读摘要（绝不写入或建目录），供 life/ 与 self_care_hub 复用。"""
+        empty = {"diary_count": 0, "latest_date": "", "latest_title": ""}
+        try:
+            if not os.path.isfile(self.diary_path):
+                return empty
+            with open(self.diary_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            entries = data.get("entries", []) if isinstance(data, dict) else []
+            if not isinstance(entries, list):
+                return empty
+            valid = [e for e in entries if isinstance(e, dict)]
+            if not valid:
+                return empty
+            latest = max(
+                valid,
+                key=lambda e: (str(e.get("date") or ""), float(e.get("created_at") or 0.0)),
+            )
+            return {
+                "diary_count": len(valid),
+                "latest_date": str(latest.get("date") or ""),
+                "latest_title": str(latest.get("title") or ""),
+            }
+        except Exception:
+            return empty
+
     def export_markdown(self, limit: int = 10) -> str:
         """导出最近梦境日记为兼容 Markdown 文本。"""
         items = self.load_diaries(limit=limit)

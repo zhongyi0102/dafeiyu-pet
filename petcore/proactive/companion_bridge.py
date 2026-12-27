@@ -1,11 +1,8 @@
 # -*- coding: utf-8 -*-
 """companion_bridge.py — 存量主动陪伴链路桥接（纯 Python，零 Qt）。
 
-将早晚仪式（scene_automation）、情绪惦记跟进（care_threads.json）、
-里程碑祝贺统一接入 CapabilityRouter + AdaptivePacer：
-- 全部注册为 Tier 1 轻量主动关怀，统一过硬门禁 / 冷却 / 每日上限；
-- 单次 tick 按优先级（里程碑 > 早晚仪式 > 情绪关怀）至多触发 1 条防刷屏；
-- 所有外部数据与异常分支严格隔离，仅记录 debug 日志，绝不向上抛。
+早晚仪式 / 情绪惦记 / 里程碑 / 共时陪伴统一接入 CapabilityRouter + AdaptivePacer：
+Tier 1 轻量关怀、硬门禁 + 冷却 + 每日上限、单次 tick 至多 1 条，异常严格隔离。
 """
 from __future__ import annotations
 
@@ -17,6 +14,7 @@ from collections.abc import Collection, Mapping
 from typing import Any
 
 from petcore.dialogue.topic_rescuer import build_rescue_topic, detect_awkward_silence
+from petcore.life.companion_trigger import MediaCompanionTrigger, evaluate_watch_along_trigger
 from petcore.memory import curiosity_engine
 from petcore.proactive.adaptive_pacer import AdaptivePacer
 from petcore.proactive.capability_router import (
@@ -42,7 +40,6 @@ from petcore.proactive.scene_automation import (
 from petcore.proactive.watch_along_companion import (
     CAP_WATCH_ALONG,
     build_watch_along_message,
-    detect_watch_along_candidate,
 )
 
 LOG = logging.getLogger(__name__)
@@ -323,6 +320,7 @@ class CompanionProactiveBridge:
         self._reminded_capsules_day: str = ""
         self._reminded_capsules: list[str] = []
         self._care_followup_cooldowns: dict[str, float] = {}
+        self._media_trigger = MediaCompanionTrigger()
         self._load_state()
         self._register_capabilities()
 
@@ -531,10 +529,12 @@ class CompanionProactiveBridge:
             if quiz_item is not None:
                 candidates.append((CAP_KNOW_ME_QUIZ, quiz_item, today_str))
 
-        watch_item = detect_watch_along_candidate(
+        watch_item = evaluate_watch_along_trigger(
             signals,
             mode=str(signals.get("watch_along_mode") or "light"),
             recent_titles=self._recent_watch_titles,
+            trigger=self._media_trigger,
+            now=ts,
         )
         if watch_item is not None:
             candidates.append((CAP_WATCH_ALONG, watch_item, today_str))

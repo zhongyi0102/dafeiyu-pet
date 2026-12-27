@@ -151,15 +151,16 @@ class SelfDomain:
             if not candidates:
                 _log.info("[自省] 完成：本轮无新发现，耗时 %.1fs", self._self_dt())
                 return
-            from petcore import self_model as SM
-            adopted, st = SM.observe(self._app_runtime['APP_DIR'], candidates)
+            from petcore.memory import self_care_hub as HUB
+            res = HUB.apply_self_reflection(self._app_runtime['APP_DIR'], candidates)
+            adopted = list(res.get("adopted") or [])
             if adopted:
                 _log.info("[自省] 完成：采信 %d 条（候选 %d 条），耗时 %.1fs",
                           len(adopted), len(candidates), self._self_dt())
                 # 同步进 partner.self_model（让 prompt 立刻生效）
                 try:
                     self.cfg.setdefault("partner", {})["self_model"] = \
-                        SM.render_text(st)
+                        str(res.get("rendered_text") or "")
                     self.save_cfg()
                 except Exception:
                     pass

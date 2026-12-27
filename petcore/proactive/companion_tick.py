@@ -11,6 +11,7 @@ import os
 import time
 from typing import Any
 
+from petcore.life.companion_trigger import normalize_watch_along_signals
 from petcore.proactive.companion_bridge import CompanionProactiveBridge
 
 LOG = logging.getLogger(__name__)
@@ -132,99 +133,66 @@ def _sync_folia_now_playing_if_due(host: Any) -> dict[str, Any] | None:
         LOG.debug("[companion_tick] 同步 Folia 播放态失败: %s", exc)
     return None
 
-def _collect_watch_along_signals(host: Any, info_map: dict[str, Any]) -> dict[str, Any]:
-    """轻量读取宿主已缓存的媒体/前台窗口上下文（零阻塞、零额外 Win32 轮询）。"""
-    out: dict[str, Any] = {}
+def _player_track(player: Any) -> tuple[str, str]:
+    """安全读取宿主播放器当前曲目 (title, artist)；未播放或异常返回空串。"""
     try:
-        win_title = str(info_map.get("window_title") or info_map.get("title") or "").strip()
-        app_name = str(info_map.get("app_name") or info_map.get("proc") or "").strip()
-        if win_title:
-            out["window_title"] = win_title
-        if app_name:
-            out["app_name"] = app_name
-        if info_map.get("dwell_sec") is not None:
-            out["dwell_sec"] = float(info_map.get("dwell_sec") or 0.0)
-        if info_map.get("vision_allowed") is not None:
-            out["vision_allowed"] = bool(info_map.get("vision_allowed"))
-        if info_map.get("visual_hint"):
-            out["visual_hint"] = str(info_map.get("visual_hint") or "").strip()
-        if info_map.get("gaming") or info_map.get("is_gaming"):
-            out["is_gaming"] = True
+        raw = getattr(player, "is_playing", getattr(player, "playing", True))
+        if not (bool(raw()) if callable(raw) else bool(raw)):
+            return "", ""
+        song = getattr(player, "current_song", None)
+        if isinstance(song, dict):
+            return (
+                str(song.get("title") or song.get("name") or "").strip(),
+                str(song.get("artist") or "").strip(),
+            )
+        title = next(
+            (
+                str(v).strip()
+                for v in (
+                    getattr(player, "current_title", ""),
+                    getattr(player, "song_title", ""),
+                    getattr(player, "track_title", ""),
+                    getattr(player, "title", ""),
+                    song if isinstance(song, str) else "",
+                )
+                if str(v or "").strip()
+            ),
+            "",
+        )
+        artist = str(getattr(player, "current_artist", "") or getattr(player, "artist", "") or "").strip()
+        return title, artist
     except Exception as exc:
-        LOG.debug("[companion_tick] 读取前台窗口上下文失败: %s", exc)
+        LOG.debug("[companion_tick] 检查播放器播放态失败: %s", exc)
+        return "", ""
 
-    _sync_folia_now_playing_if_due(host)
 
+def _collect_watch_along_signals(host: Any, info_map: dict[str, Any]) -> dict[str, Any]:
+    """读取宿主已缓存媒体/前台窗口上下文，并交由 life 单一真源归一化。"""
     try:
-        island_music = getattr(host, "_island_music_state", None)
-        if isinstance(island_music, dict):
-            if island_music.get("playing"):
-                i_title = str(island_music.get("title") or "").strip()
-                i_artist = str(island_music.get("artist") or "").strip()
-                if i_title:
-                    out["music_title"] = i_title
-                    if i_artist:
-                        out["music_artist"] = i_artist
-        if "music_title" not in out:
-            direct_title = str(
-                getattr(host, "media_title", "") or getattr(host, "music_title", "") or ""
-            ).strip()
-            if direct_title:
-                out["music_title"] = direct_title
+        _sync_folia_now_playing_if_due(host)
+        player = getattr(host, "music_player", None)
+        player_title, player_artist = _player_track(player) if player is not None else ("", "")
+        host_cfg = getattr(host, "cfg", None)
         media_snap = (
             getattr(host, "media_info", None)
             or getattr(host, "_last_media_snapshot", None)
             or getattr(getattr(host, "media_observer", None), "last_snapshot", None)
         )
-        if media_snap is not None:
-            out["media_info"] = media_snap
-        player = getattr(host, "music_player", None)
-        if player is not None and "music_title" not in out:
-            playing: Any = True
-            try:
-                raw_playing = getattr(player, "is_playing", getattr(player, "playing", True))
-                playing = bool(raw_playing()) if callable(raw_playing) else bool(raw_playing)
-            except Exception as exc:
-                LOG.debug("[companion_tick] 检查播放器播放态失败: %s", exc)
-                playing = False
-            if playing:
-                cur_song = getattr(player, "current_song", None)
-                if isinstance(cur_song, dict):
-                    p_title = str(cur_song.get("title") or cur_song.get("name") or "").strip()
-                    p_artist = str(cur_song.get("artist") or "").strip()
-                else:
-                    p_title = str(
-                        getattr(player, "current_title", "")
-                        or getattr(player, "song_title", "")
-                        or getattr(player, "track_title", "")
-                        or getattr(player, "title", "")
-                        or (cur_song if isinstance(cur_song, str) else "")
-                        or ""
-                    ).strip()
-                    p_artist = str(
-                        getattr(player, "current_artist", "") or getattr(player, "artist", "") or ""
-                    ).strip()
-                if p_title:
-                    out["music_title"] = p_title
-                    if p_artist:
-                        out["music_artist"] = p_artist
+        direct_title = str(getattr(host, "media_title", "") or getattr(host, "music_title", "") or "")
+        fallback_mode = "" if isinstance(host_cfg, dict) else str(getattr(host, "watch_along_mode", "") or "")
+        return normalize_watch_along_signals(
+            info_map,
+            island_music=getattr(host, "_island_music_state", None),
+            media_snap=media_snap,
+            direct_title=direct_title,
+            player_title=player_title,
+            player_artist=player_artist,
+            cfg=host_cfg,
+            fallback_mode=fallback_mode,
+        )
     except Exception as exc:
         LOG.debug("[companion_tick] 读取宿主媒体上下文失败: %s", exc)
-
-    try:
-        host_cfg = getattr(host, "cfg", None)
-        if isinstance(host_cfg, dict):
-            if host_cfg.get("watch_along_mode"):
-                out["watch_along_mode"] = str(host_cfg.get("watch_along_mode"))
-            if "watch_along_vision_allowed" in host_cfg and "vision_allowed" not in out:
-                out["vision_allowed"] = bool(host_cfg.get("watch_along_vision_allowed"))
-            if host_cfg.get("watch_along_enabled") is False:
-                out["watch_along_enabled"] = False
-        elif getattr(host, "watch_along_mode", None):
-            out["watch_along_mode"] = str(getattr(host, "watch_along_mode"))
-    except Exception as exc:
-        LOG.debug("[companion_tick] 读取共时陪伴配置失败: %s", exc)
-    return out
+        return {}
 
 def build_companion_signals(
     host: Any,

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
@@ -149,3 +150,100 @@ class MediaCompanionTrigger:
             delivery_level=inter.level,
             companion_context=ctx,
         )
+
+
+def normalize_watch_along_signals(
+    info_map: Mapping[str, Any] | None,
+    *,
+    island_music: Any = None,
+    media_snap: Any = None,
+    direct_title: str = "",
+    player_title: str = "",
+    player_artist: str = "",
+    cfg: Any = None,
+    fallback_mode: str = "",
+) -> dict[str, Any]:
+    """将多源宿主信号归一化为共时陪伴所需的轻量信号字典（零 Qt、零异常传播）。"""
+    out: dict[str, Any] = {}
+    try:
+        info = info_map if isinstance(info_map, Mapping) else {}
+        win_title = str(info.get("window_title") or info.get("title") or "").strip()
+        app_name = str(info.get("app_name") or info.get("proc") or "").strip()
+        if win_title:
+            out["window_title"] = win_title
+        if app_name:
+            out["app_name"] = app_name
+        if info.get("dwell_sec") is not None:
+            out["dwell_sec"] = float(info.get("dwell_sec") or 0.0)
+        if info.get("vision_allowed") is not None:
+            out["vision_allowed"] = bool(info.get("vision_allowed"))
+        if info.get("visual_hint"):
+            out["visual_hint"] = str(info.get("visual_hint") or "").strip()
+        if info.get("gaming") or info.get("is_gaming"):
+            out["is_gaming"] = True
+    except Exception:
+        pass
+    try:
+        if isinstance(island_music, Mapping) and island_music.get("playing"):
+            i_title = str(island_music.get("title") or "").strip()
+            i_artist = str(island_music.get("artist") or "").strip()
+            if i_title:
+                out["music_title"] = i_title
+                if i_artist:
+                    out["music_artist"] = i_artist
+        if "music_title" not in out:
+            d_title = str(direct_title or "").strip()
+            if d_title:
+                out["music_title"] = d_title
+        if media_snap is not None:
+            out["media_info"] = media_snap
+        p_title = str(player_title or "").strip()
+        if p_title and "music_title" not in out:
+            out["music_title"] = p_title
+            p_artist = str(player_artist or "").strip()
+            if p_artist:
+                out["music_artist"] = p_artist
+    except Exception:
+        pass
+    try:
+        if isinstance(cfg, Mapping):
+            if cfg.get("watch_along_mode"):
+                out["watch_along_mode"] = str(cfg.get("watch_along_mode"))
+            if "watch_along_vision_allowed" in cfg and "vision_allowed" not in out:
+                out["vision_allowed"] = bool(cfg.get("watch_along_vision_allowed"))
+            if cfg.get("watch_along_enabled") is False:
+                out["watch_along_enabled"] = False
+        elif fallback_mode:
+            out["watch_along_mode"] = str(fallback_mode)
+    except Exception:
+        pass
+    return out
+
+
+def evaluate_watch_along_trigger(
+    signals: Mapping[str, Any],
+    *,
+    mode: str = "light",
+    recent_titles: Sequence[str] = (),
+    trigger: MediaCompanionTrigger | None = None,
+    now: float | None = None,
+) -> dict[str, Any] | None:
+    """共时陪伴触发裁决唯一入口：先过硬门禁/去重，再经冷却锁与防剧透守卫。"""
+    from petcore.proactive.watch_along_companion import detect_watch_along_candidate
+
+    candidate = detect_watch_along_candidate(signals, mode=mode, recent_titles=recent_titles)
+    if candidate is None:
+        return None
+    media_snap = signals.get("media_info") if isinstance(signals, Mapping) else None
+    is_snapshot = media_snap is not None and hasattr(media_snap, "track_key") and hasattr(
+        media_snap, "position_sec"
+    )
+    if trigger is None or not is_snapshot:
+        return candidate
+    decision = trigger.evaluate(media_snap, signals=signals, now=now)
+    if not decision.should_trigger:
+        return None
+    if decision.companion_context:
+        candidate = dict(candidate)
+        candidate["spoiler_safe_context"] = decision.companion_context
+    return candidate
